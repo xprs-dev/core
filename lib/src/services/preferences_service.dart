@@ -1179,20 +1179,25 @@ class PreferencesService {
   bool get appsIntroSeen => _prefs.getBool('intro.apps.seen') ?? false;
   Future<void> setAppsIntroSeen(bool v) => _prefs.setBool('intro.apps.seen', v);
 
-  // Wapp Store default catalog source — the URL (or local path) the
-  // install wapp seeds into its `source` KV on first run, so a future
-  // deployment can point the store at a different catalog without
-  // rebuilding the wasm. Empty/null = fall back to the in-repo binaries
-  // dir (dev checkout) or the wapp's built-in default
-  // (https://xprs.dev/wapps).
-  // The store's own Settings tab can still override this per-install.
-  String? get wappStoreSource => _prefs.getString('wappStore.source');
-  set wappStoreSource(String? v) {
-    if (v == null || v.isEmpty) {
-      _prefs.remove('wappStore.source');
-    } else {
-      _prefs.setString('wappStore.source', v);
-    }
+  /// Settings a deployment seeds into a wapp's own store (its KV) on first
+  /// run: `wapp.kvDefaults` is JSON `{"<wapp>": {"<key>": "<value>"}}`, set in
+  /// the shared preferences file. A key the wapp already has is left alone,
+  /// so a person's own choice always wins. One way for every wapp (a store
+  /// pointed at another catalog: `{"install": {"source": "<url>"}}`), instead
+  /// of one preference per wapp and key (`wappStore.source` was the store's).
+  Map<String, String> wappKvDefaults(String wapp) {
+    final out = <String, String>{};
+    try {
+      final all = jsonDecode(_prefs.getString('wapp.kvDefaults') ?? '{}');
+      final mine = all is Map ? all[wapp] : null;
+      if (mine is Map) {
+        for (final e in mine.entries) {
+          final v = e.value?.toString() ?? '';
+          if (v.isNotEmpty) out[e.key.toString()] = v;
+        }
+      }
+    } catch (_) {}
+    return out;
   }
 
   // Identity-backup passphrase. Empty (default) means the survives-uninstall

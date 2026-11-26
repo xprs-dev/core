@@ -40,6 +40,23 @@ class ActivityArchive {
 
   static const String _fileName = 'activity.zx';
 
+  /// The store a feed moved to in 2026-10 (one wapp's, Status/Social), next
+  /// to an `activity.zx` that was no longer written. Kept where it is: the
+  /// file also holds its likes and bookmarks, and an encrypted store's key
+  /// is tied to its path, so it cannot simply be renamed.
+  static const String _movedFileName = 'social_all.zx';
+
+  /// The feed archive of a wapp's data dir, for the page and the headless
+  /// engine alike: the moved store when an earlier build left one, else
+  /// `activity.zx`. Decided by what is on disk, never by which wapp it is.
+  static Future<ActivityArchive> feedOf(ProfileStorage dataDir) async {
+    var moved = false;
+    try {
+      moved = await dataDir.exists(_movedFileName);
+    } catch (_) {}
+    return forStorage(dataDir, fileName: moved ? _movedFileName : _fileName);
+  }
+
   final String _dbPath;
   ZxSqlDb? _db;
   bool _failed = false;
