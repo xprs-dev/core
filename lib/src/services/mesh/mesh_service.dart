@@ -645,6 +645,13 @@ class MeshService {
         // file is here now" is said once — to whoever asked (MediaFetch) and,
         // through the core.media topic, to the wapps.
         mediaArchive.onPut = MediaFetch.instance.notePut;
+        // Every lane says when its bytes move, so a progress bar redraws on
+        // arrival instead of polling (MediaFetch.noteBytes coalesces).
+        XprsInlineAsm.instance.onBytes = MediaFetch.instance.noteBytes;
+        MeshBulkSpool.instance.onInboundBytes = MediaFetch.instance.noteBytes;
+        RnsService.instance.onFileFetchProgress =
+            (hash) => MediaFetch.instance.noteBytes(
+                base64Url.encode(hash).replaceAll('=', ''));
         MediaFetch.instance
           ..archive = (() => mediaArchive)
           ..selfCallsign = (() => tableCallsign);

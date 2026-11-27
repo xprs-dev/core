@@ -465,6 +465,24 @@ class MediaFetch {
   MediaRefInfo? originalOf(String previewSha) =>
       MediaRefIndex.instance.originalOf(previewSha);
 
+  /// Bytes of [shaOrRef] (hex, base64url or a ref) landed on some lane: tell
+  /// listeners [MediaState.fetching] so a progress bar redraws now, without
+  /// a timer of its own. Coalesced to one event per file per [_progressGap]:
+  /// chunks arrive tens of milliseconds apart, a redraw needs far fewer.
+  void noteBytes(String shaOrRef) {
+    final sha = _shaOf(shaOrRef);
+    if (!_progressDue.add(sha)) return;
+    Timer(_progressGap, () {
+      _progressDue.remove(sha);
+      if (_state[sha] == MediaState.ready) return;
+      _state[sha] = MediaState.fetching;
+      _emit(sha, MediaState.fetching);
+    });
+  }
+
+  static const Duration _progressGap = Duration(milliseconds: 250);
+  final Set<String> _progressDue = {};
+
   void _emit(String sha, MediaState st) {
     if (!_events.isClosed) _events.add(MediaEvent(sha, st));
     EventBus().fire(MediaEvent(sha, st));

@@ -264,6 +264,10 @@ class RnsService {
   /// uses it to stop waiting out a backoff (MeshService wires it).
   void Function()? onUplinkUp;
 
+  /// Bytes (or a piece) of a content-addressed fetch landed for this sha256:
+  /// [fileFetchProgress] moved. MeshService wires it to MediaFetch.
+  void Function(Uint8List fileHash)? onFileFetchProgress;
+
   /// Every time an internet uplink comes up, for any number of listeners
   /// ([onUplinkUp] is the line lane's own slot).
   Stream<void> get uplinkUps => _uplinkUps.stream;
@@ -4920,6 +4924,9 @@ class RnsService {
           _diskMgr = null;
           _subs = null;
         }
+
+        // A progress bar redraws when a fetch's bytes move, not on a timer.
+        _files?.onFetchProgress = (h) => onFileFetchProgress?.call(h);
 
         // Auto-configure the serving budget + advertised capacity from the device
         // situation (charger + Wi-Fi => unlimited; cellular => off/sparing; etc.).

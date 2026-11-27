@@ -870,3 +870,16 @@ not known to be small.
   is told what the wire says; the owner's own screen gets what this reader may
   know. Use the flag rather than a second accessor when a row has a private
   reading.
+
+## A file's fetch, moving: `MediaFetch.events`
+
+`MediaFetch.instance.events` (`services/media/media_fetch.dart`) says when a
+file's fetch moves: `ready` when its bytes land in the media archive (any lane:
+the archive's `onPut` calls `notePut`), `fetching` when bytes arrive on a lane
+(`noteBytes`, coalesced to one event per file per 250 ms). Every lane reports
+there: the inline packet assembler (`XprsInlineAsm.onBytes`), the Bluetooth
+bulk spool (`MeshBulkSpool.onInboundBytes`), Reticulum content fetches
+(`FileTransferNode.onFetchProgress` → `RnsService.onFileFetchProgress`), and
+the station-visit lane itself. A screen that shows a download listens there
+and reads `MediaFetch.progress` when told, never on a timer. A new lane calls
+`MediaFetch.instance.noteBytes(sha)` where its bytes land.

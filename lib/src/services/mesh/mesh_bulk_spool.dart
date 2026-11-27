@@ -374,6 +374,10 @@ class MeshBulkSpool {
   /// cleared when one completes.
   final Map<String, ({int received, int total})> _inbound = {};
 
+  /// Bytes were written for the inbound transfer of this sha256 (hex):
+  /// [inboundProgress] moved. Wired by the core to MediaFetch.
+  void Function(String hex)? onInboundBytes;
+
   /// Answer an inbound FILE_OFFER: resume offset from the .part on disk,
   /// accept-at-size when we already hold the full content.
   MeshBulkDecision offered(String peer, MspFileOffer o) {
@@ -491,6 +495,7 @@ class MeshBulkSpool {
         final was = _inbound[hex];
         _inbound[hex] =
             (received: offset + data.length, total: was?.total ?? 0);
+        onInboundBytes?.call(hex);
         return true;
       } finally {
         raf.closeSync();

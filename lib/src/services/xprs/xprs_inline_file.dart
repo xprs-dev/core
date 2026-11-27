@@ -160,6 +160,10 @@ class XprsInlineAsm {
   /// core (mesh_service) to `MediaArchive.putBytes`, so this module holds no
   /// store of its own (the archive is the core's, §3). Received count for logs.
   void Function(String ref, Uint8List bytes)? onFile;
+
+  /// A chunk was placed for the transfer of this `file:` ref value
+  /// (`<sha>.<ext>`): [progressOf] moved. Wired by the core to MediaFetch.
+  void Function(String ref)? onBytes;
   int received = 0;
 
   final Map<String, _Inbound> _files = {};
@@ -222,6 +226,7 @@ class XprsInlineAsm {
     inb.place(off, chunk);
     inb.from = from;
     inb.ref = refv;
+    onBytes?.call(refv);
 
     if (!inb.complete) {
       // Silence after this chunk is a lost one: say what we hold, once the
