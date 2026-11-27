@@ -90,6 +90,10 @@ class MeshSessionManager {
   final MeshTransportHooks hooks = MeshTransportHooks();
 
   MeshSession? _client; // we dialed out
+
+  /// Each new dialed session, as it is set: what [_sessionWith] waits on.
+  final StreamController<MeshSession> _clientSet =
+      StreamController<MeshSession>.broadcast(sync: true);
   MeshSession? _served; // a central dialed us
 
   MeshSession? get clientSession => _client;
@@ -127,6 +131,7 @@ class MeshSessionManager {
     } else {
       _client?.close(clean: false);
       _client = session;
+      _clientSet.add(session);
     }
     unawaited(session.start());
   }
@@ -227,16 +232,26 @@ class MeshSessionManager {
     }
     if (anyActive) return null; // one session at a time — same rule as the scheduler
     if (hooks.dial?.call(want) != true) return null;
-    final t0 = DateTime.now();
-    while (DateTime.now().difference(t0) < wait) {
-      await Future.delayed(const Duration(milliseconds: 200));
-      final s = _client;
-      if (s == null) continue;
-      if (s.state == MeshSessionState.active &&
-          s.peerCallsign.toUpperCase() == want) {
-        return s;
-      }
+    // Wait for the dialed session to be set, then for it to settle: two
+    // events, no re-reading on a clock. Another peer's session settling
+    // first is waited past, until [wait] runs out.
+    final end = DateTime.now().add(wait);
+    var s = _client;
+    while (true) {
+      final left = end.difference(DateTime.now());
+      if (left <= Duration.zero) break;
+      s ??= await _clientSet.stream
+          .cast<MeshSession?>()
+          .first
+          .timeout(left, onTimeout: () => null);
+      if (s == null) break;
+      final rest = end.difference(DateTime.now());
+      final active = rest > Duration.zero &&
+          await s.settled.timeout(rest, onTimeout: () => false);
       if (s.state == MeshSessionState.closed) return null;
+      if (active && s.peerCallsign.toUpperCase() == want) return s;
+      if (!active) break; // still in hello when time ran out
+      s = null; // somebody else's session: wait for the next one
     }
     return null;
   }

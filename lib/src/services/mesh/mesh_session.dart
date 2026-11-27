@@ -803,6 +803,12 @@ class MeshSession {
 
   MeshSessionState state = MeshSessionState.hello;
   String peerCallsign = '';
+
+  /// Completes once the session leaves hello: true when it became active,
+  /// false when it closed first. What a caller waiting for a dial awaits,
+  /// instead of re-reading [state] on a timer.
+  Future<bool> get settled => _settled.future;
+  final Completer<bool> _settled = Completer<bool>();
   int peerCaps = 0;
   int peerMaxFrame = 0;
   int peerPendingMsgs = 0;
@@ -954,6 +960,7 @@ class MeshSession {
     peerPendingBulk = h.pendingBulk;
     _helloTimer?.cancel();
     state = MeshSessionState.active;
+    if (!_settled.isCompleted) _settled.complete(true);
     _log('session with $peerCallsign caps=0x${h.caps.toRadixString(16)} '
         'pending=${h.pendingMsgs}/${h.pendingBulk}');
     _armStall();
@@ -1314,6 +1321,7 @@ class MeshSession {
   void close({required bool clean, bool notifyPeer = true}) {
     if (state == MeshSessionState.closed) return;
     state = MeshSessionState.closed;
+    if (!_settled.isCompleted) _settled.complete(false);
     closedClean = clean;
     _helloTimer?.cancel();
     _stallTimer?.cancel();

@@ -7,13 +7,21 @@
  * fd_* shims) are synchronous, so the tree the wapps see has to be in memory.
  * What IndexedDB adds is survival across reloads.
  *
- * How persistence works: no write path is wrapped. A timer walks the tree,
+ * How persistence works: no write path is wrapped. A pass walks the tree,
  * stats every entry (a MemoryFileSystem stat is a map lookup), and compares
  * (mtime, size, kind) against what was last committed; changed entries are
  * put, vanished ones deleted, in one readwrite transaction. That catches
  * writeAsBytes, openWrite, RandomAccessFile, rename and delete alike, which a
- * wrapper would have to intercept one by one. [flushFs] runs the same pass
- * on demand and awaits the commit; `pagehide`/`visibilitychange` call it.
+ * wrapper would have to intercept one by one.
+ *
+ * When a pass runs: the tree reports its own operations (the
+ * MemoryFileSystem's opHandle: a write, create, delete, copy or open), and
+ * the first one schedules a pass [_settle] later, so a burst of writes is one
+ * commit. Bytes written through an already-open handle (a RandomAccessFile)
+ * report nothing, so while a handle has been opened since the last pass a
+ * once-a-minute pass follows ([_openSweep]), and `pagehide` /
+ * `visibilitychange` run [flushFs], which awaits the commit. It used to be a
+ * 500 ms timer walking the tree for the whole life of the page.
  *
  * Bytes live in the heap twice over at most (tree + the transaction's copy),
  * so this is for profile data, wapp packages and settings -- not a media
@@ -37,7 +45,8 @@ import 'package:web/web.dart' as web;
 
 import '../services/log_service.dart';
 
-final MemoryFileSystem _mem = MemoryFileSystem(style: FileSystemStyle.posix);
+final MemoryFileSystem _mem =
+    MemoryFileSystem(style: FileSystemStyle.posix, opHandle: _onOp);
 
 FileSystem get fs => _mem;
 
@@ -45,10 +54,28 @@ String get pathSeparator => '/';
 
 const String _dbName = 'xprs-fs';
 const String _storeName = 'files';
-const Duration _scanEvery = Duration(milliseconds: 500);
+/// How long after the first change of a burst its commit runs.
+const Duration _settle = Duration(milliseconds: 500);
+
+/// The pass that follows an open handle, whose writes report nothing.
+const Duration _openSweep = Duration(minutes: 1);
 
 web.IDBDatabase? _db;
-Timer? _scan;
+Timer? _due;
+Timer? _sweep;
+
+/// The tree changed (or a handle that may write was opened): commit soon.
+void _onOp(String path, FileSystemOp op) {
+  if (op == FileSystemOp.read || op == FileSystemOp.exists) return;
+  if (_db == null) return; // hydrating: nothing to commit yet
+  _due ??= Timer(_settle, () {
+    _due = null;
+    _kick();
+  });
+  if (op == FileSystemOp.open) {
+    _sweep ??= Timer.periodic(_openSweep, (_) => _kick());
+  }
+}
 Future<void>? _inFlight;
 
 /// What IndexedDB holds for one path, as last committed.
@@ -69,7 +96,7 @@ Future<void> initFs() async {
   _db = db;
   await _hydrate(db);
   _migrateLocalStorage();
-  _scan ??= Timer.periodic(_scanEvery, (_) => _kick());
+  _kick(); // whatever the migration wrote
   void onLeave(web.Event _) => flushFs();
   web.window.addEventListener('pagehide', onLeave.toJS);
   web.document.addEventListener(
@@ -87,7 +114,12 @@ Future<void> flushFs() {
 }
 
 void _kick() {
-  if (_inFlight != null) return;
+  final busy = _inFlight;
+  if (busy != null) {
+    // A commit is running: one more pass once it lands, for what came since.
+    busy.whenComplete(() => _onOp('', FileSystemOp.write));
+    return;
+  }
   _commitDiff();
 }
 
