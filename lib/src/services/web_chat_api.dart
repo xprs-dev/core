@@ -69,6 +69,7 @@ import 'xprs/xprs_id.dart';
 import 'names/names_keeper.dart';
 import 'xprs/xprs_packet.dart';
 import 'xprs/xprs_parts.dart';
+import 'xprs/xprs_open_group_mods.dart';
 import 'xprs/xprs_public_moderators.dart';
 import 'xprs/xprs_mesh_policy.dart';
 import 'xprs/xprs_sig.dart';
@@ -816,7 +817,13 @@ class WebChatApi {
     final asker = sessionCall(q['session']);
     final g = groups;
     final roster = closed && g != null ? g.rosterOf(group) : null;
+    // An open group's moderators (10.10.4): what they removed is left out
+    // and told, and who they are is said, so the page can offer a moderator
+    // the acts and take down a row it already drew.
+    final openMods =
+        !closed && xprsIsOpenGroupName(group) ? XprsOpenGroupMods.instance.rosterOf(group) : null;
     final removed = <String>{
+      ...?openMods?.removed,
       ...?roster?.hidden,
       for (final m in roster?.moderation ?? const <XprsModeration>[])
         if (m.kind == 'remove') m.target,
@@ -856,6 +863,14 @@ class WebChatApi {
       'time': 'synced',
       if (mark != null) 'cursor': mark,
       'rows': rows,
+      if (openMods != null)
+        'moderation': {
+          'removed': openMods.removed.take(200).toList(),
+          'moderators': [
+            for (final e in openMods.mods.entries)
+              {'call': e.key, 'by': e.value},
+          ],
+        },
       if (closed) ...{
         'group': {
           'state': roster != null && roster.closed ? 'closed' : 'open',
@@ -1264,6 +1279,29 @@ class WebChatApi {
       // -- an acceptance, a leave, a moderator's removal -- carried like a
       // post to that group, and judged by every replay of its record (10.4).
       final t = _base(p['d'] ?? '');
+      final open = XprsOpenGroupMods.groupOf(p);
+      if (open != null) {
+        // An open group's record (10.10.4): a removal, an appointment, a
+        // dismissal. Whoever signs it must be a moderator of that group at
+        // this moment, by the published list or by the group's own record;
+        // then it is the group's talk, filed and aired like what it acts on.
+        if (!_allowed(peer)) return no(429, 'slow down');
+        final mods = XprsOpenGroupMods.instance;
+        final id = _idOf(p);
+        mods.offer(p);
+        if (!mods.counts(open, id)) {
+          return no(403, 'not a moderator of $open');
+        }
+        final w = p.encode();
+        final door = receiveFrom;
+        if (door != null) {
+          door(w, local: isLocalPeer(peer));
+        } else {
+          receive(w);
+        }
+        airVerbatim?.call(w);
+        return WebChatReply(200, {'ok': true, 'id': id, 'wire': w});
+      }
       final foreign = t.startsWith('X5') && t != _station && _hostedRoom(t) == null;
       if (!foreign) return _moderateFromVisitor(p, from, peer);
       final key = keyOf(_base(from));

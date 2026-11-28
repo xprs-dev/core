@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:reticulum/reticulum.dart';
 
 import 'xprs_archive.dart';
+import 'xprs_open_group_mods.dart';
 import 'xprs_packet.dart';
 import 'xprs_public_moderators.dart';
 import 'xprs_publisher.dart';
@@ -63,5 +64,69 @@ class XprsPublicModOps {
     XprsArchive.instance.purgePublic(id);
     unawaited(XprsPublisher.instance.publishWire(p.encode(), verbatim: true));
     return null;
+  }
+}
+
+/// The acts this station's own person makes in an open group (XPRS.md
+/// 10.10.4): removing a message, naming a moderator, dismissing one. Signed
+/// with the profile's key, applied here at once and aired as the group's
+/// record. A wapp asks through the host, with the closed-group verbs and the
+/// group's name.
+class XprsOpenGroupOps {
+  XprsOpenGroupOps._();
+
+  /// What this profile is in [group]: 4 a published moderator, 3 a
+  /// moderator of the group, 0 nobody.
+  static int roleOf(String group) {
+    if (XprsPublicModOps.listed) return 4;
+    final me = XprsArchive.instance.selfCallsign;
+    return XprsOpenGroupMods.instance.isMod(group, me) ? 3 : 0;
+  }
+
+  static String? _act(String group, String body, {int? nowMs}) {
+    final g = group.trim().replaceFirst('#', '').toUpperCase();
+    final d = xprsProfileScalar();
+    if (d == null) return 'no profile open';
+    final me = XprsArchive.instance.selfCallsign.trim().toUpperCase();
+    final raw = XprsPacket.parse(
+        't:moderate f:$me d:$g ts:${xprsNowTs(nowMs)} $body');
+    if (me.isEmpty || raw == null || XprsOpenGroupMods.groupOf(raw) != g) {
+      return 'not an act of an open group';
+    }
+    if (roleOf(g) == 0) return 'not a moderator of $g';
+    final p = xprsSign(raw, d);
+    if (!p.fits) return 'the act does not fit one packet';
+    // Our own record and screens move now: the packet is not coming back.
+    XprsOpenGroupMods.instance.offer(p);
+    unawaited(XprsPublisher.instance.publishWire(p.encode(), verbatim: true));
+    return null;
+  }
+
+  /// Remove the message [id] from [group]. Null when done, else why not.
+  static String? remove(String group, String id, {int? nowMs}) =>
+      _act(group, 'r:${id.trim().toLowerCase()} remove:message', nowMs: nowMs);
+
+  /// Make [call] a moderator of [group].
+  static String? appoint(String group, String call, {int? nowMs}) => _act(
+      group, 'grant:${call.split('-').first.trim().toUpperCase()} role:mod',
+      nowMs: nowMs);
+
+  /// Dismiss [call] from [group]'s moderators. On success [gone] is filled
+  /// with the moderators who lost the role with them (their line): the ones
+  /// the dismissing moderator owes a word to.
+  static String? dismiss(String group, String call,
+      {List<String>? gone, int? nowMs}) {
+    final g = group.trim().replaceFirst('#', '').toUpperCase();
+    final c = call.split('-').first.trim().toUpperCase();
+    final roster = XprsOpenGroupMods.instance.rosterOf(g);
+    if (!roster.mods.containsKey(c)) return '$c is not a moderator of $g';
+    final me = XprsArchive.instance.selfCallsign.trim().toUpperCase();
+    if (!XprsPublicModOps.listed && !roster.lineOf(me).contains(c)) {
+      return 'only who appointed them, or a moderator of the public rooms';
+    }
+    final line = roster.lineOf(c);
+    final why = _act(g, 'revoke:$c', nowMs: nowMs);
+    if (why == null) gone?.addAll(line);
+    return why;
   }
 }
