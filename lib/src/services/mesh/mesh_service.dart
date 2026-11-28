@@ -255,13 +255,12 @@ class MeshService {
     ];
     final deep = <String>[], rest = <String>[];
     for (final c in [
-      ...RnsService.instance.announcedCallsigns(prefix: 'X2'),
       ...RnsService.instance.announcedCallsigns(prefix: 'X3'),
     ]) {
       final base = NostrCrypto.bareCallsign(c).toUpperCase();
       if (base.isEmpty || named.contains(base)) continue;
       if (DeviceIdentity.instance.isDevice(base)) continue;
-      // A station announced on Reticulum under an X2 or X3 name and not
+      // A station announced on Reticulum under an X3 name and not
       // yet heard saying what it serves is still asked for the rooms by the
       // catch-up; it is handed to as well, after the ones known better.
       final st = XprsMonitor.instance.stations[base];

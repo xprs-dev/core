@@ -2811,7 +2811,7 @@ class RnsService {
       'label': device?.callsign.isNotEmpty == true ? device!.callsign : label,
       'kind': kind,
       // What this device IS, decided in the core and rendered by whoever draws
-      // it: `user` (X1, a person), `station` (X2 movable / X3 fixed), `device`
+      // it: `user` (X1, a person), `station` (X3), `bot` (X2), `device`
       // (X4 equipment), or empty for anything that is not one of ours.
       'class': device?.kindWord ?? '',
       'mobility': device == null
@@ -2901,8 +2901,7 @@ class RnsService {
   /// -- the archiver -- finds where to write. Callsign -> dest, bounded.
   final Map<String, String> _lxmfAlias = {};
 
-  static bool _isStationCall(String c) =>
-      c.startsWith('X2') || c.startsWith('X3');
+  static bool _isStationCall(String c) => c.startsWith('X3');
 
   void noteLxmfCallsign(String destHex, String callsign) {
     final d = destHex.trim().toLowerCase();
@@ -3380,7 +3379,7 @@ class RnsService {
   /// its own destination or riding the chat announce) that are stations and
   /// announced a callsign, freshest first: who a station with nobody in
   /// earshot can lean on (XPRS.md 12.3), found through the transport with
-  /// nothing configured. Stations only (X2, X3): the relay role follows
+  /// nothing configured. Stations only (X3, or a licence): the relay role follows
   /// capacity, so a person's phone charging on Wi-Fi announces itself an
   /// archiver under its X1 (one of two on the public hub, 2026-11-21), and
   /// mail left with it is in a pocket tomorrow.
@@ -3905,6 +3904,7 @@ class RnsService {
         'users': tally((d) => d.kind == XprsKind.user),
         'stations': tally(
             (d) => d.kind == XprsKind.station || d.kind == XprsKind.device),
+        'bots': tally((d) => d.kind == XprsKind.bot),
         'devices': tally((_) => true),
         'hubs': hubIds.length,
         // Nodes running our software that we cannot name, so cannot show and

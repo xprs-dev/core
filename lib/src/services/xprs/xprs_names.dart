@@ -36,13 +36,13 @@ class XprsNames {
 
   /// What a callsign is, for Search's tabs: `group` (`X5`), `user` (`X1`), or
   /// `station` (anything else that can be talked to: a mast, a vehicle, a
-  /// device, a licensed callsign). Null for what is none of these.
+  /// device, a bot, a licensed callsign). Null for what is none of these.
   static String? tabOf(String call) {
     if (call.startsWith('X5')) return 'group';
     final k = xprsKindOf(call);
     return switch (k) {
       XprsKind.user => 'user',
-      XprsKind.station || XprsKind.device => 'station',
+      XprsKind.station || XprsKind.device || XprsKind.bot => 'station',
       _ => null,
     };
   }
