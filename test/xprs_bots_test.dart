@@ -212,6 +212,68 @@ void main() {
         'understood');
   });
 
+  test('reach: a local bot takes the room and nothing from the internet',
+      () async {
+    final b = await running();
+    await bots.update(b.callsign, reach: 'local');
+    final id = aired.map((w) => XprsPacket.parse(w)!).firstWhere(
+        (p) => p.type == 'identity');
+    expect(id['scope'], 'local', reason: 'announced no further than it reaches');
+    aired.clear();
+    XprsPacket hi(int n) => XprsPacket.parse(
+        't:message f:${stranger.call} d:${b.callsign} '
+        'ts:${xprsNowTs(now + n * 1000)} m:hi $n')!;
+    bots.offer(hi(1), bearer: 'rns');
+    expect(rows, isEmpty, reason: 'came over the internet');
+    expect(aired, isEmpty, reason: 'and nothing is said back that way');
+    expect(bots.outOfReach, 1);
+    bots.offer(hi(2), bearer: 'ble');
+    expect(rows.single['text'], 'hi 2');
+    aired.clear();
+    expect(bots.say('t:message f:${b.callsign} d:${stranger.call} m:hello'), 0);
+    expect(XprsPacket.parse(aired.single)!['scope'], 'local',
+        reason: 'what it says stays within its reach');
+    // Regional admits local and radio, not the internet.
+    await bots.update(b.callsign, reach: 'regional');
+    rows.clear();
+    bots.offer(hi(3), bearer: 'lora');
+    bots.offer(hi(4), bearer: 'rns');
+    expect(rows.map((r) => r['text']), ['hi 3']);
+    // Global is the default and announces without a scope.
+    aired.clear();
+    await bots.update(b.callsign, reach: 'global');
+    expect(
+        aired.map((w) => XprsPacket.parse(w)!).firstWhere(
+            (p) => p.type == 'identity').has('scope'),
+        isFalse);
+  });
+
+  test('who it answers: everybody, the owner, or the people chosen', () async {
+    final b = await running();
+    XprsPacket hi(Who w, int n) => XprsPacket.parse(
+        't:message f:${w.call} d:${b.callsign} '
+        'ts:${xprsNowTs(now + n * 1000)} m:hi')!;
+    await bots.update(b.callsign, talk: 'owner');
+    aired.clear();
+    bots.offer(hi(stranger, 1), bearer: 'ble');
+    expect(rows, isEmpty);
+    expect(aired, isEmpty, reason: 'no reply and no receipt: not there for them');
+    expect(bots.notAnswered, 1);
+    bots.offer(hi(owner, 2), bearer: 'ble');
+    expect(rows.single['from'], owner.call);
+    await bots.update(b.callsign, talk: '${friend.call.toLowerCase()}, X1ZZZZ');
+    expect(bots.bot(b.callsign)!.talk, '${friend.call},X1ZZZZ');
+    rows.clear();
+    bots.offer(hi(friend, 3), bearer: 'ble');
+    bots.offer(hi(stranger, 4), bearer: 'ble');
+    bots.offer(hi(owner, 5), bearer: 'ble');
+    expect(rows.map((r) => r['from']), [friend.call, owner.call]);
+    await bots.update(b.callsign, talk: 'all');
+    rows.clear();
+    bots.offer(hi(stranger, 6), bearer: 'ble');
+    expect(rows, hasLength(1));
+  });
+
   test('a bot that is off, or not ours, hears and says nothing', () async {
     final b = (await bots.create())!;
     final w = 't:message f:${owner.call} d:${b.callsign} '
