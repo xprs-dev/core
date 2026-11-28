@@ -274,19 +274,36 @@ class XprsArchive {
   static const int _flushNowAt = 192;
   Timer? _flushTimer;
 
-  /// How long a heard packet may wait in memory before it is written.
+  /// The shortest gap between two timed writes: a busy room is written at
+  /// most this often, so a burst is one commit, not one per row.
   static const Duration _writeBehind = Duration(seconds: 20);
+
+  /// How long the first row of a quiet spell waits before it is written:
+  /// long enough to gather a burst into one commit, short enough that a
+  /// reader asking the archive (the web chat's history) sees the line in
+  /// seconds. A first row always waiting the full [_writeBehind] made a
+  /// line said at another station readable 13 to 22 s later.
+  static const Duration _firstWriteAfter = Duration(seconds: 2);
+
+  /// When the last timed write ran (ms since epoch), for the gap above.
+  int _lastTimedWriteMs = 0;
 
   /// Write-behind, armed by the first row queued and by nothing else: this
   /// was a twenty-second clock that ran for as long as the store was open,
   /// 4,320 wake-ups a day to find an empty queue on a quiet phone
-  /// (performance.md 8.31, shape 5). One shot; it arms itself again only
-  /// while rows are still waiting (a batch was out with the writer thread
-  /// when it fired).
+  /// (performance.md 8.31, shape 5). One shot: it fires [_firstWriteAfter]
+  /// after the row, but never sooner than [_writeBehind] after the last
+  /// timed write; it arms itself again only while rows are still waiting
+  /// (a batch was out with the writer thread when it fired).
   void _armFlush() {
     if (_flushTimer != null || _db == null) return;
-    _flushTimer = Timer(_writeBehind, () async {
+    final sinceLast =
+        DateTime.now().millisecondsSinceEpoch - _lastTimedWriteMs;
+    var wait = _writeBehind - Duration(milliseconds: sinceLast);
+    if (wait < _firstWriteAfter) wait = _firstWriteAfter;
+    _flushTimer = Timer(wait, () async {
       _flushTimer = null;
+      _lastTimedWriteMs = DateTime.now().millisecondsSinceEpoch;
       await flushInSlices();
       if (_pending.isNotEmpty) _armFlush();
     });
@@ -431,7 +448,9 @@ class XprsArchive {
       _flushTimer?.cancel();
       _flushTimer = null;
       // Once at open, for the session's housekeeping (a flush with nothing
-      // pending prunes); after that only a queued row arms it.
+      // pending prunes), a full [_writeBehind] out so it stays off the
+      // start-up path; after that only a queued row arms it.
+      _lastTimedWriteMs = DateTime.now().millisecondsSinceEpoch;
       _armFlush();
       final gen = ++_gen;
       if (offThreadWrites && !_isWriter) {
