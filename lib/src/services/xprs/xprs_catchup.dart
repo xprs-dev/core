@@ -36,6 +36,7 @@ import 'dart:math' as math;
 import '../log_service.dart';
 import '../preferences_service.dart';
 import '../reticulum/rns_service.dart';
+import 'xprs_bots.dart';
 import 'xprs_archive.dart';
 import 'xprs_cadence.dart';
 import 'xprs_id.dart';
@@ -578,6 +579,9 @@ class XprsCatchup {
     _identityAtMs = nowMs();
     try {
       final report = await XprsPublisher.instance.publishIdentity();
+      // The bots this install runs say they are there on the same cadence
+      // (XPRS.md 3.3: a bot is a station, announced like one).
+      unawaited(XprsBots.instance.announceAll().catchError((_) {}));
       if (!report.values.any((v) => v == 'sent')) {
         _identityAtMs = 0; // nothing took it: retry on the next tick
       }

@@ -58,6 +58,8 @@ class XprsBot {
     this.runner = '',
     this.on = false,
     this.allow = 'owner',
+    this.talk = 'all',
+    this.reach = 'global',
     this.perHour = XprsBots.defaultPerHour,
   });
 
@@ -81,6 +83,18 @@ class XprsBot {
   /// on it). Anybody may write to it; this is about `t:command`.
   String allow;
 
+  /// Who it ANSWERS when written to: `all`, `owner`, or a comma-separated
+  /// list of callsigns (the owners are always on it). Somebody not on it
+  /// gets no answer and no receipt: the bot is not there for them.
+  String talk;
+
+  /// How far it reaches (9.11): `global`, `regional` or `local`. It is
+  /// announced with that scope, so only stations within it learn it is
+  /// there, and it takes only what arrived on a bearer of that class or a
+  /// narrower one: a `local` bot answers the room it is in and nothing that
+  /// came over the internet.
+  String reach;
+
   /// Packets it takes from one sender in an hour (30.2).
   int perHour;
 
@@ -92,6 +106,8 @@ class XprsBot {
         'runner': runner,
         'on': on,
         'allow': allow,
+        'talk': talk,
+        'reach': reach,
         'perHour': perHour,
       };
 }
@@ -165,6 +181,8 @@ class XprsBots {
   int refused = 0;
   int overBudget = 0;
   int repeats = 0;
+  int outOfReach = 0;
+  int notAnswered = 0;
 
   static Future<Map<String, dynamic>?> _readProfile() async {
     final st = ProfileService.instance.activeProfileStorage();
@@ -215,6 +233,8 @@ class XprsBots {
         runner: (e['runner'] ?? '').toString(),
         on: e['on'] == true,
         allow: (e['allow'] ?? 'owner').toString(),
+        talk: (e['talk'] ?? 'all').toString(),
+        reach: _cleanReach((e['reach'] ?? 'global').toString()),
         perHour: (e['perHour'] as num?)?.toInt() ?? defaultPerHour,
       );
       _nsec[call] = nsec;
@@ -303,20 +323,27 @@ class XprsBots {
       String? runner,
       bool? on,
       String? allow,
+      String? talk,
+      String? reach,
       int? perHour}) async {
     await ensure();
     final b = _bots[_norm(call)];
     if (b == null) return false;
     final wasOn = b.on;
     final oldNick = b.nick;
+    final oldReach = b.reach;
     if (nick != null) b.nick = xprsNickValue(nick);
     if (about != null) b.about = about.trim();
     if (runner != null) b.runner = runner;
     if (on != null) b.on = on;
     if (allow != null) b.allow = _cleanAllow(allow);
+    if (talk != null) b.talk = _cleanAllow(talk, otherwise: 'all');
+    if (reach != null) b.reach = _cleanReach(reach);
     if (perHour != null) b.perHour = perHour.clamp(1, 3600);
     await _save();
-    if (b.on && (!wasOn || b.nick != oldNick)) await announce(b.callsign);
+    if (b.on && (!wasOn || b.nick != oldNick || b.reach != oldReach)) {
+      await announce(b.callsign);
+    }
     return true;
   }
 
@@ -332,7 +359,22 @@ class XprsBots {
     return true;
   }
 
-  static String _cleanAllow(String v) {
+  static String _cleanReach(String v) {
+    final w = v.trim().toLowerCase();
+    return (w == 'local' || w == 'regional') ? w : 'global';
+  }
+
+  static XprsReach _reachOf(XprsBot b) => switch (b.reach) {
+        'local' => XprsReach.local,
+        'regional' => XprsReach.regional,
+        _ => XprsReach.global,
+      };
+
+  /// ` scope:<reach>` for a bot that is not global (absent means global).
+  static String _scopeField(XprsBot b) =>
+      b.reach == 'global' ? '' : ' scope:${b.reach}';
+
+  static String _cleanAllow(String v, {String otherwise = 'owner'}) {
     final w = v.trim().toLowerCase();
     if (w == 'owner' || w == 'all') return w;
     final calls = v
@@ -342,7 +384,7 @@ class XprsBots {
         .toSet()
         .take(16)
         .join(',');
-    return calls.isEmpty ? 'owner' : calls;
+    return calls.isEmpty ? otherwise : calls;
   }
 
   // ── saying ────────────────────────────────────────────────────────────
@@ -357,7 +399,7 @@ class XprsBots {
     final at = (lx?.call() ?? '').trim();
     final where = at.isEmpty ? '' : ' lx:$at';
     var p = XprsPacket.parse('t:identity f:${b.callsign} '
-        'ts:${xprsNowTs(nowMs())} k:${b.npub}$nick$where');
+        'ts:${xprsNowTs(nowMs())} k:${b.npub}$nick$where${_scopeField(b)}');
     if (p == null) return null;
     p = xprsSign(p, d);
     return p.fits ? p.encode() : null;
@@ -373,8 +415,9 @@ class XprsBots {
         if (_norm(h).isNotEmpty && _norm(h) != c) _norm(h),
     ];
     if (d == null || list.isEmpty) return null;
-    final p = XprsPacket.parse(
-        't:mailbox f:$c ts:${xprsNowTs(nowMs())} hold:${list.join(",")}');
+    final b = _bots[c];
+    final p = XprsPacket.parse('t:mailbox f:$c ts:${xprsNowTs(nowMs())} '
+        'hold:${list.join(",")}${b == null ? '' : _scopeField(b)}');
     if (p == null) return null;
     final signed = xprsSign(p, d);
     return signed.fits ? signed.encode() : null;
@@ -420,6 +463,11 @@ class XprsBots {
     if (p.type == 'identity' || p.has('sig')) return -3;
     // The time is the core's to write: a runner has no clock of its own.
     if (!p.has('ts')) p = p.with_('ts', xprsNowTs(nowMs()));
+    // What it says goes no further than it reaches (9.11).
+    final me = _bots[from]!;
+    if (me.reach != 'global' && !p.has('scope')) {
+      p = p.with_('scope', me.reach);
+    }
     final f = air;
     final m = _meter.putIfAbsent(from, _Meter.new);
     final r = (p['r'] ?? '').trim().toLowerCase();
@@ -464,12 +512,17 @@ class XprsBots {
     m.answered[id] = wire;
   }
 
-  bool _mayCommand(XprsBot b, String from) {
-    if (owners().map(_norm).contains(from)) return true;
-    if (b.allow == 'all') return true;
-    if (b.allow == 'owner') return false;
-    return b.allow.split(',').contains(from);
+  static bool _listed(String list, String from) {
+    if (list == 'all') return true;
+    if (list == 'owner') return false;
+    return list.split(',').contains(from);
   }
+
+  bool _mayCommand(XprsBot b, String from) =>
+      owners().map(_norm).contains(from) || _listed(b.allow, from);
+
+  bool _mayTalk(XprsBot b, String from) =>
+      owners().map(_norm).contains(from) || _listed(b.talk, from);
 
   void _refuse(XprsBot b, XprsPacket cmd, int code, String why) {
     refused++;
@@ -498,6 +551,17 @@ class XprsBots {
     // A part of a split message is not a message (6.6). A bot is written to
     // in one packet for now.
     if (p.has('n')) return true;
+    // Out of its reach (9.11): what came over a wider bearer than the bot
+    // was given is not for it, and it says nothing back that way.
+    if (!xprsReachAdmits(_reachOf(b), xprsBearerReach(bearer))) {
+      outOfReach++;
+      return true;
+    }
+    // Somebody it does not answer: no reply and no receipt.
+    if (type != 'command' && !_mayTalk(b, _norm(NostrCrypto.bareCallsign(from)))) {
+      notAnswered++;
+      return true;
+    }
     final m = _meter.putIfAbsent(to, _Meter.new);
     final id = xprsIdentifier(p);
 
@@ -613,7 +677,7 @@ class XprsBots {
     _scalar.clear();
     _meter.clear();
     _loaded = false;
-    delivered = refused = overBudget = repeats = 0;
+    delivered = refused = overBudget = repeats = outOfReach = notAnswered = 0;
   }
 }
 
