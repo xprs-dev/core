@@ -1024,3 +1024,28 @@ the Check-in wapp used to give belongs here, not in a wapp.
   owned station that said `site:portable` or `site:mobile`
   (`XprsOwnedStations.noteSite`), never a prefix.
 
+## A record of authority with no key behind it: `XprsOpenGroupMods`
+
+`lib/src/services/xprs/xprs_open_group_mods.dart` (XPRS.md 10.10.4). An open
+group has no key, so who may act in it is a chain: the published moderators
+(`XprsPublicModerators.signedByListed`, the check for ANY packet, budgeted)
+and whoever one of the group's moderators named.
+
+- **Keep the acts, judge by replay.** `offer(packet)` keeps an act when its
+  signature holds; `rosterOf(group)` replays the acts in order of their own
+  date and says who moderates (`mods`: moderator to appointer), what was
+  removed (`removed`) and which acts counted (`counted`). An act that arrives
+  before the one that gives it authority takes effect when that one arrives.
+  Copy this shape for any authority that is delegated by signed packets.
+- **A dismissal takes a line.** `OpenGroupRoster.lineOf(call)` is everybody
+  appointed under somebody; a revoke removes the target and its line.
+- **`XprsOpenGroupOps`** (`xprs_public_mod_ops.dart`) signs our own person's
+  acts: `remove`, `appoint`, `dismiss(gone:)` (which hands back the line, for
+  whoever owes them a word), `roleOf`.
+- **For a wapp:** the closed-group verbs answer for an open group's name
+  (`hal_xprs_group_roster` with `by`, `_appoint`, `_moderation`, `_role_at`,
+  `_moderate`); `core.moderation` says when to read again. The Chat's
+  `ogmods_*` functions are the example.
+- **For the web page:** `/api/xprs/history?room=NAME` carries
+  `moderation.moderators` (`call`, `by`) and `moderation.removed`.
+
