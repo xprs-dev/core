@@ -985,3 +985,54 @@ any new settable station fact rather than writing another gate.
 `DeviceIdentity.localOwners()` is the profiles on the device,
 `owners()` adds the ones named on the wire. `XprsCommandCourier.toSelf` is
 the hook for a command addressed to the device it was written on.
+
+`room:` (13.0.2) rides the same gate (`roomOpen`/`setRoom`), and so does the
+check-in point (11.9.1): `XprsCheckinPoint`
+(`lib/src/services/xprs/xprs_checkin_point.dart`) holds what its owners set
+(`XprsCheckinSettings.merge` over a `cmd:set`), decides a chaser's ask
+(`xprsCheckinDecide`, ci.c's `ci_decide` word for word) and words the
+certificate and the standing announcement (`xprsCheckinResultWire`,
+`xprsCheckinPointWire`). The history server answers the ask; MeshService
+renews the announcement on its minute pass. Any station-given answer that
+the Check-in wapp used to give belongs here, not in a wapp.
+
+## Bots (XPRS.md 3.3)
+
+- `XprsBots` (`lib/src/services/xprs/xprs_bots.dart`): the `X2` bots a
+  profile runs. Holds their keys (`xprs/bots.json` in the profile's storage),
+  signs what they say (the publisher asks `scalarFor(f:)`), and applies the
+  gate of 11.4 and the budget of 30.2 to what is addressed to them
+  (`offer`, called from both receive funnels beside `_noteOwner`). What
+  passes is published on `xprs.bot`; a runner answers through `say(wire)`.
+  All sends and reads are injected, so the gate is a unit test
+  (`test/xprs_bots_test.dart`). Reuse it for anything that speaks under a
+  key of its own on this install; do not add a second key holder.
+- `xprsKindOf` now answers `XprsKind.bot` for `X2`; a pocket card is an
+  owned station that said `site:portable` or `site:mobile`
+  (`XprsOwnedStations.noteSite`), never a prefix.
+
+## A record of authority with no key behind it: `XprsOpenGroupMods`
+
+`lib/src/services/xprs/xprs_open_group_mods.dart` (XPRS.md 10.10.4). An open
+group has no key, so who may act in it is a chain: the published moderators
+(`XprsPublicModerators.signedByListed`, the check for ANY packet, budgeted)
+and whoever one of the group's moderators named.
+
+- **Keep the acts, judge by replay.** `offer(packet)` keeps an act when its
+  signature holds; `rosterOf(group)` replays the acts in order of their own
+  date and says who moderates (`mods`: moderator to appointer), what was
+  removed (`removed`) and which acts counted (`counted`). An act that arrives
+  before the one that gives it authority takes effect when that one arrives.
+  Copy this shape for any authority that is delegated by signed packets.
+- **A dismissal takes a line.** `OpenGroupRoster.lineOf(call)` is everybody
+  appointed under somebody; a revoke removes the target and its line.
+- **`XprsOpenGroupOps`** (`xprs_public_mod_ops.dart`) signs our own person's
+  acts: `remove`, `appoint`, `dismiss(gone:)` (which hands back the line, for
+  whoever owes them a word), `roleOf`.
+- **For a wapp:** the closed-group verbs answer for an open group's name
+  (`hal_xprs_group_roster` with `by`, `_appoint`, `_moderation`, `_role_at`,
+  `_moderate`); `core.moderation` says when to read again. The Chat's
+  `ogmods_*` functions are the example.
+- **For the web page:** `/api/xprs/history?room=NAME` carries
+  `moderation.moderators` (`call`, `by`) and `moderation.removed`.
+
