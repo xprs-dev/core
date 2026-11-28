@@ -995,7 +995,6 @@ class PreferencesService {
     // headless engine with no clock: `module_tick_interval_ms()` is 0 and it
     // wakes only on `xprs.status` / `xprs.reaction`.
     'social',
-    'torrents',
     // Devices (Firmwares and Things, merged): a freshly flashed station asks,
     // over Bluetooth, to be claimed while the person who flashed it stands
     // there with the phone in a pocket, and a doorbell rings while it is in a
