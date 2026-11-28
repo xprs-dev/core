@@ -688,6 +688,8 @@ class MeshService {
                 for (final c in XprsCatchup.instance.mailboxHoldCsv().split(','))
                   if (c.trim().isNotEmpty) c.trim(),
               ])
+          ..askKey =
+              ((c) => unawaited(XprsPublisher.instance.askIdentity(c)))
           ..handTo = XprsPublisher.instance.handTo
           ..receiptHolders = ((source, bot) =>
               XprsMailbox.instance.receiptFanout(source, selfBase: bot));

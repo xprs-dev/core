@@ -280,6 +280,34 @@ void main() {
     expect(rows, hasLength(1));
   });
 
+  test('a sealed message from somebody whose key is unknown is not read yet',
+      () async {
+    final b = await running();
+    final newcomer = Who('X1');
+    final asked = <String>[];
+    bots.askKey = asked.add;
+    final sealed = xprsBuildDirect(
+      head: XprsPacket.parse('t:message f:${newcomer.call} d:${b.callsign} '
+          'ts:${xprsNowTs(now)}')!,
+      text: 'hello',
+      private: true,
+      recipientKeyHex: NostrKeyGenerator.getPublicKeyHex(b.npub),
+      signingKey: newcomer.key,
+    ).packets.single;
+    bots.offer(sealed, bearer: 'lan');
+    expect(rows, isEmpty);
+    expect(aired, isEmpty, reason: 'not read, so no receipt says it was');
+    expect(asked, [newcomer.call], reason: 'the key is asked for');
+    expect(bots.unopened, 1);
+    // The key arrives; the same message comes again and is read this time.
+    final keyOf = bots.keyOf;
+    bots.keyOf = (c) => c == newcomer.call ? newcomer.pub : keyOf(c);
+    bots.offer(sealed, bearer: 'lan');
+    expect(rows.single['text'], 'hello');
+    expect(aired.map((w) => XprsPacket.parse(w)!.type), ['receipt']);
+    bots.askKey = null;
+  });
+
   test('a bot that is off, or not ours, hears and says nothing', () async {
     final b = (await bots.create())!;
     final w = 't:message f:${owner.call} d:${b.callsign} '

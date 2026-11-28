@@ -153,6 +153,10 @@ class XprsBots {
   /// to the bot and checks what it signs like anybody else.
   void Function(String callsign, String pubHex)? bind;
 
+  /// Ask the network for [callsign]'s key (its `t:identity`), when a
+  /// message sealed by somebody unknown arrives.
+  void Function(String callsign)? askKey;
+
   /// Where to write to this install over Reticulum (`lx:`), which is where
   /// its bots are reached too. Null when it has no address.
   String? Function()? lx;
@@ -183,6 +187,7 @@ class XprsBots {
   int overBudget = 0;
   int repeats = 0;
   int outOfReach = 0;
+  int unopened = 0;
   int notAnswered = 0;
 
   static Future<Map<String, dynamic>?> _readProfile() async {
@@ -645,22 +650,32 @@ class XprsBots {
     m.askedAt[id] = xprsParseTs(p['ts']) ?? nowMs();
     if (m.askedAt.length > 128) m.askedAt.remove(m.askedAt.keys.first);
 
-    // A message that reached its reader is acknowledged (9.7): to the
-    // sender, and to whoever holds a copy for them, or a station keeps
-    // delivering it for ever. A program read it, so it says `read`.
-    if (type == 'message') _acknowledge(to, from, id, p);
-
     String? text;
     var sealed = false;
     if (type == 'message') {
       sealed = p.has('x');
-      if (sealed) m.noteSealed(id);
       final k = keyOf(from);
       text = xprsReadBody(p,
               ownKey: _scalar[to], senderKeyHex: k == null ? null : HEX.encode(k))
           .clear;
-      // Sealed to a key we could not open with: nothing to hand on.
-      if (sealed && text == null) return true;
+      // Sealed, and it cannot be opened: the sender's key has not reached
+      // this station yet (somebody new). It is NOT read, so it is not
+      // acknowledged and not remembered: the key is asked for, and the
+      // sender's next copy, or the one a station holds, is taken then.
+      // (Seen on the bench: a first private message was ticked as read and
+      // never answered.)
+      if (sealed && text == null) {
+        m.forget(id);
+        m.untake(from);
+        unopened++;
+        if (k == null) askKey?.call(from);
+        return true;
+      }
+      if (sealed) m.noteSealed(id);
+      // A message that reached its reader is acknowledged (9.7): to the
+      // sender, and to whoever holds a copy for them, or a station keeps
+      // delivering it for ever. A program read it, so it says `read`.
+      _acknowledge(to, from, id, p);
     }
 
     final row = <String, dynamic>{
@@ -705,7 +720,7 @@ class XprsBots {
     _meter.clear();
     _announcedAt.clear();
     _loaded = false;
-    delivered = refused = overBudget = repeats = outOfReach = notAnswered = 0;
+    delivered = refused = overBudget = repeats = outOfReach = notAnswered = unopened = 0;
   }
 }
 
@@ -736,6 +751,18 @@ class _Meter {
   void noteSealed(String id) {
     if (sealed.length >= 64) sealed.removeAt(0);
     sealed.add(id);
+  }
+
+  /// Take back what [note] and [take] recorded for a packet that could not
+  /// be read after all.
+  void forget(String id) {
+    seen.remove(id);
+    askedAt.remove(id);
+  }
+
+  void untake(String from) {
+    final cur = _taken[from];
+    if (cur != null && cur.$2 > 0) _taken[from] = (cur.$1, cur.$2 - 1);
   }
 
   void note(String id) {
