@@ -59,6 +59,8 @@ import 'xprs_packet.dart';
 import 'xprs_qos.dart';
 import 'xprs_sig.dart';
 import 'xprs_groups.dart';
+import 'xprs_bots.dart';
+import '../receive/packet_gateway.dart';
 import 'xprs_vocab.dart';
 import 'package:meta/meta.dart';
 import 'package:xprs_core/src/platform/core_host.dart';
@@ -1979,9 +1981,36 @@ class XprsPublisher {
       // place, as the person's are above.
       final d = DeviceIdentity.instance.scalar;
       if (d != null) p = xprsSign(p, d);
+    } else if (!verbatim && !datagram && !p.has('sig')) {
+      // A bot this install runs (XPRS.md 3.3) signs with its own key: the
+      // third signer, beside the person and the device.
+      final d = XprsBots.instance.scalarFor(from);
+      if (d != null) p = xprsSign(p, d);
     }
     final wire = p.encode();
     lastWire = wire;
+    // A bot and the people on the phone that runs it: there is no air
+    // between them, as there is none between a phone and its own X3
+    // (XprsCommandCourier.toSelf). What a person here writes to a bot here
+    // is handed to it, and what the bot says to them enters the receive
+    // door as if heard on the LAN. Both are also filed as ours.
+    if (!verbatim && !datagram) {
+      final to = NostrCrypto.bareCallsign(p['d'] ?? '').toUpperCase();
+      if (to.isNotEmpty && XprsBots.instance.runs(to)) {
+        if (XprsSelf.instance.isMine(from)) XprsIngest.own(wire, bearer: 'lan');
+        XprsBots.instance.offer(p, bearer: 'lan');
+        published++;
+        return const {'self': 'sent'};
+      }
+      if (to.isNotEmpty &&
+          XprsSelf.instance.isMine(to) &&
+          XprsBots.instance.runs(from)) {
+        PacketGateway.instance.receive(Uint8List.fromList(utf8.encode(wire)),
+            bearer: 'lan', lane: RxLane.datagram);
+        published++;
+        return const {'self': 'sent'};
+      }
+    }
     // EVERY directed packet this station originates gets a copy left with an
     // archiver if nothing acknowledges it (12.7). Armed here because this is
     // the one place all of them pass — a chat message, a file description, a

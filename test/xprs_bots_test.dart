@@ -1,0 +1,218 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:hex/hex.dart';
+import 'package:reticulum/reticulum.dart'
+    show NostrCrypto, NostrKeyGenerator;
+import 'package:test/test.dart';
+import 'package:xprs_core/src/services/xprs/xprs_body.dart';
+import 'package:xprs_core/src/services/xprs/xprs_bots.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart';
+import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/xprs/xprs_presence.dart';
+import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
+import 'package:xprs_core/src/services/xprs/xprs_vocab.dart';
+
+BigInt scalarOf(String nsec) {
+  var d = BigInt.zero;
+  for (final b in HEX.decode(NostrCrypto.decodeNsec(nsec))) {
+    d = (d << 8) | BigInt.from(b);
+  }
+  return d;
+}
+
+class Who {
+  Who(String prefix) {
+    final k = NostrKeyGenerator.generateKeyPair();
+    npub = k.npub;
+    key = scalarOf(k.nsec);
+    call = '$prefix${k.npub.substring(5, 9).toUpperCase()}';
+    pub = Uint8List.fromList(
+        HEX.decode(NostrKeyGenerator.getPublicKeyHex(k.npub)!));
+  }
+  late String call, npub;
+  late BigInt key;
+  late Uint8List pub;
+}
+
+void main() {
+  final bots = XprsBots.instance;
+  late Map<String, dynamic>? stored;
+  late List<String> aired;
+  late List<Map<String, dynamic>> rows;
+  late Who owner, friend, stranger;
+  var now = 0;
+
+  XprsPacket signed(Who w, String wire) =>
+      xprsSign(XprsPacket.parse(wire)!, w.key);
+
+  setUp(() {
+    bots.resetForTest();
+    stored = null;
+    aired = [];
+    rows = [];
+    owner = Who('X1');
+    friend = Who('X1');
+    stranger = Who('X1');
+    now = DateTime.utc(2026, 11, 28, 12).millisecondsSinceEpoch;
+    final keys = {
+      owner.call: owner.pub,
+      friend.call: friend.pub,
+      stranger.call: stranger.pub,
+    };
+    bots
+      ..read = (() async => stored)
+      ..write = ((d) async => stored = jsonDecode(jsonEncode(d)))
+      ..air = ((w) async => aired.add(w))
+      ..keyOf = ((c) => keys[c])
+      ..owners = (() => [owner.call])
+      ..publish = ((t, j) {
+        if (t == XprsBots.topic) rows.add(jsonDecode(j));
+        return 1;
+      })
+      ..nowMs = (() => now)
+      ..bind = null
+      ..lx = null;
+  });
+
+  Future<XprsBot> running({String allow = 'owner', int perHour = 30}) async {
+    final b = (await bots.create(nick: 'Weather'))!;
+    await bots.update(b.callsign, on: true, allow: allow, perHour: perHour);
+    aired.clear();
+    return b;
+  }
+
+  test('a bot is an X2 whose key the install holds, kept across a restart',
+      () async {
+    final b = (await bots.create(nick: 'Weather Bot'))!;
+    expect(b.callsign, startsWith('X2'));
+    expect(xprsKindOf(b.callsign), XprsKind.bot);
+    expect(b.on, isFalse);
+    expect(bots.scalarFor(b.callsign), isNull, reason: 'off: it says nothing');
+    await bots.update(b.callsign, on: true);
+    expect(bots.scalarFor(b.callsign), isNotNull);
+    // Switching it on airs its key binding, signed with its own key.
+    final id = XprsPacket.parse(aired.single)!;
+    expect(id.type, 'identity');
+    expect(id['k'], b.npub);
+    expect(id['nick'], isNotNull);
+    expect(
+        xprsVerify(
+            id,
+            Uint8List.fromList(
+                HEX.decode(NostrKeyGenerator.getPublicKeyHex(b.npub)!))),
+        XprsSigState.verified);
+    bots.resetForTest();
+    await bots.ensure();
+    expect(bots.runs(b.callsign), isTrue);
+    expect(bots.all.single.nick, b.nick);
+    expect(await bots.remove(b.callsign), isTrue);
+    expect(bots.isOurs(b.callsign), isFalse);
+  });
+
+  test('a command passes the gate of 11.4 in order', () async {
+    final b = await running();
+    String cmd(Who w, {String extra = '', int? at}) =>
+        't:command f:${w.call} d:${b.callsign} ts:${xprsNowTs(at ?? now)} '
+        'cmd:forecast arg:lisbon$extra';
+
+    // Unsigned: discarded, and nobody is answered.
+    expect(bots.offer(XprsPacket.parse(cmd(owner))!, bearer: 'ble'), isTrue);
+    expect(rows, isEmpty);
+    expect(aired, isEmpty);
+
+    // Carried: refused out loud.
+    bots.offer(signed(owner, cmd(owner, extra: ' via:X3RLY7')), bearer: 'ble');
+    expect(XprsPacket.parse(aired.removeLast())!['code'], '403');
+
+    // Too old.
+    bots.offer(signed(owner, cmd(owner, at: now - 301 * 1000)), bearer: 'ble');
+    expect(XprsPacket.parse(aired.removeLast())!['code'], '408');
+
+    // Not on the list.
+    bots.offer(signed(stranger, cmd(stranger)), bearer: 'ble');
+    final no = XprsPacket.parse(aired.removeLast())!;
+    expect(no['code'], '403');
+    expect(no['d'], stranger.call);
+    expect(rows, isEmpty);
+
+    // The owner's, fresh and signed: handed on.
+    final good = signed(owner, cmd(owner));
+    bots.offer(good, bearer: 'ble');
+    expect(rows.single['bot'], b.callsign);
+    expect(rows.single['type'], 'command');
+    expect(rows.single['sig'], 'verified');
+    expect(rows.single['id'], xprsIdentifier(good));
+    expect(
+        (rows.single['fields'] as List).any((f) => f[0] == 'cmd' && f[1] == 'forecast'),
+        isTrue);
+
+    // The bot answers; a repeat gets the same answer and is acted on once.
+    final answer = 't:result f:${b.callsign} d:${owner.call} '
+        'ts:${xprsNowTs(now)} r:${xprsIdentifier(good)} code:200 m:rain';
+    expect(bots.say(answer), 0);
+    expect(aired.single, answer);
+    bots.offer(good, bearer: 'lan');
+    expect(rows, hasLength(1));
+    expect(aired, [answer, answer]);
+  });
+
+  test('the allow list names who else may command', () async {
+    final b = await running(allow: friend.call);
+    String cmd(Who w) => 't:command f:${w.call} d:${b.callsign} '
+        'ts:${xprsNowTs(now)} cmd:ping';
+    bots.offer(signed(friend, cmd(friend)), bearer: 'ble');
+    bots.offer(signed(owner, cmd(owner)), bearer: 'ble');
+    bots.offer(signed(stranger, cmd(stranger)), bearer: 'ble');
+    expect(rows.map((r) => r['from']), [friend.call, owner.call]);
+  });
+
+  test('anybody may write to it, within the budget, and a seal is opened',
+      () async {
+    final b = await running(perHour: 2);
+    for (var i = 0; i < 3; i++) {
+      bots.offer(
+          XprsPacket.parse('t:message f:${stranger.call} d:${b.callsign} '
+              'ts:${xprsNowTs(now + i * 1000)} m:hello $i')!,
+          bearer: 'ble');
+    }
+    expect(rows.map((r) => r['text']), ['hello 0', 'hello 1']);
+    expect(rows.first['sig'], 'unsigned');
+    expect(bots.overBudget, 1);
+    // An hour on, the sender has a budget again.
+    now += 3600 * 1000;
+    final sealed = xprsBuildDirect(
+      head: XprsPacket.parse('t:message f:${friend.call} d:${b.callsign} '
+          'ts:${xprsNowTs(now)}')!,
+      text: 'for your eyes only',
+      private: true,
+      recipientKeyHex: NostrKeyGenerator.getPublicKeyHex(b.npub),
+      signingKey: friend.key,
+    );
+    bots.offer(sealed.packets.single, bearer: 'rns');
+    expect(rows.last['text'], 'for your eyes only');
+    expect(rows.last['sealed'], isTrue);
+    expect(rows.last['sig'], 'verified');
+    expect((rows.last['fields'] as List).any((f) => f[0] == 'x'), isFalse);
+  });
+
+  test('a bot that is off, or not ours, hears and says nothing', () async {
+    final b = (await bots.create())!;
+    final w = 't:message f:${owner.call} d:${b.callsign} '
+        'ts:${xprsNowTs(now)} m:hi';
+    expect(bots.offer(XprsPacket.parse(w)!, bearer: 'ble'), isTrue,
+        reason: 'ours, so never carried as mail');
+    expect(rows, isEmpty);
+    expect(bots.say('t:message f:${b.callsign} d:${owner.call} m:hi'), -2);
+    expect(
+        bots.offer(
+            XprsPacket.parse('t:message f:${owner.call} d:X2ABCD m:hi')!,
+            bearer: 'ble'),
+        isFalse);
+    await bots.update(b.callsign, on: true);
+    expect(bots.say('not a packet'), -1);
+    expect(
+        bots.say('t:identity f:${b.callsign} k:npub1other'), -3,
+        reason: 'the key binding is the core\'s to say');
+  });
+}

@@ -998,3 +998,19 @@ any new settable station fact rather than writing another gate.
 `DeviceIdentity.localOwners()` is the profiles on the device,
 `owners()` adds the ones named on the wire. `XprsCommandCourier.toSelf` is
 the hook for a command addressed to the device it was written on.
+
+## Bots (XPRS.md 3.3)
+
+- `XprsBots` (`lib/src/services/xprs/xprs_bots.dart`): the `X2` bots a
+  profile runs. Holds their keys (`xprs/bots.json` in the profile's storage),
+  signs what they say (the publisher asks `scalarFor(f:)`), and applies the
+  gate of 11.4 and the budget of 30.2 to what is addressed to them
+  (`offer`, called from both receive funnels beside `_noteOwner`). What
+  passes is published on `xprs.bot`; a runner answers through `say(wire)`.
+  All sends and reads are injected, so the gate is a unit test
+  (`test/xprs_bots_test.dart`). Reuse it for anything that speaks under a
+  key of its own on this install; do not add a second key holder.
+- `xprsKindOf` now answers `XprsKind.bot` for `X2`; a pocket card is an
+  owned station that said `site:portable` or `site:mobile`
+  (`XprsOwnedStations.noteSite`), never a prefix.
+

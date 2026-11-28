@@ -44,6 +44,7 @@ import 'xprs_monitor.dart';
 import 'xprs_id.dart';
 import 'xprs_outbox.dart';
 import 'xprs_owned_stations.dart';
+import 'xprs_bots.dart';
 import 'xprs_packet.dart';
 import 'xprs_public_moderators.dart';
 import 'xprs_presence.dart';
@@ -593,6 +594,9 @@ class XprsIngest {
     // the act is stored and the replay is redone only when one arrives, never
     // per message (docs/performance.md 8.7).
     _noteOwner(p, from, _base(selfCallsign));
+    // Addressed to a bot this install runs (XPRS.md 3.3): gated and handed
+    // to it. One prefix test for anything else.
+    final forBot = XprsBots.instance.offer(p, bearer: _archiveBearer(bearer));
 
     if (p.type == 'moderate') XprsGroups.instance.offer(p);
     final publicAct = _publicAct(p);
@@ -744,6 +748,7 @@ class XprsIngest {
     // it. `worthKeeping` is the mailbox's own carve-out: no command but the
     // two asks still worth asking late (11.4), no live transfer negotiation.
     if (!forUs &&
+        !forBot &&
         onCarry != null &&
         xprsIsMail(p) &&
         XprsMailbox.worthKeeping(p)) {
@@ -1240,6 +1245,7 @@ class XprsIngest {
     // `offer` verifies the signature itself (26.8: a newcomer trusts the
     // carrier for nothing), so it needs no declaration from anyone.
     _noteOwner(p, fromC, self);
+    final forBot = XprsBots.instance.offer(p, bearer: 'rns');
 
     if (p.type == 'moderate') XprsGroups.instance.offer(p);
     final publicAct = _publicAct(p);
@@ -1380,7 +1386,7 @@ class XprsIngest {
     // description of a shared picture, the ask for its bytes, a group act and
     // — above all — the RECEIPT that tells a sleeping sender their message
     // arrived are every bit as lost as a `t:message` when nobody holds them.
-    if (xprsIsMail(p) && toC != self) {
+    if (xprsIsMail(p) && toC != self && !forBot) {
       try {
         onCarry?.call(p.encode(), toC);
       } catch (e) {
