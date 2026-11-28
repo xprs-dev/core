@@ -1285,11 +1285,15 @@ class WebChatApi {
         // dismissal. Whoever signs it must be a moderator of that group at
         // this moment, by the published list or by the group's own record;
         // then it is the group's talk, filed and aired like what it acts on.
-        if (!_allowed(peer)) return no(429, 'slow down');
         final mods = XprsOpenGroupMods.instance;
         final id = _idOf(p);
         mods.offer(p);
         if (!mods.counts(open, id)) {
+          // Refusals are paced like any visitor's posts. A moderator's own
+          // acts are not: cleaning up after a wave of spam is thirty
+          // removals in a minute, and "slow down" would stop exactly that
+          // (the conformance run was told so on its eighth act).
+          if (!_allowed(peer)) return no(429, 'slow down');
           return no(403, 'not a moderator of $open');
         }
         final w = p.encode();
