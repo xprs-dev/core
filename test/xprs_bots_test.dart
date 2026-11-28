@@ -194,6 +194,22 @@ void main() {
     expect(rows.last['sealed'], isTrue);
     expect(rows.last['sig'], 'verified');
     expect((rows.last['fields'] as List).any((f) => f[0] == 'x'), isFalse);
+    // The answer to a sealed message leaves sealed, signed by the bot.
+    aired.clear();
+    expect(
+        bots.say('t:message f:${b.callsign} d:${friend.call} '
+            'r:${rows.last['id']} m:understood'),
+        0);
+    final back = XprsPacket.parse(aired.single)!;
+    expect(back.has('x'), isTrue);
+    expect(back.has('m'), isFalse);
+    expect(back.has('ts'), isTrue, reason: 'the core writes the time');
+    expect(
+        xprsReadBody(back,
+                ownKey: friend.key,
+                senderKeyHex: NostrKeyGenerator.getPublicKeyHex(b.npub))
+            .clear,
+        'understood');
   });
 
   test('a bot that is off, or not ours, hears and says nothing', () async {

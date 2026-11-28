@@ -372,20 +372,44 @@ class XprsBots {
   /// bot of ours. The publisher signs it. A `t:result` is remembered against
   /// the command it names, to be said again if the command is repeated
   /// (11.4). Returns 0, or -1 (does not parse), -2 (not a running bot of
-  /// ours), -3 (a self-generated callsign may not pose as somebody else:
-  /// `f:` is fixed, the rest is the runner's).
+  /// ours), -3 (not a bot's to say: its key binding, or a wire that brings
+  /// a signature), -4 (the answer to a sealed message could not be sealed).
   int say(String wire) {
-    final p = XprsPacket.parse(wire.trim());
+    var p = XprsPacket.parse(wire.trim());
     if (p == null) return -1;
     final from = _norm(p['f'] ?? '');
     if (!runs(from)) return -2;
     if (p.type == 'identity' || p.has('sig')) return -3;
-    if (p.type == 'result') {
-      final r = (p['r'] ?? '').trim().toLowerCase();
-      if (r.isNotEmpty) _remember(from, r, wire.trim());
-    }
+    // The time is the core's to write: a runner has no clock of its own.
+    if (!p.has('ts')) p = p.with_('ts', xprsNowTs(nowMs()));
     final f = air;
-    if (f != null) f(wire.trim());
+    final m = _meter.putIfAbsent(from, _Meter.new);
+    final r = (p['r'] ?? '').trim().toLowerCase();
+    if (p.type == 'result') {
+      if (r.isNotEmpty) _remember(from, r, p.encode());
+    } else if (p.type == 'message' && m.sealed.contains(r)) {
+      // What was written to it sealed is answered sealed (6.2): the reply
+      // to a private message is not said in the open.
+      final to = _norm(p['d'] ?? '');
+      final k = keyOf(to);
+      final d = _scalar[from];
+      if (k != null && d != null) {
+        final built = xprsBuildDirect(
+            head: p.without({'m'}),
+            text: p['m'] ?? '',
+            private: true,
+            recipientKeyHex: HEX.encode(k),
+            signingKey: d);
+        if (built.ok) {
+          for (final part in built.packets) {
+            f?.call(part.encode());
+          }
+          return 0;
+        }
+      }
+      return -4; // it cannot be sealed, so it is not said
+    }
+    f?.call(p.encode());
     return 0;
   }
 
@@ -496,6 +520,7 @@ class XprsBots {
     var sealed = false;
     if (type == 'message') {
       sealed = p.has('x');
+      if (sealed) m.noteSealed(id);
       final k = keyOf(from);
       text = xprsReadBody(p,
               ownKey: _scalar[to], senderKeyHex: k == null ? null : HEX.encode(k))
@@ -546,6 +571,14 @@ class _Meter {
 
   /// Sender to (hour started, count).
   final Map<String, (int, int)> _taken = {};
+
+  /// Messages that arrived sealed: their answers leave sealed.
+  final List<String> sealed = [];
+
+  void noteSealed(String id) {
+    if (sealed.length >= 64) sealed.removeAt(0);
+    sealed.add(id);
+  }
 
   void note(String id) {
     if (seen.length >= 128) seen.removeAt(0);
