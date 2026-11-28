@@ -2701,6 +2701,12 @@ List<Map<String, dynamic>> archivePublicRows(
     String? room,
     required int limit}) {
   final a = XprsArchive.instance;
+  // A page reading the room is a reader waiting for what was just heard:
+  // the rows still queued are sent to be written now, the way a station's
+  // history ask does (XprsArchive.flushBeforeRead), so a line said in a
+  // busy room shows on the next poll instead of after the archive's
+  // twenty-second gap between timed writes.
+  a.flushBeforeRead();
   final open = a.query(
     sinceMs: sinceMs,
     untilMs: untilMs,
