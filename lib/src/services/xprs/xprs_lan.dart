@@ -272,6 +272,12 @@ class XprsLan {
       _lost(event == RawSocketEvent.closed ? 'closed' : 'read side closed');
       return;
     }
+    if (event == RawSocketEvent.write) {
+      final w = _writable;
+      _writable = null;
+      if (w != null && !w.isCompleted) w.complete();
+      return;
+    }
     if (event != RawSocketEvent.read) return;
     final s = _socket;
     if (s == null) return;
@@ -382,6 +388,25 @@ class XprsLan {
   static const Duration _sweepPause = Duration(milliseconds: 120);
   static const Duration _sweepRetry = Duration(milliseconds: 500);
 
+  Completer<void>? _writable; // a send waiting for the buffer to drain
+
+  /// Until the socket reports room to write ([RawSocketEvent.write], asked
+  /// for with writeEventsEnabled, which dart:io turns off after one event),
+  /// at most [within].
+  Future<void> _awaitWritable(Duration within) async {
+    final s = _socket;
+    if (s == null) return;
+    final c = _writable ??= Completer<void>();
+    s.writeEventsEnabled = true;
+    try {
+      await c.future.timeout(within);
+    } on TimeoutException {
+      // Still full: the caller's one retry finds out.
+    } finally {
+      if (identical(_writable, c)) _writable = null;
+    }
+  }
+
   int sweeps = 0, sweepProbes = 0, sweepRefused = 0, sweepSkipped = 0;
   int _sweptAtMs = 0;
   bool _sweeping = false;
@@ -434,10 +459,11 @@ class XprsLan {
       final addr = InternetAddress(ip);
       try {
         // A non-blocking socket answers 0 when its buffer is full. One more
-        // try after half a second, and what still does not go is counted.
+        // try once the socket says it has room (at most half a second), and
+        // what still does not go is counted.
         var sent = s.send(bytes, addr, port);
         if (sent == 0) {
-          await Future<void>.delayed(_sweepRetry);
+          await _awaitWritable(_sweepRetry);
           sent = _socket?.send(bytes, addr, port) ?? 0;
         }
         if (sent > 0) {

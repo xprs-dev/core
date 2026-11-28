@@ -127,8 +127,13 @@ class XprsInlineSender {
           LogService.instance.add('XPRS: inline ${again.length} chunk(s) '
               'refused -> ${job.to}; pass ${job.attempt + 2} in '
               '${retryAfter.inSeconds}s');
-          await Future<void>.delayed(retryAfter);
-          _queue.add(_Job(job.to, again, attempt: job.attempt + 1));
+          // A one-shot, not a sleep in the drain: other peers' chunks go on
+          // meanwhile, and the refused ones join the queue when it fires.
+          final retry = _Job(job.to, again, attempt: job.attempt + 1);
+          Timer(retryAfter, () {
+            _queue.add(retry);
+            unawaited(_drain());
+          });
         }
       }
     } finally {

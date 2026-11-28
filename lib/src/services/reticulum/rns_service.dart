@@ -1291,6 +1291,7 @@ class RnsService {
     if (!_up && _clients.isEmpty) return;
     LogService.instance.add('RNS: all hub uplinks down ($why) — reconnecting');
     _up = false;
+    _rxAnnounceAbort();
     _linkWatchdog?.cancel();
     _linkWatchdog = null;
     for (final c in List.of(_clients)) {
@@ -2184,6 +2185,20 @@ class RnsService {
     final via = pathViaFor(destHex);
     if (via == null) return false;
     return (_transport?.speedRankOf(via) ?? 2) <= 1;
+  }
+
+  /// Completes true once the path to [destHex] leaves the Bluetooth lanes
+  /// ([isBlePath] false), at once if it already has; otherwise when a faster
+  /// path is reported, or with the verdict at the end of [within]. For a
+  /// caller that just brought a faster bearer up (Wi-Fi Direct) and waits for
+  /// the peer's announce to move the path onto it.
+  Future<bool> awaitPathOffBle(String destHex, Duration within) async {
+    if (!isBlePath(destHex)) return true;
+    final dh = _bytesFromHex(destHex);
+    if (dh == null) return false;
+    await _awaitPathFor(dh, within,
+        until: (e) => (_transport?.speedRankOf(e.via) ?? 2) > 1);
+    return !isBlePath(destHex);
   }
 
   /// The 16-byte identity hash of the peer that owns [destHex] (from its path
@@ -4252,6 +4267,7 @@ class RnsService {
                 // (its announce was never flooded to us) so DHT resolve + file fetch
                 // links are routable — the fix that makes device-to-device folder
                 // discovery work on busy/asymmetric public hubs.
+                awaitPathForDest: _awaitPathFor,
                 requestPath: (h) {
                   // Jump the BLE path-request trickle, exactly as LXMF delivery
                   // does. Without this a file fetch over Bluetooth could never
@@ -4394,6 +4410,7 @@ class RnsService {
           identityForDest: (h) => _transport?.pathFor(h)?.identity,
           // A message is waiting on this one, so it jumps the BLE radio's
           // path-request trickle — see [_wantPathOverBle].
+          awaitPathForDest: _awaitPathFor,
           requestPath: (h) {
             _wantPathOverBle(h);
             _transport?.requestPath(h);
@@ -4579,6 +4596,7 @@ class RnsService {
           hasPathForDest: (h) => _transport?.hasPath(h) ?? false,
           nextHopMtuForDest: (h) =>
               _transport?.nextHopInterfaceHwMtu(h) ?? kRnsMtu,
+          awaitPathForDest: _awaitPathFor,
           requestPath: (h) => _transport?.requestPath(h),
           log: (m) => LogService.instance.add('RNS/nomad: $m'),
         );
@@ -4642,6 +4660,7 @@ class RnsService {
             nextHopFor: (peer) => _transport?.nextHopForIdentity(peer),
             nextHopForDest: (h) => _transport?.pathFor(h)?.nextHop,
             hasPathForDest: (h) => _transport?.hasPath(h) ?? false,
+            awaitPathForDest: _awaitPathFor,
             requestPath: (h) => _transport?.requestPath(h),
             spam: SpamPolicy.lenient(),
             log: (m) => LogService.instance.add('RNS/relay: $m'),
@@ -5341,15 +5360,27 @@ class RnsService {
   /// Wait up to [window] for at least one verified inbound RNS announce — proof
   /// the freshly-connected interface is genuinely talking Reticulum. Returns as
   /// soon as one arrives. Bails early if the node was torn down.
+  ///
+  /// Woken by the announce itself ([_onValidatedAnnounce] completes
+  /// [_rxAnnounceWaiter]) or by the node going down ([_rxAnnounceAbort]); it
+  /// used to look at the counter every 200 ms.
   Future<bool> _awaitRnsTraffic(Duration window) async {
-    final base = _rxAnnounces;
-    final deadline = DateTime.now().add(window);
-    while (DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      if (_rxAnnounces > base) return true;
-      if (!_up) return false;
+    _rxAnnounceAbort(); // one wait at a time: an older one ends unanswered
+    final w = _rxAnnounceWaiter = Completer<bool>();
+    try {
+      return await w.future.timeout(window, onTimeout: () => false);
+    } finally {
+      if (identical(_rxAnnounceWaiter, w)) _rxAnnounceWaiter = null;
     }
-    return _rxAnnounces > base;
+  }
+
+  Completer<bool>? _rxAnnounceWaiter;
+
+  /// The node went down (or a newer wait began): the waiting bootstrap fails.
+  void _rxAnnounceAbort() {
+    final w = _rxAnnounceWaiter;
+    _rxAnnounceWaiter = null;
+    if (w != null && !w.isCompleted) w.complete(false);
   }
 
   /// Announce our destination carrying [text] as app_data — a one-to-many
@@ -6045,6 +6076,7 @@ class RnsService {
       nextHopForDest: (h) => _transport?.pathFor(h)?.nextHop,
       hasPathForDest: (h) => _transport?.hasPath(h) ?? false,
       nextHopMtuForDest: (h) => _transport?.nextHopInterfaceHwMtu(h) ?? kRnsMtu,
+      awaitPathForDest: _awaitPathFor,
       requestPath: (h) => _transport?.requestPath(h, force: true),
       log: (m) => LogService.instance.add('RNS/visit: $m'),
     );
@@ -6282,6 +6314,8 @@ class RnsService {
     // Reticulum (a wrong/dead endpoint can't forge one) — used to validate a
     // bootstrap before declaring the node up.
     _rxAnnounces++;
+    final waiting = _rxAnnounceWaiter;
+    if (waiting != null && !waiting.isCompleted) waiting.complete(true);
     // Skip our own announces.
     if (_id != null &&
         RnsCrypto.constantTimeEquals(ann.identity.hash, _id!.hash)) {
@@ -7724,10 +7758,8 @@ class RnsService {
       // request resolves in well under a second, and on WAN the fast retry
       // ladder covers the slow case. The old 12s poll was the single biggest
       // fixed delay in the pipeline.
-      final deadline = DateTime.now().add(const Duration(seconds: 3));
-      while (!t.hasPath(dh) && DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 150));
-      }
+      // Woken by the path's arrival (awaitPath), not a look every 150 ms.
+      await t.awaitPath(dh, const Duration(seconds: 3));
     }
     final msg = await LxmfMessage.create(
       destinationHash: dh,
@@ -8189,10 +8221,7 @@ class RnsService {
       // flood-exempt every ~8s, so a path request is normally answered quickly.
       if (!t.hasPath(dest)) {
         t.requestPath(dest);
-        final deadline = DateTime.now().add(const Duration(seconds: 12));
-        while (!t.hasPath(dest) && DateTime.now().isBefore(deadline)) {
-          await Future<void>.delayed(const Duration(milliseconds: 400));
-        }
+        await t.awaitPath(dest, const Duration(seconds: 12));
       }
       t.sendDataTo(dest, enc);
     }());
@@ -8250,6 +8279,10 @@ class RnsService {
     _rvTimer ??= Timer.periodic(_rvReannounceEvery, (_) => _rvReannounceTick());
   }
 
+  /// How long one rendezvous path request is given before it is asked again:
+  /// the owner's re-announce interval, so each ask has an announce to catch.
+  static const Duration _rvAskAgainAfter = Duration(seconds: 8);
+
   /// Resolve the rendezvous for [seed] — returns the announced appData, or empty
   /// while pending (kicks off the async path-request on first call). The joiner
   /// polls this until it returns the owner's address.
@@ -8268,15 +8301,27 @@ class RnsService {
         // mid-window is caught; the wapp's discovery_tick re-arms this between
         // windows. With the owner re-announcing every ~8s and the beacon now
         // flood-exempt, resolution typically lands within the first window.
+        //
+        // Woken by the path's arrival (awaitPath with appData), not a look every
+        // 600 ms; and the path is asked for once per owner re-announce interval
+        // that passes unanswered, not every 600 ms (66 requests per window).
         final deadline = DateTime.now().add(const Duration(seconds: 40));
-        while (DateTime.now().isBefore(deadline)) {
+        bool named(RnsPathEntry e) => e.appData.isNotEmpty;
+        while (true) {
+          final left = deadline.difference(DateTime.now());
+          if (left <= Duration.zero) break;
+          t.requestPath(dest);
+          final ok = await t.awaitPath(
+            dest,
+            left < _rvAskAgainAfter ? left : _rvAskAgainAfter,
+            until: named,
+          );
           final e = t.pathFor(dest);
-          if (e != null && e.appData.isNotEmpty) {
+          if (ok && e != null && named(e)) {
             _rvCache[key] = e.appData;
             break;
           }
-          t.requestPath(dest);
-          await Future<void>.delayed(const Duration(milliseconds: 600));
+          if (!_up || _transport != t) break; // torn down meanwhile
         }
         _rvPending.remove(key);
       }());
@@ -10466,6 +10511,15 @@ class RnsService {
   /// the crypto counters say nothing about this — it needs its own numbers.
   double get announceRatePerSec => _transport?.announceRatePerSec ?? 0;
   int get pathCount => _transport?.pathCount ?? 0;
+  /// Completes when the transport holds a path to [destHash] that satisfies
+  /// [until] (any path when null), false after [within]: what every "request
+  /// a path, then wait" waits on, instead of looking again on a clock
+  /// (RnsTransportClient.awaitPath, docs/performance.md 8.31).
+  Future<bool> _awaitPathFor(Uint8List destHash, Duration within,
+          {bool Function(RnsPathEntry e)? until}) =>
+      _transport?.awaitPath(destHash, within, until: until) ??
+      Future.value(false);
+
   bool get passive => _transport?.passive ?? false;
   // Announces the transport isolate dropped for want of a verify token, by
   // class. `priVerifyBudgetShed` climbing means our own overlay traffic (an
@@ -13077,6 +13131,7 @@ class RnsService {
     _bleBridge = false;
     _ble = null;
     _up = false;
+    _rxAnnounceAbort();
     _localReady = false;
     _mode = '';
   }
