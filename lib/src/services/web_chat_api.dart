@@ -63,6 +63,7 @@ import 'xprs/xprs_group_index.dart';
 import 'xprs/xprs_archive.dart' show XprsArchive;
 import 'xprs/xprs_file_acl.dart' show XprsFileAcl, XprsFileScope;
 import 'xprs/xprs_files.dart' show XprsFileServer, xprsFileSha, xprsFileExt;
+import 'xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'xprs/xprs_group_mirror.dart';
 import 'xprs/xprs_groups.dart';
 import 'xprs/xprs_id.dart';
@@ -633,6 +634,15 @@ class WebChatApi {
       // Files by reference (GET/POST /api/xprs/file/<ref>).
       if (fileStore != null)
         'file': {'get': true, 'put': true, 'max': fileMax},
+      // The maps this station shares from disk (a shared folder's
+      // `.pmtiles`, read by range from /api/xprs/file/<ref>): the page draws
+      // its base map from them at once, without looking for their
+      // announcements in the history.
+      'maps': [
+        for (final f in XprsFileServer.instance.pinned)
+          if (f.path.isNotEmpty && f.ext.toLowerCase() == 'pmtiles')
+            {'ref': xprsFileRefOf(f.shaHex, 'pmtiles'), 'name': f.name, 'size': f.size},
+      ],
       'serve': <String>[],
       'page': {
         'tabs': ['chat', 'traffic', if (devices != null) 'devices', 'alerts', if (where != null) 'station'],

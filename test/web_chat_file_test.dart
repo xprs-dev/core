@@ -49,6 +49,24 @@ void main() {
     expect(r.status, 404);
   });
 
+  test('services names the maps a shared folder holds, so a page draws one at once', () async {
+    final sha = crypto.sha256.convert(png).toString();
+    XprsFileServer.instance.hold(XprsHeldFile(
+        path: '${dir.path}/world-z10-20261125.pmtiles', shaHex: sha, size: 300,
+        name: 'world-z10-20261125.pmtiles', ext: 'pmtiles'));
+    XprsFileServer.instance.hold(XprsHeldFile(
+        path: '${dir.path}/notes.txt', shaHex: 'ab' * 32, size: 5, name: 'notes.txt', ext: 'txt'));
+    try {
+      final maps = (await make().handle('GET', '/api/services', {}, '')).json['maps'] as List;
+      expect(maps, [
+        {'ref': _ref(png, 'pmtiles'), 'name': 'world-z10-20261125.pmtiles', 'size': 300}
+      ]);
+    } finally {
+      XprsFileServer.instance.drop(sha);
+      XprsFileServer.instance.drop('ab' * 32);
+    }
+  });
+
   test('stored when the bytes match, then served with its type', () async {
     final api = make();
     final ref = _ref(png, 'png');
