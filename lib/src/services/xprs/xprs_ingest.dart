@@ -20,6 +20,7 @@
  * whole mesh's chatter and fill its disk with strangers (section 12.3: a
  * station pushes to the archivers its operator CHOSE).
  */
+import '../../profile/device_identity.dart';
 import 'xprs_self.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -1168,10 +1169,19 @@ class XprsIngest {
     // relayed (`via:`) or replayed from an archive (an old `ts:`) says what
     // its author does, not that its author is in reach.
     final sentTs = xprsParseTs(p['ts']);
+    // And only when it spoke to us or is its own beacon: a station on an
+    // older build relays other people's packets unmarked, so a publication
+    // or somebody else's mail arriving here says nothing of where its
+    // author is. (Whether a wire to it can leave is the transport's to
+    // say, by the route it holds: RnsService.reachableByCallsign.)
+    final saidTo = _base(p['d'] ?? '');
     final firstHand = (p['via'] ?? '').trim().isEmpty &&
         sentTs != null &&
         (DateTime.now().millisecondsSinceEpoch - sentTs).abs() <=
-            10 * 60 * 1000;
+            10 * 60 * 1000 &&
+        (p.type == 'observation' ||
+            (saidTo.isNotEmpty &&
+                (saidTo == self || DeviceIdentity.instance.isDevice(saidTo))));
     XprsMonitor.instance.noteRemote(fromC, saying: p, present: firstHand);
     // Inline-file chunks cross the internet the same way (§7.7.6, §12.12.1's
     // directed lane): reassemble and store when whole, and file none of them.
