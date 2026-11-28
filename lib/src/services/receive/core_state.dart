@@ -83,6 +83,11 @@ class CoreState {
   /// 12.9.4). Search reads `XprsArchive.names` again on it.
   static const names = 'core.names';
 
+  /// The owner's notes on people changed (PeopleBook): a nickname, a note,
+  /// a tag or a probable place. A wapp showing names reads
+  /// `hal_people_get` / `hal_people_find` again on it.
+  static const people = 'core.people';
+
   /// A datagram arrived on a wapp's own Reticulum tag. Per tag, because two
   /// wapps' private protocols are not each other's business:
   /// `core.datagram.<tag>`.
@@ -109,6 +114,7 @@ class CoreState {
     groups,
     moderation,
     names,
+    people,
     station,
   ];
 
