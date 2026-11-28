@@ -110,6 +110,14 @@ class XprsTcp {
   /// (the mail relay simulation's seam, same shape as XprsMailbox's).
   static String Function()? selfCallsign;
 
+  /// Is [p] addressed to this station: its person, or its device's X3?
+  static bool _saidToUs(XprsPacket p, String selfBase) {
+    final to = NostrCrypto.bareCallsign(p['d'] ?? '');
+    if (to.isEmpty) return false;
+    final dev = DeviceIdentity.instance;
+    return to == selfBase || (dev.ready && dev.isDevice(to));
+  }
+
   /// Attach a plain-text connection: returns the sink the TCP server feeds
   /// every chunk into. Matches RnsTcpServerInterface.onPlainText.
   static void Function(Uint8List data) attach(Socket socket, String label) {
@@ -170,6 +178,13 @@ class XprsTcp {
           // here to be delivered down it. What a station relays carries its
           // name in `via:` (XprsPublisher.relayedBy).
           (p['via'] ?? '').trim().isEmpty &&
+          // And only a line said TO this station (its poll, its ask for
+          // mail): stations running an older build relay other people's
+          // signed packets unmarked, and one of them put a stranger "on"
+          // its own socket here. A person's device speaks to its archiver
+          // within seconds of connecting; a packet that merely passes
+          // through is addressed to somebody else, or to nobody.
+          _saidToUs(p, selfBase) &&
           !XprsLinePeers.instance.isConnectedOn(from, label)) {
         final key = XprsArchive.instance.keyResolver?.call(from);
         if (xprsVerify(p, key) == XprsSigState.verified) {
