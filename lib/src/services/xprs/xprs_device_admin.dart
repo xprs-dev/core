@@ -148,11 +148,18 @@ class XprsDeviceAdmin {
       } else {
         refused++;
       }
-      final w = 't:result f:${dev.callsign} d:$from '
+      final head = 't:result f:${dev.callsign} d:$from '
           'ts:${nowTs ?? xprsNowTs()} r:$id code:${ok ? 200 : 403}'
           '${said.isEmpty ? '' : ' $said'}';
-      final sp = XprsPacket.parse(w);
-      return (sp == null || !sp.fits) ? null : w;
+      // And what IS, to an owner: the policy, so the page that asked shows
+      // what the station does for other people without a second ask. A
+      // device administering itself has no other way to learn it (nothing
+      // hears its own policy answer). Left out when it would not fit.
+      for (final w in [if (ok) '$head ${before.toKeys()}', head]) {
+        final sp = XprsPacket.parse(w);
+        if (sp != null && sp.byteLength <= XprsPacket.maxBytes - 65) return w;
+      }
+      return null;
     }
     if (!verified) return null;
     // An unowned station (a headless server nobody claimed) is taken by

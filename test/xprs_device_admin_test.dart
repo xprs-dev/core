@@ -156,6 +156,9 @@ void main() {
     expect(r['size'], '3GB');
     expect(r['mail'], '4');
     expect(r['uptime'], '26h');
+    // And what it does for others, so its owner's page needs no second ask.
+    expect(r['owner'], 'X1OWNR');
+    expect(r['serve'], 'none');
     // Asked again with the same stamp: reading has no replay rule.
     expect(
         XprsPacket.parse(admin.onCommand(ask('X1OWNR'),
@@ -165,6 +168,7 @@ void main() {
         admin.onCommand(ask('X1EVIL'), verified: true, bearer: 'lan')!)!;
     expect(no['code'], '403');
     expect(no.has('count'), isFalse);
+    expect(no.has('owner'), isFalse, reason: 'the policy goes to owners only here');
     // A signer we cannot check is told no as well, not left waiting.
     final unknown = XprsPacket.parse(
         admin.onCommand(ask('X1OWNR'), verified: false, bearer: 'lan')!)!;
