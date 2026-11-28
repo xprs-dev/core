@@ -175,6 +175,10 @@ class XprsMailbox {
   /// archiver of their own, so the station it is standing next to does
   /// 12.8.3 step 1 for them — the copy leaves verbatim, with no `via:`,
   /// exactly as the author's own deposit would.
+  /// Another name this install writes under (a bot it runs). Set by the
+  /// owner of the bots.
+  bool Function(String from)? alsoOurs;
+
   void armDeposit(String wire, {bool onBehalf = false}) {
     final p = XprsPacket.parse(wire);
     if (p == null) return;
@@ -182,7 +186,10 @@ class XprsMailbox {
     final self = (selfCallsign?.call() ?? '').trim().toUpperCase();
     if (dest.isEmpty || self.isEmpty) return;
     final from = (p['f'] ?? '').trim().toUpperCase();
-    if (!onBehalf && from != self) return; // only our own
+    // Only our own: the person's, or a bot this install runs (XPRS.md 3.3),
+    // whose answers are left with a station like anybody's mail.
+    final ours = from == self || (alsoOurs?.call(from) ?? false);
+    if (!onBehalf && !ours) return;
     if (onBehalf && (from.isEmpty || from == self)) return;
     if (dest == self) return; // nobody deposits mail for themselves with themselves
     if (!xprsAddressesStation(dest)) return; // a group has no mailbox (12.8.1)
