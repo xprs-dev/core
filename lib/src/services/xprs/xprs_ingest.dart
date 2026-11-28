@@ -45,6 +45,7 @@ import 'xprs_id.dart';
 import 'xprs_outbox.dart';
 import 'xprs_owned_stations.dart';
 import 'xprs_packet.dart';
+import 'xprs_open_group_mods.dart';
 import 'xprs_public_moderators.dart';
 import 'xprs_presence.dart';
 import '../media/media_fetch.dart';
@@ -356,6 +357,18 @@ class XprsIngest {
     return true;
   }
 
+  /// An act of an open group's record (10.10.4): a removal, an appointment,
+  /// a dismissal. Kept with the group's talk when this station follows the
+  /// group, so the stations that ask it for the group are handed the acts
+  /// too. What the act changes is the record's to say (XprsOpenGroupMods).
+  static bool _openGroupAct(XprsPacket p) {
+    if (p.type != 'moderate') return false;
+    final g = XprsOpenGroupMods.groupOf(p);
+    if (g == null) return false;
+    XprsOpenGroupMods.instance.offer(p);
+    return XprsArchive.instance.followedGroups.contains(g);
+  }
+
   /// Whose traffic this is: ours, somebody we follow, or a stranger.
   ///
   /// One set lookup. The followed set is base callsigns, rebuilt by
@@ -591,7 +604,7 @@ class XprsIngest {
     _noteOwner(p, from, _base(selfCallsign));
 
     if (p.type == 'moderate') XprsGroups.instance.offer(p);
-    final publicAct = _publicAct(p);
+    final publicAct = _publicAct(p) || _openGroupAct(p);
     // 12.9.8: what an always-on archiver takes first-hand, the others get.
     XprsArchiverPush.instance.offer(p, bearer: bearer);
     if (p.type == 'file') XprsFileIndex.instance.offer(p);
@@ -1238,7 +1251,7 @@ class XprsIngest {
     _noteOwner(p, fromC, self);
 
     if (p.type == 'moderate') XprsGroups.instance.offer(p);
-    final publicAct = _publicAct(p);
+    final publicAct = _publicAct(p) || _openGroupAct(p);
     XprsArchiverPush.instance.offer(p, bearer: 'rns');
     if (p.type == 'file') XprsFileIndex.instance.offer(p);
 

@@ -62,6 +62,7 @@ import '../xprs/xprs_passphrases.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_archiver_push.dart';
 import '../xprs/xprs_file_index.dart';
+import '../xprs/xprs_open_group_mods.dart';
 import '../xprs/xprs_public_moderators.dart';
 import '../xprs/xprs_public_moderators_sync.dart';
 import '../xprs/xprs_station_policy.dart';
@@ -106,6 +107,7 @@ class MeshService {
   StreamSubscription<void>? _publicModsSub;
   StreamSubscription<String>? _publicModsToldSub;
   StreamSubscription<void>? _publicModsListSub;
+  StreamSubscription<String>? _openModsSub;
   MeshService._();
   static final MeshService instance = MeshService._();
 
@@ -1228,6 +1230,25 @@ class MeshService {
         _publicModsSub = RnsService.instance.uplinkUps
             .listen((_) => unawaited(xprsSyncPublicModerators()));
         // A wapp showing those rooms is told, and reads the verdict again.
+        // 10.10.4: an open group's moderators. The published keys, or the
+        // key bound to the act's callsign; the record kept by the archive;
+        // and a removal in force deletes the message (idempotent: the
+        // archive remembers what it removed).
+        XprsOpenGroupMods.instance
+          ..signedByListed = XprsPublicModerators.instance.signedByListed
+          ..signedByAuthor = _signedByItsAuthor
+          ..stored = ((g) => [
+                for (final r in XprsArchive.instance
+                    .query(to: [g], types: const ['moderate'], limit: 512))
+                  '${r['wire'] ?? ''}',
+              ]);
+        _openModsSub?.cancel();
+        _openModsSub = XprsOpenGroupMods.instance.changes.listen((g) {
+          for (final id in XprsOpenGroupMods.instance.rosterOf(g).removed) {
+            XprsArchive.instance.purgeModerated(g, id);
+          }
+          CoreState.instance.changed(CoreState.moderation);
+        });
         _publicModsToldSub?.cancel();
         _publicModsListSub?.cancel();
         _publicModsToldSub = XprsPublicModerators.instance.removals.listen(

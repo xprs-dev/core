@@ -157,12 +157,23 @@ class XprsPublicModerators {
   /// The identifier [p] removes, when [p] is a listed moderator's removal
   /// standing at its own date; null otherwise. Does not record anything.
   String? judge(XprsPacket p, {int? nowMs}) {
-    if (!honoured || !shaped(p)) return null;
+    if (!shaped(p)) return null;
+    return signedByListed(p, nowMs: nowMs)
+        ? p['r']!.trim().toLowerCase()
+        : null;
+  }
+
+  /// True when [p], whatever it says, is signed by a key that was listed at
+  /// its own date. The check every act of authority over the public rooms
+  /// and the open groups (10.10.3, 10.10.4) starts from; budgeted, so it may
+  /// answer false for a real act during a flood (it is asked again with the
+  /// room).
+  bool signedByListed(XprsPacket p, {int? nowMs}) {
+    if (!honoured || !p.has('sig')) return false;
     final ts = xprsParseTs(p['ts']);
-    if (ts == null) return null;
+    if (ts == null) return false;
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    if (ts > now + _futureSlackMs) return null;
-    final id = p['r']!.trim().toLowerCase();
+    if (ts > now + _futureSlackMs) return false;
     final from = (p['f'] ?? '').trim().toUpperCase();
 
     // A callsign that signed an accepted act before: its key is tried first,
@@ -174,22 +185,22 @@ class XprsPublicModerators {
         if (!_spend(_knownChecks, now)) break;
         if (xprsVerifyUnder(p, m.key) == XprsSigState.verified) {
           _knownChecks.failed--;
-          return id;
+          return true;
         }
       }
     }
     for (final m in _list) {
       if (!m.standsAt(ts)) continue;
       if (before != null && _same(m.key, before)) continue;
-      if (!_spend(_checks, now)) return null;
+      if (!_spend(_checks, now)) return false;
       if (xprsVerifyUnder(p, m.key) == XprsSigState.verified) {
         _checks.failed--;
         if (_keyOf.length >= maxEntries) _keyOf.remove(_keyOf.keys.first);
         _keyOf[from] = m.key;
-        return id;
+        return true;
       }
     }
-    return null;
+    return false;
   }
 
   // A packet shaped like a removal costs one curve check per listed key on
