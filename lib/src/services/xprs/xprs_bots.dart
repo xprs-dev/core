@@ -140,6 +140,17 @@ class XprsBots {
   /// its bots are reached too. Null when it has no address.
   String? Function()? lx;
 
+  /// Where this install's mail is kept (9.12), in order of preference: a
+  /// bot is reached where its host is, so it names the same stations.
+  List<String> Function()? holds;
+
+  /// Hand one wire to one station by name (a holder of mail, an archiver).
+  Future<bool> Function(String call, String wire)? handTo;
+
+  /// Everybody besides the sender who holds a copy of [source] and must
+  /// hear its receipt (the relays in `via:`, the sender's mailboxes).
+  List<String> Function(XprsPacket source, String bot)? receiptHolders;
+
   /// The callsigns that own every bot here: the profiles on this device.
   List<String> Function() owners = () => DeviceIdentity.instance.localOwners();
 
@@ -352,11 +363,38 @@ class XprsBots {
     return p.fits ? p.encode() : null;
   }
 
-  /// Air a running bot's key binding.
+  /// The bot's `t:mailbox` (9.12): the stations that keep its mail while
+  /// its host is away. Null when the host named none.
+  String? mailboxWire(String call) {
+    final c = _norm(call);
+    final d = _scalar[c];
+    final list = [
+      for (final h in holds?.call() ?? const <String>[])
+        if (_norm(h).isNotEmpty && _norm(h) != c) _norm(h),
+    ];
+    if (d == null || list.isEmpty) return null;
+    final p = XprsPacket.parse(
+        't:mailbox f:$c ts:${xprsNowTs(nowMs())} hold:${list.join(",")}');
+    if (p == null) return null;
+    final signed = xprsSign(p, d);
+    return signed.fits ? signed.encode() : null;
+  }
+
+  /// Air a running bot's key binding and where its mail is kept, and leave
+  /// both with those stations: a station that never shared a radio with the
+  /// host then knows the bot's key, and where to write to it (the copy
+  /// arrives from the host's own address).
   Future<void> announce(String call) async {
     if (!runs(call)) return;
-    final w = identityWire(call);
-    if (w != null) await air?.call(w);
+    final wires = [identityWire(call), mailboxWire(call)].whereType<String>();
+    for (final w in wires) {
+      await air?.call(w);
+      for (final h in holds?.call() ?? const <String>[]) {
+        try {
+          await handTo?.call(_norm(h), w);
+        } catch (_) {}
+      }
+    }
   }
 
   /// Air the key binding of every running bot (at start, and on the
@@ -516,6 +554,11 @@ class XprsBots {
     }
     m.note(id);
 
+    // A message that reached its reader is acknowledged (9.7): to the
+    // sender, and to whoever holds a copy for them, or a station keeps
+    // delivering it for ever. A program read it, so it says `read`.
+    if (type == 'message') _acknowledge(to, from, id, p);
+
     String? text;
     var sealed = false;
     if (type == 'message') {
@@ -549,6 +592,18 @@ class XprsBots {
     delivered++;
     publish(topic, jsonEncode(row));
     return true;
+  }
+
+  void _acknowledge(String bot, String from, String id, XprsPacket source) {
+    final d = _scalar[bot];
+    final r = XprsPacket.parse(
+        't:receipt f:$bot d:$from r:$id ts:${xprsNowTs(nowMs())} s:read');
+    if (d == null || r == null) return;
+    final wire = xprsSign(r, d).encode();
+    air?.call(wire);
+    for (final h in receiptHolders?.call(source, bot) ?? const <String>[]) {
+      handTo?.call(h, wire);
+    }
   }
 
   /// Tests only.

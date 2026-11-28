@@ -640,7 +640,15 @@ class MeshService {
             await XprsPublisher.instance.publishWire(w);
           })
           ..bind = ((c, k) => XprsIngest.onIdentity?.call(c, k))
-          ..lx = (() => ourLxmfDest?.call());
+          ..lx = (() => ourLxmfDest?.call())
+          ..holds = (() => [
+                for (final c in XprsCatchup.instance.mailboxHoldCsv().split(','))
+                  if (c.trim().isNotEmpty) c.trim(),
+              ])
+          ..handTo = XprsPublisher.instance.handTo
+          ..receiptHolders = ((source, bot) =>
+              XprsMailbox.instance.receiptFanout(source, selfBase: bot));
+        XprsMailbox.instance.alsoOurs = XprsBots.instance.runs;
         unawaited(XprsBots.instance
             .ensure(reload: true)
             .then((_) => XprsBots.instance.announceAll())
