@@ -133,6 +133,7 @@ class XprsBots {
   final Map<String, String> _nsec = {};
   final Map<String, BigInt> _scalar = {};
   bool _loaded = false;
+  final Map<String, int> _announcedAt = {};
 
   // ── seams, so the whole gate runs in a unit test ──────────────────────
 
@@ -342,7 +343,7 @@ class XprsBots {
     if (perHour != null) b.perHour = perHour.clamp(1, 3600);
     await _save();
     if (b.on && (!wasOn || b.nick != oldNick || b.reach != oldReach)) {
-      await announce(b.callsign);
+      await announce(b.callsign, force: true);
     }
     return true;
   }
@@ -427,8 +428,15 @@ class XprsBots {
   /// both with those stations: a station that never shared a radio with the
   /// host then knows the bot's key, and where to write to it (the copy
   /// arrives from the host's own address).
-  Future<void> announce(String call) async {
+  Future<void> announce(String call, {bool force = false}) async {
     if (!runs(call)) return;
+    // Several things ask for an announcement at start (the mesh coming up,
+    // the identity cadence): one a minute is all the air owes any of them.
+    final c = _norm(call);
+    final last = _announcedAt[c];
+    final now = nowMs();
+    if (!force && last != null && now - last < 60 * 1000) return;
+    _announcedAt[c] = now;
     final wires = [identityWire(call), mailboxWire(call)].whereType<String>();
     for (final w in wires) {
       await air?.call(w);
@@ -462,7 +470,14 @@ class XprsBots {
     if (!runs(from)) return -2;
     if (p.type == 'identity' || p.has('sig')) return -3;
     // The time is the core's to write: a runner has no clock of its own.
-    if (!p.has('ts')) p = p.with_('ts', xprsNowTs(nowMs()));
+    // And an answer is never dated before what it answers: two machines
+    // inside the same second would otherwise show the reply first.
+    if (!p.has('ts')) {
+      var at = nowMs();
+      final asked = _meter[from]?.askedAt[(p['r'] ?? '').trim().toLowerCase()];
+      if (asked != null && at < asked + 1000) at = asked + 1000;
+      p = p.with_('ts', xprsNowTs(at));
+    }
     // What it says goes no further than it reaches (9.11).
     final me = _bots[from]!;
     if (me.reach != 'global' && !p.has('scope')) {
@@ -576,8 +591,16 @@ class XprsBots {
         refused++;
         return true;
       }
+      // A carried copy is not acted on (11.4) and is not answered either:
+      // on a busy network every relay's copy of one command arrives here,
+      // and a refusal for each is airtime spent saying the same thing.
       if ((p['via'] ?? '').trim().isNotEmpty) {
-        _refuse(b, p, 403, 'a command is not carried');
+        refused++;
+        return true;
+      }
+      // One refusal per command, however many times it is repeated.
+      if (m.refusedIds.contains(id)) {
+        repeats++;
         return true;
       }
       final ts = xprsParseTs(p['ts']);
@@ -587,10 +610,12 @@ class XprsBots {
           ((now - ts).abs() <= commandWindowMs ||
               (until != null && now <= until));
       if (!fresh) {
+        m.noteRefused(id);
         _refuse(b, p, 408, 'too old');
         return true;
       }
       if (!_mayCommand(b, from)) {
+        m.noteRefused(id);
         _refuse(b, p, 403, 'not on the allow list');
         return true;
       }
@@ -617,6 +642,8 @@ class XprsBots {
       return true;
     }
     m.note(id);
+    m.askedAt[id] = xprsParseTs(p['ts']) ?? nowMs();
+    if (m.askedAt.length > 128) m.askedAt.remove(m.askedAt.keys.first);
 
     // A message that reached its reader is acknowledged (9.7): to the
     // sender, and to whoever holds a copy for them, or a station keeps
@@ -676,6 +703,7 @@ class XprsBots {
     _nsec.clear();
     _scalar.clear();
     _meter.clear();
+    _announcedAt.clear();
     _loaded = false;
     delivered = refused = overBudget = repeats = outOfReach = notAnswered = 0;
   }
@@ -690,6 +718,17 @@ class _Meter {
 
   /// Sender to (hour started, count).
   final Map<String, (int, int)> _taken = {};
+
+  /// When each packet handed on was written (its `ts:`), by identifier.
+  final Map<String, int> askedAt = {};
+
+  /// Commands already refused out loud.
+  final List<String> refusedIds = [];
+
+  void noteRefused(String id) {
+    if (refusedIds.length >= 128) refusedIds.removeAt(0);
+    refusedIds.add(id);
+  }
 
   /// Messages that arrived sealed: their answers leave sealed.
   final List<String> sealed = [];

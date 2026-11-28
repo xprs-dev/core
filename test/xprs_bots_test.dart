@@ -121,16 +121,20 @@ void main() {
     expect(rows, isEmpty);
     expect(aired, isEmpty);
 
-    // Carried: refused out loud.
+    // Carried: not acted on, and not answered (one answer per relay's copy
+    // would be the same refusal many times).
     bots.offer(signed(owner, cmd(owner, extra: ' via:X3RLY7')), bearer: 'ble');
-    expect(XprsPacket.parse(aired.removeLast())!['code'], '403');
+    expect(aired, isEmpty);
+    expect(rows, isEmpty);
 
     // Too old.
     bots.offer(signed(owner, cmd(owner, at: now - 301 * 1000)), bearer: 'ble');
     expect(XprsPacket.parse(aired.removeLast())!['code'], '408');
 
-    // Not on the list.
+    // Not on the list: refused once, however often it is repeated.
     bots.offer(signed(stranger, cmd(stranger)), bearer: 'ble');
+    bots.offer(signed(stranger, cmd(stranger)), bearer: 'lan');
+    expect(aired, hasLength(1));
     final no = XprsPacket.parse(aired.removeLast())!;
     expect(no['code'], '403');
     expect(no['d'], stranger.call);
@@ -204,6 +208,8 @@ void main() {
     expect(back.has('x'), isTrue);
     expect(back.has('m'), isFalse);
     expect(back.has('ts'), isTrue, reason: 'the core writes the time');
+    expect(xprsParseTs(back['ts'])! > now, isTrue,
+        reason: 'dated after the message it answers, never the same second');
     expect(
         xprsReadBody(back,
                 ownKey: friend.key,

@@ -194,7 +194,11 @@ class XprsRedaction {
   /// [convo] is where it goes: `#LOCAL`, `#REGIONAL` and `#GLOBAL` are the
   /// undirected rooms (XPRS.md 9.11), anything else is a callsign or `#` + a
   /// group's X5 callsign. [pass] empty = the default.
-  Future<void> hide(String convo, String text, String pass) async {
+  ///
+  /// [parent] is the identifier of the message this one answers (7.4): it
+  /// travels as `r:`, never as words in front of the bars.
+  Future<void> hide(String convo, String text, String pass,
+      {String parent = ''}) async {
     final passphrase = pass.isEmpty ? XprsCrypto.kXrDefaultPassphrase : pass;
     final res = await offThread(xrRedactCompute,
         <String, dynamic>{'text': text, 'passphrase': passphrase});
@@ -206,7 +210,12 @@ class XprsRedaction {
     if (self.isEmpty) return _failed(convo);
 
     final wire = redactedWire(
-        self: self, convo: convo, ts: xprsNowTs(), xr: xr, barred: barred);
+        self: self,
+        convo: convo,
+        ts: xprsNowTs(),
+        xr: xr,
+        barred: barred,
+        parent: parent);
     final p = XprsPacket.parse(wire);
     if (p == null || !p.fits) return _failed(convo);
     if (!XprsPublisher.instance.mayAir(p)) return _failed(convo);
@@ -223,7 +232,13 @@ class XprsRedaction {
     XprsPassphrases.instance.cacheOpened(id, plainOf(text), passphrase);
     unawaited(XprsPublisher.instance.publishWire(wire));
     WappEventBroker.instance.publish('core', 'xprs.redacted',
-        jsonEncode({'convo': convo, 'id': id, 'm': barred, 'ok': true}));
+        jsonEncode({
+          'convo': convo,
+          'id': id,
+          'm': barred,
+          if (parent.isNotEmpty) 'parent': parent,
+          'ok': true,
+        }));
   }
 
   /// Tell the wapp its redaction did not go out. Every refusal here used to
@@ -275,18 +290,20 @@ class XprsRedaction {
     required String ts,
     required String xr,
     required String barred,
+    String parent = '',
   }) {
     final room = convo.trim();
+    final r = RegExp(r'^[0-9a-f]{6}$').hasMatch(parent) ? ' r:$parent' : '';
     switch (room.toUpperCase()) {
       case '#LOCAL':
-        return 't:message f:$self ts:$ts scope:local xr:$xr m:$barred';
+        return 't:message f:$self ts:$ts scope:local$r xr:$xr m:$barred';
       case '#REGIONAL':
-        return 't:message f:$self ts:$ts scope:regional xr:$xr m:$barred';
+        return 't:message f:$self ts:$ts scope:regional$r xr:$xr m:$barred';
       case '#GLOBAL':
-        return 't:message f:$self ts:$ts xr:$xr m:$barred';
+        return 't:message f:$self ts:$ts$r xr:$xr m:$barred';
     }
     final dest = room.startsWith('#') ? room.substring(1) : room;
-    return 't:message f:$self d:$dest ts:$ts xr:$xr m:$barred';
+    return 't:message f:$self d:$dest ts:$ts$r xr:$xr m:$barred';
   }
 }
 
