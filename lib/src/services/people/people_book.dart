@@ -58,6 +58,7 @@ class Person {
     this.npub = '',
     this.nsec = '',
     List<String>? ids,
+    List<String>? merged,
     this.nick = '',
     this.note = '',
     List<String>? tags,
@@ -65,6 +66,7 @@ class Person {
     required this.createdMs,
     int? updatedMs,
   })  : ids = ids ?? [],
+        merged = merged ?? [],
         tags = tags ?? [],
         updatedMs = updatedMs ?? createdMs;
 
@@ -79,6 +81,11 @@ class Person {
   /// nodes. Upper case.
   final List<String> ids;
 
+  /// The X1s this book made for records later merged into this one: they
+  /// still find the person, but nobody was ever met under them, so they are
+  /// not in [ids].
+  final List<String> merged;
+
   String nick;
   String note;
   final List<String> tags;
@@ -90,6 +97,7 @@ class Person {
   Iterable<String> get allIds sync* {
     yield id;
     yield* ids;
+    yield* merged;
   }
 
   /// The ID worth showing beside the nickname: the first one we met them
@@ -101,6 +109,7 @@ class Person {
         if (npub.isNotEmpty) 'npub': npub,
         if (nsec.isNotEmpty) 'nsec': nsec,
         if (ids.isNotEmpty) 'ids': ids,
+        if (merged.isNotEmpty) 'merged': merged,
         if (nick.isNotEmpty) 'nick': nick,
         if (note.isNotEmpty) 'note': note,
         if (tags.isNotEmpty) 'tags': tags,
@@ -121,6 +130,7 @@ class Person {
       npub: (j['npub'] ?? '').toString(),
       nsec: (j['nsec'] ?? '').toString(),
       ids: strs(j['ids']),
+      merged: strs(j['merged']),
       nick: (j['nick'] ?? '').toString(),
       note: (j['note'] ?? '').toString(),
       tags: strs(j['tags']),
@@ -177,7 +187,8 @@ class PeopleBook {
   }
 
   /// One person as a wapp reads it (hal_people_get / hal_people_find): what
-  /// the owner wrote, never the key behind our X1.
+  /// the owner wrote, never the key behind our X1. `id` is always the X1 this
+  /// book made; `ids` only ever holds IDs the person was met under.
   static Map<String, dynamic> forWapp(Person p) => {
         'id': p.id,
         'ids': p.ids,
@@ -390,9 +401,13 @@ class PeopleBook {
   void merge({required Person into, required Person from}) {
     if (!_ensure() || into.id == from.id) return;
     _unindex(from);
-    for (final a in from.allIds) {
+    for (final a in from.ids) {
       final n = norm(a);
       if (!into.allIds.any((x) => norm(x) == n)) into.ids.add(n);
+    }
+    for (final a in [from.id, ...from.merged]) {
+      final n = norm(a);
+      if (!into.allIds.any((x) => norm(x) == n)) into.merged.add(n);
     }
     if (into.nick.isEmpty) into.nick = from.nick;
     if (from.note.isNotEmpty) {

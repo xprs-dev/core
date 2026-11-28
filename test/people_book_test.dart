@@ -90,8 +90,13 @@ void main() {
     expect(p.nick, 'the farm node');
     expect(p.tags, ['farm']);
     expect(p.note, 'now on XPRS');
-    // The X1 we had made for the node still names the merged person.
+    // The X1 we had made for the node still names the merged person, but it
+    // is not an ID anybody was met under.
     expect(b.of(heard.id)!.id, xprs.id);
+    expect(p.ids, ['X1FARM', 'MT0000AAAA']);
+    expect(p.merged, [heard.id]);
+    expect(PeopleBook.forWapp(p)['ids'], ['X1FARM', 'MT0000AAAA']);
+    expect(PeopleBook.forWapp(p).containsKey('nsec'), isFalse);
     expect(book().people().length, 1, reason: 'the merged record is gone');
   });
 
