@@ -285,8 +285,11 @@ String? xprsCheckinPointWire(String me, XprsCheckinSettings s,
     b.write(' $k:$v');
   }
 
-  opt('file', s.badge);
+  // The place before the badge: a point is a place, and a badge that would
+  // push it out of the packet is the one left off (the firmware's order).
   opt('pos', pos);
+  if (!b.toString().contains(' pos:')) return null;
+  opt('file', s.badge);
   // m: runs to the end, whole: the core splits a long one into parts (6.6).
   if (s.welcome.isNotEmpty) b.write(' m:${s.welcome}');
   return b.toString();

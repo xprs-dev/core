@@ -97,7 +97,7 @@ void main() {
               pos: '38.7071,-9.1355'),
           't:event f:X3ROOF ts:2026-11-28_18:00:00 title:check-ins-open '
           'tag:checkin,park,in-person until:2026-11-28_19:00:00 '
-          'file:qA7d.png pos:38.7071,-9.1355 m:Hello there');
+          'pos:38.7071,-9.1355 file:qA7d.png m:Hello there');
       expect(
           xprsCheckinPointWire('X3ROOF', s,
               nowTs: 'x', untilTs: 'y', pos: ''),
