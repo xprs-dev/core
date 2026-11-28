@@ -197,12 +197,11 @@ class ProfileService {
   /// [callsignLength] defaults to four, so an nsec imported from an older
   /// install rebuilds exactly the callsign it had before.
   ///
-  /// [kind] picks the prefix (spec section 3): `X1` a person, `X2` a movable
-  /// station -- a ship, an aircraft, a bus, a car -- `X3` a fixed station,
-  /// relay or unattended equipment. All are derived from the same key by the
-  /// same arithmetic, so an `X2` or `X3` callsign is self-certifying exactly
-  /// as an `X1` one is -- the prefix says what kind of holder it is, not how
-  /// much anyone should believe it.
+  /// [kind] picks the prefix (spec section 3): `X1` a person, `X2` a bot,
+  /// `X3` a station. All are derived from the same key by the same
+  /// arithmetic, so each is self-certifying exactly as an `X1` is -- the
+  /// prefix says what kind of holder it is, not how much anyone should
+  /// believe it.
   IwiProfile buildFromNsec(String nsec,
       {String nickname = '',
       CallsignKind kind = CallsignKind.person,
@@ -217,7 +216,7 @@ class ProfileService {
     final callsign = switch (kind) {
       CallsignKind.person =>
         NostrKeyGenerator.deriveCallsign(npub, length: callsignLength),
-      CallsignKind.mobile =>
+      CallsignKind.bot =>
         NostrKeyGenerator.deriveMobileCallsign(npub, length: callsignLength),
       CallsignKind.station =>
         NostrKeyGenerator.deriveStationCallsign(npub, length: callsignLength),
@@ -363,4 +362,4 @@ class ProfileService {
 
 
 /// What kind of holder a callsign names (spec section 3).
-enum CallsignKind { person, mobile, station }
+enum CallsignKind { person, bot, station }

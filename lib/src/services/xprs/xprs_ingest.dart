@@ -182,6 +182,10 @@ class XprsIngest {
   /// each of those answers would pay a curve operation for other people's
   /// business (performance.md 8.15).
   static void _noteOwner(XprsPacket p, String from, String selfBase) {
+    // An owned station saying whether it is carried (14.3): a set lookup.
+    if (p.has('site')) {
+      XprsOwnedStations.instance.noteSite(_base(from), p['site'] ?? '');
+    }
     if (!XprsOwnedStations.isOwnerStatement(p)) return;
     final owner = p['owner'] ?? '';
     final st = _base(from);

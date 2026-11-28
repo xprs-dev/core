@@ -6,7 +6,7 @@
  *
  *   the live graph    services.any((s) => !{lxmf, lxmf-prop, node}.contains(s))
  *   the stored count  services.any((s) => s != 'lxmf' && s != 'lxmf-prop')
- *   the header badge  callsign.startsWith('X1' / 'X2' / 'X3')
+ *   the header badge  callsign.startsWith('X1' / 'X3')
  *
  * The first two differ by one word, which is why one screen said 715 XPRS
  * devices and the network had six. None of the three required a CALLSIGN, so a
@@ -32,8 +32,12 @@ enum XprsKind {
   /// `X1` — a person.
   user,
 
-  /// `X2` movable (a ship, a car), `X3` fixed (a relay, a mast).
+  /// `X3`, or a licensed callsign: a relay, a mast, a ship, a car.
   station,
+
+  /// `X2` — a bot: a program that acts by itself (XPRS.md 3.3). Whatever it
+  /// sends was written by a program, and every list says so.
+  bot,
 
   /// `X4` — automated equipment. Shown with the stations; it is not a person.
   device,
@@ -158,7 +162,8 @@ class XprsDevice {
   final String callsign;
   final XprsKind kind;
 
-  /// `X3` rather than `X2`. Only meaningful for [XprsKind.station].
+  /// An `X3` rather than a licensed callsign, which says nothing about
+  /// staying put. Only meaningful for [XprsKind.station].
   final bool fixed;
   final XprsEvidence evidence;
 
@@ -187,9 +192,9 @@ XprsKind? xprsKindOf(String callsign) {
   // offered a sealed message it can never open.
   if (xprsNetworkOf(c) != null) return XprsKind.foreign;
   if (c.startsWith('X1')) return XprsKind.user;
+  if (c.startsWith('X2')) return XprsKind.bot;
   if (c.startsWith('X4')) return XprsKind.device;
-  // X2, X3, or a licensed callsign. Nothing in a licence says movable or
-  // fixed, and guessing would be worse than saying station.
+  // X3 or a licensed callsign.
   return XprsKind.station;
 }
 
@@ -241,6 +246,7 @@ String xprsKindWord(XprsKind kind) => switch (kind) {
       XprsKind.user => 'user',
       XprsKind.station => 'station',
       XprsKind.device => 'device',
+      XprsKind.bot => 'bot',
       XprsKind.foreign => 'foreign',
     };
 
@@ -251,16 +257,18 @@ XprsKind? xprsKindFromWord(String word) =>
       'user' => XprsKind.user,
       'station' => XprsKind.station,
       'device' => XprsKind.device,
+      'bot' => XprsKind.bot,
       'foreign' => XprsKind.foreign,
       _ => null,
     };
 
 /// The prefix every holder of [kind] wears, so a store can select a kind by
-/// its index. Null for a station, which is `X2`, `X3` or a licensed callsign
-/// and so has no single prefix, and for a foreign node, which has two.
+/// its index. Null for a station, which is `X3` or a licensed callsign and so
+/// has no single prefix, and for a foreign node, which has two.
 String? xprsKindPrefix(XprsKind kind) => switch (kind) {
       XprsKind.user => 'X1',
       XprsKind.device => 'X4',
+      XprsKind.bot => 'X2',
       XprsKind.station => null,
       XprsKind.foreign => null,
     };

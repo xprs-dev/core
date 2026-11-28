@@ -626,7 +626,7 @@ class XprsCatchup {
   /// announce. Fire-once at start then on the daily period; retry on the next
   /// tick if no bearer took it, exactly like [_airIdentity].
   /// Who holds mail for us, in order of preference (9.12), as the `hold:`
-  /// list: our own movable stations first — a card in the owner's pocket
+  /// list: our own carried stations first — a card in the owner's pocket
   /// meets the owner more often than any archiver, and holds mail for them
   /// because this declaration names it — then the chosen archivers. A card
   /// is NOT added to the archiver list: it cannot serve history (12.9.4),
@@ -724,7 +724,6 @@ class XprsCatchup {
       // tank2, installed minutes earlier on a different network, already
       // resolved X3ARK to an LXMF destination two hops away through a public
       // hub. It could have asked at any moment; it just never knew it should.
-      ...RnsService.instance.announcedCallsigns(prefix: 'X2'),
       ...RnsService.instance.announcedCallsigns(prefix: 'X3'),
     ]) {
       final base = _base(c);
@@ -1050,7 +1049,7 @@ class XprsCatchup {
   /// archive it holds was unreachable for the sake of two string prefixes.
   ///
   /// [xprsKindOf] is that rule, and it already answers `station` for a licence
-  /// as well as for `X2` and `X3` (xprs_presence.dart:190, pinned by
+  /// as well as for `X3` (xprs_presence.dart, pinned by
   /// test/xprs_presence_test.dart).
   static bool _looksLikeStation(String call) =>
       xprsKindOf(call.trim().toUpperCase()) == XprsKind.station;

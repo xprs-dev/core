@@ -10,8 +10,9 @@
 ///
 /// What it is for: a station may ask its owner's phone where they both are
 /// (`q:pos`, section 8), and the answer is a person's position, so it goes
-/// to an owned station and nobody else; and an owned movable station (`X2`,
-/// a card in the owner's pocket) is the first mailbox the owner declares
+/// to an owned station and nobody else; and an owned station that is carried
+/// (a card in the owner's pocket, which says `site:portable` or
+/// `site:mobile`, XPRS.md 14.3) is the first mailbox the owner declares
 /// (9.12), because it sees the owner more than anything else does.
 ///
 /// Pure apart from persistence, which is injected; the verify is the caller's
@@ -26,6 +27,11 @@ class XprsOwnedStations {
   static final XprsOwnedStations instance = XprsOwnedStations._();
 
   final Set<String> _owned = {};
+
+  /// The owned stations that said they are carried. Kept with the set (an
+  /// entry is `CALL` or `CALL carried`), so a card is named before it is
+  /// heard again after a restart.
+  final Set<String> _carried = {};
   bool _loaded = false;
 
   /// Persistence, set at start: read once, written on every change.
@@ -38,18 +44,51 @@ class XprsOwnedStations {
   void _ensure() {
     if (_loaded) return;
     _loaded = true;
-    _owned.addAll(load().map(_norm).where((c) => c.isNotEmpty));
+    for (final e in load()) {
+      final parts = e.trim().split(RegExp(r'\s+'));
+      final c = _norm(parts.first);
+      if (c.isEmpty) continue;
+      _owned.add(c);
+      if (parts.length > 1 && parts[1] == 'carried') _carried.add(c);
+    }
   }
+
+  void _save() => save([
+        for (final c in _owned.toList()..sort())
+          _carried.contains(c) ? '$c carried' : c,
+      ]);
 
   bool isOwned(String call) {
     _ensure();
     return _owned.contains(_norm(call));
   }
 
-  /// The owned movable stations (`X2`), in a stable order.
+  /// The owned stations that are carried, in a stable order.
   List<String> get portable {
     _ensure();
-    return _owned.where((c) => c.startsWith('X2')).toList()..sort();
+    return _owned.where(_carried.contains).toList()..sort();
+  }
+
+  /// An owned station said where it stands (`site:`, XPRS.md 14.3):
+  /// `portable` and `mobile` are carried, `fixed` and `temporary` are not,
+  /// and any other word changes nothing. Not verified: it only orders the
+  /// stations this profile already owns.
+  void noteSite(String from, String site) {
+    _ensure();
+    final st = _norm(from);
+    if (!_owned.contains(st)) return;
+    final w = site.trim().toLowerCase();
+    final bool changed;
+    if (w == 'portable' || w == 'mobile') {
+      changed = _carried.add(st);
+    } else if (w == 'fixed' || w == 'temporary') {
+      changed = _carried.remove(st);
+    } else {
+      return;
+    }
+    if (!changed) return;
+    _save();
+    onChanged?.call();
   }
 
   List<String> get all {
@@ -79,7 +118,8 @@ class XprsOwnedStations {
     final mine = _list(ownerCsv).contains(_norm(selfBase));
     final changed = mine ? _owned.add(st) : _owned.remove(st);
     if (!changed) return;
-    save(_owned.toList()..sort());
+    if (!mine) _carried.remove(st);
+    _save();
     onChanged?.call();
   }
 
@@ -92,6 +132,7 @@ class XprsOwnedStations {
   /// Tests only.
   void resetForTest() {
     _owned.clear();
+    _carried.clear();
     _loaded = false;
     onChanged = null;
   }

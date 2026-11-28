@@ -103,13 +103,13 @@ void main() {
     test('a beacon that gave its callsign and its address together is trusted',
         () {
       final d = classifyXprs(const XprsCandidate(
-        pairedCallsign: 'X2SHIP',
+        pairedCallsign: 'X3SHIP',
         announceBearer: 'lan',
         announceFresh: true,
       ))!;
       expect(d.evidence, XprsEvidence.beaconPairing);
       expect(d.kind, XprsKind.station);
-      expect(d.fixed, isFalse, reason: 'X2 moves');
+      expect(d.fixed, isTrue);
     });
   });
 
@@ -178,12 +178,12 @@ void main() {
   });
 
   group('kind, from the callsign and nothing else', () {
-    test('X1 is a person, X2/X3 are stations, X4 is equipment', () {
+    test('X1 is a person, X2 a bot, X3 a station, X4 is equipment', () {
       XprsDevice of(String c) =>
           classifyXprs(XprsCandidate(announcedCallsign: c, heardOnAir: true))!;
       expect(of('X1ARKL').kind, XprsKind.user);
-      expect(of('X2SHIP').kind, XprsKind.station);
-      expect(of('X2SHIP').fixed, isFalse);
+      expect(of('X2WX7K').kind, XprsKind.bot);
+      expect(of('X2WX7K').kindWord, 'bot');
       expect(of('X3MAST').kind, XprsKind.station);
       expect(of('X3MAST').fixed, isTrue);
       expect(of('X4PUMP').kind, XprsKind.device);
@@ -225,7 +225,7 @@ void main() {
     test('one rule, the whole table', () {
       expect(xprsKindOf('X1A67X'), XprsKind.user);
       expect(xprsKindOf('X1A67X-9'), XprsKind.user);
-      expect(xprsKindOf('X2BOA3'), XprsKind.station);
+      expect(xprsKindOf('X2BOA3'), XprsKind.bot);
       expect(xprsKindOf('X3RLY7'), XprsKind.station);
       expect(xprsKindOf('x4pl3m'), XprsKind.device);
       expect(xprsKindOf('CT1ABC-9'), XprsKind.station);
@@ -237,7 +237,9 @@ void main() {
       expect(xprsKindPrefix(XprsKind.device), 'X4');
       expect(xprsKindPrefix(XprsKind.user), 'X1');
       expect(xprsKindPrefix(XprsKind.station), isNull,
-          reason: 'X2, X3 or a licence: no single prefix');
+          reason: 'X3 or a licence: no single prefix');
+      expect(xprsKindPrefix(XprsKind.bot), 'X2');
+      expect(xprsKindFromWord('bot'), XprsKind.bot);
       expect(xprsKindFromWord('device'), XprsKind.device);
       expect(xprsKindFromWord('group'), isNull);
     });
@@ -267,7 +269,7 @@ void main() {
     test('what an address names, for a wapp filing a conversation', () {
       expect(xprsAddressKind('X1RD89'), 'user');
       expect(xprsAddressKind('X3RLY7'), 'station');
-      expect(xprsAddressKind('X2BOA3'), 'station');
+      expect(xprsAddressKind('X2BOA3'), 'bot');
       expect(xprsAddressKind('X4PUMP'), 'device');
       expect(xprsAddressKind('X5A3F2'), 'closed');
       expect(xprsAddressKind('CT1ABC'), 'station');
