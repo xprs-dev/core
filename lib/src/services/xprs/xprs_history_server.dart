@@ -312,6 +312,18 @@ class XprsHistoryServer {
       }
       selfBase = dev.callsign;
     }
+    // A headless server's only profile IS its station (X3), so the branch
+    // above never runs there, and `q:policy` went unanswered: nobody could
+    // learn that a fresh server is waiting for an owner, or whose it is.
+    // Asked of the station, it is the station's to answer, as above.
+    if (dev.ready &&
+        dev.callsign == selfBase &&
+        dev.isDevice(p['d'] ?? '') &&
+        p.type == 'request' &&
+        (p['q'] ?? '').split(',').map((w) => w.trim()).contains('policy')) {
+      _onDeviceAsk(p);
+      return;
+    }
     if (_base(p['d'] ?? '') != selfBase) return;
     // `q:identity` (section 18.1) asks for the key binding directly instead of
     // waiting up to thirty minutes for the next announcement. Answering costs
