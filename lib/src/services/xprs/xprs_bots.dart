@@ -1,0 +1,568 @@
+/*
+ * XprsBots -- the bots this install runs (XPRS.md 3.3).
+ *
+ * A bot is a station with an `X2` callsign: a keypair of its own, "whose
+ * private half the machine that runs it holds". This is that holding. What
+ * the bot DOES is a wapp's business (what a command word means, what to
+ * answer); everything that needs the key or the wire is here:
+ *
+ *   - making the key, and keeping it with the profile that owns the bot
+ *     (`xprs/bots.json` in the profile's storage, encrypted when the profile
+ *     is). A wapp names a bot by callsign and never sees the key;
+ *   - signing what the bot says: the publisher asks [scalarFor] for a wire
+ *     whose `f:` is one of ours (the third signer beside the person's `X1`
+ *     and the device's `X3`);
+ *   - the gate of section 11.4 for what is addressed to it, in the order the
+ *     firmware and XprsDeviceAdmin use: a command is never carried (`via:`),
+ *     its signature verifies, it is fresh (300 s, or `until:`), its sender is
+ *     on the bot's list, and a repeat is answered again and acted on once.
+ *     Every refusal is said out loud with the code 11.1 gives it;
+ *   - the budget of section 30.2: so many packets an hour from one sender,
+ *     `429` past it;
+ *   - opening a message sealed to the bot (6.2), which only the key can.
+ *
+ * What passes is handed to whoever runs bots on [topic], one row per packet,
+ * and the answer comes back through [say]. A bot that is switched off hears
+ * nothing and says nothing.
+ *
+ * Nothing here knows a wapp (docs/architecture.md 3): `runner` is a word the
+ * owner of the bot wrote and reads back.
+ */
+library;
+
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:hex/hex.dart';
+import 'package:reticulum/reticulum.dart'
+    show NostrCrypto, NostrKeyGenerator;
+
+import '../../profile/device_identity.dart';
+import '../../profile/profile_service.dart';
+import '../events/wapp_event_broker.dart';
+import '../log_service.dart';
+import 'xprs_archive.dart';
+import 'xprs_body.dart';
+import 'xprs_id.dart';
+import 'xprs_packet.dart';
+import 'xprs_sig.dart';
+import 'xprs_vocab.dart';
+
+/// One bot: what anybody may know of it. The key is not here.
+class XprsBot {
+  XprsBot({
+    required this.callsign,
+    required this.npub,
+    this.nick = '',
+    this.about = '',
+    this.runner = '',
+    this.on = false,
+    this.allow = 'owner',
+    this.perHour = XprsBots.defaultPerHour,
+  });
+
+  final String callsign;
+  final String npub;
+
+  /// The name it gives itself in its `t:identity` (6.3.1).
+  String nick;
+
+  /// A line about itself (6.3.2): what it does, which words it knows.
+  String about;
+
+  /// Whoever runs it, in that owner's own words. Opaque here.
+  String runner;
+
+  /// Running: it hears what is addressed to it and may speak.
+  bool on;
+
+  /// Who may COMMAND it (11.4): `owner` (the profiles on this device),
+  /// `all`, or a comma-separated list of callsigns (the owners are always
+  /// on it). Anybody may write to it; this is about `t:command`.
+  String allow;
+
+  /// Packets it takes from one sender in an hour (30.2).
+  int perHour;
+
+  Map<String, dynamic> toJson() => {
+        'callsign': callsign,
+        'npub': npub,
+        'nick': nick,
+        'about': about,
+        'runner': runner,
+        'on': on,
+        'allow': allow,
+        'perHour': perHour,
+      };
+}
+
+class XprsBots {
+  XprsBots._();
+  static final XprsBots instance = XprsBots._();
+
+  /// What a runner subscribes to: one row per packet that passed the gate.
+  static const String topic = 'xprs.bot';
+
+  /// The list changed (made, removed, switched, renamed).
+  static const String changedTopic = 'core.bots';
+
+  static const int defaultPerHour = 30;
+  static const int maxBots = 16;
+  static const String _file = 'xprs/bots.json';
+
+  /// 11.4: a command is good for 300 seconds from its `ts:`.
+  static const int commandWindowMs = 300 * 1000;
+
+  final Map<String, XprsBot> _bots = {};
+  final Map<String, String> _nsec = {};
+  final Map<String, BigInt> _scalar = {};
+  bool _loaded = false;
+
+  // ── seams, so the whole gate runs in a unit test ──────────────────────
+
+  /// Read and write the stored list. Default: the active profile's storage.
+  Future<Map<String, dynamic>?> Function() read = _readProfile;
+  Future<void> Function(Map<String, dynamic> doc) write = _writeProfile;
+
+  /// Air one composed wire (the publisher signs it by its `f:`).
+  Future<void> Function(String wire)? air;
+
+  /// The sender's public key (x-only), or null when it is not known.
+  Uint8List? Function(String callsign) keyOf =
+      (c) => XprsArchive.instance.keyResolver?.call(c);
+
+  /// Teach the key resolver a bot's key (callsign, x-only hex): a station
+  /// never hears its own announcement, and the person on this phone seals
+  /// to the bot and checks what it signs like anybody else.
+  void Function(String callsign, String pubHex)? bind;
+
+  /// Where to write to this install over Reticulum (`lx:`), which is where
+  /// its bots are reached too. Null when it has no address.
+  String? Function()? lx;
+
+  /// The callsigns that own every bot here: the profiles on this device.
+  List<String> Function() owners = () => DeviceIdentity.instance.localOwners();
+
+  /// Hand a row to the runners. Returns how many took it.
+  int Function(String topic, String json) publish =
+      (t, j) => WappEventBroker.instance.publish('core', t, j);
+
+  int Function() nowMs = () => DateTime.now().millisecondsSinceEpoch;
+
+  // ── counters, for /api and the log ────────────────────────────────────
+  int delivered = 0;
+  int refused = 0;
+  int overBudget = 0;
+  int repeats = 0;
+
+  static Future<Map<String, dynamic>?> _readProfile() async {
+    final st = ProfileService.instance.activeProfileStorage();
+    if (st == null) return null;
+    try {
+      return await st.readJson(_file);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _writeProfile(Map<String, dynamic> doc) async {
+    final st = ProfileService.instance.activeProfileStorage();
+    if (st == null) return;
+    await st.writeString(_file, jsonEncode(doc));
+  }
+
+  static String _norm(String c) =>
+      NostrCrypto.bareCallsign(c).trim().toUpperCase();
+
+  /// Load the profile's bots. Idempotent; call again after a profile switch
+  /// with [reload].
+  Future<void> ensure({bool reload = false}) async {
+    if (_loaded && !reload) return;
+    _loaded = true;
+    _bots.clear();
+    _nsec.clear();
+    _scalar.clear();
+    final doc = await read();
+    final list = doc?['bots'];
+    if (list is! List) return;
+    for (final e in list) {
+      if (e is! Map) continue;
+      final nsec = (e['nsec'] ?? '').toString();
+      final npub = (e['npub'] ?? '').toString();
+      final call = _norm((e['callsign'] ?? '').toString());
+      if (!call.startsWith('X2') ||
+          NostrKeyGenerator.derivePublicKey(nsec) != npub) {
+        continue;
+      }
+      final d = _scalarOf(nsec);
+      if (d == null) continue;
+      _bots[call] = XprsBot(
+        callsign: call,
+        npub: npub,
+        nick: (e['nick'] ?? '').toString(),
+        about: (e['about'] ?? '').toString(),
+        runner: (e['runner'] ?? '').toString(),
+        on: e['on'] == true,
+        allow: (e['allow'] ?? 'owner').toString(),
+        perHour: (e['perHour'] as num?)?.toInt() ?? defaultPerHour,
+      );
+      _nsec[call] = nsec;
+      _scalar[call] = d;
+      _bind(call, npub);
+    }
+  }
+
+  void _bind(String call, String npub) {
+    final hex = NostrKeyGenerator.getPublicKeyHex(npub);
+    if (hex != null) bind?.call(call, hex);
+  }
+
+  static BigInt? _scalarOf(String nsec) {
+    try {
+      var d = BigInt.zero;
+      for (final b in HEX.decode(NostrCrypto.decodeNsec(nsec))) {
+        d = (d << 8) | BigInt.from(b);
+      }
+      return d;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _save() async {
+    await write({
+      'bots': [
+        for (final b in _bots.values) {...b.toJson(), 'nsec': _nsec[b.callsign]},
+      ],
+    });
+    publish(changedTopic, jsonEncode({'bots': _bots.length}));
+  }
+
+  // ── the list ──────────────────────────────────────────────────────────
+
+  List<XprsBot> get all =>
+      _bots.values.toList()..sort((a, b) => a.callsign.compareTo(b.callsign));
+
+  XprsBot? bot(String call) => _bots[_norm(call)];
+
+  /// Is [call] a bot of ours, running or not?
+  bool isOurs(String call) => _bots.containsKey(_norm(call));
+
+  /// Is [call] a bot of ours that is running? One map lookup: the receive
+  /// funnel asks this for every packet with an `X2` in `d:`.
+  bool runs(String call) => _bots[_norm(call)]?.on ?? false;
+
+  /// The key a wire from [from] is signed with, or null when [from] is not
+  /// a running bot of ours.
+  BigInt? scalarFor(String from) {
+    final c = _norm(from);
+    return (_bots[c]?.on ?? false) ? _scalar[c] : null;
+  }
+
+  /// Make a bot: a fresh key and the `X2` callsign it derives. Off until
+  /// [update] switches it on. Null when the list is full.
+  Future<XprsBot?> create({String nick = '', String runner = ''}) async {
+    await ensure();
+    if (_bots.length >= maxBots) return null;
+    final keys = NostrKeyGenerator.generateKeyPair(
+        callsignLength: NostrCrypto.kDefaultCallsignLength);
+    final call = _norm(NostrKeyGenerator.deriveMobileCallsign(keys.npub,
+        length: NostrCrypto.kDefaultCallsignLength));
+    final d = _scalarOf(keys.nsec);
+    if (d == null || _bots.containsKey(call)) return null;
+    final b = XprsBot(
+        callsign: call,
+        npub: keys.npub,
+        nick: xprsNickValue(nick),
+        runner: runner);
+    _bots[call] = b;
+    _nsec[call] = keys.nsec;
+    _scalar[call] = d;
+    _bind(call, keys.npub);
+    await _save();
+    LogService.instance.add('bots: made $call');
+    return b;
+  }
+
+  /// Change what the owner may change. Switching a bot on airs its key
+  /// binding, so the first thing it says can be verified.
+  Future<bool> update(String call,
+      {String? nick,
+      String? about,
+      String? runner,
+      bool? on,
+      String? allow,
+      int? perHour}) async {
+    await ensure();
+    final b = _bots[_norm(call)];
+    if (b == null) return false;
+    final wasOn = b.on;
+    final oldNick = b.nick;
+    if (nick != null) b.nick = xprsNickValue(nick);
+    if (about != null) b.about = about.trim();
+    if (runner != null) b.runner = runner;
+    if (on != null) b.on = on;
+    if (allow != null) b.allow = _cleanAllow(allow);
+    if (perHour != null) b.perHour = perHour.clamp(1, 3600);
+    await _save();
+    if (b.on && (!wasOn || b.nick != oldNick)) await announce(b.callsign);
+    return true;
+  }
+
+  Future<bool> remove(String call) async {
+    await ensure();
+    final c = _norm(call);
+    if (_bots.remove(c) == null) return false;
+    _nsec.remove(c);
+    _scalar.remove(c);
+    _meter.remove(c);
+    await _save();
+    LogService.instance.add('bots: removed $c');
+    return true;
+  }
+
+  static String _cleanAllow(String v) {
+    final w = v.trim().toLowerCase();
+    if (w == 'owner' || w == 'all') return w;
+    final calls = v
+        .split(',')
+        .map(_norm)
+        .where((c) => c.isNotEmpty)
+        .toSet()
+        .take(16)
+        .join(',');
+    return calls.isEmpty ? 'owner' : calls;
+  }
+
+  // ── saying ────────────────────────────────────────────────────────────
+
+  /// The bot's key binding (6.3), with the name it gives itself: signed
+  /// with its own key, so whoever hears it can check everything after.
+  String? identityWire(String call) {
+    final b = _bots[_norm(call)];
+    final d = _scalar[_norm(call)];
+    if (b == null || d == null) return null;
+    final nick = b.nick.isEmpty ? '' : ' nick:${b.nick}';
+    final at = (lx?.call() ?? '').trim();
+    final where = at.isEmpty ? '' : ' lx:$at';
+    var p = XprsPacket.parse('t:identity f:${b.callsign} '
+        'ts:${xprsNowTs(nowMs())} k:${b.npub}$nick$where');
+    if (p == null) return null;
+    p = xprsSign(p, d);
+    return p.fits ? p.encode() : null;
+  }
+
+  /// Air a running bot's key binding.
+  Future<void> announce(String call) async {
+    if (!runs(call)) return;
+    final w = identityWire(call);
+    if (w != null) await air?.call(w);
+  }
+
+  /// Air the key binding of every running bot (at start, and on the
+  /// identity cadence of whoever calls it).
+  Future<void> announceAll() async {
+    await ensure();
+    for (final b in all) {
+      if (b.on) await announce(b.callsign);
+    }
+  }
+
+  /// Something a bot says: [wire] must parse and its `f:` must be a running
+  /// bot of ours. The publisher signs it. A `t:result` is remembered against
+  /// the command it names, to be said again if the command is repeated
+  /// (11.4). Returns 0, or -1 (does not parse), -2 (not a running bot of
+  /// ours), -3 (a self-generated callsign may not pose as somebody else:
+  /// `f:` is fixed, the rest is the runner's).
+  int say(String wire) {
+    final p = XprsPacket.parse(wire.trim());
+    if (p == null) return -1;
+    final from = _norm(p['f'] ?? '');
+    if (!runs(from)) return -2;
+    if (p.type == 'identity' || p.has('sig')) return -3;
+    if (p.type == 'result') {
+      final r = (p['r'] ?? '').trim().toLowerCase();
+      if (r.isNotEmpty) _remember(from, r, wire.trim());
+    }
+    final f = air;
+    if (f != null) f(wire.trim());
+    return 0;
+  }
+
+  // ── hearing ───────────────────────────────────────────────────────────
+
+  /// Per bot: the commands answered (id to the last result said), and how
+  /// many packets each sender was let through this hour.
+  final Map<String, _Meter> _meter = {};
+
+  void _remember(String bot, String id, String wire) {
+    final m = _meter.putIfAbsent(bot, _Meter.new);
+    m.answered.remove(id);
+    if (m.answered.length >= 64) m.answered.remove(m.answered.keys.first);
+    m.answered[id] = wire;
+  }
+
+  bool _mayCommand(XprsBot b, String from) {
+    if (owners().map(_norm).contains(from)) return true;
+    if (b.allow == 'all') return true;
+    if (b.allow == 'owner') return false;
+    return b.allow.split(',').contains(from);
+  }
+
+  void _refuse(XprsBot b, XprsPacket cmd, int code, String why) {
+    refused++;
+    final to = _norm(cmd['f'] ?? '');
+    if (to.isEmpty) return;
+    final w = 't:result f:${b.callsign} d:$to ts:${xprsNowTs(nowMs())} '
+        'r:${xprsIdentifier(cmd)} code:$code m:$why';
+    air?.call(w);
+  }
+
+  /// A packet off any lane. True when its `d:` is a bot of ours: it is then
+  /// this station's own traffic, never somebody else's mail to carry. What
+  /// passes the gate is published on [topic].
+  bool offer(XprsPacket p, {required String bearer}) {
+    final to = _norm(p['d'] ?? '');
+    if (!to.startsWith('X2')) return false;
+    final b = _bots[to];
+    if (b == null) return false;
+    if (!b.on) return true;
+    final from = _norm(p['f'] ?? '');
+    if (from.isEmpty || from == to) return true;
+    final type = p.type;
+    if (type != 'command' && type != 'message' && type != 'request') {
+      return true;
+    }
+    // A part of a split message is not a message (6.6). A bot is written to
+    // in one packet for now.
+    if (p.has('n')) return true;
+    final m = _meter.putIfAbsent(to, _Meter.new);
+    final id = xprsIdentifier(p);
+
+    final sig = p.has('sig')
+        ? xprsVerify(p, keyOf(from))
+        : XprsSigState.unsigned;
+
+    if (type == 'command') {
+      // 11.4, in order. Unsigned or unverifiable is discarded, not answered:
+      // there is nobody proven to answer to.
+      if (sig != XprsSigState.verified) {
+        refused++;
+        return true;
+      }
+      if ((p['via'] ?? '').trim().isNotEmpty) {
+        _refuse(b, p, 403, 'a command is not carried');
+        return true;
+      }
+      final ts = xprsParseTs(p['ts']);
+      final until = xprsParseTs(p['until']);
+      final now = nowMs();
+      final fresh = ts != null &&
+          ((now - ts).abs() <= commandWindowMs ||
+              (until != null && now <= until));
+      if (!fresh) {
+        _refuse(b, p, 408, 'too old');
+        return true;
+      }
+      if (!_mayCommand(b, from)) {
+        _refuse(b, p, 403, 'not on the allow list');
+        return true;
+      }
+      final said = m.answered[id];
+      if (said != null) {
+        // Repeating a command does not repeat the action: the answer again.
+        repeats++;
+        air?.call(said);
+        return true;
+      }
+      if (m.seen.contains(id)) {
+        repeats++;
+        return true;
+      }
+    } else if (m.seen.contains(id)) {
+      repeats++;
+      return true;
+    }
+
+    // 30.2: a bounded number of answers per period, refused out loud.
+    if (!owners().map(_norm).contains(from) && !m.take(from, b.perHour, nowMs())) {
+      overBudget++;
+      if (type == 'command') _refuse(b, p, 429, 'over budget, ask later');
+      return true;
+    }
+    m.note(id);
+
+    String? text;
+    var sealed = false;
+    if (type == 'message') {
+      sealed = p.has('x');
+      final k = keyOf(from);
+      text = xprsReadBody(p,
+              ownKey: _scalar[to], senderKeyHex: k == null ? null : HEX.encode(k))
+          .clear;
+      // Sealed to a key we could not open with: nothing to hand on.
+      if (sealed && text == null) return true;
+    }
+
+    final row = <String, dynamic>{
+      'bot': to,
+      'id': id,
+      'type': type,
+      'from': p['f'] ?? '',
+      'ts': p['ts'] ?? '',
+      'sig': sig.name,
+      'sealed': sealed,
+      'bearer': bearer,
+      if (text != null) 'text': text,
+      // Every field, in order, as the packet door hands them (WappDelivery),
+      // the sealed blob left out: it is in `text` now.
+      'fields': [
+        for (final f in p.fields)
+          if (f.key != 'x' && f.key != 'sig') [f.key, f.value],
+      ],
+    };
+    delivered++;
+    publish(topic, jsonEncode(row));
+    return true;
+  }
+
+  /// Tests only.
+  void resetForTest() {
+    _bots.clear();
+    _nsec.clear();
+    _scalar.clear();
+    _meter.clear();
+    _loaded = false;
+    delivered = refused = overBudget = repeats = 0;
+  }
+}
+
+class _Meter {
+  /// Command id to the result last said for it.
+  final Map<String, String> answered = {};
+
+  /// Identifiers already handed on, so a copy heard twice wakes nobody.
+  final List<String> seen = [];
+
+  /// Sender to (hour started, count).
+  final Map<String, (int, int)> _taken = {};
+
+  void note(String id) {
+    if (seen.length >= 128) seen.removeAt(0);
+    seen.add(id);
+  }
+
+  bool take(String from, int perHour, int now) {
+    final cur = _taken[from];
+    if (cur == null || now - cur.$1 >= 3600 * 1000) {
+      if (cur == null && _taken.length >= 256) {
+        _taken.remove(_taken.keys.first);
+      }
+      _taken[from] = (now, 1);
+      return true;
+    }
+    if (cur.$2 >= perHour) return false;
+    _taken[from] = (cur.$1, cur.$2 + 1);
+    return true;
+  }
+}

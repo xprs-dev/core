@@ -39,6 +39,7 @@ import '../xprs/xprs_catchup.dart';
 import '../people/xprs_people.dart';
 import '../xprs/xprs_line.dart';
 import '../xprs/xprs_tcp.dart';
+import '../xprs/xprs_bots.dart';
 import '../xprs/xprs_command_courier.dart';
 import '../xprs/xprs_files.dart';
 import '../xprs/xprs_file_acl.dart';
@@ -632,6 +633,18 @@ class MeshService {
           ..serveClaim = _serveClaim
           ..install();
         XprsCommandCourier.instance.toSelf = _commandToOwnDevice;
+        // The bots this profile runs (XPRS.md 3.3): their keys, what they
+        // say and what is addressed to them.
+        XprsBots.instance
+          ..air = ((w) async {
+            await XprsPublisher.instance.publishWire(w);
+          })
+          ..bind = ((c, k) => XprsIngest.onIdentity?.call(c, k))
+          ..lx = (() => ourLxmfDest?.call());
+        unawaited(XprsBots.instance
+            .ensure(reload: true)
+            .then((_) => XprsBots.instance.announceAll())
+            .catchError((_) {}));
         XprsGossip.instance
             .init(wappsDataStorage(prefs).getAbsolutePath('xprs_gossip.zx'));
         // Who each key is and how its holder is reached (XprsPeople): inside

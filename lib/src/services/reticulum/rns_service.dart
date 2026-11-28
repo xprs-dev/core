@@ -2882,7 +2882,10 @@ class RnsService {
   /// -- the archiver -- finds where to write. Callsign -> dest, bounded.
   final Map<String, String> _lxmfAlias = {};
 
-  static bool _isStationCall(String c) => c.startsWith('X3');
+  /// A second name on a person's address: the device's `X3`, or a bot the
+  /// install runs (`X2`, XPRS.md 3.3), which is reached where its host is.
+  static bool _isStationCall(String c) =>
+      c.startsWith('X3') || c.startsWith('X2');
 
   void noteLxmfCallsign(String destHex, String callsign) {
     final d = destHex.trim().toLowerCase();
