@@ -44,6 +44,7 @@ import 'xprs_ingest.dart';
 import 'xprs_owned_stations.dart';
 import 'xprs_packet.dart';
 import 'xprs_archive_policy.dart';
+import 'xprs_checkin_point.dart';
 import 'xprs_device_admin.dart';
 import 'xprs_publisher.dart';
 import 'xprs_sig.dart';
@@ -51,6 +52,7 @@ import 'xprs_vocab.dart';
 import 'package:xprs_core/src/platform/core_host.dart';
 import '../../profile/device_identity.dart';
 import 'xprs_self.dart';
+import 'xprs_shared_position.dart';
 import 'xprs_station_policy.dart';
 
 class XprsHistoryServer {
@@ -286,6 +288,14 @@ class XprsHistoryServer {
     // before, for the stations that chose it before the move.
     final dev = DeviceIdentity.instance;
     final person = selfBase;
+    // A chaser's check-in at this station (11.9.1): the station gives it
+    // itself when its owners opened a point (XprsCheckinPoint).
+    if (dev.ready &&
+        dev.isDevice(p['d'] ?? '') &&
+        XprsCheckinPoint.isAsk(p)) {
+      _onCheckinAsk(p, bearer: bearer);
+      return;
+    }
     // An owner's `cmd:set` to the device (11.9): the station being
     // administered, on whatever lane the command arrived (XprsDeviceAdmin).
     if (dev.ready &&
@@ -1033,7 +1043,8 @@ class XprsHistoryServer {
     final dev = DeviceIdentity.instance;
     final key = dev.scalar;
     final wire = xprsPolicyReportWire(
-        dev.callsign, _base(to), XprsDeviceAdmin.instance.policy());
+        dev.callsign, _base(to), XprsDeviceAdmin.instance.policy(),
+        point: XprsDeviceAdmin.instance.pointKeys());
     final parsed = wire == null ? null : XprsPacket.parse(wire);
     if (parsed == null || key == null) return;
     // Long enough to cross a phone's advert window (see _airPos).
@@ -1088,6 +1099,93 @@ class XprsHistoryServer {
     return true;
   }
 
+  /// A check-in asked of the device's X3 (11.9.1): decided by the rule the
+  /// Check-in wapp always applied (xprsCheckinDecide), answered as the X3,
+  /// signed with its key. The same ask again gets the same certificate
+  /// again, byte for byte, so it collapses at the asker. A station with no
+  /// point open answers 404 at once, as to any command it does not take.
+  void _onCheckinAsk(XprsPacket p, {required String bearer}) {
+    final dev = DeviceIdentity.instance;
+    final key = dev.scalar;
+    final from = _base(p['f'] ?? '');
+    if (key == null || from.isEmpty || from == dev.callsign) return;
+    final point = XprsCheckinPoint.instance;
+    final id = xprsIdentifier(p);
+    final again = point.givenFor(id);
+    if (again != null) {
+      unawaited(_air('xprs-checkin:$id', again, const Duration(seconds: 30),
+          to: from));
+      return;
+    }
+    final now = DateTime.now();
+    final nowMs = now.millisecondsSinceEpoch;
+    if (!_budgetAllows(from, nowMs)) return;
+    final s = point.settings;
+    final nowTs = xprsNowTs(nowMs);
+    final senderKey = XprsArchive.instance.keyResolver?.call(from);
+    final sig = !p.has('sig')
+        ? 'unsigned'
+        : senderKey == null
+            ? 'unverified'
+            : xprsVerify(p, senderKey).name;
+    final ask = XprsCheckinAsk(
+      id: id,
+      from: from,
+      scope: xprsScope(p).scope.name,
+      sig: sig,
+      bearer: bearer,
+      via: xprsVia(p).join(','),
+      inRange: xprsReachAdmits(xprsScopeReach(p), xprsBearerReach(bearer)),
+      ts: (xprsParseTs(p['ts']) ?? 0) ~/ 1000,
+    );
+    final nowS = nowMs ~/ 1000;
+    final day = XprsCheckinPoint.day(nowS, now.timeZoneOffset);
+    var code = !s.open
+        ? 404
+        : xprsCheckinDecide(ask,
+            inPersonOnly: s.inPerson,
+            nowS: nowS,
+            today: point.checkedIn(from, day));
+    if (code == XprsCheckinCode.wait) {
+      // The asker's key is on its way; its courier asks again within the
+      // minute, by when it checks.
+      unawaited(XprsPublisher.instance.askIdentity(from));
+      return;
+    }
+    final at = XprsSharedPosition.instance.current();
+    final pos = at == null ? '' : xprsPosStrip(at.pos);
+    if (code == XprsCheckinCode.ok && pos.isEmpty) code = XprsCheckinCode.noPlace;
+    final event = s.eventRuns(nowTs);
+    final wire = xprsCheckinResultWire(dev.callsign, ask,
+        nowTs: nowTs,
+        code: code,
+        badge: event && s.eventBadge.isNotEmpty ? s.eventBadge : s.badge,
+        title: event ? s.eventTitle : '',
+        pos: pos);
+    final parsed = wire == null ? null : XprsPacket.parse(wire);
+    if (parsed == null) return;
+    final signed = xprsSign(parsed, key).encode();
+    unawaited(_air('xprs-checkin:$id', signed, const Duration(seconds: 30),
+        to: from));
+    if (code != XprsCheckinCode.ok) {
+      point.refused++;
+      return;
+    }
+    point.remember(id, from, day, signed);
+    LogService.instance.add('XPRS: check-in by $from on $bearer');
+    if (s.welcome.isNotEmpty) {
+      // The welcome, from the station to the visitor: a message like any
+      // other, carried and receipted by the core.
+      final m = XprsPacket.parse('t:message f:${dev.callsign} d:$from '
+          'ts:$nowTs m:${s.welcome}');
+      if (m != null) {
+        unawaited(XprsPublisher.instance
+            .publishWire(xprsSign(m, key).encode(), verbatim: true)
+            .catchError((_) => <String, String>{}));
+      }
+    }
+  }
+
   /// A question to the device's X3, answered as the X3 and signed with its
   /// key. Metered and de-duplicated like any other directed ask.
   void _onDeviceAsk(XprsPacket p) {
@@ -1122,15 +1220,11 @@ class XprsHistoryServer {
       // The device is the archiver, so its policy says what it serves, the
       // same claim its observation carries (11.9: `serve:` is the station's
       // announcement made settable).
-      final claim = serveClaim?.call();
+      // The same policy the device admin states in its results, with
+      // `room:` and an open check-in point's `tag:` (11.9.1).
       final wire = xprsPolicyReportWire(
-          dev.callsign,
-          from,
-          XprsStationPolicy(
-              owners: dev.owners(),
-              serve: claim == null
-                  ? const []
-                  : claim.split(',').map((w) => w.trim()).toList()));
+          dev.callsign, from, XprsDeviceAdmin.instance.policy(),
+          point: XprsDeviceAdmin.instance.pointKeys());
       final parsed = wire == null ? null : XprsPacket.parse(wire);
       final key = dev.scalar;
       if (parsed == null || key == null) return;

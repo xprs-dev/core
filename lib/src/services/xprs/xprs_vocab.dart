@@ -464,9 +464,11 @@ const Set<String> kXprsLicensedBearers = {'vhf', 'uhf', 'hf'};
 /// `use:`). `listed` is the owners together with everyone in `first:`.
 const Set<String> kXprsUseModes = {'all', 'listed', 'owners', 'none'};
 
-/// The keys an owner sets on `cmd:set` (section 25.9). `serve` is the
-/// section 24 key made settable; the other three are new there.
-const Set<String> kXprsPolicyKeys = {'owner', 'use', 'first', 'serve'};
+/// The keys an owner sets on `cmd:set` (section 11.9). `serve` is the
+/// section 13 key made settable, and `room` the 13.0.2 one; the other three
+/// are new there. The check-in point's keys (11.9.1) are
+/// `kXprsCheckinKeys`, policy keys too when no `state:` rides with them.
+const Set<String> kXprsPolicyKeys = {'owner', 'use', 'first', 'serve', 'room'};
 
 const Set<String> kXprsServices = {
   'relay',

@@ -999,6 +999,16 @@ any new settable station fact rather than writing another gate.
 `owners()` adds the ones named on the wire. `XprsCommandCourier.toSelf` is
 the hook for a command addressed to the device it was written on.
 
+`room:` (13.0.2) rides the same gate (`roomOpen`/`setRoom`), and so does the
+check-in point (11.9.1): `XprsCheckinPoint`
+(`lib/src/services/xprs/xprs_checkin_point.dart`) holds what its owners set
+(`XprsCheckinSettings.merge` over a `cmd:set`), decides a chaser's ask
+(`xprsCheckinDecide`, ci.c's `ci_decide` word for word) and words the
+certificate and the standing announcement (`xprsCheckinResultWire`,
+`xprsCheckinPointWire`). The history server answers the ask; MeshService
+renews the announcement on its minute pass. Any station-given answer that
+the Check-in wapp used to give belongs here, not in a wapp.
+
 ## Bots (XPRS.md 3.3)
 
 - `XprsBots` (`lib/src/services/xprs/xprs_bots.dart`): the `X2` bots a

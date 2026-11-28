@@ -11,6 +11,10 @@
 ///   of the four.
 /// - `serve:` is the archiver's switch: `archive` in the list lets other
 ///   people choose it for backups, its absence (or `none`) stops that.
+/// - `room:` (13.0.2) closes the archiver to newcomers (`no`) or hands the
+///   decision back to the station's own ceiling (`yes`).
+/// - The check-in point's keys (11.9.1, `tag:` `file:` `m:` `title:`
+///   `until:`) set what [XprsCheckinPoint] gives and announces.
 /// - `use:` and `first:` are about bridging other people's packets onto a
 ///   radio, which this kind of station does not do: they are read, changed
 ///   by nothing, and the result states what is.
@@ -26,6 +30,7 @@
 library;
 
 import '../../profile/device_identity.dart';
+import 'xprs_checkin_point.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
 import 'xprs_station_policy.dart';
@@ -42,6 +47,15 @@ class XprsDeviceAdmin {
   /// The archiver's switch, read and written through the core's preferences.
   String? Function()? serveClaim;
   void Function(bool public)? setPublicArchiver;
+
+  /// 13.0.2: whether the archiver takes new people now (its owner's switch
+  /// AND its own ceiling), and the owner's switch.
+  bool Function()? roomOpen;
+  void Function(bool open)? setRoom;
+
+  /// Told when the check-in point changed what it announces (11.9.1), so it
+  /// is announced at once rather than at the next renewal.
+  void Function()? onCheckinChanged;
 
   /// Told when the owners changed (the device's own record of it is redone).
   void Function()? onOwnersChanged;
@@ -81,8 +95,15 @@ class XprsDeviceAdmin {
       serve: claim == null
           ? const []
           : claim.split(',').map((w) => w.trim()).toList(),
+      room: roomOpen == null ? null : (roomOpen!() ? 'yes' : 'no'),
       ts: _ts,
     );
+  }
+
+  /// The check-in point's `tag:` for an `s:policy`, '' when none is open.
+  String pointKeys() {
+    final s = XprsCheckinPoint.instance.settings;
+    return s.open ? 'tag:${s.tags}' : '';
   }
 
   /// How the station is doing, as wire keys every station already uses
@@ -146,10 +167,23 @@ class XprsDeviceAdmin {
     } else {
       refused++;
     }
-    final wire = 't:result f:${dev.callsign} d:$from '
-        'ts:${nowTs ?? xprsNowTs()} r:$id code:$code ${policy().toKeys()}';
-    final p = XprsPacket.parse(wire);
-    return (p == null || !p.fits) ? null : wire;
+    final ts = nowTs ?? xprsNowTs();
+    final head = 't:result f:${dev.callsign} d:$from ts:$ts r:$id code:$code';
+    // A result states what IS: the policy, and the check-in point when the
+    // command was about it. The point goes first when it was, since that is
+    // what its sender is waiting to read; the rest as far as it fits.
+    final point = xprsIsCheckinSet(cmd)
+        ? XprsCheckinPoint.instance.settings.toKeys(ts)
+        : '';
+    for (final w in [
+      if (point.isNotEmpty) '$head $point ${policy().toKeys()}',
+      if (point.isNotEmpty) '$head $point',
+      '$head ${policy().toKeys()}',
+    ]) {
+      final p = XprsPacket.parse(w);
+      if (p != null && p.byteLength <= XprsPacket.maxBytes - 65) return w;
+    }
+    return null;
   }
 
   void _apply(XprsPacket cmd, XprsStationPolicy before) {
@@ -171,6 +205,13 @@ class XprsDeviceAdmin {
       for (final c in added) {
         if (!before.owners.contains(c)) onOwnerAdded?.call(c);
       }
+    }
+    if (cmd.has('room')) {
+      final r = cmd['room'];
+      if (r == 'yes' || r == 'no') setRoom?.call(r == 'yes');
+    }
+    if (xprsIsCheckinSet(cmd) && XprsCheckinPoint.instance.apply(cmd)) {
+      onCheckinChanged?.call();
     }
     if (cmd.has('serve')) {
       final words = XprsStationPolicy.fromPacket(cmd).serve;

@@ -8,6 +8,7 @@
 /// airing by it) is not implemented; the status table in section 37 says so.
 library;
 
+import 'xprs_checkin_point.dart';
 import 'xprs_packet.dart';
 import 'xprs_vocab.dart';
 
@@ -23,6 +24,10 @@ class XprsStationPolicy {
   final List<String> first;
   final List<String> serve;
 
+  /// 13.0.2 `room:`, `yes` or `no`, on a station that archives for others;
+  /// null where it says nothing.
+  final String? room;
+
   /// `ts:` of the last policy command accepted, for the replay rule. Null on a
   /// station that has never been told anything.
   final String? ts;
@@ -32,6 +37,7 @@ class XprsStationPolicy {
     this.use = 'all',
     this.first = const [],
     this.serve = const [],
+    this.room,
     this.ts,
   });
 
@@ -60,6 +66,7 @@ class XprsStationPolicy {
     final use = p['use'];
     final first = p['first'];
     final serve = p['serve'];
+    final room = p['room'];
     return XprsStationPolicy(
       owners: owner == null ? base.owners : _path(owner, max: kXprsOwnersMax),
       use: use == null
@@ -67,6 +74,7 @@ class XprsStationPolicy {
           : (kXprsUseModes.contains(use) ? use : base.use),
       first: first == null ? base.first : _path(first),
       serve: serve == null ? base.serve : _serve(serve),
+      room: room == 'yes' || room == 'no' ? room : base.room,
       ts: p['ts'] ?? base.ts,
     );
   }
@@ -77,7 +85,8 @@ class XprsStationPolicy {
   String toKeys() => 'owner:${owners.isEmpty ? 'none' : owners.join(',')} '
       'use:$use '
       'first:${first.isEmpty ? 'none' : first.join(',')} '
-      'serve:${serve.isEmpty ? 'none' : serve.join(',')}';
+      'serve:${serve.isEmpty ? 'none' : serve.join(',')}'
+      '${room != null && serve.contains('archive') ? ' room:$room' : ''}';
 
   /// This policy with the keys [cmd] carries applied over it.
   XprsStationPolicy merge(XprsPacket cmd) =>
@@ -130,6 +139,7 @@ String? xprsPolicySetWire(
   String? use,
   List<String>? first,
   List<String>? serve,
+  String? room,
   String? ts,
 }) {
   final b = StringBuffer(
@@ -138,6 +148,7 @@ String? xprsPolicySetWire(
   if (use != null) b.write(' use:$use');
   if (first != null) b.write(' first:${_list(first)}');
   if (serve != null) b.write(' serve:${_list(serve)}');
+  if (room != null) b.write(' room:$room');
   return _fit(b.toString());
 }
 
@@ -145,11 +156,17 @@ String? xprsPolicySetWire(
 String? xprsPolicyAskWire(String self, String station, {String? ts}) =>
     _fit('t:request f:$self d:$station ts:${ts ?? xprsNowTs()} q:policy');
 
-/// The answer to [xprsPolicyAskWire]: `t:observation s:policy` with all four.
+/// The answer to [xprsPolicyAskWire]: `t:observation s:policy` with all four,
+/// `room:` on an archiver, and [point] (the check-in point's `tag:`, 11.9.1)
+/// when one is open and it fits.
 String? xprsPolicyReportWire(
-        String station, String to, XprsStationPolicy p, {String? ts}) =>
-    _fit('t:observation f:$station d:$to s:policy ${p.toKeys()} '
-        'ts:${ts ?? xprsNowTs()}');
+    String station, String to, XprsStationPolicy p,
+    {String? ts, String point = ''}) {
+  final head = 't:observation f:$station d:$to s:policy ${p.toKeys()}';
+  final tail = ' ts:${ts ?? xprsNowTs()}';
+  return (point.isEmpty ? null : _fit('$head $point$tail')) ??
+      _fit('$head$tail');
+}
 
 String _list(List<String> l) => l.isEmpty ? 'none' : l.join(',');
 
@@ -160,11 +177,12 @@ String? _fit(String wire) {
 
 // ── Decisions ──────────────────────────────────────────────────────────────
 
-/// Is this `cmd:set` a policy command at all: does it carry any of the four?
+/// Is this `cmd:set` a policy command at all: does it carry any of the
+/// owner's keys (11.9), or set the check-in point (11.9.1)?
 bool xprsIsPolicyCommand(XprsPacket p) =>
     p.type == 'command' &&
     p['cmd'] == 'set' &&
-    kXprsPolicyKeys.any(p.has);
+    (kXprsPolicyKeys.any(p.has) || xprsIsCheckinSet(p));
 
 /// Section 25.9 on a claim or an owner change. [verified] is the signature
 /// verdict the caller already has (section 25.4: an unverified command is

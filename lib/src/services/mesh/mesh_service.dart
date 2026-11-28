@@ -14,6 +14,7 @@
  */
 import '../../profile/iwi_profile.dart';
 import '../../profile/device_identity.dart';
+import '../xprs/xprs_checkin_point.dart';
 import '../xprs/xprs_device_admin.dart';
 import '../xprs/xprs_owned_stations.dart';
 import 'package:xprs_core/src/util/compat.dart' show setEquals;
@@ -315,6 +316,33 @@ class MeshService {
   }
 
   Map<String, dynamic>? _deviceAdminJson;
+  Map<String, dynamic>? _checkinJson;
+
+  /// The station's check-in point on the air (11.9.1): its standing
+  /// announcement, signed as the device, renewed on the minute pass while
+  /// it is open ([XprsCheckinPoint.due]) and at once when its owners change
+  /// it. A point that closed airs one that ends in a minute, so its pin
+  /// leaves other people's maps.
+  void _announceCheckinPoint() {
+    final dev = DeviceIdentity.instance;
+    final key = dev.scalar;
+    final point = XprsCheckinPoint.instance;
+    final at = XprsSharedPosition.instance.current();
+    if (!dev.ready || key == null || at == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final s = point.settings;
+    final wire = xprsCheckinPointWire(dev.callsign, s,
+        nowTs: xprsNowTs(now),
+        untilTs: xprsNowTs(
+            now + (s.open ? kXprsCheckinPointForS : 60) * 1000),
+        pos: xprsPosStrip(at.pos));
+    final p = wire == null ? null : XprsPacket.parse(wire);
+    if (p == null) return;
+    point.announcedAt = now ~/ 1000;
+    unawaited(XprsPublisher.instance
+        .publishWire(xprsSign(p, key).encode(), verbatim: true)
+        .catchError((_) => <String, String>{}));
+  }
 
   /// How this station is doing, for its owner (XprsDeviceAdmin.status): the
   /// figures its public announcements would carry, said to the owner whether
@@ -620,8 +648,23 @@ class MeshService {
           ..serveClaim = _serveClaim
           ..setPublicArchiver = ((on) => unawaited(prefs.setXprsPublicArchiver(on)))
           ..status = _deviceStatus
+          ..roomOpen = _hasRoom
+          ..setRoom = ((open) => prefs.xprsRoom = open)
+          ..onCheckinChanged = _announceCheckinPoint
           ..onOwnersChanged = _noteDeviceOwned
           ..onOwnerAdded = XprsHistoryServer.instance.tellOwner;
+        XprsCheckinPoint.instance
+          ..load = (() => _checkinJson)
+          ..save = ((j) {
+            _checkinJson = j;
+            unawaited(xprsRootStorage()
+                .writeJson('station/checkin.json', j)
+                .catchError((_) {}));
+          });
+        unawaited(xprsRootStorage().readJson('station/checkin.json').then((j) {
+          _checkinJson = j;
+          XprsCheckinPoint.instance.reload();
+        }).catchError((_) {}));
         unawaited(xprsRootStorage().readJson('station/admin.json').then((j) {
           _deviceAdminJson = j;
           XprsDeviceAdmin.instance.restore();
@@ -1374,6 +1417,10 @@ class MeshService {
       }
 
       if (_table?.sweep() ?? false) revision++;
+      if (XprsCheckinPoint.instance
+          .due(DateTime.now().millisecondsSinceEpoch ~/ 1000)) {
+        _announceCheckinPoint();
+      }
       if (++sweepTick % 10 == 0) {
         MeshStore.instance.sweep(); // TTL + quota
         MeshBulkSpool.instance.sweep();
