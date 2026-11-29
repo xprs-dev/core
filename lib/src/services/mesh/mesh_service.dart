@@ -648,6 +648,7 @@ class MeshService {
                 .catchError((_) {}));
           })
           ..serveClaim = _serveClaim
+          ..nearby = ((c) => XprsMonitor.instance.heardLocally(c))
           ..setPublicArchiver = ((on) => unawaited(prefs.setXprsPublicArchiver(on)))
           ..status = _deviceStatus
           ..roomOpen = _hasRoom

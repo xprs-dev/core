@@ -43,10 +43,25 @@ void main() {
 
   test('an unowned station is claimed in the room, never from afar', () {
     expect(admin.policy().owned, isFalse);
-    expect(
-        admin.onCommand(cmd('X1OWNR', 'owner:X1OWNR'),
-            verified: true, bearer: 'rns'),
-        isNull);
+    // From afar: refused, and said so, with why (a claimant left with no
+    // answer cannot tell a refusal from a lost packet).
+    final far = XprsPacket.parse(admin.onCommand(cmd('X1OWNR', 'owner:X1OWNR'),
+        verified: true, bearer: 'rns')!)!;
+    expect(far['code'], '403');
+    expect(far['m'], contains('its own network'));
+    expect(admin.policy().owned, isFalse);
+    // Over Reticulum, from somebody this station hears in the room: the
+    // phone on its WiFi, whose message says nothing of the interface.
+    admin.nearby = (c) => c == 'X1NEAR';
+    final near = XprsPacket.parse(admin.onCommand(
+        cmd('X1NEAR', 'owner:X1NEAR', ts: '2026-11-28_10:00:01'),
+        verified: true, bearer: 'rns')!)!;
+    expect(near['code'], '200');
+    expect(near['owner'], 'X1NEAR');
+    admin.nearby = null;
+    admin.debugReset();
+    DeviceIdentity.instance.addedOwners = const [];
+    kept = null;
     expect(admin.policy().owned, isFalse);
     final r = admin.onCommand(cmd('X1OWNR', 'owner:X1OWNR'),
         verified: true, bearer: 'lan')!;

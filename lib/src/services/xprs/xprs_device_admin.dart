@@ -46,6 +46,10 @@ class XprsDeviceAdmin {
 
   /// The archiver's switch, read and written through the core's preferences.
   String? Function()? serveClaim;
+
+  /// Was [call] heard in the room a moment ago (XprsMonitor.heardLocally)?
+  /// Wired by the station's boot; null (a test) is "no".
+  bool Function(String call)? nearby;
   void Function(bool public)? setPublicArchiver;
 
   /// 13.0.2: whether the archiver takes new people now (its owner's switch
@@ -163,11 +167,17 @@ class XprsDeviceAdmin {
     }
     if (!verified) return null;
     // An unowned station (a headless server nobody claimed) is taken by
-    // somebody standing next to it, never from across the country.
-    if (!before.owned && xprsBearerReach(bearer) != XprsReach.local) {
-      return null;
-    }
-    final code = xprsPolicyCode(cmd, policy: before, verified: true);
+    // somebody standing next to it, never from across the country. Said
+    // out loud: a phone left on "Claiming..." with no answer could not
+    // tell a refusal from a lost packet, and its person waited for nothing.
+    // "Next to it" is the lane the claim came on, or the claimant heard
+    // first-hand in the room a moment ago: a claim from a phone on this
+    // server's WiFi travels as a Reticulum message, which does not say which
+    // interface it came in on, and was refused as if from another town.
+    final far = !before.owned &&
+        xprsBearerReach(bearer) != XprsReach.local &&
+        !(nearby?.call(from) ?? false);
+    final code = far ? 403 : xprsPolicyCode(cmd, policy: before, verified: true);
     if (code == 200) {
       _apply(cmd, before);
       accepted++;
@@ -176,6 +186,8 @@ class XprsDeviceAdmin {
     }
     final ts = nowTs ?? xprsNowTs();
     final head = 't:result f:${dev.callsign} d:$from ts:$ts r:$id code:$code';
+    // m: runs to the end of a packet, so it goes last.
+    final why = far ? ' m:claim it from its own network or over Bluetooth' : '';
     // A result states what IS: the policy, and the check-in point when the
     // command was about it. The point goes first when it was, since that is
     // what its sender is waiting to read; the rest as far as it fits.
@@ -183,9 +195,10 @@ class XprsDeviceAdmin {
         ? XprsCheckinPoint.instance.settings.toKeys(ts)
         : '';
     for (final w in [
-      if (point.isNotEmpty) '$head $point ${policy().toKeys()}',
-      if (point.isNotEmpty) '$head $point',
-      '$head ${policy().toKeys()}',
+      if (point.isNotEmpty) '$head $point ${policy().toKeys()}$why',
+      if (point.isNotEmpty) '$head $point$why',
+      '$head ${policy().toKeys()}$why',
+      '$head$why',
     ]) {
       final p = XprsPacket.parse(w);
       if (p != null && p.byteLength <= XprsPacket.maxBytes - 65) return w;

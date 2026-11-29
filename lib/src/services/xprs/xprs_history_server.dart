@@ -241,7 +241,7 @@ class XprsHistoryServer {
   }
 
   void _onPacket(XprsPacket p,
-      {required String selfBase, required String bearer}) {
+      {required String selfBase, required String bearer, String? arrived}) {
     // Section 7 carries a question in `q:` on a `t:request`; section 25 carries
     // an instruction in `cmd:` on a `t:command`. Both are addressed to us and
     // both are answered here, and reading only `t:command` meant a `q:identity`
@@ -300,7 +300,7 @@ class XprsHistoryServer {
     // administered, on whatever lane the command arrived (XprsDeviceAdmin).
     if (dev.ready &&
         dev.isDevice(p['d'] ?? '') &&
-        _onAdminCommand(p, bearer: bearer)) {
+        _onAdminCommand(p, bearer: bearer, arrived: arrived ?? bearer)) {
       return;
     }
     if (dev.ready &&
@@ -1071,7 +1071,7 @@ class XprsHistoryServer {
 
   /// A policy `cmd:set` addressed to the device. True when it was one,
   /// whether or not it was answered.
-  bool _onAdminCommand(XprsPacket p, {required String bearer}) {
+  bool _onAdminCommand(XprsPacket p, {required String bearer, required String arrived}) {
     if (!XprsDeviceAdmin.handles(p)) return false;
     final dev = DeviceIdentity.instance;
     final from = _base(p['f'] ?? '');
@@ -1091,10 +1091,11 @@ class XprsHistoryServer {
         xprsVerify(p, XprsArchive.instance.keyResolver?.call(from)) ==
             XprsSigState.verified;
     final wire = XprsDeviceAdmin.instance
-        .onCommand(p, verified: verified, bearer: bearer);
+        .onCommand(p, verified: verified, bearer: arrived);
     if (wire == null) {
-      LogService.instance.add('XPRS: policy command from $from on $bearer '
-          'dropped (${verified ? 'carried or not for a distant lane' : 'not verified'})');
+      LogService.instance.add('XPRS: policy command from $from on $bearer'
+          '${arrived != bearer ? ' (arrived over $arrived)' : ''} '
+          'dropped (${verified ? 'carried' : 'not verified'})');
       return true;
     }
     final parsed = XprsPacket.parse(wire);
@@ -1105,7 +1106,7 @@ class XprsHistoryServer {
     }
     _adminAnswers[id] = signed;
     LogService.instance.add('XPRS: owner command ${p['cmd']} from $from on '
-        '$bearer: ${parsed['code']}');
+        '$bearer${arrived != bearer ? ' (arrived over $arrived)' : ''}: ${parsed['code']}');
     unawaited(
         _air('xprs-admin:$id', signed, const Duration(seconds: 30), to: from));
     return true;

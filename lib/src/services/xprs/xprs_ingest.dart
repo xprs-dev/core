@@ -70,6 +70,7 @@ class XprsIngest {
     XprsPacket p, {
     required String selfBase,
     required String bearer,
+    String? arrived,
   })?
   onCommand;
 
@@ -1222,7 +1223,13 @@ class XprsIngest {
       // this station as much as a `t:command` is; the handler sorts them.
       if (p.type == 'command' || p.type == 'request') {
         try {
-          onCommand?.call(p, selfBase: self, bearer: 'rns');
+          // [bearer] stays the Reticulum lane (the answer goes back the way
+          // the command came); [arrived] is where it really travelled, for
+          // the one rule that is about distance: an unowned station is
+          // claimed only by somebody next to it (XprsDeviceAdmin). A phone
+          // on the server's own WiFi reaches it over Reticulum's LAN
+          // interface, and its claim was dropped as if from another town.
+          onCommand?.call(p, selfBase: self, bearer: 'rns', arrived: bearer);
         } catch (e) {
           LogService.instance.add('XPRS: rns command handling failed: $e');
         }

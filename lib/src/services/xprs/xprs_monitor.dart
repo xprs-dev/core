@@ -589,6 +589,23 @@ class XprsMonitor {
     return n;
   }
 
+  /// Has [callsign] been heard first-hand, within [within], on a lane that
+  /// only reaches as far as the room (XPRS.md 9.11 `local`: Bluetooth, the
+  /// LAN, WiFi, ESP-NOW)? What "standing next to it" means to a station
+  /// deciding a claim (11.9) that came in over Reticulum: a phone on the
+  /// server's own WiFi airs its signed beacon on the LAN all the time, and a
+  /// beacon somebody relayed (`via:`) is not first-hand.
+  bool heardLocally(String callsign,
+      {Duration within = const Duration(minutes: 10), int? nowMs}) {
+    final s = _stations[callsign.trim().toUpperCase()];
+    if (s == null) return false;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final w = within.inMilliseconds;
+    if (s.lastDirectMs <= 0 || now - s.lastDirectMs > w) return false;
+    return s.bearers.entries.any(
+        (e) => xprsBearerReach(e.key) == XprsReach.local && now - e.value <= w);
+  }
+
   static String _lane(String bearer) {
     final b = bearer.trim().toLowerCase();
     return b == 'ble5' ? 'ble' : b;
