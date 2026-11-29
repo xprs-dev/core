@@ -55,6 +55,13 @@ Future<Object?> webChatLinkAnswer(WebChatApi api, Object? data, String peer) asy
     body = b;
   }
   final range = _rangeOf(data['h']);
+  if (m == 'GET' && p.startsWith(_filePath) && api.isBorrowed(p.substring(_filePath.length))) {
+    final r = await api.borrowedPart(p.substring(_filePath.length),
+        range == null ? null : 'bytes=${range.$1}-${range.$2 < 0 ? '' : range.$2}');
+    return r.bytes != null
+        ? {'s': r.status, 't': r.contentType, 'b': r.bytes, 'h': r.headers}
+        : {'s': r.status, 't': 'application/json', 'b': _json(r.json)};
+  }
   if (m == 'GET' && range != null && p.startsWith(_filePath)) {
     return _filePart(api, p.substring(_filePath.length), q['session'], range);
   }

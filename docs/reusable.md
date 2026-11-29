@@ -1049,3 +1049,21 @@ and whoever one of the group's moderators named.
 - **For the web page:** `/api/xprs/history?room=NAME` carries
   `moderation.moderators` (`call`, `by`) and `moderation.removed`.
 
+
+### Another station's API from the host — `WebChatApi.visitGet`, `StationVisits.to`
+
+- `StationVisits.instance.to(call)` opens (and proves) a Reticulum link to a
+  station's API; `visit.call('GET', path, query, body, headers)` is any
+  `/api/...` call there, `Range` included. A JSON answer comes back parsed
+  (`StationReply.json`), anything else as `bytes`.
+- `WebChatApi.visitGet` is that, injected by `stationWebChatApi`
+  (`station_host.dart`), so the API itself stays free of transport. First
+  use: a station without a world map borrows an archiver's
+  (`borrowMaps` lists it in `/api/services maps` with `from`;
+  `borrowedPart` passes `/api/xprs/file/<ref>` ranges through, ≤256 KB).
+  Reuse it for anything a station should show its visitors from a station
+  it reaches, and ask the candidates at once (`_borrowFind`): boards never
+  answer a visit.
+- Candidates: `xprsArchiversHeard()` (freshest first), then
+  `xprsKnownArchivers()` from the store, since just after a start few are
+  heard.

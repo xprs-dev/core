@@ -328,6 +328,17 @@ class WebChatApi {
   /// is resolved with. Null where the host keeps no ranking.
   List<String> Function(String group)? groupHolders;
 
+  /// Another station's API, for a world map this one does not hold: a GET
+  /// of [path] with [headers] at [station] (a visit over Reticulum), as its
+  /// status, bytes and headers; null when it was not reached. Null where
+  /// the host makes no visits.
+  Future<({int status, Uint8List? bytes, Map<String, String> headers})?> Function(
+      String station, String path, Map<String, String> headers)? visitGet;
+
+  /// Stations a world map may be borrowed from (the archivers heard), the
+  /// likeliest first.
+  List<String> Function()? mapSources;
+
   WebChatApi({
     required this.publicRows,
     required this.held,
@@ -536,9 +547,15 @@ class WebChatApi {
 
   Future<WebChatReply> handle(
       String method, String path, Map<String, String> query, String body,
-      {String peer = '', Uint8List? raw}) async {
+      {String peer = '', Uint8List? raw, String? range}) async {
     if (peer.isNotEmpty && visitors.add(peer)) onVisitors?.call(visitors.length);
-    if (method == 'GET' && path == '/api/services') return _services();
+    if (method == 'GET' && path == '/api/services') {
+      await borrowMaps();
+      return _services();
+    }
+    if (method == 'GET' && path.startsWith(filePath) && isBorrowed(path.substring(filePath.length))) {
+      return borrowedPart(path.substring(filePath.length), range);
+    }
     if (method == 'GET' && path == '/api/xprs/history') {
       return _history(query, peer);
     }
@@ -611,6 +628,116 @@ class WebChatApi {
     return const WebChatReply(404, {'ok': false, 'error': 'not here'});
   }
 
+  List<Map<String, Object>> get _ownMaps => [
+        for (final f in XprsFileServer.instance.pinned)
+          if (f.path.isNotEmpty && f.ext.toLowerCase() == 'pmtiles')
+            {'ref': xprsFileRefOf(f.shaHex, 'pmtiles'), 'name': f.name, 'size': f.size},
+      ];
+
+  /* ---- a world map borrowed from another station -------------------------
+     The page draws its base map from the station's own world map (a shared
+     folder's pmtiles), never from a tile server. A station that shares none
+     (a phone, a new server) asks the archivers it hears which maps they
+     share, and reads the one the page picks through a visit, a range at a
+     time: its visitors see the same map as the holder's. */
+  List<Map<String, Object>> _borrowed = const [];
+  final Map<String, String> _borrowedFrom = {};
+  int _borrowAt = 0;
+  Future<void>? _borrowing;
+
+  /// How long a station's map list is trusted, and how long after asking
+  /// and finding none before asking again.
+  static const int borrowKeepMs = 3600 * 1000, borrowRetryMs = 60 * 1000;
+
+  /// How long the first visitor's /api/services waits for the answer.
+  static const Duration borrowWait = Duration(seconds: 8);
+
+  /// Whether [ref] is a map borrowed from another station (not held here).
+  bool isBorrowed(String ref) => _borrowedFrom.containsKey(ref);
+
+  /// Find a station that shares a world map, when this one shares none;
+  /// waits ([borrowWait] at most) only while none is known yet.
+  Future<void> borrowMaps() async {
+    if (visitGet == null || mapSources == null || _ownMaps.isNotEmpty) return;
+    final at = now().millisecondsSinceEpoch;
+    final stale = at - _borrowAt > (_borrowed.isEmpty ? borrowRetryMs : borrowKeepMs);
+    if (_borrowing == null && stale) {
+      _borrowAt = at;
+      _borrowing = _borrowFind().whenComplete(() => _borrowing = null);
+    }
+    final b = _borrowing;
+    if (b != null && _borrowed.isEmpty) {
+      await b.timeout(borrowWait, onTimeout: () {});
+    }
+  }
+
+  static final _worldMap = RegExp(r'^world-z\d{1,2}-\d+\.pmtiles$');
+
+  /// Every candidate is asked at once (a board may never answer a visit);
+  /// the first that lists a world map is the one borrowed from.
+  Future<void> _borrowFind() {
+    final self = _base(selfCallsign());
+    final asks = mapSources!().map(_base).where((c) => c != self).take(8).toList();
+    final done = Completer<void>();
+    var left = asks.length;
+    if (left == 0) return Future.value();
+    for (final c in asks) {
+      () async {
+        try {
+          final r = await visitGet!(c, '/api/services', const {});
+          final b = r?.bytes;
+          if (done.isCompleted || r == null || r.status != 200 || b == null) return;
+          final maps = (jsonDecode(utf8.decode(b)) as Map)['maps'];
+          if (maps is! List) return;
+          final got = <Map<String, Object>>[
+            for (final m in maps)
+              if (m is Map && _worldMap.hasMatch('${m['name']}') && _refSha('${m['ref']}') != null)
+                {'ref': '${m['ref']}', 'name': '${m['name']}',
+                  'size': m['size'] is int ? m['size'] as int : 0, 'from': '${m['from'] ?? c}'},
+          ];
+          if (got.isEmpty || done.isCompleted) return;
+          _borrowed = got;
+          _borrowedFrom
+            ..clear()
+            ..addEntries(got.map((m) => MapEntry('${m['ref']}', '${m['from']}')));
+          done.complete();
+        } catch (_) {
+        } finally {
+          if (--left == 0 && !done.isCompleted) done.complete();
+        }
+      }();
+    }
+    return done.future;
+  }
+
+  /// One part of a borrowed map, read from the station that holds it: the
+  /// range asked (at most a link's part; the page reads on from a short
+  /// one), answered 206 as a held file's.
+  Future<WebChatReply> borrowedPart(String ref, String? range) async {
+    WebChatReply no(int status, String why) =>
+        WebChatReply(status, {'ok': false, 'error': why});
+    final from = _borrowedFrom[ref];
+    if (from == null || visitGet == null) return no(404, 'not held');
+    final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch((range ?? 'bytes=0-').trim());
+    if (m == null) return no(416, 'a range of bytes, please');
+    final first = int.parse(m[1]!);
+    var last = m[2]!.isEmpty ? first + borrowPart - 1 : int.parse(m[2]!);
+    if (last < first) return no(416, 'a range of bytes, please');
+    if (last - first + 1 > borrowPart) last = first + borrowPart - 1;
+    final r = await visitGet!(from, '$filePath$ref', {'Range': 'bytes=$first-$last'});
+    final b = r?.bytes;
+    if (r == null || b == null) return no(504, '$from did not answer');
+    if (r.status != 206 && r.status != 200) return WebChatReply(r.status, {'ok': false, 'error': 'not held'});
+    return WebChatReply.bytes(r.status, b, fileTypes['pmtiles'] ?? 'application/octet-stream', headers: {
+      if (r.headers['Content-Range'] case final cr?) 'Content-Range': cr,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+    });
+  }
+
+  /// The most one borrowed part carries: what a link answers at once.
+  static const int borrowPart = 256 * 1024;
+
   WebChatReply _services() {
     final app = appPath();
     final where = addresses?.call();
@@ -638,11 +765,9 @@ class WebChatApi {
       // `.pmtiles`, read by range from /api/xprs/file/<ref>): the page draws
       // its base map from them at once, without looking for their
       // announcements in the history.
-      'maps': [
-        for (final f in XprsFileServer.instance.pinned)
-          if (f.path.isNotEmpty && f.ext.toLowerCase() == 'pmtiles')
-            {'ref': xprsFileRefOf(f.shaHex, 'pmtiles'), 'name': f.name, 'size': f.size},
-      ],
+      // A station that shares none lists the maps a station it reaches
+      // shares (`from`), read through it ([borrowedPart]).
+      'maps': _ownMaps.isNotEmpty ? _ownMaps : _borrowed,
       'serve': <String>[],
       'page': {
         'tabs': ['chat', 'traffic', if (devices != null) 'devices', 'alerts', if (where != null) 'station'],

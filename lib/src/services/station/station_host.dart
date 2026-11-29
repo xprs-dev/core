@@ -29,6 +29,7 @@ import '../web_chat_rns.dart';
 import '../xprs/xprs_group_index.dart';
 import '../xprs/xprs_group_rank_rows.dart';
 import '../xprs/xprs_archive.dart';
+import '../xprs/xprs_archivers_known.dart';
 import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_groups.dart';
 import '../xprs/xprs_history_server.dart';
@@ -144,6 +145,34 @@ WebChatApi stationWebChatApi({
     )
       ..ownIdentity = XprsPublisher.instance.ownIdentityWire
       ..groupHolders = XprsGroupRanking.instance.holdersOf
+      // A station that shares no world map reads one through a visit to an
+      // archiver that does (WebChatApi.borrowMaps).
+      ..mapSources = (() {
+        final seen = <String>{};
+        final all = [
+          for (final h in xprsArchiversHeard()..sort((a, b) => b.lastMs.compareTo(a.lastMs)))
+            if (seen.add(h.callsign)) h.callsign,
+          // Then those it knows from their announcements: just after a
+          // start it has heard few.
+          for (final k in xprsKnownArchivers(limit: 200))
+            if (seen.add(k.callsign.trim().toUpperCase())) k.callsign.trim().toUpperCase(),
+        ];
+        LogService.instance.add('station: no world map of its own; asking ${all.take(6).join(', ')}');
+        return all;
+      })
+      ..visitGet = (station, path, headers) async {
+        final v = await StationVisits.instance.to(station);
+        final r = await v?.call('GET', path, const {}, null, headers);
+        if (r == null && !path.startsWith(WebChatApi.filePath)) {
+          LogService.instance.add('station: $station did not answer $path '
+              '(${StationVisits.instance.faultOf(station)})');
+        }
+        if (r == null) return null;
+        // A JSON answer comes parsed; the API's caller reads bytes.
+        final bytes = r.bytes ??
+            (r.json.isEmpty ? null : Uint8List.fromList(utf8.encode(jsonEncode(r.json))));
+        return (status: r.status, bytes: bytes, headers: r.headers);
+      }
       // A file kept over the station API is advertised, with its piece list
       // when it has one (RnsService.dhtPublish): this station is a holder
       // other stations can find, not only the one a visitor happened to ask.
