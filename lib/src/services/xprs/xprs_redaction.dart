@@ -40,11 +40,15 @@ import 'package:reticulum/reticulum.dart' show XprsCrypto;
 import 'package:xprs_core/src/services/events/wapp_event_broker.dart';
 import '../log_service.dart';
 import '../mesh/mesh_service.dart';
+import '../reticulum/rns_service.dart';
 import 'xprs_archive.dart';
+import 'xprs_body.dart';
+import 'xprs_fetch.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
 import 'xprs_passphrases.dart';
 import 'xprs_publisher.dart';
+import 'xprs_send.dart';
 import 'xprs_vocab.dart';
 import 'package:meta/meta.dart';
 import 'package:xprs_core/src/platform/off_thread.dart';
@@ -104,7 +108,9 @@ class XprsRedaction {
       }
     }
 
-    final wire = _wireOf(id);
+    final kept = _wireOf(id);
+    // A sealed 1:1 is opened first: the bars are inside `x:`.
+    final wire = kept == null || kept.isEmpty ? null : openedWire(kept);
     if (wire == null || wire.isEmpty) return {'id': id, 'ok': false};
 
     // Nothing we know opens it, and nothing has been learned since we last
@@ -216,8 +222,38 @@ class XprsRedaction {
         xr: xr,
         barred: barred,
         parent: parent);
-    final p = XprsPacket.parse(wire);
-    if (p == null || !p.fits) return _failed(convo);
+    var p = XprsPacket.parse(wire);
+    if (p == null) return _failed(convo);
+
+    // A 1:1 is sealed (9.2) like any 1:1: the barred words go inside `x:` to
+    // the recipient's key, and `xr:` stays beside it in the envelope. Outsiders
+    // see neither the words nor the bars; the recipient sees the bars and
+    // taps them open. It used to go out with `m:` in the clear, so everything
+    // not between (( )) was readable by anyone in range.
+    final dest = _oneToOne(convo);
+    var sealed = false;
+    if (dest != null) {
+      final s = sealedRedaction(p,
+          recipientKeyHex: RnsService.instance.pubkeyForCallsign(dest) ?? '');
+      if (s.refusal == XprsSealRefusal.noRecipientKey) {
+        // Never a quiet downgrade (12.8): ask for the key and say so.
+        unawaited(XprsPublisher.instance.askIdentity(dest));
+        XprsFetch.instance.requestKey(dest, reason: 'cannot seal to them');
+        return _failed(convo, reason: 'no_key');
+      }
+      if (s.packet != null) {
+        p = s.packet!;
+        sealed = true;
+      } else if (s.refusal != XprsSealRefusal.foreignNetwork &&
+          s.refusal != XprsSealRefusal.amateurBand) {
+        // Too long once sealed, or no key of our own. (Another network and
+        // the amateur band can never carry a sealed body: those stay plain,
+        // as every 1:1 to them does.)
+        return _failed(convo,
+            reason: s.refusal == XprsSealRefusal.tooLong ? 'too_long' : '');
+      }
+    }
+    if (!p.fits) return _failed(convo, reason: 'too_long');
     if (!XprsPublisher.instance.mayAir(p)) return _failed(convo);
 
     if (pass.isNotEmpty) XprsPassphrases.instance.remember(pass);
@@ -226,11 +262,16 @@ class XprsRedaction {
     // airs a post over whatever bearer carries it (BLE, LoRa, LAN, Reticulum)
     // and archives its own send only once a bearer took it; nothing in range
     // means no archived copy yet, so keep this one, bearer-independent.
-    XprsPassphrases.instance.rememberRedaction(id, wire);
+    XprsPassphrases.instance.rememberRedaction(id, p.encode());
     // We wrote it, so we know what it says: opening our own bubble should
     // never cost a derivation.
     XprsPassphrases.instance.cacheOpened(id, plainOf(text), passphrase);
-    unawaited(XprsPublisher.instance.publishWire(wire));
+    if (sealed) {
+      // The 1:1 send: custody copy, re-airing until the receipt, ticks.
+      unawaited(XprsSend.instance.airDirect([p], dest: dest!, id: id));
+    } else {
+      unawaited(XprsPublisher.instance.publishWire(p.encode()));
+    }
     WappEventBroker.instance.publish('core', 'xprs.redacted',
         jsonEncode({
           'convo': convo,
@@ -238,14 +279,78 @@ class XprsRedaction {
           'm': barred,
           if (parent.isNotEmpty) 'parent': parent,
           'ok': true,
+          if (sealed) 'sealed': true,
         }));
+  }
+
+  /// The callsign a conversation id addresses one person by, or null: the
+  /// rooms and the groups begin with `#`.
+  static String? _oneToOne(String convo) {
+    final c = convo.trim().toUpperCase();
+    return c.isEmpty || c.startsWith('#') ? null : c;
+  }
+
+  /// [plain] (a redacted `t:message` with `d:`, `xr:` and the barred `m:`)
+  /// with its `m:` sealed into `x:` for [recipientKeyHex], signed, in ONE
+  /// packet: a hidden-text message is never split (the reader's unlock
+  /// restores bars across one wire). `xr:` stays in the envelope: it is
+  /// already ciphered with the passphrase, and 6.2.1 reads it beside the
+  /// body whichever form the body takes.
+  @visibleForTesting
+  static ({XprsPacket? packet, XprsSealRefusal? refusal}) sealedRedaction(
+      XprsPacket plain,
+      {required String recipientKeyHex,
+      BigInt? signingKey}) {
+    final built = xprsBuildDirect(
+        head: plain.without(const {'m', 'sig'}),
+        text: plain['m'] ?? '',
+        private: true,
+        recipientKeyHex: recipientKeyHex,
+        signingKey: signingKey);
+    if (!built.ok) return (packet: null, refusal: built.refusal);
+    if (built.packets.length != 1) {
+      return (packet: null, refusal: XprsSealRefusal.tooLong);
+    }
+    return (packet: built.packets.first, refusal: null);
+  }
+
+  /// [wire] with a sealed body opened back into `m:`, so the bars can be
+  /// restored across it; [wire] itself when its body is not sealed, null
+  /// when it is and does not open. Both ends hold the key: the reader opens
+  /// it against the author ([f:]), the author against the reader ([d:]).
+  @visibleForTesting
+  static String? openedWire(String wire,
+      {BigInt? ownKey, String? Function(String call)? keyOf}) {
+    final p = XprsPacket.parse(wire);
+    if (p == null || !p.has('x')) return wire;
+    final key = keyOf ?? RnsService.instance.pubkeyForCallsign;
+    for (final who in [p['f'], p['d']]) {
+      final k = key((who ?? '').trim().toUpperCase());
+      if (k == null || k.isEmpty) continue;
+      final body = xprsReadBody(p, ownKey: ownKey, senderKeyHex: k);
+      final clear = body.clear;
+      if (clear != null && XprsCrypto.hasBars(clear)) {
+        return p.without(const {'x', 'sig'}).with_('m', clear).encode();
+      }
+    }
+    return null;
   }
 
   /// Tell the wapp its redaction did not go out. Every refusal here used to
   /// end in a bare `return`: no packet, no bubble, and nothing said -- which
   /// looks exactly like a feature that does not work.
-  void _failed(String convo) => WappEventBroker.instance.publish(
-      'core', 'xprs.redacted', jsonEncode({'convo': convo, 'ok': false}));
+  /// [reason] when the wapp can say something better than "could not send":
+  /// `no_key` (the recipient's key is not known yet, and has been asked
+  /// for), `too_long` (it does not fit in one packet).
+  void _failed(String convo, {String reason = ''}) =>
+      WappEventBroker.instance.publish(
+          'core',
+          'xprs.redacted',
+          jsonEncode({
+            'convo': convo,
+            'ok': false,
+            if (reason.isNotEmpty) 'reason': reason,
+          }));
 
   /// The authored text with its `((` `))` marks taken out -- what the author
   /// typed, and what `restore` would hand back to anyone with the passphrase.

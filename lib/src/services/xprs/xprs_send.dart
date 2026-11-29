@@ -539,8 +539,10 @@ class XprsSend {
     unawaited(_repeat(again, id: id));
   }
 
-  /// Public only for the test that runs it without a profile.
-  @visibleForTesting
+  /// Air a composed 1:1 the way [message] does: custody copy, re-airing
+  /// until the receipt, the outbox's ticks. Also for a 1:1 another core
+  /// service composed (a hidden-text message, XprsRedaction), and for the
+  /// test that runs it without a profile.
   Future<void> airDirect(List<XprsPacket> parts,
       {required String dest, required String id}) async {
     final again = <_Aired>[];

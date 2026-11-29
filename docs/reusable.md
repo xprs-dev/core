@@ -29,6 +29,17 @@ writing its own regex.
 the packet with `sig:` and `via:` removed, so a message keeps one identity at
 every hop. Dedup, replies, reactions and history replay all key on it.
 
+### Sealing a packet you composed, and reading it back — `XprsRedaction.sealedRedaction` / `openedWire`
+
+`sealedRedaction(plain, recipientKeyHex:)` takes a finished `t:message`
+(any envelope fields, `m:` last) and seals its `m:` into `x:` with
+`xprsBuildDirect`, refusing rather than splitting; the envelope (here `xr:`)
+stays in the clear. `openedWire(wire)` is the way back for EITHER end: it
+tries the key of `f:` then `d:` (ECDH is symmetric, so the author opens their
+own message against the reader's key) and returns the wire with `m:`
+restored, or the wire unchanged when it was not sealed. Use it wherever a
+stored sealed wire has to be read as text again (restoring bars, quoting).
+
 ### `web_chat_forum` — a room's posts as topics and comments
 
 `forumPosts(rows)` turns `blog` history rows into posts with their parts
