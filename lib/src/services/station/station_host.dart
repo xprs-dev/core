@@ -18,6 +18,7 @@ import 'dart:typed_data';
 import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto, Tier;
 
+import '../../platform/core_host.dart';
 import '../../platform/key_value_store.dart';
 import '../../profile/profile_service.dart';
 import '../log_service.dart';
@@ -30,7 +31,11 @@ import '../xprs/xprs_group_index.dart';
 import '../xprs/xprs_group_rank_rows.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_archivers_known.dart';
+import '../xprs/xprs_digipeat.dart';
 import '../xprs/xprs_group_keys.dart';
+import '../xprs/xprs_group_mirror.dart';
+import '../xprs/xprs_ingest.dart';
+import '../xprs/xprs_mesh_policy.dart';
 import '../xprs/xprs_groups.dart';
 import '../xprs/xprs_history_server.dart';
 import '../xprs/xprs_monitor.dart';
@@ -212,6 +217,103 @@ class StationHost {
     XprsHistoryServer.instance.roomPeers = a.roomPeers;
   }
 
+  /* ---- the archiver its administrator runs ---------------------------------
+     A server and a phone are the same archiver: what the administrator sets
+     in Administration (who reaches this station, which stations it trusts)
+     and the rooms it shares with other stations work the same on both. The
+     host calls [run] once, after the core is up, with the API it answers
+     with. */
+
+  bool _running = false;
+  int _passAt = 0;
+  String _meshSaid = '';
+
+  /// Apply the administrator's mesh settings now and whenever they change,
+  /// keep shared rooms in step with their peers (XPRS.md 10.10.1), and let
+  /// the node verify its own acts by its own key. Once; a second call is
+  /// ignored.
+  void run(WebChatApi a) {
+    api = a;
+    if (_running) return;
+    _running = true;
+    final heard = XprsGroups.instance.keyResolver;
+    XprsGroups.instance.keyResolver = (c) => heard?.call(c) ?? stationKeyFor(c);
+    applyMesh(a.settings);
+    a.onSettings = applyMesh;
+    final mirror = XprsGroupMirror.instance;
+    mirror.store = a.store;
+    mirror.selfCallsign = selfCall;
+    mirror.pairs = a.mirrorPairs;
+    mirror.haveKey = (g) => stationKeyFor(g) != null;
+    mirror.onMeshRoom = a.autoMirror;
+    a.onSync = mirror.poke;
+    final prevResult = XprsIngest.onResult;
+    XprsIngest.onResult = (p) {
+      prevResult?.call(p);
+      mirror.onResult(p);
+    };
+    final prevHeard = XprsIngest.onHeardAny;
+    XprsIngest.onHeardAny = (p) {
+      prevHeard?.call(p);
+      mirror.noteHeard(p);
+    };
+    final prevAsked = XprsIngest.askedFor;
+    XprsIngest.askedFor = (p) => (prevAsked?.call(p) ?? false) || mirror.askedFor(p);
+    // A replayed act signed by somebody this station never heard (a
+    // moderator who only ever visited the peer): ask the peer for their key.
+    final prevUnknown = XprsGroups.instance.onUnknownSigner;
+    XprsGroups.instance.onUnknownSigner = (c) {
+      prevUnknown?.call(c);
+      mirror.unknownSigner(c);
+    };
+    // Once a minute at most, on the host's heartbeat (a phone's survives
+    // the screen going off; a Dart timer would not): a mesh group's roster
+    // moves as acts arrive, and the mirror asks its peers.
+    CoreHost.keepAlive.addTickListener(_pass);
+  }
+
+  void _pass() {
+    final a = _api;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (a == null || now - _passAt < 60000) return;
+    _passAt = now;
+    applyMesh(a.settings);
+    unawaited(XprsGroupMirror.instance.tick());
+  }
+
+  /// The administrator's mesh settings (docs/plan-mesh-trust.md) as the one
+  /// snapshot the receive door, the digipeater and the history server read.
+  void applyMesh(Map<String, Object> settings) {
+    final a = _api;
+    final followed = <String>{};
+    for (final c in xprsCallsignList(settings['follow'])) {
+      if (c.startsWith('NPUB1')) {
+        try {
+          followed.add('X1${NostrCrypto.deriveCallsign(NostrCrypto.decodeNpub(c.toLowerCase()))}');
+        } catch (_) {
+          // not an npub after all: the API checked the shape, not the checksum
+        }
+      } else {
+        followed.add(c);
+      }
+    }
+    // The trusted stations: the administrator's list, or the mesh group's
+    // roster, which changes as acts arrive.
+    final policy = XprsMeshPolicy.fromSettings(settings,
+        followed: followed, peers: a?.trustedSet() ?? const {});
+    XprsIngest.mesh = policy;
+    XprsArchive.instance.followed = followed;
+    XprsDigipeater.admits = XprsIngest.meshAdmits;
+    XprsHistoryServer.trusted = policy.named ? policy.peers.contains : null;
+    final said = 'alerts=${settings['reach_alerts']} posts=${settings['reach_posts']} '
+        'chat=${settings['reach_chat']} mode=${settings['peers_mode']} '
+        'peers=${policy.peers.join(',')} followed=${followed.length}';
+    if (said != _meshSaid) {
+      _meshSaid = said;
+      LogService.instance.add('station: mesh $said');
+    }
+  }
+
   /// This node's own API as its owner uses it: the calls any visitor makes,
   /// answered here with no link in between, from the node's own network.
   StationVisit? own() {
@@ -248,8 +350,12 @@ class StationHost {
   }
 
   /// Answer visitors over Reticulum links, or stop. Needs [api].
-  Future<void> serve(bool on) async {
-    if (on && _api != null) await ensureOwner();
+  ///
+  /// [claim]: the owner of this device becomes the administrator first (a
+  /// phone). A server is claimed by its operator from a phone in the room
+  /// instead, so it passes false.
+  Future<void> serve(bool on, {bool claim = true}) async {
+    if (on && claim && _api != null) await ensureOwner();
     serving = on && _api != null;
     if (!_wired && _api != null) {
       _wired = true;

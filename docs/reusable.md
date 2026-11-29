@@ -498,8 +498,8 @@ topic to the wapp that shows it (`routeCoreNotification`,
 - `PublicName` (`public_name.dart`, io + web stub) — the whole loop: public
   addresses, a nip.io name, UPnP ports, an outside reachability test (Let's
   Encrypt staging: port 80, then 443 through a redirect), a real certificate,
-  HTTPS, renewal. A host hands it its web server as an `AcmeWebServer` (the
-  server's `WebChatServer`; next, the app's share server on Android/desktop).
+  HTTPS, renewal. A host hands it its web server as an `AcmeWebServer`
+  (`StationWebServer`). Hosts do not wire it themselves: `StationReach` does.
 - `AcmeClient` (`acme_io.dart`) — RFC 8555 HTTP-01 against any ACME CA;
   `certificateExpiry` reads notAfter from a PEM with no X.509 library.
 - `EcKey` (`ec_key.dart`, pure Dart) — P-256: JWK + thumbprint, ES256 (raw)
@@ -638,6 +638,29 @@ JavaScript, in Dart, one client for every deployment that serves the API
   `ensureOwner()` (the owner is the administrator before a guest can claim),
   `serve(on)` (answer visitors over Reticulum; off answers "not here" at
   once). `StationVisits.to(<own callsign>)` returns `own()`.
+- `StationHost.instance.run(api)` (2026-11-29): the archiver its
+  administrator runs, the same on a server and a phone: Administration's
+  mesh settings applied now and on every change (`applyMesh`), shared rooms
+  kept in step (`XprsGroupMirror`), a minute pass on the host's heartbeat
+  (`CoreHost.keepAlive`, never a Dart timer). `serve(on, claim: false)` is
+  how a server answers over Reticulum without claiming itself.
+- `StationWebServer` (services/station/station_web_server_io.dart): THE web
+  side of a station, on every host. The page (gzip or plain), `/lib/<name>`
+  from a loader, `/api/...`, files by reference streamed both ways with
+  `Range:`, borrowed maps, the Reticulum gateway at `/rns` (`RnsGateway`,
+  `rns_gateway_io.dart`), ACME challenges and HTTPS (`AcmeWebServer`).
+  `startAnywhere(port:)` binds IPv6+IPv4 or IPv4 alone. A host adds only what
+  it alone serves through `extra` (a phone's installers). Never write a
+  second HTTP handler for the page or the API.
+- `StationReach` (services/station/station_reach_io.dart): how the internet
+  reaches a station directly, on any host: `PublicName` (UPnP, nip.io, ACME),
+  the station's name from the names keeper (`NamesClient`, or the keeper it
+  is), `dial:` and `url:` announced, `WebAddresses` for the page.
+  `isOwnPublic(peer)` for hairpin NAT. The server runs it from its config; a
+  phone runs it while it is a public archiver (`ShareAppService.syncPublic`),
+  on its own ports (8642, 8443) mapped from 80/443 by the router.
+- `RnsService.pathTo(destHex, within:)`: wait for a path as an event (the
+  announce that brings it), not by sleeping and looking again.
 - `StationShare.instance.add(kind:, folder:, paths:, private:)` files what the
   owner picked in a room of that kind, as the page uploads (preview, file,
   item, `t:file`), streamed from disk. `stationSlug`, `stationSizeWord` are

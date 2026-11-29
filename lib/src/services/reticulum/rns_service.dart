@@ -1153,6 +1153,25 @@ class RnsService {
     return true;
   }
 
+  final Map<String, List<Completer<bool>>> _pathWaiters = {};
+
+  /// A path to [destHex]: true at once when one is held; otherwise asked for,
+  /// and true when its announce arrives, or what is held after [within].
+  Future<bool> pathTo(String destHex, {Duration within = const Duration(seconds: 12)}) async {
+    if (hasPathTo(destHex)) return true;
+    if (!requestPathIfUnknown(destHex)) return hasPathTo(destHex);
+    final c = Completer<bool>();
+    final key = destHex.toLowerCase();
+    (_pathWaiters[key] ??= []).add(c);
+    try {
+      return await c.future.timeout(within, onTimeout: () => hasPathTo(destHex));
+    } finally {
+      final l = _pathWaiters[key];
+      l?.remove(c);
+      if (l != null && l.isEmpty) _pathWaiters.remove(key);
+    }
+  }
+
   /// Ask for a path to [destHex] only when we hold none.
   ///
   /// Fed by the XPRS beacon's `lx:` field: a neighbour we can hear but cannot
@@ -6328,6 +6347,15 @@ class RnsService {
     // reticulum wapp can visualize the network we've heard. Done BEFORE the
     // wapp-channel early-return below so wapp/rv destinations are observed too.
     _observeAnnounce(ann, hops, via);
+    // Whoever waits for a path to this destination ([pathTo]) has it now.
+    if (_pathWaiters.isNotEmpty) {
+      final w = _pathWaiters.remove(_hex(ann.destHash));
+      if (w != null) {
+        for (final c in w) {
+          if (!c.isCompleted) c.complete(true);
+        }
+      }
+    }
     // Wapp datagram channel: a datagram arrives as an announce of the sender's
     // "xprs/wapp" destination carrying RAW app_data [tagLen:1][tag][payload].
     // Route it to the matching per-tag queue and stop — not a chat/route announce.
