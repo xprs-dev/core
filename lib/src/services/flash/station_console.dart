@@ -87,6 +87,183 @@ Future<ConsoleClaim> claimOverConsole(
   }
 }
 
+/// What a board running XPRS says about itself on its console: who it is
+/// (the boot banner), who owns it and the settings a person sets up. Never
+/// its key and never the WiFi password: those are not asked for.
+class ConsoleStation {
+  final String station;
+  final String owner; // own1, an npub; empty when nobody owns it
+  final String ownerCall; // own1c
+  final String name;
+  final String ssid;
+  final bool wifiOn;
+  final String zone; // "+01:00", "auto" or empty
+  final bool hotspot;
+
+  /// The console answered at all.
+  final bool answered;
+  const ConsoleStation({
+    this.station = '',
+    this.owner = '',
+    this.ownerCall = '',
+    this.name = '',
+    this.ssid = '',
+    this.wifiOn = false,
+    this.zone = '',
+    this.hotspot = false,
+    this.answered = false,
+  });
+
+  Map<String, Object> toMap() => {
+        'station': station,
+        'owner': owner,
+        'ownerCall': ownerCall,
+        'name': name,
+        'ssid': ssid,
+        'wifi': wifiOn,
+        'zone': zone,
+        'hotspot': hotspot,
+        'answered': answered,
+      };
+
+  static ConsoleStation fromMap(Object? m) {
+    if (m is! Map) return const ConsoleStation();
+    String s(String k) => m[k] as String? ?? '';
+    bool b(String k) => m[k] == true;
+    return ConsoleStation(
+        station: s('station'),
+        owner: s('owner'),
+        ownerCall: s('ownerCall'),
+        name: s('name'),
+        ssid: s('ssid'),
+        wifiOn: b('wifi'),
+        zone: s('zone'),
+        hotspot: b('hotspot'),
+        answered: b('answered'));
+  }
+}
+
+/// Read who a board is and how it is set up, from its console, while it
+/// boots on [port] (the caller has just reset it). Never throws.
+Future<ConsoleStation> readStationOverConsole(
+  SerialPort port, {
+  bool Function()? cancelled,
+  int bootWaitMs = 12000,
+  int answerMs = 2000,
+  Future<void> Function(int ms)? sleep,
+  void Function(String line)? log,
+}) async {
+  final c = _Console(port, cancelled ?? () => false,
+      sleep ?? (ms) => Future<void>.delayed(Duration(milliseconds: ms)), answerMs, log ?? (_) {});
+  try {
+    return await c.read(bootWaitMs);
+  } catch (e) {
+    c.log('read: $e');
+    return ConsoleStation(station: c.station);
+  }
+}
+
+/// The settings a person gives a board, in the words of XPRS.md 11.10's
+/// setup keys (`nick`, `zone`, `ap`, `ssid`, `pass`, `wifi`, `nsec`), turned
+/// into the console's `cfg` lines. A value the console would refuse is
+/// refused here, before anything is written. Empty `nick` clears the name.
+class ConsoleSetup {
+  final Map<String, String> keys;
+  const ConsoleSetup(this.keys);
+
+  static const known = {'nick', 'zone', 'ap', 'ssid', 'pass', 'wifi', 'nsec'};
+
+  /// Why these settings cannot be written, or null.
+  String? problem() {
+    for (final k in keys.keys) {
+      if (!known.contains(k)) return '$k is not a setting';
+    }
+    for (final e in keys.entries) {
+      if (e.value.contains('\n') || e.value.contains('\r')) return '${e.key}: one line only';
+      if (e.value.length > 120) return '${e.key} is too long';
+    }
+    final n = keys['nsec'];
+    if (n != null && !RegExp(r'^nsec1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$').hasMatch(n)) {
+      return 'nsec: not a key';
+    }
+    final z = keys['zone'];
+    if (z != null && z != 'auto' && !RegExp(r'^[+-]\d\d:\d\d$').hasMatch(z)) return 'zone: like +01:00 or auto';
+    final a = keys['ap'];
+    if (a != null && a != 'on' && a != 'off') return 'ap: on or off';
+    final w = keys['wifi'];
+    if (w != null && w != 'off' && w != 'join') return 'wifi: off or join';
+    final s = keys['ssid'];
+    if (s != null && (s.isEmpty || s.length > 32)) return 'ssid: 1 to 32 characters';
+    final p = keys['pass'];
+    if (p != null && p.length > 64) return 'pass: at most 64 characters';
+    return null;
+  }
+
+  /// The console lines, in order: [key, value]; an empty value is a `del`.
+  List<List<String>> lines() {
+    final out = <List<String>>[];
+    final nick = keys['nick'];
+    if (nick != null) out.add(['name', nick.trim()]);
+    final zone = keys['zone'];
+    if (zone == 'auto') {
+      out.add(['tz', '']);
+      out.add(['tz_auto', 'yes']);
+    } else if (zone != null) {
+      out.add(['tz', zone]);
+      out.add(['tz_auto', 'no']);
+    }
+    final ap = keys['ap'];
+    if (ap != null) out.add(['ap_on', ap == 'on' ? 'yes' : 'no']);
+    final ssid = keys['ssid'];
+    if (ssid != null) out.add(['ssid', ssid]);
+    final pass = keys['pass'];
+    if (pass != null) out.add(['pass', pass]);
+    if (keys['wifi'] == 'off') {
+      out.add(['wifi_on', 'no']);
+    } else if (ssid != null || keys['wifi'] == 'join') {
+      out.add(['wifi_on', 'yes']);
+    }
+    final nsec = keys['nsec'];
+    if (nsec != null) out.add(['nsec', nsec]);
+    return out;
+  }
+
+  Map<String, Object> toMap() => Map<String, Object>.from(keys);
+  static ConsoleSetup fromMap(Object? m) => ConsoleSetup(m is Map
+      ? {for (final e in m.entries) '${e.key}': '${e.value}'}
+      : const {});
+}
+
+/// What writing the settings came to.
+class ConsoleSetupResult {
+  final bool ok;
+  final String why;
+  const ConsoleSetupResult({this.ok = false, this.why = ''});
+  Map<String, Object> toMap() => {'ok': ok, 'why': why};
+}
+
+/// Write [setup] on the console of the board on [port], which is running
+/// (not just reset: the caller resets it afterwards so it starts with
+/// them). Each line is read back as saved, or the whole is reported failed
+/// at that line. Never throws.
+Future<ConsoleSetupResult> setUpOverConsole(
+  SerialPort port,
+  ConsoleSetup setup, {
+  bool Function()? cancelled,
+  int answerMs = 2000,
+  int bootWaitMs = 0,
+  Future<void> Function(int ms)? sleep,
+  void Function(String line)? log,
+}) async {
+  final c = _Console(port, cancelled ?? () => false,
+      sleep ?? (ms) => Future<void>.delayed(Duration(milliseconds: ms)), answerMs, log ?? (_) {});
+  try {
+    return await c.setUp(setup, bootWaitMs);
+  } catch (e) {
+    return ConsoleSetupResult(why: '$e');
+  }
+}
+
 class _Console {
   final SerialPort port;
   final bool Function() cancelled;
@@ -154,6 +331,59 @@ class _Console {
       return ConsoleClaim(station: station, why: 'the board did not keep the key');
     }
     return ConsoleClaim(station: station, ok: true, already: mine);
+  }
+
+  Future<ConsoleStation> read(int bootWaitMs) async {
+    await port.setBaud(115200);
+    await _pump(bootWaitMs, until: () => _stationUp.hasMatch(_seen));
+    log(_stationUp.hasMatch(_seen) ? 'firmware up as $station' : 'no banner seen');
+    if (bootWaitMs > 0) await sleep(800);
+    final got = <String, String>{};
+    for (final k in ['own1', 'own1c', 'name', 'ssid', 'wifi_on', 'tz', 'tz_auto', 'ap_on']) {
+      final m = await _ask('cfg get $k', RegExp('(?:^|\\n)$k=([^\\r\\n]*)'), tries: k == 'own1' ? 4 : 2);
+      if (m == null) {
+        if (k == 'own1') return ConsoleStation(station: station);
+        continue;
+      }
+      got[k] = m.group(1)!.trim();
+    }
+    bool yes(String? v) => v != null && v.isNotEmpty && 'yYtT1'.contains(v[0]);
+    final tz = got['tz'] ?? '';
+    return ConsoleStation(
+      station: station,
+      owner: got['own1'] ?? '',
+      ownerCall: got['own1c'] ?? '',
+      name: got['name'] ?? '',
+      ssid: got['ssid'] ?? '',
+      // Unset reads as the firmware's defaults: WiFi and the hotspot on.
+      wifiOn: (got['wifi_on'] ?? '').isEmpty ? true : yes(got['wifi_on']),
+      zone: tz.isNotEmpty ? tz : (yes(got['tz_auto']) || (got['tz_auto'] ?? '').isEmpty ? 'auto' : ''),
+      hotspot: (got['ap_on'] ?? '').isEmpty ? true : yes(got['ap_on']),
+      answered: true,
+    );
+  }
+
+  Future<ConsoleSetupResult> setUp(ConsoleSetup setup, int bootWaitMs) async {
+    final bad = setup.problem();
+    if (bad != null) return ConsoleSetupResult(why: bad);
+    await port.setBaud(115200);
+    if (bootWaitMs > 0) {
+      await _pump(bootWaitMs, until: () => _stationUp.hasMatch(_seen));
+      await sleep(800);
+    }
+    // Listening at all? (Opening a native USB port can restart the board,
+    // which is then a few seconds from reading its console.)
+    if (await _ask('cfg get own1', RegExp(r'own1=(\S*)'), tries: 6) == null) {
+      return const ConsoleSetupResult(why: 'the board did not answer on its console');
+    }
+    for (final l in setup.lines()) {
+      final k = l[0], v = l[1];
+      final ok = v.isEmpty
+          ? await _ask('cfg del $k', RegExp('$k cleared \\(saved\\)'), tries: 3)
+          : await _ask('cfg set $k $v', RegExp('(?:^|\\n)$k=.* \\(saved\\)'), tries: 3);
+      if (ok == null) return ConsoleSetupResult(why: 'the board did not take $k');
+    }
+    return const ConsoleSetupResult(ok: true);
   }
 
   void _learnStation() {

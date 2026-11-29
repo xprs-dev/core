@@ -42,6 +42,8 @@ class FlashPhase {
   static const verifying = 'verifying';
   /// Written; now telling the booting board who owns it, on its console.
   static const claiming = 'claiming';
+  /// Writing settings on a running board's console.
+  static const configuring = 'configuring';
   static const done = 'done';
   static const failed = 'failed';
 }
@@ -57,8 +59,16 @@ class _Job {
   /// Who the board belongs to once written (station_console.dart); null
   /// when there is no profile to give it to.
   final ConsoleOwner? owner;
+
+  /// Settings written on the console once the board runs (XPRS.md 11.10's
+  /// setup keys, station_console.dart); empty for none.
+  final ConsoleSetup setup;
   const _Job(this.kind, this.portId, this.nativeUsb,
-      {this.family = '', this.parts = const [], this.wipe = const [], this.owner});
+      {this.family = '',
+      this.parts = const [],
+      this.wipe = const [],
+      this.owner,
+      this.setup = const ConsoleSetup({})});
 
   Map<String, Object> toMap() => {
         'kind': kind,
@@ -68,6 +78,7 @@ class _Job {
         'parts': parts,
         'wipe': wipe,
         if (owner != null) 'owner': owner!.toMap(),
+        'setup': setup.toMap(),
       };
 
   static _Job fromMap(Map m) => _Job(
@@ -78,6 +89,7 @@ class _Job {
         parts: (m['parts'] as List).cast<Map<String, Object>>(),
         wipe: (m['wipe'] as List).cast<Map<String, Object>>(),
         owner: ConsoleOwner.fromMap(m['owner']),
+        setup: ConsoleSetup.fromMap(m['setup']),
       );
 }
 
@@ -111,6 +123,16 @@ class FlashService {
   /// acts on each once. Empty before the first.
   Map<String, Object> claim = const {};
   int _claimSeq = 0;
+
+  /// What the board on [device] said about itself on its console (who it
+  /// is, who owns it, how it is set up), read by a probe and again after
+  /// settings were written; empty when it runs no XPRS or did not answer.
+  ConsoleStation station = const ConsoleStation();
+
+  /// The last settings written over the cable: `ok`, `why`, `station` (as
+  /// it came back up) and `seq`, one more per write.
+  Map<String, Object> setup = const {};
+  int _setupSeq = 0;
 
   /// The active profile, as the board will be told it (XPRS.md 11.9: the
   /// owner a claim names). Read here, on the main isolate, and handed to
@@ -245,6 +267,7 @@ class FlashService {
     device = d;
     probe = null;
     match = null;
+    station = const ConsoleStation();
     if (!await _permit(d)) {
       _set(FlashPhase.failed, err: 'Not allowed to use it');
       return false;
@@ -259,10 +282,12 @@ class FlashService {
       probe = FlashProbe(fam, (r['flashBytes'] as num?)?.toInt() ?? 0,
           project: r['project'] as String? ?? '', version: r['version'] as String? ?? '');
       match = matchBoards(probe!, catalog.boards);
+      station = ConsoleStation.fromMap(r['station']);
       LogService.instance.add('flash: probe ${d.port}: ${EspFamily.label(fam)} '
           '${probe!.flashBytes ~/ (1024 * 1024)} MB runs "${probe!.project}" ${probe!.version} '
           'best=${match!.suggested?.id ?? '-'} fits=${match!.likely.map((b) => b.id).join(',')} '
-          'catalogue=${catalog.boards.length}');
+          'catalogue=${catalog.boards.length}'
+          '${station.answered ? ' station ${station.station.isEmpty ? '?' : station.station}' : ''}');
       final s = match!.suggested;
       _set(FlashPhase.idle,
           msg: s != null
@@ -325,7 +350,8 @@ class FlashService {
 
   /// Write the downloaded [id] to [deviceId]. [wipe] erases the NVS and OTA
   /// data partitions first (a new station: key, owner and WiFi gone).
-  Future<bool> writeBoard(String deviceId, String id, {bool wipe = false}) async {
+  Future<bool> writeBoard(String deviceId, String id,
+      {bool wipe = false, Map<String, String> settings = const {}}) async {
     _hook();
     if (_busy) return false;
     final d = _find(deviceId);
@@ -367,6 +393,12 @@ class FlashService {
         }
       }
     }
+    final setupJob = ConsoleSetup(settings);
+    final bad = settings.isEmpty ? null : setupJob.problem();
+    if (bad != null) {
+      _set(FlashPhase.failed, err: bad);
+      return false;
+    }
     if (wipe && !nvs) {
       _set(FlashPhase.failed, err: 'No partition table to find the settings in');
       return false;
@@ -389,7 +421,8 @@ class FlashService {
             for (final p in l.parts) {'name': p.name, 'offset': p.offset, 'path': p.path, 'sha256': p.sha256},
           ],
           wipe: wipeList,
-          owner: owner));
+          owner: owner,
+          setup: setupJob));
       final c = (r['claim'] as Map?)?.cast<String, Object>();
       var msg = '${b.name} ${l.version} written and verified.';
       if (c != null && owner != null) {
@@ -404,6 +437,7 @@ class FlashService {
       } else {
         msg = '$msg It is restarting${owner == null ? '; no profile to give it to, claim it when it asks' : ''}.';
       }
+      msg = _noteSetup(r, msg);
       _set(FlashPhase.done, msg: msg);
       LogService.instance.add('flash: ${b.id} ${l.version} -> ${d.port}${wipe ? ' (wiped)' : ''}');
       return true;
@@ -425,6 +459,87 @@ class FlashService {
       }));
     }
   }
+
+  /// Write [settings] (XPRS.md 11.10's setup keys) on the console of the
+  /// board on [deviceId], which runs XPRS, then restart it so it comes up
+  /// with them. [claim] also makes it the active profile's, as a write does.
+  Future<bool> setUpDevice(String deviceId, Map<String, String> settings, {bool claim = false}) async {
+    _hook();
+    if (_busy) return false;
+    final d = _find(deviceId);
+    if (d == null) {
+      _set(FlashPhase.failed, err: 'No such device');
+      return false;
+    }
+    final job = ConsoleSetup(settings);
+    final bad = job.problem();
+    if (bad != null) {
+      _set(FlashPhase.failed, err: bad);
+      return false;
+    }
+    if (!await _permit(d)) {
+      _set(FlashPhase.failed, err: 'Not allowed to use it');
+      return false;
+    }
+    final owner = claim ? _owner() : null;
+    if (claim && owner == null) {
+      _set(FlashPhase.failed, err: 'No profile to give it to');
+      return false;
+    }
+    device = d;
+    _busy = true;
+    _cancel = false;
+    _statSessions++;
+    _set(FlashPhase.configuring, msg: 'Writing its settings over the cable...');
+    try {
+      final r = await _run(_Job('setup', d.id, d.isNativeUsb, owner: owner, setup: job));
+      var msg = 'Saved over the cable.';
+      final c = (r['claim'] as Map?)?.cast<String, Object>();
+      if (c != null && owner != null) {
+        claim = c['ok'] == true;
+        this.claim = {...c, 'owner': owner.call, 'seq': ++_claimSeq};
+        msg = claim ? 'It is yours now (${owner.call}).' : 'Not made yours (${c['why']}).';
+      }
+      msg = _noteSetup(r, settings.isEmpty ? msg : '', always: true);
+      _set(FlashPhase.done, msg: msg);
+      return setup['ok'] == true || (settings.isEmpty && claim);
+    } on EspCancelled {
+      _set(FlashPhase.idle, msg: 'Stopped');
+      return false;
+    } catch (e) {
+      _statFailed++;
+      _set(FlashPhase.failed, err: '$e');
+      LogService.instance.add('flash: setup -> ${d.port} failed: $e');
+      return false;
+    } finally {
+      _busy = false;
+      _publish();
+      unawaited(Future<void>.delayed(const Duration(seconds: 2), () async {
+        devices = await _listDevices();
+        _publish();
+      }));
+    }
+  }
+
+  /// Take a session's `setup` and `station` results into the state, and say
+  /// how the settings went after [msg].
+  String _noteSetup(Map<String, Object> r, String msg, {bool always = false}) {
+    final st = r['station'];
+    if (st is Map) station = ConsoleStation.fromMap(st);
+    final s = (r['setup'] as Map?)?.cast<String, Object>();
+    if (s == null) return msg;
+    setup = {...s, 'station': station.station, 'seq': ++_setupSeq};
+    LogService.instance.add('flash: settings over the cable: '
+        '${s['ok'] == true ? 'saved' : 'failed, ${s['why']}'}${station.station.isEmpty ? '' : ', up as ${station.station}'}');
+    final up = station.station.isEmpty ? '' : ' It restarted as ${station.station}.';
+    final said = s['ok'] == true
+        ? 'Settings saved.$up'
+        : 'The settings were not all saved (${s['why']}).$up';
+    return msg.isEmpty ? said : '$msg $said';
+  }
+
+  /// A request turned down before any session started: the state says why.
+  void refuse(String why) => _set(FlashPhase.failed, err: why);
 
   void cancel() {
     _cancel = true;
@@ -545,6 +660,7 @@ class FlashService {
       'supported': supported,
       'catalogAt': catalog.fetchedAt?.millisecondsSinceEpoch ?? 0,
       'claim': claim,
+      'setup': setup,
       'board': boardId,
       'part': partName,
       'partIndex': partIndex,
@@ -571,6 +687,11 @@ class FlashService {
               'runsVersion': p?.version ?? '',
               'suggested': m?.suggested?.id ?? '',
               'likely': m == null ? '' : m.likely.map((b) => b.id).join(' '),
+              'station': {
+                ...station.toMap()..remove('owner'),
+                'mine': station.owner.isNotEmpty && station.owner == _owner()?.npub,
+                'owned': station.owner.isNotEmpty,
+              },
             },
     };
   }
@@ -586,6 +707,7 @@ Future<Map<String, Object>> runFlashJob(
     void Function(Map<String, Object>) progress,
     bool Function() cancelled) async {
   final job = _Job.fromMap(jobMap);
+  if (job.kind == 'setup') return _runSetup(port, job, progress, cancelled);
   final loader = EspRomLoader(port,
       nativeUsb: job.nativeUsb,
       cancelled: cancelled,
@@ -634,6 +756,15 @@ Future<Map<String, Object>> runFlashJob(
         }
       }
       await loader.hardReset();
+      // XPRS on it: it boots now, and says on its console who it is and
+      // how it is set up (station_console.dart).
+      // The image's project name says so: esp32c3_xprs, tdongle_xprs.
+      if ((result['project'] as String? ?? '').contains('xprs')) {
+        progress({'message': 'Asking it who it is...'});
+        final st = await readStationOverConsole(port,
+            cancelled: cancelled, log: (l) => progress({'log': l}));
+        result['station'] = st.toMap();
+      }
       return result;
     }
     if (job.family.isNotEmpty && job.family != fam) {
@@ -693,6 +824,53 @@ Future<Map<String, Object>> runFlashJob(
       final c = await claimOverConsole(port, owner,
           cancelled: cancelled, log: (l) => progress({'log': l}));
       result['claim'] = c.toMap();
+    }
+    if (job.setup.keys.isNotEmpty) {
+      await _setUpThenRestart(port, loader, job, result, progress, cancelled, bootWaitMs: owner == null ? 15000 : 0);
+    }
+    return result;
+  } finally {
+    await port.close();
+  }
+}
+
+/// Settings on a running board's console, then a restart so it comes up
+/// with them, then who it is now (a new key is a new callsign).
+Future<void> _setUpThenRestart(SerialPort port, EspRomLoader loader, _Job job,
+    Map<String, Object> result, void Function(Map<String, Object>) progress, bool Function() cancelled,
+    {int bootWaitMs = 0}) async {
+  progress({'phase': FlashPhase.configuring, 'message': 'Writing its settings over the cable...'});
+  final s = await setUpOverConsole(port, job.setup,
+      cancelled: cancelled, bootWaitMs: bootWaitMs, log: (l) => progress({'log': l}));
+  result['setup'] = s.toMap();
+  progress({'message': 'Restarting it with its settings...'});
+  await loader.hardReset();
+  final st = await readStationOverConsole(port, cancelled: cancelled, log: (l) => progress({'log': l}));
+  result['station'] = st.toMap();
+}
+
+/// A board already running XPRS: claim it and write its settings over the
+/// console, with no loader and nothing flashed.
+Future<Map<String, Object>> _runSetup(SerialPort port, _Job job,
+    void Function(Map<String, Object>) progress, bool Function() cancelled) async {
+  final loader = EspRomLoader(port, nativeUsb: job.nativeUsb, cancelled: cancelled);
+  await port.open(115200);
+  final result = <String, Object>{};
+  try {
+    final owner = job.owner;
+    if (owner != null) {
+      progress({'message': 'Making it yours over the cable...'});
+      final c = await claimOverConsole(port, owner,
+          cancelled: cancelled, bootWaitMs: 0, log: (l) => progress({'log': l}));
+      result['claim'] = c.toMap();
+    }
+    if (job.setup.keys.isNotEmpty) {
+      await _setUpThenRestart(port, loader, job, result, progress, cancelled);
+    } else {
+      progress({'message': 'Restarting it...'});
+      await loader.hardReset();
+      final st = await readStationOverConsole(port, cancelled: cancelled, log: (l) => progress({'log': l}));
+      result['station'] = st.toMap();
     }
     return result;
   } finally {

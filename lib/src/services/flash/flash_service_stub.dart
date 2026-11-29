@@ -17,7 +17,12 @@ class FlashService {
   Future<void> scan({bool force = false}) async {}
   Future<bool> probeDevice(String deviceId) async => false;
   Future<bool> fetchBoard(String id) async => false;
-  Future<bool> writeBoard(String deviceId, String id, {bool wipe = false}) async => false;
+  Future<bool> writeBoard(String deviceId, String id,
+          {bool wipe = false, Map<String, String> settings = const {}}) async =>
+      false;
+  Future<bool> setUpDevice(String deviceId, Map<String, String> settings, {bool claim = false}) async =>
+      false;
+  void refuse(String why) {}
   void cancel() {}
   Map<String, int> drainStats() => const {};
 
