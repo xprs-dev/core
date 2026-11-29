@@ -205,6 +205,12 @@ class FlashService {
     _publish();
     try {
       devices = await _listDevices();
+      // What is already on disk first (the catalogue as last fetched, the
+      // firmwares downloaded): a board on the cable is named, pictured and
+      // installable at once. The network refresh after it took 100 s on a
+      // busy Pi, and the list showed nameless USB rows all that time.
+      await catalog.load();
+      if (locals.isEmpty) await _loadLocals();
       _publish();
       await catalog.refresh(force: force);
       await _loadLocals();
