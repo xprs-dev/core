@@ -155,7 +155,10 @@ void main() {
     final r = await act(a, lan, {'action': 'set', 'session': s,
         'settings': {'local_private': false, 'who_may_post': 'local'}});
     expect(r.json['settings'], {
-      'local_private': false, 'who_may_post': 'local', 'who_may_alert': 'moderators',
+      'room_local_read': 'everyone', 'room_regional_read': 'everyone',
+      'room_global_read': 'everyone', 'room_local_write': 'local',
+      'room_regional_write': 'local', 'room_global_write': 'local',
+      'who_may_alert': 'moderators',
       'reach_alerts': 'regional', 'reach_posts': 'regional', 'reach_chat': 'global',
       'follow': '', 'peers_mode': 'open', 'peers': '',
       'pos_share': false, 'pos_chosen': false, 'pos_at': '', 'pos_range': 100000,
@@ -326,12 +329,129 @@ void main() {
       final w = _signed('t:message f:X1BOBB ts:2026-10-15_12:00:00 m:hi', _bob);
       Future<int> post(String peer) async =>
           (await a.handle('POST', '/api/xprs/send', {}, w, peer: peer)).status;
+      expect(await post(internet), 403, reason: 'nobody writes until let in');
+      await act(a, lan, {'action': 'set', 'session': s, 'settings': {'who_may_post': 'everyone'}});
       expect(await post(internet), 200);
       await act(a, lan, {'action': 'set', 'session': s, 'settings': {'who_may_post': 'local'}});
       expect(await post(internet), 403);
       expect(await post(lan), 200);
       await act(a, lan, {'action': 'set', 'session': s, 'settings': {'who_may_post': 'nobody'}});
       expect(await post(lan), 403);
+    });
+  });
+
+  group('each room: who reads it, who writes in it, and asking', () {
+    // Each from an address of its own: the pace a page is held to is not
+    // what is tested here.
+    var n = 0;
+    Future<WebChatReply> send(WebChatApi a, String peer, String wire) =>
+        a.handle('POST', '/api/xprs/send', {}, wire,
+            peer: peer == internet ? '203.0.113.${100 + n++}' : peer);
+    String msg(String scope, {String from = 'X1BOBB', BigInt? key}) => _signed(
+        't:message f:$from ts:2026-10-15_12:00:00${scope.isEmpty ? '' : ' scope:$scope'} m:hi',
+        key ?? _bob);
+    Future<Map> rooms(WebChatApi a, String peer, String s) async =>
+        (await a.handle('GET', '/api/admin', {'session': s}, '', peer: peer)).json['rooms'] as Map;
+
+    test('by default a visitor reads Regional and Global, Local only on the '
+        'network, and writes nowhere until let in', () async {
+      final a = make();
+      final b = await session(a, 'X1BOBB', _bob, internet);
+      final r = await rooms(a, internet, b);
+      expect(r['regional'], {'read': 'everyone', 'write': 'asked', 'may_read': true,
+          'may_write': false, 'asked': false});
+      expect(r['local']['may_read'], isFalse);
+      for (final scope in ['local', 'regional', '']) {
+        final st = await send(a, internet, msg(scope));
+        expect(st.status, 403, reason: scope);
+      }
+      expect((await send(a, internet, msg('regional'))).json['error'],
+          'ask to write in Regional first');
+      expect(received, isEmpty, reason: 'nothing reached the radios');
+    });
+
+    test('a visitor asks, the administrator sees it and lets them in; '
+        'taken back, they are refused again', () async {
+      final a = make();
+      final s = await session(a, 'X1ALIC', _alice, lan);
+      await act(a, lan, {'action': 'claim', 'session': s});
+      final b = await session(a, 'X1BOBB', _bob, internet);
+      expect((await act(a, internet, {'action': 'ask', 'session': b, 'room': 'attic'})).status, 400);
+      expect((await act(a, internet, {'action': 'ask', 'session': 'made-up', 'room': 'regional'}))
+          .status, 403);
+      final asked = await act(a, internet, {'action': 'ask', 'session': b, 'room': 'regional'});
+      expect(asked.json['rooms']['regional']['asked'], isTrue);
+      await act(a, internet, {'action': 'ask', 'session': b, 'room': 'regional'});
+      var adm = (await a.handle('GET', '/api/admin', {'session': s}, '', peer: lan)).json;
+      expect((adm['asks'] as List).map((x) => '${x['call']} ${x['room']}'), ['X1BOBB regional'],
+          reason: 'asked twice, listed once');
+      // Only the administrator answers.
+      expect((await act(a, internet, {'action': 'allow', 'session': b, 'room': 'regional',
+          'call': 'X1BOBB'})).status, 403);
+      final ok = await act(a, lan, {'action': 'allow', 'session': s, 'room': 'regional',
+          'call': 'X1BOBB'});
+      expect(ok.json['asks'], isEmpty);
+      expect(ok.json['writers']['regional'], ['X1BOBB']);
+      expect((await send(a, internet, msg('regional'))).status, 200);
+      expect((await send(a, internet, msg(''))).status, 403, reason: 'Global is its own room');
+      expect((await rooms(a, internet, b))['regional']['may_write'], isTrue);
+      await act(a, lan, {'action': 'revoke', 'session': s, 'room': 'regional', 'call': 'X1BOBB'});
+      expect((await send(a, internet, msg('regional'))).status, 403);
+      // Refused: the ask goes, nobody is let in.
+      await act(a, internet, {'action': 'ask', 'session': b, 'room': 'global'});
+      adm = (await act(a, lan, {'action': 'refuse', 'session': s, 'room': 'global',
+          'call': 'X1BOBB'})).json;
+      expect(adm['asks'], isEmpty);
+      expect(adm['writers']['global'], isEmpty);
+    });
+
+    test('let in by name means signed by their key: an unknown key is not '
+        'enough', () async {
+      final a = make();
+      final s = await session(a, 'X1ALIC', _alice, lan);
+      await act(a, lan, {'action': 'claim', 'session': s});
+      await act(a, lan, {'action': 'allow', 'session': s, 'room': 'regional', 'call': 'X1CARL'});
+      final carl = BigInt.parse('abcdef0123456789abcdef0123456789', radix: 16);
+      expect((await send(a, internet, msg('regional', from: 'X1CARL', key: carl))).status, 403);
+      keys['X1CARL'] = XprsCrypto.publicKeyXOnly(carl);
+      expect((await send(a, internet, msg('regional', from: 'X1CARL', key: carl))).status, 200);
+    });
+
+    test('the administrator and the station always write; a room closed to '
+        'reading takes nothing and shows nothing', () async {
+      final a = make();
+      final s = await session(a, 'X1ALIC', _alice, lan);
+      await act(a, lan, {'action': 'claim', 'session': s});
+      expect((await send(a, internet, msg('regional', from: 'X1ALIC', key: _alice))).status, 200);
+      await act(a, lan, {'action': 'set', 'session': s, 'settings': {
+          'room_global_read': 'nobody', 'room_global_write': 'everyone'}});
+      expect((await send(a, internet, msg(''))).status, 403);
+      final far = (await a.handle('GET', '/api/xprs/history', {}, '', peer: internet))
+          .json['rows'] as List;
+      expect(far, isEmpty, reason: 'Local kept to the network, Global closed');
+      final shut = await a.handle('GET', '/api/xprs/history', {'room': 'global'}, '', peer: lan);
+      expect(shut.json['private'], isTrue);
+      final adm = await a.handle('GET', '/api/xprs/history', {'room': 'global', 'session': s},
+          '', peer: lan);
+      expect(adm.json['rows'], hasLength(2), reason: 'its administrator still reads it');
+      expect((await act(a, lan, {'action': 'set', 'session': s,
+          'settings': {'room_global_read': 'members'}})).status, 400);
+      expect((await act(a, lan, {'action': 'set', 'session': s,
+          'settings': {'room_local_write': 'friends'}})).status, 400);
+    });
+
+    test('a station whose administrator had chosen the old keys keeps the '
+        'choice', () async {
+      final kv = MemoryKeyValueStore();
+      await kv.setString(WebChatApi.settingsKey,
+          jsonEncode({'local_private': false, 'who_may_post': 'nobody'}));
+      final a = make(store: kv);
+      expect(a.settings['room_local_read'], 'everyone');
+      expect(a.settings['room_regional_write'], 'nobody');
+      final old = MemoryKeyValueStore();
+      await old.setString(WebChatApi.settingsKey, jsonEncode({'who_may_post': 'everyone'}));
+      expect(make(store: old).settings['room_regional_write'], 'asked',
+          reason: '"everyone" was the old default, saved by any save');
     });
   });
 }

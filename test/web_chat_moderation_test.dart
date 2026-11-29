@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
+import 'package:xprs_core/src/platform/key_value_store.dart';
 import 'package:xprs_core/src/services/web_chat_api.dart';
 import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
@@ -38,6 +39,12 @@ void main() {
     return '${t.year}-${two(t.month)}-${two(t.day)}_${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
   }
 
+  // Moderation is the subject here, not who may write: every room open.
+  MemoryKeyValueStore openRooms() => MemoryKeyValueStore()
+    ..setString(WebChatApi.settingsKey, jsonEncode({
+      for (final r in WebChatApi.chatRooms) 'room_${r}_write': 'everyone',
+    }));
+
   WebChatApi make() => WebChatApi(
         publicRows: ({sinceMs, untilMs, required types, from, visitor, room, required limit}) => [
           for (final w in [carolMsg, carolSos, bobMsg])
@@ -60,7 +67,9 @@ void main() {
         groups: groups,
         signAsStation: (c) => xprsSign(XprsPacket.parse(c)!, _station),
         publish: aired.add,
+        store: openRooms(),
       );
+
 
   setUp(() {
     groups.clear();

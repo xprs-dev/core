@@ -971,10 +971,15 @@ class WebChatApi {
         onVisitor!(who, local: isLocalPeer(peer));
       }
     }
-    // The Local room is the station's own neighbourhood: kept from visitors
-    // outside its network when the administrator says so (the default).
-    final hideLocal = localPrivate && !isLocalPeer(peer);
-    if (hideLocal && q['room'] == 'local') {
+    // Each chat room is read by whom its administrator says (room_<r>_read):
+    // Local by the station's own network by default. A room this visitor
+    // may not read answers empty, and its rows leave every other answer.
+    final shut = {
+      for (final r in chatRooms)
+        if (!mayReadRoom(r, peer, who)) r,
+    };
+    final hideLocal = shut.contains('local');
+    if (shut.contains(q['room'])) {
       return WebChatReply(200, {
         'ok': true, 'count': 0, 'held': 0, 'time': 'synced', 'rows': const [],
         'private': true,
@@ -1000,7 +1005,12 @@ class WebChatApi {
           room: _room(q['room']),
           limit: limit,
         ));
-    if (hideLocal) rows = [for (final r in rows) if (!_isLocalRow(r)) r];
+    if (shut.isNotEmpty) {
+      rows = [
+        for (final r in rows)
+          if (!(hideLocal && _isLocalRow(r)) && !shut.contains(_chatRoomOfRow(r))) r
+      ];
+    }
     final mod = _moderation();
     if (mod != null) {
       rows = [
@@ -1358,14 +1368,6 @@ class WebChatApi {
       return no(403, 'not as this station');
     }
     if (!mayAir(p)) return no(403, 'not a member of that group');
-    switch (whoMayPost) {
-      case 'nobody':
-        return no(403, 'this station is read-only');
-      case 'local':
-        if (!isLocalPeer(peer)) {
-          return no(403, "only from this station's network");
-        }
-    }
     if (!_allowed(peer)) return no(429, 'slow down');
     // A post longer than one packet comes as its parts (7.6), signed once
     // over the whole on the last (9.1.1): a part alone is neither signed nor
@@ -1383,6 +1385,16 @@ class WebChatApi {
       final key = keyOf(base(from));
       final state = xprsVerify(p, key);
       if (state == XprsSigState.forged) return no(400, 'forged');
+      // A chat room takes what its administrator lets it (room_<r>_write):
+      // a message there goes out on this station's radios, in its name as
+      // much as the writer's. Somebody let in by name must be who they say:
+      // their signature verified against the key they asked with.
+      final room = chatRoomOf(p);
+      if (room != null) {
+        final why = _roomWriteRefusal(room, peer, base(from),
+            verified: state == XprsSigState.verified);
+        if (why != null) return no(403, why);
+      }
       // A mailbox declaration or a receipt is ACTED on, not only relayed: a
       // forged declaration collects somebody else's mail (9.12), a forged
       // receipt deletes a message from every holder (9.7.1). The funnel
@@ -2433,11 +2445,19 @@ class WebChatApi {
 
   /// The settings and their defaults. Kept to what the page can explain.
   static const Map<String, Object> settingDefaults = {
-    // The Local room is not shown to visitors outside the station's network.
-    'local_private': true,
-    // Who may post through this page: everyone, local (the station's
-    // network), nobody (read-only).
-    'who_may_post': 'everyone',
+    // Who reads each chat room through this page: everyone, local (the
+    // station's own network), nobody. Its administrator and moderators
+    // always do.
+    'room_local_read': 'local',
+    'room_regional_read': 'everyone',
+    'room_global_read': 'everyone',
+    // Who writes in it: everyone, asked (people its administrator let in,
+    // who asked from the page), local (the station's network), nobody.
+    // What a visitor writes goes out on the station's radios, so nobody
+    // does until let in.
+    'room_local_write': 'asked',
+    'room_regional_write': 'asked',
+    'room_global_write': 'asked',
     // Who may post an alert (t:warning, t:info) through this station: the
     // moderators and the administrator, or everyone (XPRS.md 10.10.2).
     'who_may_alert': 'moderators',
@@ -2478,6 +2498,19 @@ class WebChatApi {
 
   Map<String, Object> get settings {
     final s = _json(_kSettings);
+    // Before the rooms had their own: local_private (Local kept to the
+    // network) and who_may_post (one rule for every room). A station whose
+    // administrator chose them keeps that choice; "everyone", the old
+    // default, is stored by any save and says nothing.
+    if (s['room_local_read'] == null && s['local_private'] == false) {
+      s['room_local_read'] = 'everyone';
+    }
+    final old = s['who_may_post'];
+    if (old == 'local' || old == 'nobody') {
+      for (final r in chatRooms) {
+        s['room_${r}_write'] ??= old;
+      }
+    }
     return {
       for (final e in settingDefaults.entries)
         e.key: (s[e.key] ?? e.value) as Object,
@@ -2488,8 +2521,108 @@ class WebChatApi {
     };
   }
 
-  bool get localPrivate => settings['local_private'] == true;
-  String get whoMayPost => '${settings['who_may_post']}';
+  /// The three chat rooms, by the `scope:` of what is said in them.
+  static const List<String> chatRooms = ['local', 'regional', 'global'];
+  static const Set<String> roomReadModes = {'everyone', 'local', 'nobody'};
+  static const Set<String> roomWriteModes = {'everyone', 'asked', 'local', 'nobody'};
+
+  /// The chat room [p] is said in, or null when it is no room's (a message
+  /// to somebody, a post, anything but a message).
+  static String? chatRoomOf(XprsPacket p) {
+    if (p.type != 'message' || p.has('d')) return null;
+    final s = (p['scope'] ?? '').trim();
+    return s == 'local' || s == 'regional' ? s : 'global';
+  }
+
+  static String? _chatRoomOfRow(Map<String, dynamic> r) {
+    final p = XprsPacket.parse('${r['wire'] ?? ''}');
+    return p == null ? null : chatRoomOf(p);
+  }
+
+  /// Whether [call] (a proven visitor, or null) reaching this page from
+  /// [peer] may read [room].
+  bool mayReadRoom(String room, String peer, String? call) {
+    switch ('${settings['room_${room}_read']}') {
+      case 'everyone':
+        return true;
+      case 'local':
+        if (isLocalPeer(peer)) return true;
+    }
+    return call != null && _isStaff(call);
+  }
+
+  /// Why [call] may not write in [room] from [peer], or null when they may.
+  String? _roomWriteRefusal(String room, String peer, String call,
+      {required bool verified}) {
+    final name = '${room[0].toUpperCase()}${room.substring(1)}';
+    if (verified && _isStaff(call)) return null;
+    if (!mayReadRoom(room, peer, verified ? call : null)) {
+      return '$name is closed on this station';
+    }
+    switch ('${settings['room_${room}_write']}') {
+      case 'everyone':
+        return null;
+      case 'local':
+        return isLocalPeer(peer) ? null : "only from this station's network";
+      case 'asked':
+        if (verified && _writersOf(room).contains(call)) return null;
+        return 'ask to write in $name first';
+    }
+    return '$name is read-only on this station';
+  }
+
+  // Who was let in to write in a room, and who asked: kept on the station.
+  static const _kWriters = 'webchat.writers';
+  static const _kAsks = 'webchat.asks';
+  static const int maxAsks = 200;
+
+  Set<String> _writersOf(String room) {
+    final w = _json(_kWriters)[room];
+    return w is List ? {for (final c in w) '$c'} : <String>{};
+  }
+
+  void _setWriter(String room, String call, bool on) {
+    final all = _json(_kWriters);
+    final set = _writersOf(room);
+    on ? set.add(call) : set.remove(call);
+    all[room] = (set.toList()..sort());
+    _save(_kWriters, jsonEncode(all));
+  }
+
+  List<Map<String, dynamic>> get _asks {
+    final v = _load(_kAsks);
+    if (v == null) return [];
+    try {
+      return [
+        for (final a in jsonDecode(v) as List) Map<String, dynamic>.from(a as Map)
+      ];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  void _dropAsk(String room, String call) => _save(
+      _kAsks,
+      jsonEncode([
+        for (final a in _asks)
+          if (!(a['room'] == room && a['call'] == call)) a
+      ]));
+
+  /// The rooms as [call] from [peer] finds them: the rules, and what they
+  /// may do in each (the page shows a room it may not write in read-only,
+  /// with a way to ask).
+  Map<String, dynamic> _roomsFor(String? call, String peer) => {
+        for (final r in chatRooms)
+          r: {
+            'read': settings['room_${r}_read'],
+            'write': settings['room_${r}_write'],
+            'may_read': mayReadRoom(r, peer, call),
+            'may_write': call != null &&
+                _roomWriteRefusal(r, peer, call, verified: true) == null,
+            if (call != null)
+              'asked': _asks.any((a) => a['room'] == r && a['call'] == call),
+          },
+      };
 
   /// The session's callsign when it is the administrator's, proven by the
   /// same key it was claimed with.
@@ -2515,7 +2648,10 @@ class WebChatApi {
       'local': local,
       // Who could claim now: nobody holds it and the asker is on the network.
       'claimable': admin == null && local,
+      'rooms': _roomsFor(sessionCall(session), peer),
       if (you) 'settings': {...settings, ..._placeSettings},
+      if (you) 'asks': _asks,
+      if (you) 'writers': {for (final r in chatRooms) r: _writersOf(r).toList()..sort()},
       if (groups != null) ..._moderationState(session, you),
       // Whose removals this station honours in Regional and Global
       // (10.10.3); the page offers Delete to a visitor whose key is one.
@@ -2608,6 +2744,43 @@ class WebChatApi {
         if (_adminOf(session) == null) return no(403, 'not the administrator');
         _save(_kAdmin, null);
         return _adminState(session, peer);
+      case 'ask':
+        // A visitor asks to write in a room its administrator lets people
+        // into one by one; paced like a post.
+        if (!_allowed(peer)) return no(429, 'slow down');
+        final call = sessionCall(session);
+        if (call == null) return no(403, 'prove your key first (a session)');
+        final room = '${b['room'] ?? ''}';
+        if (!chatRooms.contains(room)) return no(400, 'local, regional or global');
+        if (settings['room_${room}_write'] != 'asked') {
+          return no(409, 'this room takes no asks');
+        }
+        final who = _base(call);
+        if (!_writersOf(room).contains(who) &&
+            !_asks.any((a) => a['room'] == room && a['call'] == who)) {
+          final asks = _asks
+            ..add({
+              'call': who,
+              'room': room,
+              'at': now().toUtc().toIso8601String(),
+              if (isLocalPeer(peer)) 'local': true,
+            });
+          _save(_kAsks, jsonEncode(asks.length > maxAsks
+              ? asks.sublist(asks.length - maxAsks)
+              : asks));
+        }
+        return _adminState(session, peer);
+      case 'allow':
+      case 'refuse':
+      case 'revoke':
+        if (_adminOf(session) == null) return no(403, 'not the administrator');
+        final room = '${b['room'] ?? ''}';
+        if (!chatRooms.contains(room)) return no(400, 'local, regional or global');
+        final who = _base('${b['call'] ?? ''}');
+        if (!_callRe.hasMatch(who)) return no(400, 'a callsign, please');
+        _dropAsk(room, who);
+        if (b['action'] != 'refuse') _setWriter(room, who, b['action'] == 'allow');
+        return _adminState(session, peer);
       case 'set':
         if (_adminOf(session) == null) return no(403, 'not the administrator');
         final want = b['settings'];
@@ -2623,12 +2796,29 @@ class WebChatApi {
             continue;
           }
           switch (k) {
+            // The two keys older pages send, as the rooms' own.
             case 'local_private':
               if (v is! bool) return no(400, '$k must be true or false');
-              next[k] = v;
+              next['room_local_read'] = v ? 'local' : 'everyone';
             case 'who_may_post':
               if (!const {'everyone', 'local', 'nobody'}.contains(v)) {
                 return no(400, '$k must be everyone, local or nobody');
+              }
+              for (final r in chatRooms) {
+                next['room_${r}_write'] = v as String;
+              }
+            case 'room_local_read':
+            case 'room_regional_read':
+            case 'room_global_read':
+              if (!roomReadModes.contains(v)) {
+                return no(400, '$k must be everyone, local or nobody');
+              }
+              next[k] = v as String;
+            case 'room_local_write':
+            case 'room_regional_write':
+            case 'room_global_write':
+              if (!roomWriteModes.contains(v)) {
+                return no(400, '$k must be everyone, asked, local or nobody');
               }
               next[k] = v as String;
             case 'who_may_alert':
@@ -2691,6 +2881,8 @@ class WebChatApi {
               }
           }
         }
+        next.remove('local_private');
+        next.remove('who_may_post');
         _save(_kSettings, jsonEncode(next));
         _trustedAt = 0;
         if (place.isNotEmpty) {
