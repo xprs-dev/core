@@ -1996,17 +1996,25 @@ class XprsPublisher {
     // door as if heard on the LAN. Both are also filed as ours.
     if (!verbatim && !datagram) {
       final to = NostrCrypto.bareCallsign(p['d'] ?? '').toUpperCase();
+      //
+      // Handed over in a later turn, never inside this call: the sender is
+      // often a wapp's engine in the middle of a host call (hal_xprs_message,
+      // hal_bot_say), and the hand-over wakes the other engine at once.
+      // Running one engine's module inside another's call blocked the app's
+      // main thread for good (seen on the desktop: Test in the Bots wapp).
+      final packet = p;
       if (to.isNotEmpty && XprsBots.instance.runs(to)) {
         if (XprsSelf.instance.isMine(from)) XprsIngest.own(wire, bearer: 'lan');
-        XprsBots.instance.offer(p, bearer: 'lan');
+        Timer.run(() => XprsBots.instance.offer(packet, bearer: 'lan'));
         published++;
         return const {'self': 'sent'};
       }
       if (to.isNotEmpty &&
           XprsSelf.instance.isMine(to) &&
           XprsBots.instance.runs(from)) {
-        PacketGateway.instance.receive(Uint8List.fromList(utf8.encode(wire)),
-            bearer: 'lan', lane: RxLane.datagram);
+        final bytes = Uint8List.fromList(utf8.encode(wire));
+        Timer.run(() => PacketGateway.instance
+            .receive(bytes, bearer: 'lan', lane: RxLane.datagram));
         published++;
         return const {'self': 'sent'};
       }
