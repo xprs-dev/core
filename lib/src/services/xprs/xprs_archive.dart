@@ -1319,6 +1319,8 @@ class XprsArchive {
           purgeModerated(op[1] as String, op[2] as String);
         case 'purgePublic':
           purgePublic(op[1] as String);
+        case 'clearStrangers':
+          _clearStrangersNow();
         case 'typeIndex':
           // Only the thread builds it; were the thread gone, the next start
           // asks again rather than this isolate taking the seconds.
@@ -1654,6 +1656,81 @@ class XprsArchive {
     } catch (e) {
       LogService.instance.add('XPRS archive: public purge failed: $e');
     }
+  }
+
+  /// What the spool holds, by whose it is, as rows and wire bytes: `mine`
+  /// (this station's own and its owners'), `followed`, `others` (strangers'
+  /// undirected traffic, what the byte cap bounds) and `mail` (strangers'
+  /// messages addressed to somebody, held until they collect them).
+  /// Identities count nowhere: they are kept by rule, not by choice. Read
+  /// from the counters, never a scan (the owner's `cmd:zstore`).
+  Map<String, List<int>> shares() {
+    final out = {
+      'mine': [0, 0],
+      'followed': [0, 0],
+      'others': [0, 0],
+      'mail': [0, 0],
+    };
+    _counts.forEach((k, c) {
+      final f = k.split('|');
+      if (f.length != 3 || f[0] == 'identity') return;
+      final key = switch (f[2]) {
+        '0' => 'mine',
+        '1' => 'followed',
+        _ => f[1] == '1' ? 'others' : 'mail',
+      };
+      out[key]![0] += c[0];
+      out[key]![1] += c[1];
+    });
+    return out;
+  }
+
+  /// The owner's "clear other people's messages" (`cmd:zstore
+  /// zd:clear=others`): every stranger's undirected row goes. Never what
+  /// this station or its owners said, what they follow, an identity, or a
+  /// message held for somebody away (a message left with a station must get
+  /// through). Bounded batches, so a big spool does not hold the writer in
+  /// one transaction. Completes when the rows are gone and counted.
+  Future<int> clearStrangers() async {
+    if (_queues) {
+      _ops.add(['clearStrangers']);
+      final busy = _handing;
+      if (busy != null) await busy;
+      await flushInSlices();
+      return 0;
+    }
+    return _clearStrangersNow();
+  }
+
+  int _clearStrangersNow() {
+    final db = _db;
+    if (db == null) return 0;
+    var total = 0;
+    try {
+      while (true) {
+        final ids = [
+          for (final r in db.select(
+              "SELECT id FROM packets WHERE toc = '' AND own = 0 AND mine = 0 "
+              "AND tier = 2 AND type != 'identity' LIMIT 2000"))
+            r['id'] as String,
+        ];
+        if (ids.isEmpty) break;
+        db.transaction(() {
+          for (final id in ids) {
+            total += _delete(db,
+                "DELETE FROM packets WHERE id = ? AND toc = '' AND tier = 2",
+                [id]);
+          }
+          _saveCounts(db);
+        });
+        if (ids.length < 2000) break;
+      }
+      LogService.instance
+          .add('XPRS archive: cleared $total of other people\'s messages');
+    } catch (e) {
+      LogService.instance.add('XPRS archive: clearing failed: $e');
+    }
+    return total;
   }
 
   static bool _isLocalWire(String wire) => wire.contains(' scope:local ');

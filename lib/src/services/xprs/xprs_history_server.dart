@@ -46,6 +46,7 @@ import 'xprs_packet.dart';
 import 'xprs_archive_policy.dart';
 import 'xprs_checkin_point.dart';
 import 'xprs_device_admin.dart';
+import 'xprs_station_api.dart';
 import 'xprs_publisher.dart';
 import 'xprs_sig.dart';
 import 'xprs_vocab.dart';
@@ -1067,12 +1068,29 @@ class XprsHistoryServer {
   /// The results already given to policy commands, by the command's
   /// identifier: a repeat (the courier airs the same bytes until it is
   /// answered) is answered again and acted on once (11.4).
-  final Map<String, String> _adminAnswers = {};
+  final Map<String, List<String>> _adminAnswers = {};
 
-  /// A policy `cmd:set` addressed to the device. True when it was one,
+  void _keepAdminAnswer(String id, List<String> signed) {
+    if (_adminAnswers.length >= 16) {
+      _adminAnswers.remove(_adminAnswers.keys.first);
+    }
+    _adminAnswers[id] = signed;
+  }
+
+  void _airAdmin(String id, List<String> signed, String to) {
+    for (var i = 0; i < signed.length; i++) {
+      unawaited(_air(i == 0 ? 'xprs-admin:$id' : 'xprs-admin:$id:$i', signed[i],
+          const Duration(seconds: 30),
+          to: to));
+    }
+  }
+
+  /// A policy `cmd:set`, or a command of the owner's station API
+  /// (XprsStationApi), addressed to the device. True when it was one,
   /// whether or not it was answered.
   bool _onAdminCommand(XprsPacket p, {required String bearer, required String arrived}) {
-    if (!XprsDeviceAdmin.handles(p)) return false;
+    final api = XprsStationApi.handles(p);
+    if (!api && !XprsDeviceAdmin.handles(p)) return false;
     final dev = DeviceIdentity.instance;
     final from = _base(p['f'] ?? '');
     final key = dev.scalar;
@@ -1080,8 +1098,7 @@ class XprsHistoryServer {
     final id = xprsIdentifier(p);
     final again = _adminAnswers[id];
     if (again != null) {
-      unawaited(_air('xprs-admin:$id', again, const Duration(seconds: 30),
-          to: from));
+      _airAdmin(id, again, from);
       return true;
     }
     if (!_budgetAllows(from, DateTime.now().millisecondsSinceEpoch)) {
@@ -1090,6 +1107,11 @@ class XprsHistoryServer {
     final verified = p.has('sig') &&
         xprsVerify(p, XprsArchive.instance.keyResolver?.call(from)) ==
             XprsSigState.verified;
+    if (api) {
+      unawaited(_answerApi(p, id, from, key,
+          verified: verified, bearer: bearer, arrived: arrived));
+      return true;
+    }
     final wire = XprsDeviceAdmin.instance
         .onCommand(p, verified: verified, bearer: arrived);
     if (wire == null) {
@@ -1101,15 +1123,35 @@ class XprsHistoryServer {
     final parsed = XprsPacket.parse(wire);
     if (parsed == null) return true;
     final signed = xprsSign(parsed, key).encode();
-    if (_adminAnswers.length >= 16) {
-      _adminAnswers.remove(_adminAnswers.keys.first);
-    }
-    _adminAnswers[id] = signed;
+    _keepAdminAnswer(id, [signed]);
     LogService.instance.add('XPRS: owner command ${p['cmd']} from $from on '
         '$bearer${arrived != bearer ? ' (arrived over $arrived)' : ''}: ${parsed['code']}');
-    unawaited(
-        _air('xprs-admin:$id', signed, const Duration(seconds: 30), to: from));
+    _airAdmin(id, [signed], from);
     return true;
+  }
+
+  /// The owner's station API: answered once the machine has been read (its
+  /// addresses, its disk), every page signed, kept for a repeat, aired.
+  Future<void> _answerApi(XprsPacket p, String id, String from, BigInt key,
+      {required bool verified,
+      required String bearer,
+      required String arrived}) async {
+    final wires = await XprsStationApi.instance
+        .onCommand(p, verified: verified, bearer: arrived);
+    final signed = [
+      for (final w in wires)
+        if (XprsPacket.parse(w) case final parsed?)
+          xprsSign(parsed, key).encode(),
+    ];
+    final code = wires.isEmpty
+        ? 'dropped'
+        : XprsPacket.parse(wires.last)?['code'] ?? '?';
+    LogService.instance.add('XPRS: owner command ${p['cmd']} from $from on '
+        '$bearer${arrived != bearer ? ' (arrived over $arrived)' : ''}: $code'
+        '${signed.length > 1 ? ' in ${signed.length} packets' : ''}');
+    if (signed.isEmpty) return;
+    _keepAdminAnswer(id, signed);
+    _airAdmin(id, signed, from);
   }
 
   /// A check-in asked of the device's X3 (11.9.1): decided by the rule the

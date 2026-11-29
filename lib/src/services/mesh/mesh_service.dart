@@ -16,6 +16,8 @@ import '../../profile/iwi_profile.dart';
 import '../../profile/device_identity.dart';
 import '../xprs/xprs_checkin_point.dart';
 import '../xprs/xprs_device_admin.dart';
+import '../xprs/xprs_station_api.dart';
+import '../xprs/xprs_station_facts.dart';
 import '../xprs/xprs_owned_stations.dart';
 import 'package:xprs_core/src/util/compat.dart' show setEquals;
 import 'dart:async';
@@ -372,13 +374,27 @@ class MeshService {
   bool _commandToOwnDevice(XprsPacket cmd) {
     final dev = DeviceIdentity.instance;
     final key = dev.scalar;
+    final api = XprsStationApi.handles(cmd);
     if (key == null ||
         !dev.isDevice(cmd['d'] ?? '') ||
-        !XprsDeviceAdmin.handles(cmd)) {
+        !(api || XprsDeviceAdmin.handles(cmd))) {
       return false;
     }
     final from = NostrCrypto.bareCallsign(cmd['f'] ?? '').trim().toUpperCase();
     if (!dev.localOwners().contains(from)) return false;
+    if (api) {
+      unawaited(XprsStationApi.instance
+          .onCommand(cmd, verified: true, bearer: 'lan')
+          .then((wires) {
+        for (final w in wires) {
+          final parsed = XprsPacket.parse(w);
+          if (parsed == null) continue;
+          WappDelivery.instance.deliverPacket(xprsSign(parsed, key),
+              bearer: 'lan', forUs: true);
+        }
+      }));
+      return true;
+    }
     final wire = XprsDeviceAdmin.instance
         .onCommand(cmd, verified: true, bearer: 'lan');
     final parsed = wire == null ? null : XprsPacket.parse(wire);
@@ -656,6 +672,27 @@ class MeshService {
           ..onCheckinChanged = _announceCheckinPoint
           ..onOwnersChanged = _noteDeviceOwned
           ..onOwnerAdded = XprsHistoryServer.instance.tellOwner;
+        // The owner's station API (docs/station-api.md): what the machine
+        // says of itself. A server adds what only it knows (its ports, its
+        // public name, a restart) through the same hooks.
+        XprsStationApi.instance
+          ..addresses ??= xprsNetAddressItems
+          ..volumes ??= (() => xprsVolumeItems(
+              platform.isAndroid ? 'phone' : 'data',
+              xprsRootStorage().basePath))
+          ..shares = XprsArchive.instance.shares
+          ..limitBytes = (() => XprsArchive.instance.maxBytes)
+          ..filesBytes = (() =>
+              (PreferencesService.instanceSync?.archiveQuotaGb ?? 0) * (1 << 30))
+          ..setLimit = ((mb) {
+            final prefs = PreferencesService.instanceSync;
+            if (prefs == null) return;
+            prefs.xprsArchiveMaxMb = mb;
+            applyArchiveLimits();
+          })
+          ..clearOthers = (() async {
+            await XprsArchive.instance.clearStrangers();
+          });
         XprsCheckinPoint.instance
           ..load = (() => _checkinJson)
           ..save = ((j) {
