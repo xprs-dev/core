@@ -78,6 +78,10 @@ class StationReach {
 
   bool get running => _pn != null;
 
+  /// Where the internet reaches this station's web page now (https:// or
+  /// http:// by name), empty until a test from outside succeeded.
+  List<String> get urls => _pn?.urls ?? const [];
+
   Future<void> start() async {
     if (_pn != null) return;
     final pn = _pn = PublicName(
