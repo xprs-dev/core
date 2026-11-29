@@ -197,4 +197,19 @@ void main() {
     expect(XprsDeviceAdmin.handles(other), isFalse);
     expect(admin.onCommand(other, verified: true, bearer: 'lan'), isNull);
   });
+
+  test('owners kept on disk survive a restart, whenever the file is read', () {
+    // At start the file is still being read: a policy asked now (an
+    // announcement) sees nobody...
+    kept = null;
+    expect(admin.policy().owned, isFalse);
+    // ...and when the file lands, its owners are the station's.
+    kept = {
+      'owners': ['X1OWNR'],
+      'ts': '2026-11-28_10:00:00',
+    };
+    admin.restore();
+    expect(admin.policy().owners, contains('X1OWNR'));
+  });
+
 }

@@ -88,7 +88,14 @@ class XprsDeviceAdmin {
   }
 
   /// Read what was kept, so [DeviceIdentity.owners] is whole from the start.
-  void restore() => _ensure();
+  /// Read again whatever was read before: the file arrives asynchronously,
+  /// and a policy asked in the meantime (an announcement at start) had
+  /// marked an empty read as done, so a claimed server came back from a
+  /// restart owned by nobody.
+  void restore() {
+    _loaded = false;
+    _ensure();
+  }
 
   /// What the station's policy IS.
   XprsStationPolicy policy() {
