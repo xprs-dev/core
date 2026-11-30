@@ -1147,4 +1147,7 @@ and whoever one of the group's moderators named.
   reach again, the person looking, its own cadence of hours); news is
   fetched or only shown by the follow's `CollectionFetchMode` (notify, wifi,
   any). The hosts start it at boot (server `station.dart`, app `hostBoot`).
+  After news it checks the admin's signatures from the last trusted seal
+  (`zxCheckSealsRemote` over a station visit's ranges, `rangeOverride` in
+  tests): `check` is ok or broken, `root` the newest seal checked.
 

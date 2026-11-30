@@ -23,6 +23,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:zx/zx.dart' show zxCheckSealsRemote;
 
 import '../../platform/core_host.dart';
 import '../../profile/storage_paths.dart';
@@ -31,6 +34,8 @@ import '../log_service.dart';
 import '../media/media_fetch.dart';
 import 'package:reticulum/reticulum.dart' show MediaRef;
 import '../reticulum/rns_service.dart';
+import '../station/station_visits.dart';
+import '../web_chat_api.dart';
 import '../xprs/xprs_id.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_packet.dart';
@@ -75,6 +80,8 @@ class CollectionFollow {
       this.prefix = '',
       this.mode = CollectionFetchMode.notify,
       this.seen,
+      this.root,
+      this.check,
       this.askedMs = 0,
       List<CollectionNews>? news})
       : news = news ?? [];
@@ -89,6 +96,15 @@ class CollectionFollow {
 
   /// The newest change seen (`since:` of the next ask), or null: everything.
   String? seen;
+
+  /// The root (hex) of the newest seal checked: the next check reads only
+  /// the versions after it.
+  String? root;
+
+  /// The last check of the admin's signatures: 'ok', 'broken' (a version
+  /// not signed by the admin or a maintainer, or changed), or null (not
+  /// checked yet, or the holder did not answer the reads).
+  String? check;
   int askedMs;
   final List<CollectionNews> news;
 
@@ -100,6 +116,8 @@ class CollectionFollow {
         'prefix': prefix,
         'mode': mode.name,
         'seen': seen,
+        'root': root,
+        'check': check,
         'askedMs': askedMs,
         'news': [for (final n in news) n.toJson()],
       };
@@ -113,6 +131,8 @@ class CollectionFollow {
       mode: CollectionFetchMode.values.firstWhere((m) => m.name == j['mode'],
           orElse: () => CollectionFetchMode.notify),
       seen: j['seen'] as String?,
+      root: j['root'] as String?,
+      check: j['check'] as String?,
       askedMs: (j['askedMs'] as num?)?.toInt() ?? 0,
       news: [
         for (final n in (j['news'] as List? ?? const []))
@@ -127,6 +147,7 @@ class _Ask {
   final String key;
   final String atTs;
   String? newest;
+  final List<CollectionNews> got = [];
 }
 
 class XprsCollectionFollows {
@@ -150,6 +171,12 @@ class XprsCollectionFollows {
   Future<void> Function(String wire)? sendOverride;
   Future<bool> Function(CollectionNews n, CollectionFollow f)? fetchOverride;
   Future<bool> Function()? onWifiOverride;
+
+  /// Reads [length] bytes of [ref] at [holder] from [offset]: the bytes and
+  /// the file's whole size, or null. Default: a station visit (HTTP over
+  /// whatever lane reaches it), as a borrowed map is read.
+  Future<(Uint8List, int)?> Function(String holder, String ref, int offset, int length)?
+      rangeOverride;
 
   final Map<String, CollectionFollow> _follows = {};
   final Map<String, _Ask> _pending = {};
@@ -287,8 +314,8 @@ class XprsCollectionFollows {
         ref: ref, size: int.tryParse(p['size'] ?? '') ?? 0, path: path, ts: ts);
     f.news.add(n);
     if (f.news.length > newsMax) f.news.removeAt(0);
+    ask.got.add(n);
     _changes.add(f);
-    if (f.mode != CollectionFetchMode.notify) unawaited(_fetch(n, f));
   }
 
   void _onResult(XprsPacket p) {
@@ -308,7 +335,80 @@ class XprsCollectionFollows {
     }
     unawaited(_save());
     if (code == 206) unawaited(askNow(f.key));
+    if (ask.got.isNotEmpty) unawaited(_checkThenFetch(f, ask.got));
   }
+
+  /// Checks the admin's signatures on the versions since the last checked
+  /// one (zxCheckSealsRemote: a few small reads of the collection file, no
+  /// data), then fetches the news when the follow's switch says so. A
+  /// version not signed by the admin or a maintainer stops automatic
+  /// fetching for this follow and says so.
+  Future<void> _checkThenFetch(CollectionFollow f, List<CollectionNews> got) async {
+    final ok = await _check(f);
+    if (ok == false) {
+      LogService.instance.add('collections: ${f.id} at ${f.holder}: a version is not '
+          'signed by its admin or a maintainer; nothing fetched');
+      return;
+    }
+    if (f.mode == CollectionFetchMode.notify) return;
+    for (final n in got) {
+      await _fetch(n, f);
+    }
+  }
+
+  /// True: every version since the last checked is signed. False: one is
+  /// not. Null: the holder did not answer the reads (checked next time).
+  Future<bool?> _check(CollectionFollow f) async {
+    final read = rangeOverride ?? _visitRange;
+    int? size;
+    Future<Uint8List> fetch(int off, int len) async {
+      final r = await read(f.holder, f.id, off, len);
+      if (r == null) throw StateError('${f.holder} did not answer');
+      size ??= r.$2;
+      return r.$1;
+    }
+
+    try {
+      final head = await read(f.holder, f.id, 0, 1);
+      if (head == null) return null;
+      size = head.$2;
+      final seals = await zxCheckSealsRemote(fetch, size!,
+          trustedRoot: f.root == null ? null : _bytes(f.root!));
+      final newest = seals.newestValid;
+      if (newest == null) {
+        f.check = 'broken';
+        await _save();
+        _changes.add(f);
+        return false;
+      }
+      f
+        ..root = _hex(newest.seal!.root)
+        ..check = 'ok';
+      await _save();
+      _changes.add(f);
+      return true;
+    } catch (e) {
+      LogService.instance.add('collections: ${f.id} at ${f.holder} not checked: $e');
+      return null;
+    }
+  }
+
+  static Future<(Uint8List, int)?> _visitRange(
+      String holder, String ref, int offset, int length) async {
+    final v = await StationVisits.instance.to(holder);
+    final r = await v?.call('GET', '${WebChatApi.filePath}$ref', const {}, null,
+        {'Range': 'bytes=$offset-${offset + length - 1}'});
+    final b = r?.bytes;
+    if (r == null || b == null || (r.status != 206 && r.status != 200)) return null;
+    final total = int.tryParse((r.headers['Content-Range'] ?? '').split('/').last) ??
+        (r.status == 200 ? b.length : -1);
+    if (total < 0) return null;
+    return (r.status == 200 ? Uint8List.sublistView(b, offset, (offset + length).clamp(0, b.length)) : b, total);
+  }
+
+  static String _hex(Uint8List b) => b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+  static Uint8List _bytes(String hex) => Uint8List.fromList(
+      [for (var i = 0; i + 1 < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)]);
 
   Future<void> _fetch(CollectionNews n, CollectionFollow f) async {
     if (f.mode == CollectionFetchMode.wifi) {

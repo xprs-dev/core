@@ -14,7 +14,7 @@ import 'package:xprs_core/src/services/collections/collection_served_io.dart';
 import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
-import 'package:zx/zx.dart' show nsecEncode;
+import 'package:zx/zx.dart' show nsecEncode, ZxArchive, ZxSource;
 
 void main() {
   late Directory dir;
@@ -56,6 +56,9 @@ void main() {
       return true;
     };
     addTearDown(() => srv.txOverride = null);
+    // A stranger may ask twice an hour (31.2); this follower asks more.
+    XprsHistoryServer.trusted = (c) => c == 'X1FOLW';
+    addTearDown(() => XprsHistoryServer.trusted = null);
 
     final fol = XprsCollectionFollows.instance;
     fol.self = () => 'X1FOLW';
@@ -63,6 +66,19 @@ void main() {
       XprsIngest.onCommand!(XprsPacket.parse(wire)!, selfBase: holder, bearer: 'lan');
     };
     fol.onWifiOverride = () async => true;
+    // The holder's collection read by range, as a station visit would.
+    var reads = 0;
+    fol.rangeOverride = (h, ref, off, len) async {
+      reads++;
+      final raf = File(p).openSync();
+      try {
+        final size = raf.lengthSync();
+        raf.setPositionSync(off);
+        return (raf.readSync(off + len > size ? size - off : len), size);
+      } finally {
+        raf.closeSync();
+      }
+    };
     final fetched = <String>[];
     fol.fetchOverride = (n, _) async {
       fetched.add(n.path);
@@ -77,8 +93,11 @@ void main() {
     }
 
     final fw = await fol.follow(id, holder, prefix: 'Talks/', mode: CollectionFetchMode.wifi);
-    await settle(() => fw.seen != null);
+    await settle(() => fetched.isNotEmpty);
     expect([for (final n in fw.news) n.path], ['Talks/a.mp4']);
+    expect(fw.check, 'ok');
+    expect(fw.root, isNotNull);
+    expect(reads, greaterThan(0));
     expect(fetched, ['Talks/a.mp4']);
     final seen1 = fw.seen!;
 
@@ -91,10 +110,26 @@ void main() {
     await served.refresh();
     await fol.clearNews(fw.key);
     fetched.clear();
+    final root1 = fw.root;
     await fol.askNow(fw.key);
-    await settle(() => fw.seen != seen1);
+    await settle(() => fetched.isNotEmpty);
+    expect(fw.seen, isNot(seen1));
     expect([for (final n in fw.news) n.path], ['Talks/b.mp4']);
     expect(fetched, ['Talks/b.mp4']);
+    expect(fw.root, isNot(root1));
+
+    // A version nobody signed: news is shown, nothing is fetched.
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    final arch = await ZxArchive.open(p);
+    await arch.add([ZxSource(f('c.mp4', 'talk c').path, storedAs: 'Talks/c.mp4')]);
+    await arch.close();
+    await served.refresh();
+    fetched.clear();
+    await fol.askNow(fw.key);
+    await settle(() => fw.check == 'broken');
+    expect([for (final n in fw.news) n.path], contains('Talks/c.mp4'));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(fetched, isEmpty);
 
     // Only told, not fetched.
     await fol.setMode(fw.key, CollectionFetchMode.notify);
