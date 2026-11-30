@@ -274,6 +274,70 @@ class MeshBulkSpool {
     return true;
   }
 
+  /// A file whose bytes are read through [reader] (a collection's file,
+  /// decoded in a worker). Bluetooth reads its windows synchronously, so the
+  /// bytes are copied into the spool a part at a time first, then served like
+  /// a custody copy (no `src`): the copy is dropped once handed over. This
+  /// lane carries at most `XprsFileServer.maxServeBytes`, so the copy is
+  /// bounded, and it counts against the spool's own budget like any part.
+  ///
+  /// [sha256Hex] is the holder's, already known; nothing here hashes it.
+  Future<bool> enqueueFromReader(
+    Future<Uint8List?> Function(int offset, int length) reader,
+    String sha256Hex,
+    int size, {
+    required String target,
+    required String origin,
+    String name = '',
+    String ext = '',
+    int? ttlS,
+  }) async {
+    if (!ready) return false;
+    final hex = sha256Hex.toLowerCase();
+    if (hex.length != 64 || size <= 0) return false;
+    if (_meta(hex) != null) return false; // already spooled: holds() says so
+    final staging = File('${_partPath(hex)}.staging');
+    const step = 1 << 20;
+    try {
+      final sink = staging.openWrite();
+      try {
+        for (var at = 0; at < size; at += step) {
+          final n = size - at < step ? size - at : step;
+          final b = await reader(at, n);
+          if (b == null || b.length != n) {
+            throw StateError('short read at $at');
+          }
+          sink.add(b);
+        }
+      } finally {
+        await sink.close();
+      }
+      await staging.rename(_partPath(hex));
+    } catch (e) {
+      _log('stage $hex failed: $e');
+      try {
+        await staging.delete();
+      } catch (_) {}
+      return false;
+    }
+    if (_meta(hex) != null) return false; // spooled meanwhile
+    final base = name.isNotEmpty ? name : hex;
+    _saveMeta(hex, {
+      'sha': hex,
+      'size': size,
+      'ext': ext,
+      'name': base,
+      'origin': origin.toUpperCase(),
+      'target': target.toUpperCase(),
+      'state': 'ready',
+      'ttlUntil': DateTime.now().millisecondsSinceEpoch ~/ 1000 +
+          (ttlS ?? defaultTtlS),
+      'createdMs': DateTime.now().millisecondsSinceEpoch,
+    });
+    _log('staged $base (${size}B) -> $target');
+    return true;
+  }
+
   // --- scheduler / session queries -------------------------------------------
 
   /// Which of the stations [m] is owed to is reached through [peer] and has

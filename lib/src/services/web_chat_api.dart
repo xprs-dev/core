@@ -166,8 +166,12 @@ class WebChatFile {
   final int size;
   final String contentType;
   final Map<String, String> headers;
-  final Uint8List? Function(int offset, int length)? _read;
-  Uint8List? read(int offset, int length) => _read?.call(offset, length);
+  final FutureOr<Uint8List?> Function(int offset, int length)? _read;
+
+  /// A part of the file: at once from disk or the store, later from a file
+  /// read in a worker (a collection's).
+  Future<Uint8List?> read(int offset, int length) async =>
+      _read?.call(offset, length);
 }
 
 class WebChatReply {
@@ -1232,7 +1236,7 @@ class WebChatApi {
   }
 
   /// The bytes of a held file, to whoever may have them ([_mayFetch]).
-  WebChatReply _fileGet(String ref, String? session) {
+  Future<WebChatReply> _fileGet(String ref, String? session) async {
     WebChatReply no(int status, String why) =>
         WebChatReply(status, {'ok': false, 'error': why});
     final sha = _refSha(ref);
@@ -1242,10 +1246,15 @@ class WebChatApi {
     if (store == null || meta == null) {
       // On disk ([openFile]): whole only up to what a page is served.
       final held = XprsFileServer.instance.heldFile(sha);
-      if (held == null || held.path.isEmpty) return no(404, 'not held');
+      final reader = held?.reader;
+      if (held == null || (held.path.isEmpty && reader == null)) {
+        return no(404, 'not held');
+      }
       if (!_mayFetch(sha, session)) return no(403, 'not a public file');
       if (held.size > fileMax) return no(413, 'larger than this page serves');
-      final bytes = readFileRange(held.path, 0, held.size, size: held.size);
+      final bytes = held.path.isEmpty
+          ? await reader!(0, held.size)
+          : readFileRange(held.path, 0, held.size, size: held.size);
       if (bytes == null) return no(404, 'not held');
       return WebChatReply.bytes(200, bytes, fileTypes[xprsFileExt(ref)] ?? 'application/octet-stream',
           headers: {'Cache-Control': _cacheOf(sha), 'ETag': '"$sha"', 'X-Content-Type-Options': 'nosniff'});
@@ -1355,10 +1364,15 @@ class WebChatApi {
       // A file the station holds on disk (a shared folder, the update
       // mirror): read where it lies, a range at a time, never copied in.
       final held = XprsFileServer.instance.heldFile(sha);
-      if (held == null || held.path.isEmpty) return no(404, 'not held');
+      final reader = held?.reader;
+      if (held == null || (held.path.isEmpty && reader == null)) {
+        return no(404, 'not held');
+      }
       if (!_mayFetch(sha, session)) return no(403, 'not a public file');
       return WebChatFile._(null, held.size, type, headers,
-          (o, n) => readFileRange(held.path, o, n, size: held.size));
+          held.path.isEmpty
+              ? reader!
+              : (o, n) => readFileRange(held.path, o, n, size: held.size));
     }
     if (!_mayFetch(sha, session)) return no(403, 'not a public file');
     return WebChatFile._(null, size, type, headers, (o, n) => store.readRange(sha, o, n));

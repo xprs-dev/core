@@ -63,7 +63,7 @@ Future<Object?> webChatLinkAnswer(WebChatApi api, Object? data, String peer) asy
         : {'s': r.status, 't': 'application/json', 'b': _json(r.json)};
   }
   if (m == 'GET' && range != null && p.startsWith(_filePath)) {
-    return _filePart(api, p.substring(_filePath.length), q['session'], range);
+    return await _filePart(api, p.substring(_filePath.length), q['session'], range);
   }
   final r = await api.handle(m, p, q, body, peer: peer, raw: raw);
   if (r.bytes != null) {
@@ -134,7 +134,8 @@ const int kXprsLinkPartMax = 256 * 1024;
 
 /// One part of a held file: the audience rule of the whole file
 /// ([WebChatApi.openFile]), read from the store without holding the rest.
-Map<String, Object?> _filePart(WebChatApi api, String ref, String? session, (int, int) range) {
+Future<Map<String, Object?>> _filePart(
+    WebChatApi api, String ref, String? session, (int, int) range) async {
   final f = api.openFile(ref, session: session);
   final no = f.reply;
   if (no != null) return {'s': no.status, 't': 'application/json', 'b': _json(no.json)};
@@ -145,7 +146,7 @@ Map<String, Object?> _filePart(WebChatApi api, String ref, String? session, (int
   }
   var last = range.$2 < 0 || range.$2 >= f.size ? f.size - 1 : range.$2;
   if (last - first + 1 > kXprsLinkPartMax) last = first + kXprsLinkPartMax - 1;
-  final bytes = f.read(first, last - first + 1);
+  final bytes = await f.read(first, last - first + 1);
   if (bytes == null) return {'s': 404, 't': 'application/json', 'b': _json({'ok': false, 'error': 'not held'})};
   return {
     's': 206,

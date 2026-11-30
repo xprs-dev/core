@@ -58,6 +58,11 @@ class XprsHeldFile {
   /// picture) rather than on disk. Served with `enqueueFromArchive`.
   final String? archiveToken;
 
+  /// Reads a range of the bytes when they live in neither: a file inside a
+  /// zx collection, decoded in a worker. Every lane reads through it (HTTP
+  /// ranges, Reticulum pieces; Bluetooth stages a copy into its spool).
+  final Future<Uint8List?> Function(int offset, int length)? reader;
+
   /// Lowercase hex SHA-256 — already known and trusted by the holder.
   final String shaHex;
   final int size;
@@ -67,6 +72,7 @@ class XprsHeldFile {
   const XprsHeldFile({
     this.path = '',
     this.archiveToken,
+    this.reader,
     required this.shaHex,
     required this.size,
     required this.name,
@@ -245,9 +251,30 @@ class XprsFileServer {
     //
     // Chat media is a MediaArchive blob with no path — served with
     // enqueueFromArchive; a file on disk (an update artifact) with enqueueFromFile.
-    final ok = held.archiveToken != null
-        ? MeshBulkSpool.instance
-            .enqueueFromArchive(held.archiveToken!, from, selfBase)
+    final reader = held.reader;
+    final staged = reader != null && held.path.isEmpty && held.archiveToken == null;
+    if (staged) {
+      // Read in a worker (a collection's file): the spool copies it in a part
+      // at a time, then serves it like a custody copy and drops it once
+      // handed over. Bluetooth reads its windows synchronously.
+      MeshBulkSpool.instance
+          .enqueueFromReader(reader, held.shaHex, held.size,
+              target: from,
+              origin: selfBase,
+              name: held.name,
+              ext: held.ext.isNotEmpty ? held.ext : xprsFileExt(p['file']))
+          .then((ok) {
+        if (!ok && !MeshBulkSpool.instance.holds(held.shaHex)) {
+          LogService.instance
+              .add('XPRS: cmd:file ${held.name} could not be staged');
+        }
+      });
+    }
+    final ok = staged
+        ? true
+        : held.archiveToken != null
+            ? MeshBulkSpool.instance
+                .enqueueFromArchive(held.archiveToken!, from, selfBase)
         : MeshBulkSpool.instance.enqueueFromFile(
             held.path,
             held.shaHex,

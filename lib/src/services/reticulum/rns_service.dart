@@ -13249,9 +13249,26 @@ class _ObservedNode {
 /// Forwards to whatever source is current. It is a [RangedFileSource] so a
 /// ranged source behind it is used as one: as a plain FileSource it made every
 /// piece request read the whole file (docs/performance.md 8.9).
-class _LiveFileSource implements RangedFileSource {
+class _LiveFileSource implements RangedFileSource, AsyncRangedFileSource {
   _LiveFileSource(this._get);
   final FileSource? Function() _get;
+
+  @override
+  Future<Uint8List?> readRangeAsync(
+      Uint8List fileHash, int offset, int length) async {
+    final s = _get();
+    if (s is AsyncRangedFileSource) {
+      return s.readRangeAsync(fileHash, offset, length);
+    }
+    return readRange(fileHash, offset, length);
+  }
+
+  @override
+  Future<PieceMask?> pieceMaskAsync(Uint8List fileHash, int pieceSize) async {
+    final s = _get();
+    if (s is AsyncRangedFileSource) return s.pieceMaskAsync(fileHash, pieceSize);
+    return pieceMask(fileHash, pieceSize);
+  }
   @override
   Uint8List? read(Uint8List fileHash) => _get()?.read(fileHash);
 

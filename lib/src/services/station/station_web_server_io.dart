@@ -281,7 +281,7 @@ class StationWebServer implements AcmeWebServer {
       const step = 256 << 10;
       for (var at = start; at <= end; at += step) {
         final n = (end - at + 1).clamp(0, step);
-        final part = f.read(at, n);
+        final part = await f.read(at, n);
         if (part == null) break;
         res.add(part);
         await res.flush();

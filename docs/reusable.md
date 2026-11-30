@@ -672,6 +672,13 @@ JavaScript, in Dart, one client for every deployment that serves the API
   on its own ports (8642, 8443) mapped from 80/443 by the router.
 - `RnsService.pathTo(destHex, within:)`: wait for a path as an event (the
   announce that brings it), not by sleeping and looking again.
+- `XprsHeldFile(reader: (offset, length) async => ...)`: hold a file whose
+  bytes are read later (a collection's file, decoded in a worker) beside the
+  disk `path` and the media `archiveToken` forms. HTTP serves it by range
+  (`WebChatFile.read` is async), `cmd:file` stages it into the Bluetooth
+  spool (`MeshBulkSpool.enqueueFromReader`, dropped once handed over), and
+  Reticulum reaches an `AsyncRangedFileSource` through `RnsService`'s live
+  source. `test/held_file_reader_test.dart`.
 - `StationShare.instance.add(kind:, folder:, paths:, private:)` files what the
   owner picked in a room of that kind, as the page uploads (preview, file,
   item, `t:file`), streamed from disk. `stationSlug`, `stationSizeWord` are

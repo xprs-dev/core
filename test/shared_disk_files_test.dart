@@ -75,7 +75,7 @@ void main() {
     final o = api(100).openFile(ref);
     expect(o.reply, isNull);
     expect(o.size, 5000);
-    expect(o.read(4990, 100), data.sublist(4990));
+    expect(await o.read(4990, 100), data.sublist(4990));
     expect(o.headers['ETag'], '"$sha"');
     expect((await api(100).handle('GET', '/api/xprs/file/$ref', {}, '')).status, 413);
     final whole = await api(10000).handle('GET', '/api/xprs/file/$ref', {}, '');

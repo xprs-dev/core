@@ -103,7 +103,7 @@ void main() {
     expect((await api.handle('GET', '/api/xprs/file/$ref', {}, '')).status, 403);
   });
 
-  test('streamed: an upload a piece at a time, a file read by range', () {
+  test('streamed: an upload a piece at a time, a file read by range', () async {
     final a = make(max: 5000);
     final data = List<int>.generate(4000, (i) => i * 7 & 0xff);
     final ref = _ref(data, 'mp4');
@@ -117,7 +117,7 @@ void main() {
     expect(f.reply, isNull);
     expect(f.size, data.length);
     expect(f.contentType, 'video/mp4');
-    expect(f.read(1000, 10), data.sublist(1000, 1010));
+    expect(await f.read(1000, 10), data.sublist(1000, 1010));
     // A stranger keeps the visitor's limit, said before a byte is read and
     // again if the body runs past it.
     final big = List<int>.filled(6000, 3);
