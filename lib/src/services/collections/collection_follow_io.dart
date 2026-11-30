@@ -256,6 +256,9 @@ class XprsCollectionFollows {
       ..keepPath = path;
     await _save();
     _changes.add(f);
+    // Ask too: the answer says what is new, and makes the holder look at
+    // its newest version before the tail is read.
+    unawaited(askNow(f.key));
     unawaited(keepNow(f.key));
     return f;
   }
@@ -382,7 +385,11 @@ class XprsCollectionFollows {
       final local = File(path);
       final have = await local.exists() ? await local.length() : 0;
       final head = await read(f.holder, f.id, 0, 1);
-      if (head == null) return false;
+      if (head == null) {
+        LogService.instance.add('collections: ${f.holder} not reached for ${f.id}; '
+            'kept on the next answer');
+        return false;
+      }
       final size = head.$2;
       if (size < have) {
         LogService.instance.add('collections: ${f.holder} has less of ${f.id} than kept here');

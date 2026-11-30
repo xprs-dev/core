@@ -104,6 +104,8 @@ class XprsServedCollection implements AsyncRangedFileSource {
       // newest version of the file (a follower reads its catalog, a keeper
       // fetches the tail). Past version 1 the bytes are checked by the Seal
       // chain, not by the id's hash (plan-collections-impl.md §8.3).
+      // The size as of this version: a holder that is read past it looks
+      // again (refresh) when asked about the collection.
       final size = await File(path).length();
       XprsFileServer.instance.hold(XprsHeldFile(
           path: path,
@@ -127,6 +129,9 @@ class XprsServedCollection implements AsyncRangedFileSource {
     if (c == null || c._stopped) return null;
     final b = await XprsCollectionBook.open(c.path);
     try {
+      // Another process wrote a version (the CLI, a keeper): the question is
+      // the event that says so; serve it before answering.
+      if (b.generation != c.generation) await c.refresh();
       // `since:` has whole seconds: the second it names is seen whole
       // (a version written at 12:00:00.7 is not new to "since 12:00:00").
       final since = sinceMs == null

@@ -94,6 +94,11 @@ class XprsHistoryServer {
   Future<List<String>?> Function(String fileRef, String only, int? sinceMs)?
       collectionHistory;
 
+  /// A collection question is answered at most this often per asker,
+  /// collection and folder.
+  static const Duration collectionAskEvery = Duration(minutes: 1);
+  final Map<String, int> _collectionAskAt = {};
+
   static const int knownPerHour = 6;
   static const int strangerPerHour = 2;
   static const int globalPerHour = 12;
@@ -441,6 +446,28 @@ class XprsHistoryServer {
     // two land in one second, and a 429 would hold the mesh back for ten
     // minutes. It is metered by its own cadence, as a shared room is.
     final peerAsking = trusted?.call(_base(from)) ?? false;
+    // A question about a collection (a `file:` beside `cmd:history`): the
+    // changes under `only:` since `since:`, answered from the collection,
+    // not from the spool. The holder does nothing until somebody asks. Its
+    // own meter, not the spool's (31.2): one answer a minute per asker and
+    // collection, so a follower's catch-up does not spend its follows.
+    final collections = collectionHistory;
+    if (cmd == 'history' && p.has('file') && collections != null) {
+      final k = '$from|${p['file']}|${p['only'] ?? ''}';
+      final last = _collectionAskAt[k];
+      if (!selfIsAsking && !peerAsking && last != null &&
+          now - last < collectionAskEvery.inMilliseconds) {
+        refused429++;
+        _airControl(selfBase, from, cmdId, 429, m: 'busy');
+        return;
+      }
+      _collectionAskAt[k] = now;
+      if (_collectionAskAt.length > 4096) {
+        _collectionAskAt.remove(_collectionAskAt.keys.first);
+      }
+      unawaited(_answerCollection(collections, p, selfBase, from, cmdId));
+      return;
+    }
     if (!selfIsAsking && !freely && !servingRoom && !peerAsking && !_budgetAllows(from, now)) {
       refused429++;
       refusedBudget++;
@@ -491,16 +518,6 @@ class XprsHistoryServer {
           via: ArchiverService.arrivedOver(bearer),
           air: (code, {String? m}) =>
               _airControl(selfBase, from, cmdId, code, m: m));
-      return;
-    }
-
-    // A question about a collection (a `file:` beside `cmd:history`): the
-    // changes under `only:` since `since:`, answered from the collection,
-    // not from the spool. The holder does nothing until somebody asks.
-    final collections = collectionHistory;
-    if (p.has('file') && collections != null) {
-      if (!selfIsAsking) _recordAsk(from, now);
-      unawaited(_answerCollection(collections, p, selfBase, from, cmdId));
       return;
     }
 
