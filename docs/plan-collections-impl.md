@@ -147,20 +147,35 @@ the zx call inside the worker, as `openStoreDbWithSecret` does today.
 - **Budget.** It uses the archiver's pinned class (§12.11.1), with one
   budget per keeper. A version over budget is refused and the log says so.
 
-### 3.7 `collection_answers.dart`: answers that carry metadata
-When a question about a file (the §12.9 `kind:file` ask, or `q:have` with a
-reason to describe) names a hash that a kept collection lists:
-- the `t:file` answer carries `name:`, `tag:` and `m:` from the metadata;
-- each companion follows as its own `t:file`, with `r:` naming the main
-  record.
+### 3.7 Answers that carry metadata (done 2026-11-30, in `collection_served_io.dart`)
+A question about one file, `cmd:history file:<its hash>`, that a served
+collection lists is answered by the same history branch as a follower's
+ask:
+- the file's `t:file`: `name:`, `tag:` (the collection's tags as labels),
+  and in `m:` its title and description (XPRS.md 7.7.1), or its path when
+  nobody described it;
+- each companion as a `t:file` of its own: the files beside it whose names
+  start with its stem and are subtitles, pictures or notes, or start with
+  its whole name (Arca's `<base>.<lang>.srt`; `collectionCompanionsOf`).
+  `r:` already names the command on every line, so the grouping is the
+  answer itself: the line whose `file:` is the hash asked is the file, the
+  others are its companions.
 
-A plain byte request (`cmd:file`, a Range read) gets bytes only, exactly as
-from a disk folder.
+A plain byte request (`cmd:file`, a Range read) and `q:have` get bytes and
+`have:` only, exactly as from a disk folder.
 
-### 3.8 Search
-The archiver answers the existing discovery ask (§12.6) from the full-text
-index of each kept collection, with a bounded result count. It adds no new
-service and asks no peer on the asker's behalf.
+### 3.8 Search (decided 2026-11-30)
+XPRS.md 12.9.6 rules out a query by words on the wire ("an archiver is
+asked for records, never asked to search"), and no word is added. So:
+- **finding a collection**: its holder announces it, once per new version,
+  with one signed `t:file file:<id>.zx size: count: tag:collection
+  m:<name: description>`, aired and left with the archivers like a shared
+  folder's description. Archivers replay it for `cmd:history kind:file`,
+  and the device filters by words (as for names, 12.9.6);
+- **finding inside a collection**: on the device, over what it holds:
+  `XprsCollectionBook.search` on a kept copy (zx's full-text index on
+  titles, descriptions, tags and subtitles; then file names), and the
+  follows' news for a followed folder.
 
 ## 4. The hosts
 
@@ -217,7 +232,7 @@ in JS. It is not needed for the first release.
 | 2 | Worker + index + serving (§3.3, 3.4): **done 2026-11-30** (zx `ZxRangeReader` 258d195: 2.6 ms a 256 KiB piece kept open against 37 ms reopened; core `XprsServedCollection`). The index is a map per served collection for now; millions of files use zx's sorted SHA-256 table, with the zx performance work | a file inside a collection is fetched by hash on every lane, with the same answer as from a disk folder. `perf:` line present |
 | 3 | Server config and CLI (§4.1); `maps.zx`: **done 2026-11-30** on the test station X3QKHH (server edea048, core 1901654): `maps.zx` with world-z6 and world-z8 as two versions sealed by the station (563 MB for 607 MB of maps, dedup), served by hash, ranges equal to the originals, the page draws world-z8 from it on the C61 with no map borrowed. The live X3PTZM and `maps_monthly.sh` wait for the faster first write (z10 would take over an hour, the planet days) | the Pi serves `maps.zx`. The portal draws world-z8 from inside it |
 | 4 | Holder answers + follow + tail fetch (§3.5, 3.6): **done 2026-11-30**; holder side (`cmd:history file: only: since:` answered from the collection; the collection held under its id, ranges from the newest version). Follower side done the same day (`XprsCollectionFollows`: follows per folder, asks on reach/cadence/when looked at, news, the notify/Wi-Fi/any switch, pages on from the newest change seen). The admin's chain is checked too (zx `zxCheckSealsRemote` bd5c698: Header, Footers, Seals and new Indexes by range, never the data, from the last trusted seal on); a version not signed by the admin or a maintainer stops automatic fetching. Keepers too (`keep(id, holder, path)`, `keepNow`: the tail past the copy's end fetched into `<copy>.tail`, resumed after a break, checked with its data from the last trusted seal off the UI isolate (zx `zxCheckSealsAt` 9cbf336), then appended; a copy taken from nothing checks the collection's id). Asks about a collection have their own meter (one a minute per asker, file and folder; trusted peers exempt), not the stranger budget of two an hour (core 21dc820). A holder that is still opening its collections waits before answering instead of saying 404 (`XprsServedCollection.startAll`, core 7ebdfdb). **Two stations, 2026-11-30**: keeper X3XFKD (`keep_collections`, server c78023a) brought its copy of `talks.zx` from version 3 to version 4 from holder X3QKHH: one ask, the signed `t:file` line, the tail fetched and checked, appended; the copy is byte-identical to the holder's (7348430 bytes) and served at version 4 | two server processes: B follows A's `maps.zx`. A adds a generation. B fetches only the tail, verifies the seal chain and serves it. Killed halfway, it resumes |
-| 5 | Answers with metadata + search (§3.7, 3.8) | asking about a film returns its subtitle and cover as `t:file` records. A word search returns the collection |
+| 5 | Answers with metadata + search (§3.7, 3.8): **done 2026-11-30** (core: `XprsCollectionBook.describe`, `search`, `name`; the holder answers a question about one file with it and its companions; `collectionAnnouncement`, sent once per new version, state in `collections-announced.json`) | asking about a film returns its subtitle and cover as `t:file` records. A word search returns the collection |
 | 6 | Wapp `collections` (§4.2) | on the Linux desktop: create from a folder, publish. On the C61: follow, browse, open a file. Screenshots of both |
 | 7 | Clean-up (plan-collections §6) | the retired HALs removed. TorrentService out of the default path. §37 rows updated. arch_guard clean |
 

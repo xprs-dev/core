@@ -80,3 +80,40 @@ class CollectionMeta {
 /// folder ends with '/'.
 bool collectionPathUnder(String path, String prefix) =>
     prefix.isEmpty || path == prefix || path.startsWith(prefix.endsWith('/') ? prefix : '$prefix/');
+
+/// The extensions a file beside another can be a companion of it with only
+/// its stem in common (`Talk.jpg` the cover of `Talk.webm`): subtitles,
+/// pictures, notes. Anything else must start with the main file's whole
+/// name (`Song.mp3.en.srt` beside `Song.mp3` and `Song.flac`).
+const Set<String> collectionCompanionExts = {
+  'srt', 'vtt', 'ass', 'ssa', 'sub', 'lrc', //
+  'jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', //
+  'nfo', 'txt', 'md', 'pdf',
+};
+
+/// The companions of the file at [mainPath] among [candidates], paths in
+/// the same folder that start with its stem (Arca's sidecars,
+/// `<base>.<lang>.srt`, plus covers and stills): what a question about the
+/// file is answered with beside it. Arca's own manifest (`.arca.json`) is
+/// not one; its fields are the file's metadata already.
+List<String> collectionCompanionsOf(String mainPath, Iterable<String> candidates) {
+  final slash = mainPath.lastIndexOf('/');
+  final dir = mainPath.substring(0, slash + 1);
+  final name = mainPath.substring(slash + 1);
+  final dot = name.lastIndexOf('.');
+  final stem = dot <= 0 ? name : name.substring(0, dot);
+  final out = <String>[];
+  for (final c in candidates) {
+    if (c == mainPath || !c.startsWith(dir)) continue;
+    final n = c.substring(dir.length);
+    if (n.contains('/') || n.endsWith('.arca.json')) continue;
+    if (n.startsWith('$name.')) {
+      out.add(c);
+      continue;
+    }
+    if (!n.startsWith('$stem.')) continue;
+    final d = n.lastIndexOf('.');
+    if (collectionCompanionExts.contains(n.substring(d + 1).toLowerCase())) out.add(c);
+  }
+  return out;
+}

@@ -27,7 +27,13 @@ import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, PieceMask;
 import '../log_service.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_files.dart';
-import '../xprs/xprs_folder.dart' show xprsFileRefOf;
+import '../../profile/profile_service.dart';
+import '../mesh/mesh_service.dart';
+import '../xprs/xprs_folder.dart' show xprsFileRefOf, xprsFileShaOf, xprsNameValue;
+import '../xprs/xprs_packet.dart';
+import '../xprs/xprs_publisher.dart';
+import '../xprs/xprs_sig.dart';
+import '../xprs/xprs_vocab.dart' show xprsNowTs;
 import '../xprs/xprs_history_server.dart';
 import 'collection.dart';
 import 'collection_book_io.dart';
@@ -57,6 +63,59 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   /// How many files are served.
   int get files => _bySha.length;
+
+  /// The collection's name and description (its version-1 descriptor).
+  ({String name, String description})? _about;
+
+  /// Where the host keeps which version of each collection it announced
+  /// (`collections-announced.json`), so a restart does not announce
+  /// hundreds of collections again. Null: announced at every start.
+  static String? stateDir;
+
+  /// Says what the collection is, once per new version: one signed
+  /// `t:file` naming it by its id, its size and file count, its name and
+  /// `tag:collection`, aired and left with the archivers (12.3) as a
+  /// shared folder's description is. Archivers replay it for
+  /// `cmd:history kind:file` (12.6), which is how somebody finds a
+  /// collection this device never heard of (12.9.6: an archiver is asked
+  /// for records, never to search). Its members are not announced: a
+  /// follower reads them from the holder.
+  Future<void> _announce(String myId, int size) async {
+    final key = xprsProfileScalar();
+    if (key == null) return;
+    final state = stateDir == null ? null : File('$stateDir/collections-announced.json');
+    Map<String, dynamic> done = {};
+    try {
+      if (state != null && await state.exists()) {
+        done = Map<String, dynamic>.from(jsonDecode(await state.readAsString()) as Map);
+      }
+    } catch (_) {}
+    if (done[myId] == generation) return;
+    final self = ProfileService.instance.activeProfile?.callsign ??
+        MeshService.instance.tableCallsign; // derived-callsign: the station's own name signs it
+    if (self.isEmpty) return;
+    final about = _about ?? (name: path.split('/').last, description: '');
+    final wire = collectionAnnouncement(
+        self: self,
+        id: myId,
+        size: size,
+        count: _bySha.length,
+        name: about.name,
+        description: about.description,
+        ts: xprsNowTs(),
+        key: key);
+    if (wire == null) return;
+    await XprsPublisher.instance.publishWire(wire, verbatim: true);
+    XprsPublisher.instance.depositArchivers([wire], what: 'collection');
+    done[myId] = generation;
+    try {
+      if (state != null) {
+        await state.parent.create(recursive: true);
+        await state.writeAsString(jsonEncode(done));
+      }
+    } catch (_) {}
+    LogService.instance.add('collection ${about.name}: announced version $generation');
+  }
 
   /// The host's start of every collection it serves ([startAll]): a
   /// question about an id not known yet waits for it, so a station that
@@ -108,6 +167,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
       entries = await b.entries();
       generation = b.generation;
       id ??= await b.id();
+      _about ??= await b.name();
     } finally {
       await b.close();
     }
@@ -142,6 +202,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
           size: size,
           name: path.split('/').last,
           ext: 'zx'));
+      await _announce(myId, size);
     }
     await CollectionReaderPool.instance.reload(path);
     LogService.instance.add('collection ${path.split('/').last}: serving '
@@ -159,7 +220,8 @@ class XprsServedCollection implements AsyncRangedFileSource {
       await _startingAll;
       c = _byId[fileRef];
     }
-    if (c == null || c._stopped) return null;
+    if (c == null) return _aboutFile(fileRef);
+    if (c._stopped) return null;
     final b = await XprsCollectionBook.open(c.path);
     try {
       // Another process wrote a version (the CLI, a keeper): the question is
@@ -193,6 +255,48 @@ class XprsServedCollection implements AsyncRangedFileSource {
       await b.close();
     }
   }
+
+  /// A question about one file (`cmd:history file:<its hash>`) that a
+  /// served collection lists: the file's `t:file` with what the collection
+  /// knows about it (`name:`, `tag:`, the title and description in `m:`,
+  /// XPRS.md 7.7.1), then each companion as a `t:file` of its own (the
+  /// subtitles, the cover; plan-collections.md §2a). The line whose
+  /// `file:` is the one asked is the file; the others are its companions.
+  /// Null when no served collection lists it: a file in a bare folder gets
+  /// the plain answer elsewhere.
+  static Future<List<String>?> _aboutFile(String fileRef) async {
+    final sha = xprsFileShaOf(fileRef);
+    if (sha == null) return null;
+    for (final c in _byId.values) {
+      final at = c._bySha[sha];
+      if (at == null || c._stopped) continue;
+      final b = await XprsCollectionBook.open(c.path);
+      try {
+        final d = await b.describe(at.path);
+        if (d == null) continue;
+        final f = d.file;
+        final tags = [for (final t in f.tags) _label(t)].where((t) => t.isNotEmpty);
+        final about = [
+          if ((f.title ?? '').trim().isNotEmpty) f.title!.trim(),
+          if ((f.description ?? '').trim().isNotEmpty) f.description!.trim(),
+        ].join(': ');
+        return [
+          'file:${xprsFileRefOf(f.shaHex, f.ext)} size:${f.size} name:${_name(f.path)}'
+              '${tags.isEmpty ? '' : ' tag:${tags.join(',')}'}'
+              ' m:${about.isEmpty ? f.path : about.replaceAll(RegExp(r'\s+'), ' ')}',
+          for (final e in d.companions)
+            'file:${xprsFileRefOf(e.shaHex, e.ext)} size:${e.size} name:${_name(e.path)} m:${e.path}',
+        ];
+      } finally {
+        await b.close();
+      }
+    }
+    return null;
+  }
+
+  /// A label as `tag:` takes it (XPRS.md 4.5): lowercase, no space.
+  static String _label(String t) =>
+      t.trim().toLowerCase().replaceAll(RegExp(r'[\s,]+'), '-');
 
   static String _tsOf(DateTime t) {
     final u = t.toUtc();
@@ -279,4 +383,37 @@ class XprsServedCollection implements AsyncRangedFileSource {
     _bySha.clear();
     CollectionReaderPool.instance.forget(path);
   }
+}
+
+/// The signed `t:file` that says what a collection is (XPRS.md 7.7.1):
+/// `file:<id>.zx size: count: name: tag:collection m:<name: description>`.
+/// When that does not fit one packet, `name:` goes first (optional, and
+/// `m:` starts with the name anyway), then the description; null when
+/// even the bare record does not fit.
+String? collectionAnnouncement({
+  required String self,
+  required String id,
+  required int size,
+  required int count,
+  required String name,
+  String description = '',
+  required String ts,
+  required BigInt key,
+}) {
+  final base = XprsPacket.parse('t:file f:$self ts:$ts file:$id size:$size '
+      'count:$count tag:collection');
+  if (base == null) return null;
+  final named = base.with_(
+      'name', xprsNameValue('${name.trim().isEmpty ? 'collection' : name.trim()}.zx'));
+  final words = [name.trim(), description.trim()].where((w) => w.isNotEmpty).join(': ');
+  for (final (p0, m) in [
+    (named, words),
+    (base, words),
+    (base, name.trim()),
+    (base, ''),
+  ]) {
+    final p = xprsSign(m.isEmpty ? p0 : p0.with_('m', m.replaceAll(RegExp(r'\s+'), ' ')), key);
+    if (p.fits) return p.encode();
+  }
+  return null;
 }

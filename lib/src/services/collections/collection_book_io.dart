@@ -214,6 +214,109 @@ class XprsCollectionBook {
     ];
   }
 
+  /// The files whose paths lie in [lo, hi), with their metadata: one
+  /// keyed range of the catalog.
+  Future<List<CollectionEntry>> _range(String lo, String hi) async {
+    final db = await _db();
+    final r = await db.execute(
+        'SELECT f.path, f.size, f.sha256, f.since_generation, '
+        'm.title, m.description, m.tags '
+        'FROM zx_files f LEFT JOIN zx_meta m ON m.sha256 = f.sha256 '
+        "WHERE f.kind = 'file' AND f.path >= ? AND f.path < ? "
+        'ORDER BY f.path',
+        [lo, hi]);
+    return [
+      for (final row in r.rows)
+        if (row[0] != descriptorPath)
+          CollectionEntry(
+            path: row[0] as String,
+            size: (row[1] as num?)?.toInt() ?? 0,
+            shaHex: _hexOf(row[2]),
+            sinceGeneration: (row[3] as num?)?.toInt() ?? 0,
+            title: row[4] as String?,
+            description: row[5] as String?,
+            tags: _tagsOf(row[6]),
+          ),
+    ];
+  }
+
+  /// The file at [filePath] with what the collection knows about it, and
+  /// its companions (collectionCompanionsOf: subtitles, a cover, stills
+  /// beside it). Null when the collection does not list it. Two keyed
+  /// ranges of the catalog: the file, and the names that start with its
+  /// stem in its folder.
+  Future<({CollectionEntry file, List<CollectionEntry> companions})?> describe(
+      String filePath) async {
+    final main = (await _range(filePath, '$filePath\u{0}')).firstOrNull;
+    if (main == null) return null;
+    final slash = filePath.lastIndexOf('/');
+    final name = filePath.substring(slash + 1);
+    final dot = name.lastIndexOf('.');
+    final stemPath = filePath.substring(0, slash + 1) + (dot <= 0 ? name : name.substring(0, dot));
+    final near = await _range('$stemPath.', '$stemPath.\u{10FFFF}');
+    final keep = collectionCompanionsOf(filePath, [for (final e in near) e.path]).toSet();
+    return (file: main, companions: [for (final e in near) if (keep.contains(e.path)) e]);
+  }
+
+  /// The files that match [query], best first, at most [n]: zx's
+  /// full-text index over the metadata (title, description, tags, the
+  /// subtitles' words; zxdb-sql.md `fts_search`), then files whose path
+  /// holds every word, for those nobody described. The path pass reads the
+  /// catalog until it has [n]; a catalog of millions wants a name index,
+  /// with the zx performance work.
+  Future<List<CollectionEntry>> search(String query, {int n = 20}) async {
+    final db = await _db();
+    final out = <CollectionEntry>[];
+    final seen = <String>{};
+    Future<void> addPath(String path) async {
+      if (path == descriptorPath || !seen.add(path) || out.length >= n) return;
+      final e = (await _range(path, '$path\u{0}')).firstOrNull;
+      if (e != null) out.add(e);
+    }
+
+    try {
+      final r = await db.execute('SELECT path FROM fts_search(?, ?)', [query, n]);
+      for (final row in r.rows) {
+        final path = row[0] as String?;
+        if (path != null) await addPath(path);
+      }
+    } catch (_) {
+      // A query the full-text language does not take: the path pass alone.
+    }
+    final words = [
+      for (final w in query.toLowerCase().split(RegExp(r'\s+')))
+        if (w.isNotEmpty && !w.contains(':') && !w.startsWith('-'))
+          w.replaceAll(RegExp(r'[*"%_]'), ''),
+    ].where((w) => w.isNotEmpty).toList();
+    if (out.length < n && words.isNotEmpty) {
+      final r = await db.execute(
+          "SELECT path FROM zx_files WHERE kind = 'file' AND "
+          "${List.filled(words.length, 'lower(path) LIKE ?').join(' AND ')} "
+          'ORDER BY path LIMIT ?',
+          [for (final w in words) '%$w%', n + 1]);
+      for (final row in r.rows) {
+        await addPath(row[0] as String);
+      }
+    }
+    return out;
+  }
+
+  /// The collection's name and description, from the entry version 1
+  /// wrote ([descriptorPath]).
+  Future<({String name, String description})> name() async {
+    try {
+      final b = await _archive.readRange(descriptorPath, 0, 64 << 10);
+      final d = jsonDecode(utf8.decode(b ?? const []));
+      if (d is Map) {
+        return (
+          name: '${d['name'] ?? ''}',
+          description: '${d['description'] ?? ''}',
+        );
+      }
+    } catch (_) {}
+    return (name: path.split('/').last, description: '');
+  }
+
   /// What changed under [prefix] in the versions after [generation],
   /// oldest first: one indexed comparison per version, never a scan of
   /// the bytes.

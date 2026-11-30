@@ -1131,6 +1131,18 @@ and whoever one of the group's moderators named.
   `XprsServedCollection.startAll(paths)`: one archive open at a time, the
   answerer installed first, and a question about an id that isn't known
   yet waits for that start (no 404 while opening).
+- `collectionCompanionsOf(mainPath, candidates)` (`collection.dart`, pure
+  Dart): which files beside a file are its companions (subtitles, a cover,
+  stills, notes: Arca's `<base>.<lang>.srt` convention). Reuse it wherever
+  a file is shown with what belongs to it.
+- `XprsCollectionBook.describe(path)` / `search(query, n:)` / `name()`:
+  one file with its metadata and companions (two keyed ranges of the
+  catalog), a word search on the device (zx `fts_search`, then file
+  names), and the collection's name from its version-1 descriptor.
+- `collectionAnnouncement(...)` (`collection_served_io.dart`): the signed
+  `t:file tag:collection` that makes a collection findable through the
+  archivers' `kind:file` replay; drops `name:`, then the description, to
+  fit one packet.
 - `CollectionReaderPool.instance` (`collection_pool_io.dart`): every
   collection's `ZxRangeReader` in the process, at most `maxOpen` (8) at once,
   least recently used closed first (never one reading), all closed after
