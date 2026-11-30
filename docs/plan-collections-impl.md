@@ -50,7 +50,7 @@ file uses it.
 ## 3. The library: `core/lib/src/services/collections/`
 
 ### 3.1 `collection.dart`: the model (pure Dart, compiles for web)
-- `XprsCollection`: `root` (the announcement id of version 1), `admin` and
+- `XprsCollection`: `id` (the `file:` ref of version 1's bytes), `admin` and
   `maintainers` (npubs), `generation`, `ref` (`file:<sha>.zx`), `size` and
   `name`.
 - `CollectionEntry`: `path`, `ref`, `size`, `pieceListRef` and `meta`
@@ -135,7 +135,7 @@ the zx call inside the worker, as `openStoreDbWithSecret` does today.
   (plan-file-sharing §2.2) from `off:` its current size, into its `.part`.
   It then checks:
   - the new Seals chain to the last trusted root (`ZxApi.seals()`);
-  - the whole file's sha matches the announcement (the resumed state of §3.5).
+  - the new bytes' pieces match the piece list the holder gives.
 
   It then renames the file into place and reindexes it (§3.4).
 - **A reader fetches only the catalog part.** That is the Footer, then the
@@ -186,7 +186,7 @@ service and asks no peer on the asker's behalf.
     (the zx timeline) and a diff;
   - open a file, through `CoreHost.openFile` once fetched;
   - follow, keep with a budget, and suggest (a message with `r:` to the
-    announcement and attachments, as in §7.7.7).
+    collection's id and attachments, as in §7.7.7).
 - **Desktop only by capability, never by OS name:**
   - "New collection from a folder" (`CoreHost.openFolder`);
   - "Add files" (drag and drop);
@@ -213,7 +213,7 @@ in JS. It is not needed for the first release.
 | # | What | Done when |
 |---|---|---|
 | 0 | Async sources (§2) | a 64 MB file from a fake async source over Reticulum, Bluetooth bulk and HTTP Range, in core and reticulum-dart tests |
-| 1 | Model + writing (§3.1, 3.2) + resumable sha (§3.5 helper) | `dart test`: create, add 1 GB streamed (heap stays flat), seal, edit by a maintainer, refuse an edit signed by a stranger |
+| 1 | Model + writing (§3.1, 3.2), with the `changes` table | `dart test`: create, add 1 GB streamed (heap stays flat), seal, edit by a maintainer, refuse an edit signed by a stranger |
 | 2 | Worker + index + serving (§3.3, 3.4) | a file inside a collection is fetched by hash on every lane, with the same answer as from a disk folder. `perf:` line present |
 | 3 | Server config and CLI (§4.1); `maps.zx` | the Pi serves `maps.zx`. The portal draws world-z8 from inside it |
 | 4 | Holder answers + follow + tail fetch (§3.5, 3.6) | two server processes: B follows A's `maps.zx`. A adds a generation. B fetches only the tail, verifies the seal chain and serves it. Killed halfway, it resumes |
@@ -226,7 +226,7 @@ Each step:
 - core `dart analyze` and `dart test` pass, one file per run on the Pi;
 - the app's tests that touch it pass;
 - `docs/reusable.md` gains the new pieces (`AsyncRangedFileSource`, the
-  resumable SHA-256, `XprsHeldFile.reader`, the collection worker).
+  `XprsHeldFile.reader`, the collection worker, the changes table).
 
 ## 6. Measured on the Pi (2026-11-30, zx at HEAD, 512 MiB of random bytes)
 
