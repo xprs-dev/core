@@ -100,24 +100,37 @@ the zx call inside the worker, as `openStoreDbWithSecret` does today.
   file's answer looks the same wherever the bytes live (plan-collections
   §2a).
 
-### 3.5 `collection_publisher.dart`: announcing versions
-- It publishes `t:file file:<sha>.zx size: name: root: r:` through
-  `XprsPublisher` after each signed generation. These are existing words
-  only (plan-collections §3.1).
-- **The collection's own SHA-256 without re-reading it.** A zx file only
-  grows, so the SHA-256 state at the end of each generation is kept (in the
-  index store), and a new version hashes only its tail. The same holds for
-  its piece list: the earlier pieces stand, and only the last partial piece
-  and the new ones are hashed. A 2 TB collection with one added film costs the
-  film, not 2 TB. Dart's `crypto` hides the state between chunks, so this
-  needs a small SHA-256 that exposes it (`util/sha256_resumable.dart`,
-  tested against `crypto`).
+### 3.5 `collection_answers_changes.dart`: the holder answers, and nothing else
+- **The holder never publishes.** It answers "what changed under
+  `only:` since `since:`" for a collection it holds (plan-collections §3.1).
+- **The answer comes from the database, not from the Index.** Each file
+  edit also updates a zxdb table, `changes(generation, time, path, ref,
+  size, op)`, indexed by path prefix and generation, in the same update
+  (§7.3). A question about `Music/Jazz/` since last Tuesday is one indexed
+  range query, whether the collection holds a thousand files or 8 million.
+- **The answer is paged.** Pages fit one packet, sent as `206`s and a final
+  `200`, the way the station API pages. It carries the Seals since the
+  follower's version, so the follower can check the chain.
+- **Rate.** The holder answers each asker at most once a minute per
+  collection, and silence means nothing new (§6.2 answers strangers the same
+  way).
 
-### 3.6 `collection_follow.dart`: following and keeping
-- **Following is by `root:`**, kept in `collections.zx`.
-- **An event starts the fetch.** Ingest sees a `t:file` of a `.zx` whose
-  `root:` is followed and hands it over. Nothing polls (architecture.md §3,
-  "Change arrives as an event").
+### 3.6 `collection_follow.dart`: following and keeping (the follower's side)
+- **What is followed** is kept in `collections.zx`: `(collection id, path
+  prefix) → newest Seal accepted, time seen, auto-download (off, Wi-Fi only,
+  any network)`. A person follows a folder or a single file, not
+  necessarily a whole collection.
+- **When the follower asks:**
+  - the holder comes into reach (`uplinkUps`, `relayPeerFound`, heard on
+    Bluetooth);
+  - the person opens the collection;
+  - the follower's own slow pass (default 6 h, never under a minute) on
+    `CoreHost.keepAlive`.
+  Nothing else asks.
+- **What happens with the news** is the follower's switch:
+  - with auto-download, the changed files are fetched by hash, on Wi-Fi
+    only if so set;
+  - with "only tell me", the wapp shows them and the person decides.
 - **A keeper fetches the tail** with the resumable piece fetcher
   (plan-file-sharing §2.2) from `off:` its current size, into its `.part`.
   It then checks:
@@ -203,7 +216,7 @@ in JS. It is not needed for the first release.
 | 1 | Model + writing (§3.1, 3.2) + resumable sha (§3.5 helper) | `dart test`: create, add 1 GB streamed (heap stays flat), seal, edit by a maintainer, refuse an edit signed by a stranger |
 | 2 | Worker + index + serving (§3.3, 3.4) | a file inside a collection is fetched by hash on every lane, with the same answer as from a disk folder. `perf:` line present |
 | 3 | Server config and CLI (§4.1); `maps.zx` | the Pi serves `maps.zx`. The portal draws world-z8 from inside it |
-| 4 | Announce + follow + tail fetch (§3.5, 3.6) | two server processes: B follows A's `maps.zx`. A adds a generation. B fetches only the tail, verifies the seal chain and serves it. Killed halfway, it resumes |
+| 4 | Holder answers + follow + tail fetch (§3.5, 3.6) | two server processes: B follows A's `maps.zx`. A adds a generation. B fetches only the tail, verifies the seal chain and serves it. Killed halfway, it resumes |
 | 5 | Answers with metadata + search (§3.7, 3.8) | asking about a film returns its subtitle and cover as `t:file` records. A word search returns the collection |
 | 6 | Wapp `collections` (§4.2) | on the Linux desktop: create from a folder, publish. On the C61: follow, browse, open a file. Screenshots of both |
 | 7 | Clean-up (plan-collections §6) | the retired HALs removed. TorrentService out of the default path. §37 rows updated. arch_guard clean |
@@ -234,9 +247,8 @@ same reads are measured from the app in step 2.
 
 ## 7. Open items
 
-1. **The slow first write (zx).** 0.9 MiB/s whatever the level and with dedup
-   off: the time is spent elsewhere in the writer. A 4 GB film would take over
-   an hour on the Pi. Profile it in zx first.
+1. **The slow first write (zx): deferred (owner, 2026-11-30).** Measured at
+   0.9 MiB/s. It is to be tackled after collections work.
 2. **An edit and its signature in one generation (zx).** Today `add` writes
    generation N, unsigned, and `sign` writes N+1, which signs everything up to
    it. For a moment the newest version is unsigned ("pending", zx-format
@@ -248,15 +260,18 @@ same reads are measured from the app in step 2.
    after another. Readers keep reading the last complete version meanwhile.
    Database commits (zxdb) and file edits go through the same queue, so a
    collection can later hold messages as well.
-4. **The catalog without the files, over the network.** It is already
-   possible:
+4. **The catalog without the files, over the network.** For keepers and
+   small collections, it is already possible:
    - the last 40 bytes are the Footer, which gives the Index's offset and
      size;
    - one ranged read fetches that Index;
    - each entry carries `0x76`, the generation that last wrote it.
 
    A reader therefore learns what changed, and where, from the Index alone.
-   It costs entries, not bytes: to measure on a collection of 100,000 files.
+   It costs entries, not bytes. Collections are expected to reach 4 to 8
+   million files, so this is not the follower's path (§3.5). It is measured
+   on a catalog of several million entries: open time, Index size, an
+   indexed query, and the memory of the long-lived reader.
 5. **Following one folder of a collection.** A person follows a path inside a
    collection, for example `Music/Jazz/`, not the whole collection:
    - The library keeps `root → path prefixes → generation seen`.

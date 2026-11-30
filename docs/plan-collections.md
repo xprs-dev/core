@@ -119,52 +119,56 @@ that are not in any zx, for example from a folder on disk (the maps in
 No new word and no new value is needed (owner, 2026-11-30). Each need below
 is met by words §7.7 and §4 already define.
 
-### 3.1 Announcing a version
-The admin (or a maintainer) publishes the collection as a file:
-`t:file file:<sha256 of the collection>.zx size: name:`.
+### 3.1 Nothing is announced: followers ask (owner, 2026-11-30)
+The admin and the archivers that host a collection do nothing when it
+changes. They don't publish, push or notify. They only answer people who ask.
+Following is passive on the holder's side: it costs the holder one answer per
+question, and nothing when nobody follows.
+
+- **A collection's id stays the same across versions.** zx never changes a
+  byte it wrote, so the bytes of version 1 (up to its Footer) are fixed
+  forever. The id is their `file:` ref, `file:<sha256 of version 1>.zx`. It
+  is a ref like any other, so no new word is needed.
 - **It is a collection** because it is a `.zx` file whose Seal names an
-  admin. A map is a file with the `pmtiles` extension in the same way. A
-  reader that does not know zx still sees a file it can fetch.
-- **Versions chain with existing references:**
-  - `root:` names the announcement of version 1. That is the collection's
-    stable id, the thing a person follows.
-  - `r:` names the previous version's announcement.
-- **Against rollback.** The signed announcement is the outside record that
-  zx-format §17.4 asks for. A reader that saw version N refuses an older file
-  offered as the newest.
+  admin. A map is a file with the `pmtiles` extension in the same way.
+- **The follower asks "what changed".** The candidate is the existing
+  history question, `cmd:history` with `file:` (the collection's id),
+  `only:` (the folder followed, for example `Music/Jazz/`) and `since:` (the
+  time of the version the follower last saw). These are the words §11
+  already gives a "what is new since" question. Step 1 checks the spec
+  allows `file:` there. If it does not, it picks the nearest existing
+  question.
+- **The holder answers from its database, not from the files.**
+  - It sends a `t:file` record for each file added or changed under that
+    folder since then (with `name:`, `size:` and the description), the
+    removed paths, and the Seals from that version to the newest.
+  - A Seal is about 200 bytes. The follower checks that the chain is signed
+    by the admin or a maintainer, and remembers the newest Seal.
+  - If nothing changed, it answers the "nothing" code, or stays silent, as
+    §6.2 answers strangers.
+- **Against rollback.** The follower remembers the newest Seal it accepted.
+  It refuses an answer whose chain does not continue from that Seal.
 
 ### 3.1a Where a new word could be argued, and why it is not needed
-- **A stable collection id.** zx has its own `archive_id`, and a word for it
-  would let a holder answer "which version do you have" without the
-  announcements. `root:` already gives the same id. A holder that has the
-  file reads the `archive_id` from it, so nothing has to travel.
-- **The holder of version N.** A holder record (§12.9.2) names a file ref,
-  and every version has its own ref, so "who has version N" is the existing
-  question about that ref.
+- **A stable collection id:** the ref of version 1's bytes (above).
 - **A file inside a collection.** "Who can serve file X" is answered by the
-  holders of any collection whose catalog lists X. A reader learns that from
-  the catalog it already has. No record per inner file is needed. Archivers
-  may still publish them, with the existing words.
+  holders of any collection that lists X. A follower learns that from the
+  answers it already has.
+- **"What changed under this folder since then":** the history question,
+  if step 1 confirms `file:` may go with it.
 
-If one of these turns out too slow in practice (for example, finding the
-newest version without walking `r:`), that is the moment to come back with a
-measured case.
-
-### 3.2 Fetching a newer version cheaply
-A zx file only grows. A holder of version N already has every byte of
-version N+1 up to N's end. It asks for the tail with `cmd:file off:` (§11.2),
-or with an HTTP `Range:`, and then checks the result:
-- the new Seal chains to the one it already trusted;
-- the whole catalog's sha256 matches the announced `file:`.
-
-On the common edit (a few files added) that is kilobytes, even for a large
-collection, so a catalog update can cross Bluetooth.
+### 3.2 Keeping a whole copy (keepers)
+A keeper holds the collection file itself. A zx file only grows, so a keeper
+of version N has every byte of version N+1 up to N's end. It asks for the
+tail with `cmd:file off:` (§11.2), or with an HTTP `Range:`, and then checks
+that the new Seals chain to the one it trusted. Adding a few files costs
+their bytes plus a small Index, not the collection again.
 
 ### 3.3 Suggestions
 Anyone may propose an addition, removal or edit by sending the collection's
 admin a message that refers to the collection and attaches the files or a
-small patch catalog. That is an ordinary message: `r:` names the collection's
-latest announcement, and the files are attached as in §7.7.7. A maintainer
+small patch catalog. That is an ordinary message: its `file:` names the
+collection's id, and the files are attached as in §7.7.7. A maintainer
 accepts by writing it into the next generation. Refusing needs no wire at
 all.
 
@@ -237,9 +241,9 @@ all.
    - An `XprsCollection` over zx: create, add/remove/edit as a new generation,
      seal, list, diff two generations, and export XFL1.
    - Tests on the Pi through `xbuild`.
-3. **Core: publish, follow, tail-fetch.**
-   - Announce (§3.1), fetch the tail and check the seal (§3.2), follow within a
-     budget (§4).
+3. **Core: answer, follow, tail-fetch.**
+   - Holders answer "what changed" (§3.1). Followers ask and check the Seals.
+     Keepers fetch the tail (§3.2) within a budget (§4).
    - Test: two server processes. The Pi's `/srv/maps` becomes the first
      collection, and a second server follows it.
 4. **Suggestions and search across archivers.**
@@ -256,13 +260,19 @@ all.
 | Piece | Layer | Learns of change by |
 |---|---|---|
 | `XprsCollection` (catalog read/write over zx) | core | the store's own write (no watcher) |
-| Announce, tail fetch, follow | core (`services/xprs`, beside `xprs_folder.dart`) | a received `t:file` of a `.zx` whose `root:` is followed, in ingest. The follow pass rides `CoreHost.keepAlive` ticks, at most once per minute |
+| Answer "what changed" (holder) | core (`services/collections`) | a question arriving. It never acts on its own |
+| Ask "what changed", tail fetch (follower) | core (`services/collections`) | the collection's holder coming into reach (`uplinkUps`, `relayPeerFound`, heard on Bluetooth), the person opening the collection, and a slow pass at the follower's own cadence (hours, never under a minute) on `CoreHost.keepAlive` |
 | Keep / budget / eviction | core (archiver file store) | `fileKept` / eviction events that already exist (`station_host.dart`) |
 | Search across archivers | core API, answered by each archiver | a request; no index is pushed |
 | Collections page | screen (app), or a wapp through HALs | the core's change notifier for followed collections |
 
-Nothing polls: a following archiver learns of a new version from the
-announcement. The minute tick only retries fetches that are pending.
+The holder does nothing on its own. A follower asks when it has a reason to
+think something may have changed: the holder is in reach again, the person is
+looking, or its own slow cadence. That is a minute-or-slower pass over what
+changes only with time (performance.md §8.31 shape 4), and it is the
+follower's choice. A follower's switch decides what happens to the news:
+- **Download automatically:** on any network, or only on Wi-Fi.
+- **Only tell me:** the person downloads when they choose.
 
 ## 9. Open questions
 
