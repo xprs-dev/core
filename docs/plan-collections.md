@@ -11,9 +11,10 @@ about how files are grouped, versioned, described, found and kept.
 - **Versioned snapshots.** A collection is a series of immutable versions. The
   NOSTR op-log folders (`folders/`, `ntorrent1…` links) are not the model for
   sharing. They stay only as long as something still uses them.
-- **zx is the collection container.** One sealed `.zx` file holds the versions,
-  the signatures, the catalog, the metadata and the search index, all
-  compressed.
+- **zx is the collection container.** One sealed `.zx` file holds every file,
+  large ones included, plus the versions, the signatures, the catalog, the
+  metadata and the search index, all compressed.
+- **No new XPRS words.** §3 shows how the existing words cover every need.
 - **Marca (Proof of Keeping) comes later.** §7 lists what this plan keeps
   ready for it. Nothing is built for it now.
 - **BitTorrent is an optional bridge, not built.** `ih:` and magnets stay in
@@ -45,21 +46,37 @@ music-archive.zx
 ├─ generation 1 … N        each one is a version of the collection
 │   ├─ Index               the tree: path → entry
 │   └─ Seal                signed by the admin or a maintainer, chained to N-1
+├─ entries                 every file, large ones included, compressed and deduplicated
 ├─ zxdb tables
-│   ├─ files               path, file ref (sha256.ext), size, piece-list ref
+│   ├─ files               path → file ref (sha256.ext), size, piece list (.xpl)
 │   ├─ zx_meta / layers    title, description, tags, language… (arca-manifest/1)
 │   └─ full-text index     search inside the collection with no network
-└─ small entries           covers, subtitles, sidecars, the README: the bytes themselves
 ```
 
-- **Large files are references, not contents.** The rule in performance.md §8.9
-  stays: a large file gets a path on disk and is moved by
-  plan-file-sharing §2.2. The catalog names it by `file:` ref, size and
-  piece-list ref. Small things (below a threshold to measure, for example
-  256 KiB) live inside the zx, so a catalog is useful with no other fetch.
-- **A "full" collection is the same format with every file inside.** That is the
-  form for a USB stick or an offline handover. It is still one file, sealed and
-  compressed. A reader treats an entry that is inside as already held.
+- **Every file is inside the zx by default, large ones included** (owner,
+  2026-11-30). zx was built for this:
+  - it streams;
+  - `ZxApi.readRange` decodes only the blocks a range needs (ask in chunks
+    of a few MiB, because each call opens the archive in a worker isolate);
+  - dedup works across generations;
+  - multi-volume sets split a collection over several disks.
+
+  performance.md §8.9 is not broken by this. That rule forbids putting a whole
+  file on the heap or into a database row. A zx entry is neither: it is read in
+  ranges, block by block.
+- **Each file keeps its own identity.** A file inside a collection is still
+  `file:<sha256>.ext`, with its piece list stored in the catalog. A reader
+  who wants one film out of a 2 TB collection fetches that file's pieces,
+  ranged and verified, without the rest. A holder serves it with
+  `readRange` on its copy of the collection.
+- **Two ways to hold a collection:**
+  - **Keepers** hold the collection file itself, byte for byte the
+    admin's. They follow its versions by fetching the tail (§3.2) and serve
+    any file in it.
+  - **Readers** hold only the files they opened, in their own store (which
+    is zx as well).
+- **One file for a USB stick.** The collection already is one file, sealed
+  and compressed. Handing it over offline is copying it.
 - **Versions come free.** "The collection as of 2026-09-01" and "every version
   of this file" are zx operations (`-mversion=`, `-mtimeline=`).
 - **Roles come free.** The admin and maintainers of a collection are the zx
@@ -71,13 +88,39 @@ music-archive.zx
 
 ## 3. On the wire: existing XPRS words only
 
+No new word and no new value is needed (owner, 2026-11-30). Each need below
+is met by words §7.7 and §4 already define.
+
 ### 3.1 Announcing a version
-The admin (or a maintainer) publishes the catalog as a file, with
-`t:file kind:collection file:<sha256 of the catalog>.zx size: count: name:`.
-`kind:` takes a new value, not a new word, as `kind:folder` did
-(§7.7.3). This signed record is also the outside record that
-zx-format §17.4 asks for against rollback: a reader that saw version N's ref
-refuses an older catalog offered as the newest.
+The admin (or a maintainer) publishes the collection as a file:
+`t:file file:<sha256 of the collection>.zx size: name:`.
+- **It is a collection** because it is a `.zx` file whose Seal names an
+  admin. A map is a file with the `pmtiles` extension in the same way. A
+  reader that does not know zx still sees a file it can fetch.
+- **Versions chain with existing references:**
+  - `root:` names the announcement of version 1. That is the collection's
+    stable id, the thing a person follows.
+  - `r:` names the previous version's announcement.
+- **Against rollback.** The signed announcement is the outside record that
+  zx-format §17.4 asks for. A reader that saw version N refuses an older file
+  offered as the newest.
+
+### 3.1a Where a new word could be argued, and why it is not needed
+- **A stable collection id.** zx has its own `archive_id`, and a word for it
+  would let a holder answer "which version do you have" without the
+  announcements. `root:` already gives the same id. A holder that has the
+  file reads the `archive_id` from it, so nothing has to travel.
+- **The holder of version N.** A holder record (§12.9.2) names a file ref,
+  and every version has its own ref, so "who has version N" is the existing
+  question about that ref.
+- **A file inside a collection.** "Who can serve file X" is answered by the
+  holders of any collection whose catalog lists X. A reader learns that from
+  the catalog it already has. No record per inner file is needed. Archivers
+  may still publish them, with the existing words.
+
+If one of these turns out too slow in practice (for example, finding the
+newest version without walking `r:`), that is the moment to come back with a
+measured case.
 
 ### 3.2 Fetching a newer version cheaply
 A zx file only grows. A holder of version N already has every byte of
@@ -92,10 +135,10 @@ collection, so a catalog update can cross Bluetooth.
 ### 3.3 Suggestions
 Anyone may propose an addition, removal or edit by sending the collection's
 admin a message that refers to the collection and attaches the files or a
-small patch catalog. A maintainer accepts by writing it into the next
-generation. Refusing needs no wire at all. Which existing words carry the
-proposal is settled in step 4, and no new word is added (memory: no new wire
-words).
+small patch catalog. That is an ordinary message: `r:` names the collection's
+latest announcement, and the files are attached as in §7.7.7. A maintainer
+accepts by writing it into the next generation. Refusing needs no wire at
+all.
 
 ## 4. Finding collections and their files
 
@@ -108,10 +151,12 @@ words).
   words" from the catalogs it keeps, using each catalog's full-text index. It
   adds no service of its own.
 - **Following a collection** replaces plan-file-sharing §2.3's XFL1 following:
-  - fetch the catalog;
-  - diff it against the version held, as a zx diff of two generations;
-  - fetch the missing files newest first, within a budget.
-  - A file dropped from the newest version is dropped after a grace period.
+  - A keeper fetches the new tail (§3.2), which carries the new and changed
+    files themselves. It checks the Seal and is up to date.
+  - A reader fetches only the catalog part and sees what changed (a zx diff
+    of two generations).
+  - Files removed in a new version stay readable in the older generations.
+    Compaction (zx-format §9.2) reclaims them when the keeper decides.
 - **XFL1 stays as an export.** Writing a flat XFL1 listing from a catalog keeps
   §7.7.3 readers working. The listing is no longer the thing that syncs.
 
@@ -119,8 +164,7 @@ words).
 
 - **Store classes.** An archiver's file store already has three classes:
   cached, deposited and declared/pinned (§12.11.1). "Keep this collection"
-  marks every file of its current version as pinned, within the budget the
-  owner set. That matches Arca's "keeper".
+  pins the collection file, within the budget the owner set. That matches Arca's "keeper".
 - **Partial holders seed as they fill** (§7.7.2, and plan-file-sharing step 2
   asks `q:have`).
 - **Phones keep catalogs and the files they open.** A phone keeps whole
@@ -154,13 +198,12 @@ words).
 
 ## 8. Steps
 
-1. **Spec first.**
-   - `kind:collection` (§7.7.3).
-   - The catalog format: zx with sealing, the `files` table, and the threshold
-     for small entries.
+1. **Spec text only, no new words.**
+   - A `.zx` file with a Seal is a collection.
+   - Versions chain through `root:` and `r:`.
    - The tail fetch (§3.2).
    - One holder-record system with expiry (§4).
-   - Words for suggestions (§3.3).
+   - The catalog's `files` table (in zx's docs, not in XPRS).
 2. **Core: write and read catalogs.**
    - An `XprsCollection` over zx: create, add/remove/edit as a new generation,
      seal, list, diff two generations, and export XFL1.
@@ -184,7 +227,7 @@ words).
 | Piece | Layer | Learns of change by |
 |---|---|---|
 | `XprsCollection` (catalog read/write over zx) | core | the store's own write (no watcher) |
-| Announce, tail fetch, follow | core (`services/xprs`, beside `xprs_folder.dart`) | a received `t:file kind:collection` in ingest. The follow pass rides `CoreHost.keepAlive` ticks, at most once per minute |
+| Announce, tail fetch, follow | core (`services/xprs`, beside `xprs_folder.dart`) | a received `t:file` of a `.zx` whose `root:` is followed, in ingest. The follow pass rides `CoreHost.keepAlive` ticks, at most once per minute |
 | Keep / budget / eviction | core (archiver file store) | `fileKept` / eviction events that already exist (`station_host.dart`) |
 | Search across archivers | core API, answered by each archiver | a request; no index is pushed |
 | Collections page | screen (app), or a wapp through HALs | the core's change notifier for followed collections |
@@ -194,7 +237,9 @@ announcement. The minute tick only retries fetches that are pending.
 
 ## 9. Open questions
 
-- The size threshold for files kept inside the catalog (measure on the C61).
+- How fast `readRange` serves pieces from a large collection on the C61 and
+  the Pi, given that each call opens the archive in a worker. If it is too
+  slow, keep the archive open in one worker per collection.
 - Whether a collection's catalog can be encrypted for private collections
   (zx §7 encryption plus the §11.2 audience rule) in the first version, or
   later.
