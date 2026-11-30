@@ -28,6 +28,7 @@ import '../xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'collection.dart';
 import 'collection_book_io.dart';
 import 'collection_follow_io.dart';
+import 'collection_pool_io.dart';
 import 'collection_served_io.dart';
 
 /// One collection on the shelf, as a screen lists it.
@@ -156,8 +157,7 @@ class XprsCollectionShelf {
   Future<void> _look(String path) async {
     final abs = File(path).absolute.path;
     try {
-      final b = await XprsCollectionBook.open(abs);
-      try {
+      await CollectionBookPool.instance.use(abs, (b) async {
         final was = _seen[abs];
         if (was != null && was.version == b.generation) return;
         _seen[abs] = (
@@ -166,9 +166,7 @@ class XprsCollectionShelf {
           files: await b.count(),
           id: was?.id.isNotEmpty == true ? was!.id : (await b.id() ?? ''),
         );
-      } finally {
-        await b.close();
-      }
+      });
     } catch (e) {
       LogService.instance.add('collections: $path not read: $e');
     }
@@ -269,13 +267,10 @@ class XprsCollectionShelf {
           if (key.isEmpty) throw StateError('no profile key');
           final files = await _filesUnder(from, at: at);
           if (files.isEmpty) throw StateError('nothing to add in $from');
-          final b = await XprsCollectionBook.open(path);
-          try {
+          await CollectionBookPool.instance.use(path, (b) async {
             await b.add(files, signKey: key);
             _answer(req, {'version': b.generation});
-          } finally {
-            await b.close();
-          }
+          });
         } catch (e) {
           _fail(req, e);
         }
@@ -294,8 +289,7 @@ class XprsCollectionShelf {
           final path = pathOf(id);
           final all = <({String path, int size, String ref, String? title})>[];
           if (path != null) {
-            final b = await XprsCollectionBook.open(path);
-            try {
+            await CollectionBookPool.instance.use(path, (b) async {
               for (final e in await b.entries(prefix: prefix)) {
                 all.add((
                   path: e.path,
@@ -304,9 +298,7 @@ class XprsCollectionShelf {
                   title: e.title,
                 ));
               }
-            } finally {
-              await b.close();
-            }
+            });
           } else {
             for (final f in XprsCollectionFollows.instance.follows) {
               if (f.id != id) continue;
@@ -327,17 +319,14 @@ class XprsCollectionShelf {
   /// metadata and companions. Answers `{"file":{..},"companions":[..]}`.
   void describe(String req, String id, String filePath) => unawaited(() async {
         try {
-          final b = await XprsCollectionBook.open(_localPath(id));
-          try {
+          await CollectionBookPool.instance.use(_localPath(id), (b) async {
             final d = await b.describe(filePath);
             if (d == null) throw StateError('$filePath is not in the collection');
             _answer(req, {
               'file': _entryJson(d.file),
               'companions': [for (final c in d.companions) _entryJson(c)],
             });
-          } finally {
-            await b.close();
-          }
+          });
         } catch (e) {
           _fail(req, e);
         }
@@ -347,16 +336,13 @@ class XprsCollectionShelf {
   /// `{"files":[..]}`.
   void search(String req, String id, String query) => unawaited(() async {
         try {
-          final b = await XprsCollectionBook.open(_localPath(id));
-          try {
+          await CollectionBookPool.instance.use(_localPath(id), (b) async {
             _answer(req, {
               'files': [
                 for (final e in await b.search(query, n: pageMax)) _entryJson(e),
               ],
             });
-          } finally {
-            await b.close();
-          }
+          });
         } catch (e) {
           _fail(req, e);
         }
@@ -367,17 +353,15 @@ class XprsCollectionShelf {
   /// temporary folder, never whole in memory. Answers `{"opened":bool}`.
   void open(String req, String id, String filePath) => unawaited(() async {
         try {
-          final b = await XprsCollectionBook.open(_localPath(id));
-          final String out;
-          try {
+          final out = await CollectionBookPool.instance.use(_localPath(id), (b) async {
             final e = (await b.describe(filePath))?.file;
             if (e == null) throw StateError('$filePath is not in the collection');
             final d = await Directory('${Directory.systemTemp.path}/xprs-collections/'
                     '${e.shaHex.substring(0, 16)}')
                 .create(recursive: true);
-            out = '${d.path}/${filePath.split('/').last}';
-            if (!(await File(out).exists() && await File(out).length() == e.size)) {
-              final sink = File('$out.part').openWrite();
+            final to = '${d.path}/${filePath.split('/').last}';
+            if (!(await File(to).exists() && await File(to).length() == e.size)) {
+              final sink = File('$to.part').openWrite();
               try {
                 for (var at = 0; at < e.size; at += 1 << 20) {
                   final n = e.size - at < 1 << 20 ? e.size - at : 1 << 20;
@@ -388,11 +372,10 @@ class XprsCollectionShelf {
               } finally {
                 await sink.close();
               }
-              await File('$out.part').rename(out);
+              await File('$to.part').rename(to);
             }
-          } finally {
-            await b.close();
-          }
+            return to;
+          });
           _answer(req, {'opened': await CoreHost.openFile(out)});
         } catch (e) {
           _fail(req, e);

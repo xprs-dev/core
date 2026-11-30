@@ -1143,6 +1143,14 @@ and whoever one of the group's moderators named.
   `t:file tag:collection` that makes a collection findable through the
   archivers' `kind:file` replay; drops `name:`, then the description, to
   fit one packet.
+- `CollectionBookPool.instance.use(path, (book) async {...})`
+  (`collection_pool_io.dart`): the open catalogs (each an
+  `XprsCollectionBook` with its database worker isolate), at most
+  `maxOpen` (4), least recently used closed first, idle ones closed after
+  10 min, reloaded on `XprsCollectionBook.versions`. Every catalog question
+  (browse, describe, search, a holder's answer) goes through it: never an
+  isolate per request (performance.md §8.5). `XprsCollectionBook.catchUp()`
+  reads a version another process wrote.
 - `CollectionReaderPool.instance` (`collection_pool_io.dart`): every
   collection's `ZxRangeReader` in the process, at most `maxOpen` (8) at once,
   least recently used closed first (never one reading), all closed after

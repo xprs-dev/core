@@ -42,7 +42,7 @@ import '../xprs/xprs_id.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
-import 'collection_book_io.dart';
+import 'collection_pool_io.dart';
 
 /// What a follower does with news.
 enum CollectionFetchMode {
@@ -439,12 +439,7 @@ class XprsCollectionFollows {
         ..check = 'ok';
       await _save();
       _changes.add(f);
-      final b = await XprsCollectionBook.open(path);
-      try {
-        await b.reload();
-      } finally {
-        await b.close();
-      }
+      await CollectionBookPool.instance.use(path, (b) => b.reload());
       return true;
     } catch (e) {
       LogService.instance.add('collections: keeping ${f.id}: $e');

@@ -7,11 +7,10 @@
  * - Each file is held in XprsFileServer with a reader (HTTP ranges,
  *   cmd:file over Bluetooth through the spool), and the collection is an
  *   AsyncRangedFileSource on Reticulum (GET_HAVE, GET_RANGE).
- * - Nothing stays open per collection: reads go through the process's
- *   CollectionReaderPool (a few readers open, least recently used closed
- *   first), and the archive is opened only to look again after a new
- *   version (XprsCollectionBook.versions), then closed. A station can
- *   serve hundreds of collections.
+ * - Nothing stays open per collection: byte reads go through the
+ *   process's CollectionReaderPool and catalog questions through its
+ *   CollectionBookPool (a few of each open, least recently used closed
+ *   first, idle ones closed). A station can serve hundreds of collections.
  *
  * Every lookup is a map of this collection's files. A collection of
  * millions of files wants the archive's own sorted SHA-256 table instead
@@ -161,16 +160,13 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   Future<void> _refresh() async {
     if (_stopped) return;
-    final b = await XprsCollectionBook.open(path);
-    final List<CollectionEntry> entries;
-    try {
-      entries = await b.entries();
+    final entries = await CollectionBookPool.instance.use(path, (b) async {
+      final all = await b.entries();
       generation = b.generation;
       id ??= await b.id();
       _about ??= await b.name();
-    } finally {
-      await b.close();
-    }
+      return all;
+    });
     final now = <String, CollectionEntry>{for (final e in entries) e.shaHex: e};
     for (final gone in _bySha.keys.where((k) => !now.containsKey(k)).toList()) {
       _bySha.remove(gone);
@@ -222,11 +218,12 @@ class XprsServedCollection implements AsyncRangedFileSource {
     }
     if (c == null) return _aboutFile(fileRef);
     if (c._stopped) return null;
-    final b = await XprsCollectionBook.open(c.path);
-    try {
+    final served = c;
+    return CollectionBookPool.instance.use(served.path, (b) async {
       // Another process wrote a version (the CLI, a keeper): the question is
       // the event that says so; serve it before answering.
-      if (b.generation != c.generation) await c.refresh();
+      await b.catchUp();
+      if (b.generation != served.generation) await served.refresh();
       // `since:` has whole seconds: the second it names is seen whole
       // (a version written at 12:00:00.7 is not new to "since 12:00:00").
       final since = sinceMs == null
@@ -251,9 +248,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
             'ts:${_tsOf(ch.time)} file:${xprsFileRefOf(ch.shaHex!, _ext(ch.path))} '
                 'size:${ch.size ?? 0} name:${_name(ch.path)} m:${ch.path}',
       ];
-    } finally {
-      await b.close();
-    }
+    });
   }
 
   /// A question about one file (`cmd:history file:<its hash>`) that a
@@ -270,10 +265,9 @@ class XprsServedCollection implements AsyncRangedFileSource {
     for (final c in _byId.values) {
       final at = c._bySha[sha];
       if (at == null || c._stopped) continue;
-      final b = await XprsCollectionBook.open(c.path);
-      try {
+      final lines = await CollectionBookPool.instance.use(c.path, (b) async {
         final d = await b.describe(at.path);
-        if (d == null) continue;
+        if (d == null) return null;
         final f = d.file;
         final tags = [for (final t in f.tags) _label(t)].where((t) => t.isNotEmpty);
         final about = [
@@ -287,9 +281,8 @@ class XprsServedCollection implements AsyncRangedFileSource {
           for (final e in d.companions)
             'file:${xprsFileRefOf(e.shaHex, e.ext)} size:${e.size} name:${_name(e.path)} m:${e.path}',
         ];
-      } finally {
-        await b.close();
-      }
+      });
+      if (lines != null) return lines;
     }
     return null;
   }

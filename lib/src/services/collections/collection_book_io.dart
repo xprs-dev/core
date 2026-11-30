@@ -30,7 +30,18 @@ import 'package:zx/zxdb.dart';
 import 'collection.dart';
 
 class XprsCollectionBook {
-  XprsCollectionBook._(this.path, this._archive);
+  XprsCollectionBook._(this.path, this._archive) : _length = _lengthOf(path);
+
+  static int _lengthOf(String p) {
+    try {
+      return File(p).lengthSync();
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// The file's length when this book last read it.
+  int _length;
 
   /// The entry that names the collection; written in version 1, so the id
   /// (the bytes of version 1) says what the collection was made as.
@@ -92,16 +103,27 @@ class XprsCollectionBook {
     return run;
   }
 
-  Future<void> _afterWrite() async {
+  Future<void> _afterWrite({bool tell = true}) async {
     await _archive.reload();
+    _length = _lengthOf(path);
     final r = _reader;
     if (r != null) await r.resetSql();
-    _versions.add((path: File(path).absolute.path, generation: generation));
+    if (tell) _versions.add((path: File(path).absolute.path, generation: generation));
   }
 
   /// Looks at the file again after another writer grew it (a keeper that
-  /// fetched a new tail).
-  Future<void> reload() => _serial(_afterWrite);
+  /// fetched a new tail). [tell]: say so on [versions] (false for a book
+  /// that only follows a version another book announced).
+  Future<void> reload({bool tell = true}) => _serial(() => _afterWrite(tell: tell));
+
+  /// Reads the file again when it is not the length this book last read
+  /// (another process wrote a version: the CLI, a keeper elsewhere), and
+  /// says so on [versions]. True when it did.
+  Future<bool> catchUp() async {
+    if (_lengthOf(path) == _length) return false;
+    await reload();
+    return true;
+  }
 
   /// Adds or replaces files: each `(file on disk, path in the collection)`.
   Future<void> add(List<(String, String)> files, {required String signKey}) =>
