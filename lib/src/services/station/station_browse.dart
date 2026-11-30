@@ -11,7 +11,6 @@
  * a preview) goes to the media index, as it does for any file a message names.
  */
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:reticulum/reticulum.dart' show MediaRef;
 
@@ -20,6 +19,7 @@ import '../media/media_fetch.dart';
 import '../media/media_ref_index.dart';
 import '../receive/core_state.dart';
 import '../reticulum/rns_service.dart';
+import '../xprs/xprs_distance.dart' show xprsMetres;
 import '../xprs/xprs_monitor.dart';
 import '../xprs/xprs_presence.dart';
 import '../xprs/xprs_shared_position.dart';
@@ -285,15 +285,6 @@ class StationBrowse {
     return best;
   }
 
-  /// Metres between two positions (a sphere is plenty for "how far").
-  static int _metres(({double lat, double lon}) a, ({double lat, double lon}) b) {
-    const r = 6371000.0, k = math.pi / 180;
-    final dLat = (b.lat - a.lat) * k, dLon = (b.lon - a.lon) * k;
-    final h = math.pow(math.sin(dLat / 2), 2) +
-        math.cos(a.lat * k) * math.cos(b.lat * k) * math.pow(math.sin(dLon / 2), 2);
-    return (2 * r * math.asin(math.sqrt(h))).round();
-  }
-
   /// The stations in [scope] (`local`, `regional`, `global` or `all`) whose
   /// callsign contains [search], nearest class first then by callsign, [pageMax]
   /// from [offset]: `{counts:{local,regional,global,all}, total, offset,
@@ -352,7 +343,7 @@ class StationBrowse {
               'age_s': (now - d.lastSeenMs) ~/ 1000,
               'api': browsable(d.callsign),
               if (a != null && a['hops'] is int) 'hops': a['hops'],
-              if (at != null) 'dist_m': _metres(me!, at),
+              if (at != null) 'dist_m': xprsMetres(me!, at),
             };
           }(),
       ],

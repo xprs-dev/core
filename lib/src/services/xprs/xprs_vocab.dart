@@ -505,9 +505,11 @@ const Set<String> kXprsReadings = {
   // weather
   'temp', 'hum', 'press', 'wind', 'wdir', 'intemp', 'inhum',
   'rain1', 'rain24',
-  // telemetry
+  // telemetry (15.5), and the radio's own account of its channel
   'batt', 'volt', 'dose', 'lifedose', 'radon', 'rf', 'efield', 'mfield',
-  'odometer',
+  'odometer', 'busy', 'txtime', 'type',
+  // movement (15.2): where it is going and how high, beside its position
+  'alt', 'spd', 'dir',
   // a device's condition (section 11.7): what an X4 mostly says
   'state', 'level', 'target',
   // what keeps it running (sections 14.3, 13.0.4), and where its production

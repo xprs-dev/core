@@ -911,6 +911,14 @@ not known to be small.
   parser reads it, and as the middle of the square its readable digits name.
   Anything that draws or measures from a `pos:` uses `xprsPosCell`, never the
   stripped corner. `xprsParseLatLon` strips bars itself.
+- `XprsDistance.to(call)` / `textTo(call)`, `xprsMetres(a, b)`,
+  `xprsDistanceText(m, errM:)`, `xprsPosDigitsErrM(pos)`
+  (`xprs_distance.dart`): how far a callsign is from this station, from what
+  it last said of its own position (the monitor's row, hidden digits
+  measured from the middle of their square) and this station's own fix, with
+  the error its digits or `acc:` claim. One rule for a chat bubble, a
+  person's page and the station list (`StationBrowse` uses `xprsMetres`).
+  Never compute a distance anywhere else.
 - `XprsSharedPosition._hide()` / `XprsPosUnlock.open()`: the shape for paying
   6.2.1's derivation once: keyed on what the answer depends on (value and
   code, or blob and code), worked out with `offThread`, the caller given the
