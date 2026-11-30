@@ -1127,6 +1127,10 @@ and whoever one of the group's moderators named.
   on Reticulum (`RnsService.addFileSource` / `removeFileSource`). Keeps
   nothing open: it opens the archive only to look again after a new version
   (`XprsCollectionBook.versions`, a process-wide event), then closes it.
+  A host starts all of its collections with
+  `XprsServedCollection.startAll(paths)`: one archive open at a time, the
+  answerer installed first, and a question about an id that isn't known
+  yet waits for that start (no 404 while opening).
 - `CollectionReaderPool.instance` (`collection_pool_io.dart`): every
   collection's `ZxRangeReader` in the process, at most `maxOpen` (8) at once,
   least recently used closed first (never one reading), all closed after
