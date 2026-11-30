@@ -212,7 +212,7 @@ in JS. It is not needed for the first release.
 
 | # | What | Done when |
 |---|---|---|
-| 0 | Async sources (§2) | a 64 MB file from a fake async source over Reticulum, Bluetooth bulk and HTTP Range, in core and reticulum-dart tests |
+| 0 | Async sources (§2): **done 2026-11-30** (reticulum-dart caed18d, core 871c34c) | a 64 MB file from a fake async source over Reticulum, Bluetooth bulk and HTTP Range, in core and reticulum-dart tests |
 | 1 | Model + writing (§3.1, 3.2), with the `changes` table | `dart test`: create, add 1 GB streamed (heap stays flat), seal, edit by a maintainer, refuse an edit signed by a stranger |
 | 2 | Worker + index + serving (§3.3, 3.4) | a file inside a collection is fetched by hash on every lane, with the same answer as from a disk folder. `perf:` line present |
 | 3 | Server config and CLI (§4.1); `maps.zx` | the Pi serves `maps.zx`. The portal draws world-z8 from inside it |
