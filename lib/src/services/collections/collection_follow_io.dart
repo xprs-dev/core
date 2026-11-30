@@ -207,23 +207,12 @@ class XprsCollectionFollows {
     _started = true;
     _path = path ?? '${activeProfileRoot().basePath}/collections/follows.json';
     await _load();
-    if (_hooked) return _listen();
-    _hooked = true;
-    final prevHeard = XprsIngest.onHeardAny;
-    XprsIngest.onHeardAny = (p) {
-      prevHeard?.call(p);
-      _onHeard(p);
-    };
-    final prevResult = XprsIngest.onResult;
-    XprsIngest.onResult = (p) {
-      prevResult?.call(p);
-      _onResult(p);
-    };
+    // Listeners of the ingest's own, not a wrap of its hooks: the mesh
+    // assigns those again when it starts, after this on the app.
+    XprsIngest.heardListeners.add(_onHeard);
+    XprsIngest.resultListeners.add(_onResult);
     _listen();
   }
-
-  /// The ingest hooks are chained once per process; this is the rest.
-  static bool _hooked = false;
 
   void _listen() {
     final rns = RnsService.instance;
@@ -631,6 +620,8 @@ class XprsCollectionFollows {
     }
     _subs.clear();
     CoreHost.keepAlive.removeTickListener(_tick);
+    XprsIngest.heardListeners.remove(_onHeard);
+    XprsIngest.resultListeners.remove(_onResult);
     _follows.clear();
     _pending.clear();
     _started = false;

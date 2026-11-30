@@ -78,6 +78,29 @@ class XprsIngest {
   /// the catch-up poller advances its watermark on these (12.10.1).
   static void Function(XprsPacket p)? onResult;
 
+  /// More listeners for every heard `t:result` and every packet through the
+  /// door, beside [onResult] and [onHeardAny]: a service that starts on its
+  /// own (XprsCollectionFollows) adds itself here instead of wrapping a hook
+  /// that the mesh assigns again when it starts. Added once; must stay cheap.
+  static final Set<void Function(XprsPacket p)> resultListeners = {};
+  static final Set<void Function(XprsPacket p)> heardListeners = {};
+
+  /// A packet came through the door: [onHeardAny] and [heardListeners].
+  static void dispatchHeard(XprsPacket p) {
+    onHeardAny?.call(p);
+    for (final l in heardListeners) {
+      l(p);
+    }
+  }
+
+  /// A `t:result` was heard: [onResult] and [resultListeners].
+  static void dispatchResult(XprsPacket p) {
+    onResult?.call(p);
+    for (final l in resultListeners) {
+      l(p);
+    }
+  }
+
   /// A callsign's key was just bound from its verified `t:identity`: whoever
   /// held something that needed it (a sealed message from them) opens it.
   static void Function(String callsign)? onKeyLearned;
@@ -458,7 +481,7 @@ class XprsIngest {
     // Before the echo check: a history page carries our OWN old messages too
     // (the asker's mail both ways), and a page of nothing but those must
     // still count as a page.
-    onHeardAny?.call(p);
+    dispatchHeard(p);
     if (from.isEmpty || from == self) return;
 
     // Somebody on another mesh, written by the gateway that carried them
@@ -788,7 +811,7 @@ class XprsIngest {
 
     if (p.type == 'result') {
       try {
-        onResult?.call(p);
+        dispatchResult(p);
       } catch (e) {
         LogService.instance.add('XPRS: result handling failed: $e');
       }
@@ -1184,7 +1207,7 @@ class XprsIngest {
           : XprsArchive.instance.selfCallsign,
     );
     final fromC = _base(p['f'] ?? '');
-    onHeardAny?.call(p); // before the echo check, as on the radio lane
+    dispatchHeard(p); // before the echo check, as on the radio lane
     if (fromC.isEmpty || (self.isNotEmpty && fromC == self)) return;
     // A station reached us over Reticulum: on the list, under that name and
     // no other (the air is [heard]'s, and stays so).
@@ -1235,7 +1258,7 @@ class XprsIngest {
         }
       } else if (p.type == 'result') {
         try {
-          onResult?.call(p);
+          dispatchResult(p);
         } catch (e) {
           LogService.instance.add('XPRS: rns result handling failed: $e');
         }

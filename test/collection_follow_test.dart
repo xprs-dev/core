@@ -51,8 +51,8 @@ void main() {
     final srv = XprsHistoryServer.instance..install();
     srv.txOverride = (key, bytes, ttl) async {
       final a = XprsPacket.parse(utf8.decode(bytes))!;
-      if (a.type == 'file') XprsIngest.onHeardAny?.call(a);
-      if (a.type == 'result') XprsIngest.onResult?.call(a);
+      if (a.type == 'file') XprsIngest.dispatchHeard(a);
+      if (a.type == 'result') XprsIngest.dispatchResult(a);
       return true;
     };
     addTearDown(() => srv.txOverride = null);
