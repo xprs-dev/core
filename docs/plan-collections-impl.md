@@ -10,7 +10,7 @@ performance.md §8.5, §8.6, §8.9 and §8.31.
 
 | Piece | Layer | Why there |
 |---|---|---|
-| Reading, writing and sealing a collection; serving its files; announcing, following, fetching tails; answering with metadata | **core**, `lib/src/services/collections/` | it moves bytes, uses the profile's key and owns a store (§3 rules 1 and 2) |
+| Reading, writing and sealing a collection; serving its files; answering followers, following, fetching tails; answering with metadata | **core**, `lib/src/services/collections/` | it moves bytes, uses the profile's key and owns a store (§3 rules 1 and 2) |
 | Async ranged reads on the Reticulum lane | **reticulum-dart**, `files/file_transfer.dart` | the transfer engine is there (§2 below) |
 | Which folders and collections a server keeps, plus authoring from a shell | **server**, `lib/config`, `lib/cli` | host configuration only, with no logic of its own |
 | Browse, follow, keep, create from a folder, suggest | **wapp** `apps/collections` | a screen (§3 rule 4). It calls one narrow `hal_collection_*` family |
