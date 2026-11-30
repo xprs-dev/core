@@ -129,9 +129,13 @@ void main() {
 
     // A new version: an added file is served, a removed one is not.
     final t = File('${dir.path}/n.txt')..writeAsStringSync('notes');
-    await served.book.add([(t.path, 'Docs/n.txt')], signKey: admin);
-    await served.book.remove(['Docs/film.mp4'], signKey: admin);
+    final edit = await XprsCollectionBook.open(p);
+    await edit.add([(t.path, 'Docs/n.txt')], signKey: admin);
+    await edit.remove(['Docs/film.mp4'], signKey: admin);
+    await edit.close();
+    // The book's versions event made it look again; wait for that pass.
     await served.refresh();
+    expect(served.generation, edit.generation);
     expect(XprsFileServer.instance.heldFile(filmHex), isNull);
     final nHex = crypto.sha256.convert(utf8.encode('notes')).toString();
     final n = XprsFileServer.instance.heldFile(nHex);

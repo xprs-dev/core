@@ -1124,8 +1124,12 @@ and whoever one of the group's moderators named.
 - `XprsServedCollection(path)` (`collection_served_io.dart`): serves a
   collection's files by hash on every lane, like a disk folder: each held in
   `XprsFileServer` with a reader, the collection an `AsyncRangedFileSource`
-  on Reticulum (`RnsService.addFileSource` / `removeFileSource`). One
-  `ZxRangeReader` (zx), opened on the first read, closed after 10 idle
-  minutes. `refresh()` after a new version (the book's `onVersion` calls
-  it). `perf: collections reads= bytes= opens=`.
+  on Reticulum (`RnsService.addFileSource` / `removeFileSource`). Keeps
+  nothing open: it opens the archive only to look again after a new version
+  (`XprsCollectionBook.versions`, a process-wide event), then closes it.
+- `CollectionReaderPool.instance` (`collection_pool_io.dart`): every
+  collection's `ZxRangeReader` in the process, at most `maxOpen` (8) at once,
+  least recently used closed first (never one reading), all closed after
+  `idleClose` (10 min) without a read. `perf: collections reads= bytes=
+  opens= closes= open=`.
 

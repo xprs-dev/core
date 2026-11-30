@@ -301,3 +301,19 @@ same reads are measured from the app in step 2.
    holder also answers range reads for the id ref, against the newest
    version of that file. Bytes past version 1 are checked by the Seal
    chain, not by the hash. Keepers fetch tails the same way.
+
+## 9. Owner's answers (2026-11-30)
+
+- **Hundreds of collections, few open.** A station may serve 500
+  collections. Readers are pooled per process (`CollectionReaderPool`: at
+  most 8 open, least recently used closed first, all closed after 10 idle
+  minutes), and a served collection keeps no archive or database open.
+- **A signature on every change: kept for now.** A seal is about 200 bytes
+  and a few milliseconds of Schnorr per version, chained to the one before
+  (1,000 edits: about 200 KB and a few seconds). To look at again if it
+  shows in practice: zx can leave versions pending and sign the newest,
+  covering them (`sealEveryMicros` for database commits).
+- **§8's three proposals: go ahead** (only: with a path, the follower checks
+  the admin's chain from the catalog it reads, and range reads under the
+  collection's id answer from its newest version).
+

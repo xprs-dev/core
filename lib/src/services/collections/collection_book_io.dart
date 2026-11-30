@@ -43,9 +43,13 @@ class XprsCollectionBook {
   /// The newest version (generation) of the archive.
   int get generation => _archive.numVersions;
 
-  /// Called after each edit made here, with the new version: whoever
-  /// serves the collection looks again (XprsServedCollection.refresh).
-  void Function(int generation)? onVersion;
+  static final StreamController<({String path, int generation})> _versions =
+      StreamController.broadcast();
+
+  /// Each new version written by a book in this process (an edit, or a
+  /// keeper's tail fetch through [reload]): whoever serves that file looks
+  /// again (XprsServedCollection). An event, not a watch on the file.
+  static Stream<({String path, int generation})> get versions => _versions.stream;
 
   /// Makes a new collection at [path], sealed by [signKey] (an nsec or 64
   /// hex digits), which becomes its admin.
@@ -91,7 +95,7 @@ class XprsCollectionBook {
     await _archive.reload();
     final r = _reader;
     if (r != null) await r.resetSql();
-    onVersion?.call(generation);
+    _versions.add((path: File(path).absolute.path, generation: generation));
   }
 
   /// Looks at the file again after another writer grew it (a keeper that
