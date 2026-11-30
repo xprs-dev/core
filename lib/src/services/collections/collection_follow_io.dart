@@ -25,9 +25,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:zx/zx.dart' show zxCheckSealsRemote;
+import 'package:crypto/crypto.dart' show sha256;
+import 'package:zx/zx.dart' show zxCheckSealsAt, zxCheckSealsRemote;
 
 import '../../platform/core_host.dart';
+import '../../platform/off_thread.dart';
 import '../../profile/storage_paths.dart';
 import '../files/capacity_governor.dart';
 import '../log_service.dart';
@@ -40,6 +42,7 @@ import '../xprs/xprs_id.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
+import 'collection_book_io.dart';
 
 /// What a follower does with news.
 enum CollectionFetchMode {
@@ -82,6 +85,7 @@ class CollectionFollow {
       this.seen,
       this.root,
       this.check,
+      this.keepPath,
       this.askedMs = 0,
       List<CollectionNews>? news})
       : news = news ?? [];
@@ -101,6 +105,10 @@ class CollectionFollow {
   /// the versions after it.
   String? root;
 
+  /// Where this station keeps a whole copy, or null (only followed). A
+  /// keeper fetches each new version's tail and serves the copy.
+  String? keepPath;
+
   /// The last check of the admin's signatures: 'ok', 'broken' (a version
   /// not signed by the admin or a maintainer, or changed), or null (not
   /// checked yet, or the holder did not answer the reads).
@@ -118,6 +126,7 @@ class CollectionFollow {
         'seen': seen,
         'root': root,
         'check': check,
+        if (keepPath != null) 'keep': keepPath,
         'askedMs': askedMs,
         'news': [for (final n in news) n.toJson()],
       };
@@ -133,6 +142,7 @@ class CollectionFollow {
       seen: j['seen'] as String?,
       root: j['root'] as String?,
       check: j['check'] as String?,
+      keepPath: j['keep'] as String?,
       askedMs: (j['askedMs'] as num?)?.toInt() ?? 0,
       news: [
         for (final n in (j['news'] as List? ?? const []))
@@ -237,6 +247,19 @@ class XprsCollectionFollows {
     return f;
   }
 
+  /// Keeps a whole copy of collection [id] from [holder] at [path] (a
+  /// `.zx`): each new version's tail is fetched, checked and appended.
+  Future<CollectionFollow> keep(String id, String holder, String path) async {
+    final f = _follows.putIfAbsent('$id|', () => CollectionFollow(id: id, holder: holder));
+    f
+      ..holder = holder
+      ..keepPath = path;
+    await _save();
+    _changes.add(f);
+    unawaited(keepNow(f.key));
+    return f;
+  }
+
   Future<void> unfollow(String key) async {
     _follows.remove(key);
     await _save();
@@ -335,7 +358,146 @@ class XprsCollectionFollows {
     }
     unawaited(_save());
     if (code == 206) unawaited(askNow(f.key));
-    if (ask.got.isNotEmpty) unawaited(_checkThenFetch(f, ask.got));
+    if (f.keepPath != null) {
+      if (ask.got.isNotEmpty || code == 404) unawaited(keepNow(f.key));
+    } else if (ask.got.isNotEmpty) {
+      unawaited(_checkThenFetch(f, ask.got));
+    }
+  }
+
+  final Set<String> _keeping = {};
+
+  /// A keeper's step: fetch what the holder has past this copy's end into
+  /// `<copy>.tail` (resumed after a break), check the admin's signatures
+  /// and the data of the new versions from the last trusted seal (the copy
+  /// and the tail read as one file, off the UI isolate), then append it.
+  /// Serving the copy follows by itself (XprsCollectionBook.versions).
+  /// True when the copy is as long as the holder's.
+  Future<bool> keepNow(String key) async {
+    final f = _follows[key];
+    final path = f?.keepPath;
+    if (f == null || path == null || !_keeping.add(key)) return false;
+    final read = rangeOverride ?? _visitRange;
+    try {
+      final local = File(path);
+      final have = await local.exists() ? await local.length() : 0;
+      final head = await read(f.holder, f.id, 0, 1);
+      if (head == null) return false;
+      final size = head.$2;
+      if (size < have) {
+        LogService.instance.add('collections: ${f.holder} has less of ${f.id} than kept here');
+        return false;
+      }
+      if (size == have) return true;
+      final tail = File('$path.tail');
+      var at = have + (await tail.exists() ? await tail.length() : 0);
+      if (at > size) {
+        await tail.delete();
+        at = have;
+      }
+      final sink = tail.openWrite(mode: FileMode.append);
+      try {
+        while (at < size) {
+          final n = size - at < (1 << 20) ? size - at : 1 << 20;
+          final r = await read(f.holder, f.id, at, n);
+          if (r == null || r.$1.isEmpty) return false; // resumed next time
+          sink.add(r.$1);
+          at += r.$1.length;
+        }
+      } finally {
+        await sink.close();
+      }
+      final checked = await offThread(_checkTail,
+          (path: path, have: have, size: size, root: have > 0 ? f.root : null));
+      if (checked == null) {
+        await tail.delete();
+        f.check = 'broken';
+        await _save();
+        _changes.add(f);
+        LogService.instance.add('collections: the new versions of ${f.id} from ${f.holder} '
+            'do not check; not kept');
+        return false;
+      }
+      if (have == 0 && checked.$2 != f.id) {
+        await tail.delete();
+        LogService.instance.add('collections: ${f.holder} sent another collection than ${f.id}');
+        return false;
+      }
+      final out = local.openWrite(mode: FileMode.append);
+      await out.addStream(tail.openRead());
+      await out.close();
+      await tail.delete();
+      f
+        ..root = checked.$1
+        ..check = 'ok';
+      await _save();
+      _changes.add(f);
+      final b = await XprsCollectionBook.open(path);
+      try {
+        await b.reload();
+      } finally {
+        await b.close();
+      }
+      return true;
+    } catch (e) {
+      LogService.instance.add('collections: keeping ${f.id}: $e');
+      return false;
+    } finally {
+      _keeping.remove(key);
+    }
+  }
+
+  /// In a worker: the copy's [have] bytes and the tail after them, checked
+  /// as one file of [size] bytes from the trusted [root] (from the start
+  /// when null), data included. (newest seal root hex, collection id) or
+  /// null when it does not check.
+  static (String, String)? _checkTail(
+      ({String path, int have, int size, String? root}) a) {
+    final local = a.have > 0 ? File(a.path).openSync() : null;
+    final tail = File('${a.path}.tail').openSync();
+    try {
+      Uint8List readAt(int off, int len) {
+        final out = Uint8List(len);
+        var got = 0;
+        while (got < len) {
+          final at = off + got;
+          final RandomAccessFile f;
+          final int n;
+          if (at < a.have) {
+            f = local!;
+            f.setPositionSync(at);
+            n = (a.have - at) < (len - got) ? a.have - at : len - got;
+          } else {
+            f = tail;
+            f.setPositionSync(at - a.have);
+            n = len - got;
+          }
+          final b = f.readSync(n);
+          if (b.isEmpty) throw StateError('short read at $at');
+          out.setRange(got, got + b.length, b);
+          got += b.length;
+        }
+        return out;
+      }
+
+      final r = zxCheckSealsAt(readAt, a.size,
+          trustedRoot: a.root == null ? null : _bytes(a.root!), full: true);
+      final newest = r.newestValid;
+      if (newest == null) return null;
+      // The collection's id: the hash of version 1's bytes.
+      final first = r.generations.where((g) => g.generation == 1).firstOrNull;
+      var id = '';
+      if (first != null && first.footerEnd > 0) {
+        final h = sha256.convert(readAt(0, first.footerEnd));
+        id = '${base64Url.encode(h.bytes).replaceAll('=', '')}.zx';
+      }
+      return (_hex(newest.seal!.root), id);
+    } on Object {
+      return null;
+    } finally {
+      local?.closeSync();
+      tail.closeSync();
+    }
   }
 
   /// Checks the admin's signatures on the versions since the last checked

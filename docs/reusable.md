@@ -1150,4 +1150,8 @@ and whoever one of the group's moderators named.
   After news it checks the admin's signatures from the last trusted seal
   (`zxCheckSealsRemote` over a station visit's ranges, `rangeOverride` in
   tests): `check` is ok or broken, `root` the newest seal checked.
+  `keep(id, holder, path)` / `keepNow(key)`: a whole copy kept by tails
+  (fetched into `<copy>.tail`, resumed, checked with data from the trusted
+  seal by `zxCheckSealsAt` off the UI isolate, appended; served copies
+  follow through `XprsCollectionBook.versions`).
 

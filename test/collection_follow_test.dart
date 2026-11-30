@@ -143,4 +143,59 @@ void main() {
     expect(again.seen, fw.seen);
     await served.stop();
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('a keeper copies the collection, then only each new tail, checked', () async {
+    File f(String n, String text) => File('${dir.path}/$n')..writeAsStringSync(text);
+    final p = '${dir.path}/talks.zx';
+    final b = await XprsCollectionBook.create(p, name: 'Talks', signKey: admin);
+    await b.add([(f('a.mp4', 'talk a' * 1000).path, 'Talks/a.mp4')], signKey: admin);
+    final id = (await b.id())!;
+
+    final fol = XprsCollectionFollows.instance;
+    fol.self = () => 'X1KEEP';
+    fol.sendOverride = (_) async {};
+    var read = 0;
+    fol.rangeOverride = (h, ref, off, len) async {
+      final raf = File(p).openSync();
+      try {
+        final size = raf.lengthSync();
+        raf.setPositionSync(off);
+        final bytes = raf.readSync(off + len > size ? size - off : len);
+        read += bytes.length;
+        return (bytes, size);
+      } finally {
+        raf.closeSync();
+      }
+    };
+    await fol.start(path: '${dir.path}/follows.json');
+    final copy = '${dir.path}/kept/talks.zx';
+    await Directory('${dir.path}/kept').create();
+    final k = await fol.keep(id, 'X3HOLD', copy);
+    for (var i = 0; i < 100 && k.check != 'ok'; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(File(copy).readAsBytesSync(), File(p).readAsBytesSync());
+
+    // A new version: only the tail crosses.
+    await b.add([(f('b.mp4', 'talk b' * 1000).path, 'Talks/b.mp4')], signKey: admin);
+    final before = File(copy).lengthSync();
+    read = 0;
+    expect(await fol.keepNow(k.key), isTrue);
+    expect(File(copy).readAsBytesSync(), File(p).readAsBytesSync());
+    expect(read, lessThan(File(p).lengthSync() - before + 64));
+    final kept = await XprsCollectionBook.open(copy);
+    expect((await kept.entries()).map((e) => e.path), ['Talks/a.mp4', 'Talks/b.mp4']);
+    await kept.close();
+
+    // A version nobody signed is not kept.
+    await b.close();
+    final arch = await ZxArchive.open(p);
+    await arch.add([ZxSource(f('c.mp4', 'talk c').path, storedAs: 'Talks/c.mp4')]);
+    await arch.close();
+    final len = File(copy).lengthSync();
+    expect(await fol.keepNow(k.key), isFalse);
+    expect(File(copy).lengthSync(), len);
+    expect(k.check, 'broken');
+    expect(File('$copy.tail').existsSync(), isFalse);
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }
