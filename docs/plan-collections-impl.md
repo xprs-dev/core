@@ -282,3 +282,22 @@ same reads are measured from the app in step 2.
      in Jazz"). The person updates when they choose, which fetches those
      files' pieces only.
    - No other bytes are fetched, and nothing is kept that was not asked for.
+
+## 8. Before step 4: questions for the owner (2026-11-30)
+
+1. **`only:` with a path.** XPRS.md 11.2 defines `only:` as "one callsign or
+   one group". `cmd:history file:<collection> only:Music/Jazz/ since:` gives
+   it a third meaning: a folder inside a collection, named by the `file:`
+   beside it.
+2. **How a follower checks the answer.** The admin's signatures are zx
+   Seals (binary, about 200 bytes each), not XPRS packets. The proposal:
+   - the answer's `t:file` records are signed by the holder station, as
+     every answer is;
+   - the follower checks the admin's chain when it reads the catalog part
+     (Footer, Index, Seal) by range.
+   No Seal travels inside a packet.
+3. **Reading the newest version by the collection's id.** The id is the hash
+   of version 1, and every later version has a new hash. The proposal: a
+   holder also answers range reads for the id ref, against the newest
+   version of that file. Bytes past version 1 are checked by the Seal
+   chain, not by the hash. Keepers fetch tails the same way.
