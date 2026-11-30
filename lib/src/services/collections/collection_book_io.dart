@@ -214,6 +214,15 @@ class XprsCollectionBook {
     ];
   }
 
+  /// How many files the collection holds (one COUNT, the descriptor not
+  /// counted).
+  Future<int> count() async {
+    final db = await _db();
+    final r = await db.execute(
+        "SELECT COUNT(*) FROM zx_files WHERE kind = 'file' AND path <> ?", [descriptorPath]);
+    return r.rows.isEmpty ? 0 : (r.rows.first[0] as num).toInt();
+  }
+
   /// The files whose paths lie in [lo, hi), with their metadata: one
   /// keyed range of the catalog.
   Future<List<CollectionEntry>> _range(String lo, String hi) async {
