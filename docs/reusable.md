@@ -1108,3 +1108,16 @@ and whoever one of the group's moderators named.
 - Candidates: `xprsArchiversHeard()` (freshest first), then
   `xprsKnownArchivers()` from the store, since just after a start few are
   heard.
+
+## Collections: one sealed zx archive (`services/collections/`, 2026-11-30)
+
+- `XprsCollectionBook` (`collection_book_io.dart`): `create(path, name:,
+  signKey:)`, `open`, `add([(disk, at)], signKey:)`, `remove`, `rename`,
+  `setMeta(path, CollectionMeta, signKey:)` (zx_meta in the same file),
+  `setMaintainers(adminKey:, add:, remove:)`, `entries(prefix:)`,
+  `changesSince(generation, prefix:)`, `readRange`, `seals`, `admin`.
+  Every edit is one sealed version; edits queue (one writer per file); a key
+  that is neither admin nor maintainer is refused by zx. What changed is
+  read from zx's own `zx_files` / `zx_file_history`, never kept twice.
+- `CollectionEntry`, `CollectionChange`, `CollectionMeta`,
+  `collectionPathUnder` (`collection.dart`): the plain values, web-safe.

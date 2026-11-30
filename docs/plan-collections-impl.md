@@ -213,7 +213,7 @@ in JS. It is not needed for the first release.
 | # | What | Done when |
 |---|---|---|
 | 0 | Async sources (§2): **done 2026-11-30** (reticulum-dart caed18d, core 871c34c) | a 64 MB file from a fake async source over Reticulum, Bluetooth bulk and HTTP Range, in core and reticulum-dart tests |
-| 1 | Model + writing (§3.1, 3.2), with the `changes` table | `dart test`: create, add 1 GB streamed (heap stays flat), seal, edit by a maintainer, refuse an edit signed by a stranger |
+| 1 | Model + writing (§3.1, 3.2): **done 2026-11-30** (core, `XprsCollectionBook`). No `changes` table of ours: zx's `zx_files.since_generation` and `zx_file_history` are the changes. Piece lists move to step 2 (serving), Arca sidecar import to step 5 | `dart test`: create, add 1 GB streamed (heap stays flat), seal, edit by a maintainer, refuse an edit signed by a stranger |
 | 2 | Worker + index + serving (§3.3, 3.4) | a file inside a collection is fetched by hash on every lane, with the same answer as from a disk folder. `perf:` line present |
 | 3 | Server config and CLI (§4.1); `maps.zx` | the Pi serves `maps.zx`. The portal draws world-z8 from inside it |
 | 4 | Holder answers + follow + tail fetch (§3.5, 3.6) | two server processes: B follows A's `maps.zx`. A adds a generation. B fetches only the tail, verifies the seal chain and serves it. Killed halfway, it resumes |

@@ -1,0 +1,277 @@
+/*
+ * XprsCollectionBook: one collection's zx archive, written and read
+ * (docs/plan-collections.md §2, plan-collections-impl.md §3.2).
+ *
+ * - Every file is an archive entry, large ones included: zx streams it in,
+ *   keeps only the chunks it did not have (dedup across versions), and an
+ *   edit of a big file costs the changed chunks.
+ * - Every edit is one generation, sealed by the key that made it (the
+ *   admin's or a maintainer's): ZxOptions.signKey / signKey:, zx 16ef4a0.
+ * - Metadata (title, description, tags) is zx_meta, in the same file,
+ *   written as a database commit sealed by the same key.
+ * - What changed is not a table of ours: zx_files (since_generation) and
+ *   zx_file_history are views over the archive itself.
+ * - Edits run one after another (one writer per file); reads see the last
+ *   complete version meanwhile, because a version exists only once its
+ *   Footer is written (zx-format §9.1).
+ *
+ * Every zx call runs in a worker isolate (ZxArchive, ZxDatabaseAsync), so a
+ * screen can await these without the UI isolate doing the work.
+ */
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:zx/zx.dart';
+import 'package:zx/zxdb.dart';
+
+import 'collection.dart';
+
+class XprsCollectionBook {
+  XprsCollectionBook._(this.path, this._archive);
+
+  /// The entry that names the collection; written in version 1, so the id
+  /// (the bytes of version 1) says what the collection was made as.
+  static const String descriptorPath = '.collection.json';
+
+  final String path;
+  final ZxArchive _archive;
+  ZxDatabaseAsync? _reader;
+  Future<void> _tail = Future<void>.value();
+
+  /// The newest version (generation) of the archive.
+  int get generation => _archive.numVersions;
+
+  /// Makes a new collection at [path], sealed by [signKey] (an nsec or 64
+  /// hex digits), which becomes its admin.
+  static Future<XprsCollectionBook> create(String path,
+      {required String name,
+      String description = '',
+      required String signKey}) async {
+    final tmp = await Directory.systemTemp.createTemp('xprs_collection_');
+    try {
+      final d = File('${tmp.path}/collection.json');
+      await d.writeAsString(jsonEncode({
+        'format': 'xprs-collection/1',
+        'name': name,
+        if (description.isNotEmpty) 'description': description,
+      }));
+      final a = await ZxArchive.create(
+          path, [ZxSource(d.path, storedAs: descriptorPath)],
+          options: ZxOptions(signKey: signKey));
+      // The metadata tables live in the archive's database, made now so
+      // every later commit is an ordinary one.
+      final db = await ZxDatabaseAsync.open(path,
+          create: true, options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+      await db.close();
+      await a.reload();
+      return XprsCollectionBook._(path, a);
+    } finally {
+      await tmp.delete(recursive: true);
+    }
+  }
+
+  /// Opens the collection at [path].
+  static Future<XprsCollectionBook> open(String path) async =>
+      XprsCollectionBook._(path, await ZxArchive.open(path));
+
+  /// Runs [op] after every edit queued before it (one writer per file).
+  Future<T> _serial<T>(Future<T> Function() op) {
+    final run = _tail.then((_) => op());
+    _tail = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<void> _afterWrite() async {
+    await _archive.reload();
+    final r = _reader;
+    if (r != null) await r.resetSql();
+  }
+
+  /// Adds or replaces files: each `(file on disk, path in the collection)`.
+  Future<void> add(List<(String, String)> files, {required String signKey}) =>
+      _serial(() async {
+        await _archive.add(
+            [for (final (disk, at) in files) ZxSource(disk, storedAs: at)],
+            options: ZxOptions(signKey: signKey));
+        await _afterWrite();
+      });
+
+  /// Removes [paths] (a folder with everything below it).
+  Future<void> remove(List<String> paths, {required String signKey}) =>
+      _serial(() async {
+        await _archive.delete(paths, signKey: signKey);
+        await _afterWrite();
+      });
+
+  /// Moves [from] to [to] (a folder with everything below it).
+  Future<void> rename(String from, String to, {required String signKey}) =>
+      _serial(() async {
+        await _archive.rename(from, to, signKey: signKey);
+        await _afterWrite();
+      });
+
+  /// Describes the file at [filePath] (it must be in the collection).
+  Future<void> setMeta(String filePath, CollectionMeta meta,
+          {required String signKey}) =>
+      _serial(() async {
+        final e = (await entries(prefix: filePath))
+            .where((x) => x.path == filePath)
+            .firstOrNull;
+        if (e == null) throw StateError('$filePath is not in the collection');
+        final db = await ZxDatabaseAsync.open(path,
+            options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+        try {
+          await db.execute(
+              'INSERT OR REPLACE INTO zx_meta '
+              '(sha256, path, size, title, description, mime, tags) '
+              'VALUES (?, ?, ?, ?, ?, ?, ?)',
+              [
+                _bytesOfHex(e.shaHex),
+                e.path,
+                e.size,
+                meta.title,
+                meta.description,
+                meta.mime,
+                jsonEncode(meta.tags),
+              ]);
+        } finally {
+          await db.close();
+        }
+        await _afterWrite();
+      });
+
+  /// Adds and removes maintainers (npubs); only the admin's key may.
+  /// Maintainers sign edits of their own (the write rule `maintainers`).
+  Future<void> setMaintainers(
+          {required String adminKey,
+          List<String> add = const [],
+          List<String> remove = const []}) =>
+      _serial(() async {
+        await _archive.sign(adminKey,
+            addMaintainers: add,
+            removeMaintainers: remove,
+            rule: ZxWriteRule.maintainers);
+        await _afterWrite();
+      });
+
+  /// The seals of every version, newest first, as checked.
+  Future<List<ZxGenerationSeal>> seals() => _archive.seals(full: true);
+
+  /// The admin of the newest version (npub), or null when unsealed.
+  Future<String?> admin() async {
+    final s = await seals();
+    for (final g in s) {
+      final p = g.policy;
+      if (p != null) return npubEncode(p.admin);
+    }
+    return null;
+  }
+
+  Future<ZxDatabaseAsync> _db() async =>
+      _reader ??= await ZxDatabaseAsync.open(path, readOnly: true);
+
+  /// The files under [prefix] ('' for all, a folder ends with '/'), with
+  /// their metadata, sorted by path. The descriptor is not a file of the
+  /// collection.
+  Future<List<CollectionEntry>> entries({String prefix = ''}) async {
+    final db = await _db();
+    final r = await db.execute(
+        'SELECT f.path, f.size, f.sha256, f.since_generation, '
+        'm.title, m.description, m.tags '
+        'FROM zx_files f LEFT JOIN zx_meta m ON m.sha256 = f.sha256 '
+        "WHERE f.kind = 'file' AND f.path >= ? AND f.path < ? "
+        'ORDER BY f.path',
+        [prefix, '$prefix\u{10FFFF}']);
+    return [
+      for (final row in r.rows)
+        if (row[0] != descriptorPath &&
+            collectionPathUnder(row[0] as String, prefix))
+          CollectionEntry(
+            path: row[0] as String,
+            size: (row[1] as num?)?.toInt() ?? 0,
+            shaHex: _hexOf(row[2]),
+            sinceGeneration: (row[3] as num?)?.toInt() ?? 0,
+            title: row[4] as String?,
+            description: row[5] as String?,
+            tags: _tagsOf(row[6]),
+          ),
+    ];
+  }
+
+  /// What changed under [prefix] in the versions after [generation],
+  /// oldest first: one indexed comparison per version, never a scan of
+  /// the bytes.
+  Future<List<CollectionChange>> changesSince(int generation,
+      {String prefix = ''}) async {
+    final db = await _db();
+    final out = <CollectionChange>[];
+    for (var g = generation + 1; g <= this.generation; g++) {
+      final r = await db.execute(
+          'SELECT path, generation, time, sha256, size, event '
+          'FROM zx_file_history WHERE generation = ?',
+          [g]);
+      for (final row in r.rows) {
+        final p = row[0] as String;
+        if (p == descriptorPath || !collectionPathUnder(p, prefix)) continue;
+        out.add(CollectionChange(
+          path: p,
+          generation: (row[1] as num).toInt(),
+          time: _timeOf(row[2]),
+          shaHex: row[3] == null ? null : _hexOf(row[3]),
+          size: (row[4] as num?)?.toInt(),
+          kind: switch (row[5]) {
+            'added' => CollectionChangeKind.added,
+            'deleted' => CollectionChangeKind.deleted,
+            _ => CollectionChangeKind.changed,
+          },
+        ));
+      }
+    }
+    return out;
+  }
+
+  /// [length] bytes of the file at [filePath] from [offset], decoding only
+  /// the blocks that hold them.
+  Future<Uint8List?> readRange(String filePath, int offset, int length) =>
+      _archive.readRange(filePath, offset, length);
+
+  Future<void> close() async {
+    await _tail;
+    await _reader?.close();
+    _reader = null;
+    await _archive.close();
+  }
+}
+
+String _hexOf(Object? v) {
+  if (v is Uint8List) {
+    return v.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  }
+  return '${v ?? ''}'.toLowerCase();
+}
+
+Uint8List _bytesOfHex(String hex) => Uint8List.fromList([
+      for (var i = 0; i + 1 < hex.length; i += 2)
+        int.parse(hex.substring(i, i + 2), radix: 16),
+    ]);
+
+List<String> _tagsOf(Object? v) {
+  if (v == null) return const [];
+  if (v is List) return [for (final t in v) '$t'];
+  try {
+    final d = jsonDecode('$v');
+    if (d is List) return [for (final t in d) '$t'];
+  } catch (_) {}
+  return const [];
+}
+
+DateTime _timeOf(Object? v) {
+  if (v is int) {
+    // zx keeps generation times in nanoseconds.
+    return DateTime.fromMicrosecondsSinceEpoch(v ~/ 1000, isUtc: true);
+  }
+  return DateTime.tryParse('$v')?.toUtc() ??
+      DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+}

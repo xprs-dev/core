@@ -1,0 +1,116 @@
+// A collection's zx archive written and read (collections/collection_book_io.dart):
+// every edit one sealed version, metadata in the same file, what changed
+// under a folder since a version, and a large file's edit costing only the
+// changed chunks.
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart' as crypto;
+import 'package:test/test.dart';
+import 'package:xprs_core/src/services/collections/collection.dart';
+import 'package:xprs_core/src/services/collections/collection_book_io.dart';
+import 'package:zx/zx.dart';
+
+void main() {
+  late Directory dir;
+  final admin = nsecEncode(List<int>.generate(32, (i) => i + 1));
+  final maint = nsecEncode(List<int>.generate(32, (i) => 100 + i));
+  final other = nsecEncode(List<int>.generate(32, (i) => 50 + i));
+  String npubOf(String nsec) => npubEncode(publicKeyOf(parseSecretKey(nsec)));
+
+  File file(String name, List<int> bytes) =>
+      File('${dir.path}/src/$name')..createSync(recursive: true)..writeAsBytesSync(bytes);
+
+  setUp(() => dir = Directory.systemTemp.createTempSync('collection_book_'));
+  tearDown(() => dir.deleteSync(recursive: true));
+
+  test('every edit is one sealed version; a maintainer edits, roles are the admin\'s',
+      () async {
+    final b = await XprsCollectionBook.create('${dir.path}/c.zx',
+        name: 'Music', signKey: admin);
+    expect(await b.admin(), npubOf(admin));
+    final g0 = b.generation;
+
+    await b.add([
+      (file('a.flac', [1, 2, 3]).path, 'Jazz/a.flac'),
+      (file('b.flac', [4, 5, 6]).path, 'Rock/b.flac'),
+    ], signKey: admin);
+    expect(b.generation, g0 + 1);
+    await b.setMaintainers(adminKey: admin, add: [npubOf(maint)]);
+    await b.add([(file('c.flac', [7, 8]).path, 'Jazz/c.flac')], signKey: maint);
+    await b.rename('Rock/b.flac', 'Rock/b2.flac', signKey: maint);
+    await b.remove(['Jazz/a.flac'], signKey: maint);
+
+    final seals = await b.seals();
+    expect(seals.every((s) => s.state == ZxSealState.sealed), isTrue,
+        reason: seals.map((s) => '${s.generation}:${s.state.name}').join(' '));
+
+    // A stranger's key is refused, and the collection stays as it was.
+    final g = b.generation;
+    await expectLater(
+        b.add([(file('d.flac', [9]).path, 'Jazz/d.flac')], signKey: other),
+        throwsA(isA<SevenZipException>()));
+    expect(b.generation, g);
+    // The queue goes on after a refused edit.
+    await b.add([(file('e.flac', [10]).path, 'Jazz/e.flac')], signKey: maint);
+
+    expect((await b.entries()).map((e) => e.path),
+        ['Jazz/c.flac', 'Jazz/e.flac', 'Rock/b2.flac']);
+    await b.close();
+  });
+
+  test('metadata and changes under a folder since a version', () async {
+    final b = await XprsCollectionBook.create('${dir.path}/c.zx',
+        name: 'Talks', signKey: admin);
+    final data = [for (var i = 0; i < 1000; i++) i & 0xff];
+    await b.add([(file('t1.mp4', data).path, 'Talks/t1.mp4'),
+      (file('n.txt', [1]).path, 'Notes/n.txt')], signKey: admin);
+    final seen = b.generation;
+    await b.setMeta('Talks/t1.mp4',
+        const CollectionMeta(title: 'First talk', description: 'Antennas', tags: ['aprs', 'hf']),
+        signKey: admin);
+    await b.add([(file('t2.mp4', [5, 6, 7]).path, 'Talks/t2.mp4'),
+      (file('n2.txt', [2]).path, 'Notes/n2.txt')], signKey: admin);
+    await b.remove(['Talks/t1.mp4'], signKey: admin);
+
+    final ch = await b.changesSince(seen, prefix: 'Talks/');
+    expect([for (final c in ch) '${c.kind.name} ${c.path}'],
+        ['added Talks/t2.mp4', 'deleted Talks/t1.mp4']);
+    expect(ch.first.shaHex, crypto.sha256.convert([5, 6, 7]).toString());
+    expect(await b.changesSince(b.generation, prefix: 'Talks/'), isEmpty);
+
+    final talks = await b.entries(prefix: 'Talks/');
+    expect(talks.single.path, 'Talks/t2.mp4');
+    await b.close();
+
+    // Metadata of a file that is still there, after reopening.
+    final b2 = await XprsCollectionBook.open('${dir.path}/c.zx');
+    await b2.add([(file('t1.mp4', data).path, 'Talks/t1.mp4')], signKey: admin);
+    final t1 = (await b2.entries(prefix: 'Talks/')).firstWhere((e) => e.path == 'Talks/t1.mp4');
+    expect(t1.title, 'First talk');
+    expect(t1.tags, ['aprs', 'hf']);
+    expect(t1.shaHex, crypto.sha256.convert(data).toString());
+    await b2.close();
+  });
+
+  test('editing 64 KiB of a 16 MiB file adds about the changed chunks', () async {
+    final rnd = Random(5);
+    final big = Uint8List.fromList(List<int>.generate(16 << 20, (_) => rnd.nextInt(256)));
+    final f = file('film.mp4', big);
+    final b = await XprsCollectionBook.create('${dir.path}/c.zx',
+        name: 'Films', signKey: admin);
+    await b.add([(f.path, 'film.mp4')], signKey: admin);
+    final before = File('${dir.path}/c.zx').lengthSync();
+    for (var i = 0; i < 65536; i++) {
+      big[8 << 20 | i] = rnd.nextInt(256);
+    }
+    f.writeAsBytesSync(big);
+    await b.add([(f.path, 'film.mp4')], signKey: admin);
+    final grew = File('${dir.path}/c.zx').lengthSync() - before;
+    expect(grew, lessThan(1 << 20), reason: 'grew $grew bytes for a 64 KiB edit');
+    final part = await b.readRange('film.mp4', (8 << 20) + 100, 1000);
+    expect(part, big.sublist((8 << 20) + 100, (8 << 20) + 1100));
+    await b.close();
+  }, timeout: const Timeout(Duration(minutes: 20)));
+}
