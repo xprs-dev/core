@@ -27,7 +27,7 @@ void main() {
       ..nowMs = (() => now)
       ..keyFor = ((c) => keys[c])
       ..ask = ((c) => asked.add(c))
-      ..seal = ((dest, text) {
+      ..seal = ((dest, text, replyTo) {
         if (keys[dest.split('-').first] == null) return '';
         sealed.add('$dest:$text');
         return 'abc123';
@@ -52,6 +52,18 @@ void main() {
     expect(sealed, ['X1BOA3:meet at the bridge']);
     expect(reports, ['$id|X1BOA3|sent|abc123']);
     expect(w.isHeld(id), isFalse);
+  });
+
+  test('a held reply still answers its parent when it goes', () {
+    final got = <String>[];
+    w.seal = (dest, text, replyTo) {
+      got.add('$dest:$text:$replyTo');
+      return 'abc123';
+    };
+    w.hold('X1BOA3', 'yes', replyTo: '9eb5a1');
+    w.keyLearned('X1BOA3');
+    expect(got, ['X1BOA3:yes:9eb5a1'],
+        reason: 'a reply names its parent in r: (7.4), held or not');
   });
 
   test('a key from one of the person\'s devices releases mail to the person',

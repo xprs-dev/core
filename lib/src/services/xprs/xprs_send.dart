@@ -48,6 +48,7 @@ import 'xprs_id.dart';
 import 'xprs_key_wait.dart';
 import 'xprs_outbox.dart';
 import 'xprs_packet.dart';
+import 'xprs_group_index.dart';
 import 'xprs_group_read.dart';
 import 'xprs_presence.dart';
 import 'xprs_fetch.dart';
@@ -190,9 +191,14 @@ class XprsSend {
   /// sealed when it lands. The answer is then form `h` with a held id. Never
   /// for a correction: an edit names an original that went out, and the
   /// person is better told than left with a correction that may never go.
+  ///
+  /// [replyTo] is the §5 identifier this message answers (7.4). It goes in
+  /// `r:`, in the envelope: sealing replaces `m:` and nothing else (6.2), so
+  /// a sealed reply says which message it answers as a plain one does.
   XprsSendOutcome message(String to, String text,
       {required bool private,
       String editOf = '',
+      String replyTo = '',
       bool holdForKey = false,
       bool joinRequest = false}) {
     final dest = to.trim().toUpperCase();
@@ -201,16 +207,19 @@ class XprsSend {
     // as EA/CT1ABC after the operator has made CT1ABC active again.
     final self = XprsSelf.instance.forPeer(dest);
     final original = editOf.trim().toLowerCase();
+    final parent = replyTo.trim().toLowerCase();
     if (self.isEmpty ||
         dest.isEmpty ||
         text.isEmpty ||
-        (original.isNotEmpty && !_isId(original))) {
+        (original.isNotEmpty && !_isId(original)) ||
+        (parent.isNotEmpty && !_isId(parent))) {
       refused++;
       return XprsSendOutcome.malformed;
     }
 
     var head = XprsPacket.parse('t:message f:$self d:$dest ts:${_now()}'
-        '${original.isEmpty ? '' : ' edit:$original'}');
+        '${original.isEmpty ? '' : ' edit:$original'}'
+        '${parent.isEmpty ? '' : ' r:$parent'}');
     if (head == null) {
       refused++;
       return XprsSendOutcome.malformed;
@@ -278,7 +287,7 @@ class XprsSend {
             holdForKey &&
             original.isEmpty) {
           refused--;
-          final held = XprsKeyWait.instance.hold(dest, text);
+          final held = XprsKeyWait.instance.hold(dest, text, replyTo: parent);
           return XprsSendOutcome(form: 'h', id: held, parts: 0);
         }
         return XprsSendOutcome(form: '', id: '', parts: 0, refusal: gb.refusal);
@@ -326,7 +335,7 @@ class XprsSend {
           // Not a refusal after all: it waits, and the wait looks for the key
           // (the station's own q:identity and the archivers, XprsKeyWait).
           refused--;
-          final held = XprsKeyWait.instance.hold(dest, text);
+          final held = XprsKeyWait.instance.hold(dest, text, replyTo: parent);
           return XprsSendOutcome(form: 'h', id: held, parts: 0);
         }
         // Section 8 / 29.1: ask for the key rather than wait for the next
@@ -477,6 +486,132 @@ class XprsSend {
     if (lift.hasPreview) airFileCompanion(self, '', id, lift);
     if (lift.found) {
       onFileShared?.call(lift.file!, '', original: lift.original);
+    }
+    sent++;
+    return XprsSendOutcome(form: 'm', id: id, parts: built.packets.length);
+  }
+
+  /// THE ONE DOOR a wapp says anything through (hal_xprs_post).
+  ///
+  /// A wapp names WHERE and WHAT, never the packet: [to] is a person's
+  /// callsign, a closed group's X5 callsign or an open group's name; with no
+  /// [to] it is said to everybody in reach under [scope] (9.11). [text] is
+  /// the words, [replyTo] the §5 identifier they answer (7.4, `r:`).
+  /// [react] `like` or `unlike` makes it a reaction (7.5) on [replyTo]
+  /// instead; [editOf] a correction of one's own message (7.8.1); [withdraw]
+  /// takes one's own message back (7.8.2). [private], [holdForKey] and
+  /// [joinRequest] are [message]'s.
+  ///
+  /// Every room kind goes through here, so a like, a reply, a correction or a
+  /// withdrawal is composed ONE way whatever the room: the chat wapp once had
+  /// a copy per room kind, and the room kind that had none (an open group)
+  /// aired its likes as the words "+like:<id>", shown as a message by every
+  /// other reader.
+  XprsSendOutcome post({
+    String to = '',
+    String scope = '',
+    String text = '',
+    String replyTo = '',
+    String react = '',
+    String editOf = '',
+    String withdraw = '',
+    bool private = false,
+    bool holdForKey = false,
+    bool joinRequest = false,
+  }) {
+    final dest = to.trim().toUpperCase();
+    final reach = scope.trim().toLowerCase();
+    final parent = replyTo.trim().toLowerCase();
+    final group = dest.startsWith('X5');
+    final open = dest.isNotEmpty && !group && xprsIsOpenGroupName(dest);
+    if (react.isNotEmpty) {
+      if (!_isId(parent) || (react != 'like' && react != 'unlike')) {
+        refused++;
+        return XprsSendOutcome.malformed;
+      }
+      return _plain(
+          't:reaction', dest, reach, ' ${react == 'like' ? 'add' : 'remove'}:like r:$parent', '');
+    }
+    final gone = withdraw.trim().toLowerCase();
+    if (gone.isNotEmpty) {
+      // A person's copy is carried and receipted like mail ([this.withdraw]);
+      // a group's or a room's is posted where the original was.
+      if (dest.isNotEmpty && !group && !open) return this.withdraw(dest, gone);
+      if (!_isId(gone)) {
+        refused++;
+        return XprsSendOutcome.malformed;
+      }
+      return _plain('t:message', dest, reach, ' r:$gone remove:message', '');
+    }
+    final original = editOf.trim().toLowerCase();
+    if (dest.isEmpty || open) {
+      if (original.isNotEmpty) {
+        if (!_isId(original)) {
+          refused++;
+          return XprsSendOutcome.malformed;
+        }
+        return _plain('t:message', dest, reach, ' edit:$original', text);
+      }
+      if (dest.isEmpty) {
+        return broadcast(text,
+            scope: reach.isEmpty ? 'local' : reach, replyTo: parent);
+      }
+      if (parent.isNotEmpty && !_isId(parent)) {
+        refused++;
+        return XprsSendOutcome.malformed;
+      }
+      return _plain(
+          't:message', dest, '', parent.isEmpty ? '' : ' r:$parent', text);
+    }
+    return message(dest, text,
+        private: private,
+        editOf: original,
+        replyTo: parent,
+        holdForKey: holdForKey,
+        joinRequest: joinRequest);
+  }
+
+  /// A plain packet of type [type] said to [dest] (a group, never sealed) or,
+  /// with no [dest], to everybody in reach under [reach]; [extra] its fields
+  /// after `ts:` and [text] its words. Signed, split and aired by the
+  /// publisher, which refuses a closed group's post from a non-member.
+  XprsSendOutcome _plain(
+      String type, String dest, String reach, String extra, String text) {
+    final self = dest.isNotEmpty
+        ? XprsSelf.instance.forPeer(dest)
+        : (ProfileService.instance.activeProfile?.wireCallsign ?? '')
+            .trim()
+            .toUpperCase();
+    if (self.isEmpty || (dest.isEmpty && !scopeOk(reach))) {
+      refused++;
+      return XprsSendOutcome.malformed;
+    }
+    var head = XprsPacket.parse(xprsPlainHead(type, self, dest, reach, _now(), extra));
+    if (head == null) {
+      refused++;
+      return XprsSendOutcome.malformed;
+    }
+    if (!XprsPublisher.instance.mayAir(head)) {
+      refused++;
+      return const XprsSendOutcome(
+          form: '', id: '', parts: 0, refusal: XprsSealRefusal.notMember);
+    }
+    final lift = xprsLiftFile(text);
+    head = xprsLiftOntoHead(head, lift);
+    final built = xprsBuildDirect(
+        head: head, text: lift.found ? lift.text : text, private: false);
+    if (!built.ok) {
+      refused++;
+      return XprsSendOutcome(
+          form: '', id: '', parts: 0, refusal: built.refusal);
+    }
+    final id = xprsIdentifier(built.rejoined ?? built.packets.first);
+    for (final part in built.packets) {
+      unawaited(XprsPublisher.instance.publishWire(part.encode()));
+    }
+    if (lift.hasPreview) airFileCompanion(self, dest, id, lift);
+    if (lift.found) {
+      onFileShared?.call(lift.file!, dest, original: lift.original);
     }
     sent++;
     return XprsSendOutcome(form: 'm', id: id, parts: built.packets.length);
@@ -675,4 +810,21 @@ class _Aired {
   const _Aired(this.wire, this.slot);
   final String wire;
   final String slot;
+}
+
+/// The head of a plain packet [XprsSend.post] composes: [type] said by
+/// [self] to [dest] (a group's name or X5) or, with no [dest], to everybody
+/// in reach under [reach] (9.11: `global` is the absent field, country codes
+/// go uppercase), stamped [ts], then [extra] -- its own fields, each with its
+/// leading space. Pure, so the one composition every room kind shares is
+/// tested on its own.
+String xprsPlainHead(String type, String self, String dest, String reach,
+    String ts, String extra) {
+  var line = '$type f:$self';
+  if (dest.isNotEmpty) line += ' d:$dest';
+  line += ' ts:$ts';
+  if (dest.isEmpty && reach.isNotEmpty && reach != 'global') {
+    line += ' scope:${reach == 'local' || reach == 'regional' ? reach : reach.toUpperCase()}';
+  }
+  return '$line$extra';
 }

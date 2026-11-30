@@ -240,6 +240,7 @@ class MeshCourier {
           remove: (e.p['remove'] ?? '').trim().toLowerCase() == 'message'
               ? (e.p['r'] ?? '').trim().toLowerCase()
               : '',
+          r: e.p['r'] ?? '',
           ts: xprsParseTs(e.p['ts']));
       if (!verdict.ok) continue; // still nobody: it stays unmarked
       MeshCourierCounters.redelivered++;
@@ -1066,6 +1067,7 @@ class MeshCourier {
         // 7.8.1: a correction names its ORIGINAL; the wapp decides whether its
         // sender may correct that one (it holds the original, we do not).
         edit: (p['edit'] ?? '').trim().toLowerCase(),
+        r: p['r'] ?? '',
         ts: xprsParseTs(p['ts']));
 
     // DELIVERY IS NOT A SEND (2026-09-16). This door is the one moment the

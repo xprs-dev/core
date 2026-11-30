@@ -45,7 +45,7 @@ import '../log_service.dart';
 
 /// One message waiting for its recipient's key.
 class KeyWaitRow {
-  KeyWaitRow(this.id, this.dest, this.text, this.ms);
+  KeyWaitRow(this.id, this.dest, this.text, this.ms, {this.replyTo = ''});
 
   /// The held id the wapp keys its bubble on (6 hex, the §5 shape).
   final String id;
@@ -58,6 +58,9 @@ class KeyWaitRow {
 
   /// When it was handed to the core.
   final int ms;
+
+  /// The §5 identifier it answers (7.4), empty for none: it leaves in `r:`.
+  final String replyTo;
 }
 
 class XprsKeyWait {
@@ -83,7 +86,7 @@ class XprsKeyWait {
 
   /// Seal and send now that the key is known. Returns the §5 identifier of
   /// what went out, or '' when it still could not be sealed.
-  String Function(String dest, String text)? seal;
+  String Function(String dest, String text, String replyTo)? seal;
 
   /// What became of a held message: `sent` with the real [newId], or
   /// `expired`. The wapp's bubble follows this.
@@ -104,7 +107,7 @@ class XprsKeyWait {
   void init(String path) {
     close();
     try {
-      // KV `wait`: the held id as key, {dest, text, ts} as JSON.
+      // KV `wait`: the held id as key, {dest, text, ts, r} as JSON.
       final db = openStoreDb(path);
       _db = db;
       final kv = _kv = db.kv('wait');
@@ -112,7 +115,8 @@ class XprsKeyWait {
       for (final e in kv.scan()) {
         final m = jsonDecode(e.valueString) as Map;
         rows.add(KeyWaitRow(e.keyString, m['dest'] as String,
-            m['text'] as String, m['ts'] as int));
+            m['text'] as String, m['ts'] as int,
+            replyTo: (m['r'] as String?) ?? ''));
       }
       rows.sort((a, b) => a.ms.compareTo(b.ms));
       for (final row in rows.take(maxRows)) {
@@ -153,7 +157,7 @@ class XprsKeyWait {
 
   /// Keep [text] for [dest] until its key arrives, and start looking for the
   /// key. Returns the held id.
-  String hold(String dest, String text) {
+  String hold(String dest, String text, {String replyTo = ''}) {
     sweep();
     final d = dest.trim().toUpperCase();
     final now = nowMs();
@@ -164,11 +168,16 @@ class XprsKeyWait {
       expired++;
       report?.call(oldest.id, oldest.dest, 'expired');
     }
-    final row = KeyWaitRow(id, d, text, now);
+    final row = KeyWaitRow(id, d, text, now, replyTo: replyTo);
     _rows[id] = row;
     heldTotal++;
     try {
-      _kv?.putString(id, jsonEncode({'dest': d, 'text': text, 'ts': now}));
+      _kv?.putString(id, jsonEncode({
+        'dest': d,
+        'text': text,
+        'ts': now,
+        if (replyTo.isNotEmpty) 'r': replyTo,
+      }));
     } catch (_) {}
     LogService.instance.add('XPRS: message to $d waits for its key');
     ask?.call(_base(d));
@@ -198,7 +207,7 @@ class XprsKeyWait {
     if (b.isEmpty || send == null) return;
     for (final r in List.of(_rows.values)) {
       if (_base(r.dest) != b) continue;
-      final newId = send(r.dest, r.text);
+      final newId = send(r.dest, r.text, r.replyTo);
       if (newId.isEmpty) continue; // still not sealable; keep it
       _drop(r.id);
       released++;

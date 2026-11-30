@@ -205,6 +205,7 @@ class WappDelivery {
       size: p['size'] ?? '',
       name: p['name'] ?? '',
       edit: p['edit'] ?? '',
+      r: p['r'] ?? '',
     );
     return 1;
   }
@@ -412,6 +413,7 @@ class WappDelivery {
     bool sealed = false,
     String edit = '',
     String remove = '',
+    String r = '',
   }) {
     // An XPRS wire is protocol, not correspondence: a `t:...`/`x:...` body
     // that leaked this far is a bug upstream, and it must never surface as a
@@ -474,6 +476,10 @@ class WappDelivery {
         // judge, because the original is in its store and not in the core's.
         'edit': edit,
         'remove': remove,
+        // 7.4: the §5 identifier this message answers, from `r:`, which a
+        // sealed message carries in its envelope like a plain one (6.2).
+        // Empty for a withdrawal, whose `r:` is in [remove].
+        'r': remove.isEmpty ? r.trim().toLowerCase() : '',
       });
     return engines > 0 ? XprsDelivery.delivered : XprsDelivery.noSubscriber;
   }

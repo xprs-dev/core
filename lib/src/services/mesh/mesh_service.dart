@@ -624,8 +624,9 @@ class MeshService {
             unawaited(XprsPublisher.instance.askIdentity(c));
             XprsFetch.instance.requestKey(c, reason: 'message waiting');
           })
-          ..seal = ((dest, text) {
-            final r = XprsSend.instance.message(dest, text, private: true);
+          ..seal = ((dest, text, replyTo) {
+            final r = XprsSend.instance
+                .message(dest, text, private: true, replyTo: replyTo);
             // A post to a PUBLIC group leaves in the clear once the group has
             // said it is public (10.7.1): that is its form, not a downgrade.
             final group = dest.trim().toUpperCase().startsWith('X5');
