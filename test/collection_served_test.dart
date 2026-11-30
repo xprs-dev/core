@@ -144,4 +144,27 @@ void main() {
     await served.stop();
     expect(XprsFileServer.instance.heldFile(nHex), isNull);
   }, timeout: const Timeout(Duration(minutes: 6)));
+
+  test('a question asked while the station opens its collections waits for them', () async {
+    final a = '${dir.path}/a.zx', c = '${dir.path}/c.zx';
+    final t = File('${dir.path}/t.txt')..writeAsStringSync('talk');
+    for (final p in [a, c]) {
+      final b = await XprsCollectionBook.create(p, name: p, signKey: admin);
+      await b.add([(t.path, 'T/t.txt')], signKey: admin);
+      await b.close();
+    }
+    final cb = await XprsCollectionBook.open(c);
+    final cId = (await cb.id())!;
+    await cb.close();
+    // Asked before the second collection has even begun to open.
+    final starting = XprsServedCollection.startAll([a, c]);
+    final answer = XprsServedCollection.historyAnswer(cId, '', null);
+    final lines = await answer;
+    expect(lines, isNotNull, reason: 'not "not here" while still starting');
+    expect(lines!.single, contains('m:T/t.txt'));
+    expect(await XprsServedCollection.historyAnswer('none.zx', '', null), isNull);
+    for (final s in await starting) {
+      await s.stop();
+    }
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }

@@ -58,6 +58,35 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// How many files are served.
   int get files => _bySha.length;
 
+  /// The host's start of every collection it serves ([startAll]): a
+  /// question about an id not known yet waits for it, so a station that
+  /// is still opening its collections does not answer "not here".
+  static Future<void> _startingAll = Future<void>.value();
+
+  /// Starts serving each collection in [paths], one after another (one
+  /// archive open at a time, for hundreds of them); a collection that
+  /// does not open is logged and skipped. Questions asked meanwhile are
+  /// answered once it is done.
+  static Future<List<XprsServedCollection>> startAll(List<String> paths) {
+    XprsHistoryServer.instance.collectionHistory ??= historyAnswer;
+    final run = () async {
+      final out = <XprsServedCollection>[];
+      for (final p in paths) {
+        final c = XprsServedCollection(p);
+        try {
+          await c.start();
+          out.add(c);
+        } catch (e) {
+          LogService.instance.add('collection $p: not served: $e');
+        }
+      }
+      return out;
+    }();
+    final before = _startingAll;
+    _startingAll = Future.wait([before, run.then((_) {})]).then((_) {}, onError: (_) {});
+    return run;
+  }
+
   Future<void> start() async {
     XprsHistoryServer.instance.collectionHistory ??= historyAnswer;
     _onVersion = XprsCollectionBook.versions
@@ -125,7 +154,11 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// here. Removals are read from the collection's catalog.
   static Future<List<String>?> historyAnswer(
       String fileRef, String only, int? sinceMs) async {
-    final c = _byId[fileRef];
+    var c = _byId[fileRef];
+    if (c == null) {
+      await _startingAll;
+      c = _byId[fileRef];
+    }
     if (c == null || c._stopped) return null;
     final b = await XprsCollectionBook.open(c.path);
     try {
