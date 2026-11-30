@@ -155,7 +155,7 @@ question, and nothing when nobody follows.
   holders of any collection that lists X. A follower learns that from the
   answers it already has.
 - **"What changed under this folder since then":** the history question,
-  if step 1 confirms `file:` may go with it.
+  with existing words (owner, 2026-11-30).
 
 ### 3.2 Keeping a whole copy (keepers)
 A keeper holds the collection file itself. A zx file only grows, so a keeper

@@ -249,11 +249,12 @@ same reads are measured from the app in step 2.
 
 1. **The slow first write (zx): deferred (owner, 2026-11-30).** Measured at
    0.9 MiB/s. It is to be tackled after collections work.
-2. **An edit and its signature in one generation (zx).** Today `add` writes
-   generation N, unsigned, and `sign` writes N+1, which signs everything up to
-   it. For a moment the newest version is unsigned ("pending", zx-format
-   §17.2), and every edit counts twice in the history. `add`, `delete` and
-   `rename` should take the key and write the Seal in the same update.
+2. **An edit and its signature in one generation (zx): done (zx 16ef4a0).**
+   `create` and `add` already sealed in the same update through
+   `ZxOptions(signKey:)`. The benchmark had called `sign` separately.
+   `delete`, `rename` and `createFolder` now take `signKey:` too. Every edit
+   is one sealed generation, with no pending one in between (test: "every
+   edit is signed in its own generation").
 3. **One writer, many readers: a queue in the core.** A zx update is atomic,
    because a version exists only once its Footer is written (zx-format §9.1).
    Edits to one collection queue in the collection worker (§3.3) and run one
@@ -269,9 +270,9 @@ same reads are measured from the app in step 2.
 
    A reader therefore learns what changed, and where, from the Index alone.
    It costs entries, not bytes. Collections are expected to reach 4 to 8
-   million files, so this is not the follower's path (§3.5). It is measured
-   on a catalog of several million entries: open time, Index size, an
-   indexed query, and the memory of the long-lived reader.
+   million files, so this is not the follower's path (§3.5). Measuring a
+   catalog of millions of entries is deferred to dedicated zx performance
+   work (owner, 2026-11-30).
 5. **Following one folder of a collection.** A person follows a path inside a
    collection, for example `Music/Jazz/`, not the whole collection:
    - The library keeps `root → path prefixes → generation seen`.
