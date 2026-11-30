@@ -125,8 +125,9 @@ the zx call inside the worker, as `openStoreDbWithSecret` does today.
   - the whole file's sha matches the announcement (the resumed state of §3.5).
 
   It then renames the file into place and reindexes it (§3.4).
-- **A reader fetches only the catalog part.** That is the Index of the newest
-  generation and the zxdb pages, read by range. It shows the diff.
+- **A reader fetches only the catalog part.** That is the Footer, then the
+  newest Index, read by range (§7.4). For followed folders it compares entries
+  under the prefixes being followed (§7.5).
 - **Retries listen for a holder.** They retry on `RnsService.uplinkUps` and
   `relayPeerFound`. The `CoreHost.keepAlive` minute pass only retries
   fetches that are pending, and does nothing when none are.
@@ -214,15 +215,54 @@ Each step:
 - `docs/reusable.md` gains the new pieces (`AsyncRangedFileSource`, the
   resumable SHA-256, `XprsHeldFile.reader`, the collection worker).
 
-## 6. Open items to settle in zx first
+## 6. Measured on the Pi (2026-11-30, zx at HEAD, 512 MiB of random bytes)
 
-1. **Edit and seal in one generation.** Can `add`/`delete` and `sign` write
-   one generation instead of two? Today `sign` is its own update.
-2. **Archive entries and zxdb tables in the same file.** Can one update write
-   both, and can the collection worker read entries while a writer appends
-   (one writer, many readers)?
-3. **Reading only the catalog part over the network.** A reader needs the
-   newest Index and the zxdb pages without the entries' blocks. Is the
-   catalog a contiguous tail, or does it need a range list from the Footer?
-4. **Measure on the C61 and the Pi:** pieces per second out of a 4 GB
-   collection through the worker, against the same file on disk.
+| What | Result | What it means |
+|---|---|---|
+| Edit 1 MiB in place, then add the file again | archive +1.25 MiB | zx keeps only the changed chunks (content-defined, about 64 KiB, dedup on by default). A large file needs no sections of its own |
+| Insert 100 B at one third (everything after shifts) | archive +39 KiB | the chunk cuts follow the content, so a shift costs one chunk, not the rest of the file |
+| Re-adding the edited 512 MiB file | 73 s (7 MiB/s) | the whole file is read and chunked again to find what changed |
+| First write of 512 MiB | 580 s (0.9 MiB/s), the same as `.mp4`, at level 1 and with dedup off | a cost in the zx writer outside compression and dedup. To find in zx before collections ship (§7.1) |
+| `sign` after an edit | generation 3, then 4 | an edit and its signature are two versions today (§7.2) |
+| `ZxArchive.readRange`, 256 KiB | 12 to 17 a second, 3 to 4 MiB/s | about 70 ms per call is reopening the archive in a worker |
+| The same, 16 MiB per call | 182 ms, 88 MiB/s | the decoding itself is fast. The fixed cost is the opening |
+| A plain file, 256 KiB at random | 552 a second | what a disk folder serves today |
+
+So the long-lived reader of §3.3, which opens once, is required, not optional. The
+C61 is not measured: the zx library runs there only inside the app, so the
+same reads are measured from the app in step 2.
+
+## 7. Open items
+
+1. **The slow first write (zx).** 0.9 MiB/s whatever the level and with dedup
+   off: the time is spent elsewhere in the writer. A 4 GB film would take over
+   an hour on the Pi. Profile it in zx first.
+2. **An edit and its signature in one generation (zx).** Today `add` writes
+   generation N, unsigned, and `sign` writes N+1, which signs everything up to
+   it. For a moment the newest version is unsigned ("pending", zx-format
+   §17.2), and every edit counts twice in the history. `add`, `delete` and
+   `rename` should take the key and write the Seal in the same update.
+3. **One writer, many readers: a queue in the core.** A zx update is atomic,
+   because a version exists only once its Footer is written (zx-format §9.1).
+   Edits to one collection queue in the collection worker (§3.3) and run one
+   after another. Readers keep reading the last complete version meanwhile.
+   Database commits (zxdb) and file edits go through the same queue, so a
+   collection can later hold messages as well.
+4. **The catalog without the files, over the network.** It is already
+   possible:
+   - the last 40 bytes are the Footer, which gives the Index's offset and
+     size;
+   - one ranged read fetches that Index;
+   - each entry carries `0x76`, the generation that last wrote it.
+
+   A reader therefore learns what changed, and where, from the Index alone.
+   It costs entries, not bytes: to measure on a collection of 100,000 files.
+5. **Following one folder of a collection.** A person follows a path inside a
+   collection, for example `Music/Jazz/`, not the whole collection:
+   - The library keeps `root → path prefixes → generation seen`.
+   - When a new version is announced, it fetches only the Index (item 4) and
+     compares the `0x76` of the entries under those prefixes.
+   - If something changed, the wapp gets a `system.collections` event ("3 new
+     in Jazz"). The person updates when they choose, which fetches those
+     files' pieces only.
+   - No other bytes are fetched, and nothing is kept that was not asked for.
