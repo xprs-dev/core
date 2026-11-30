@@ -19,6 +19,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../platform/core_host.dart';
 import '../../profile/profile_service.dart';
 import '../../profile/storage_paths.dart';
 import '../events/wapp_event_broker.dart';
@@ -356,6 +357,43 @@ class XprsCollectionShelf {
           } finally {
             await b.close();
           }
+        } catch (e) {
+          _fail(req, e);
+        }
+      }());
+
+  /// Hands the file at [filePath] of collection [id] (on this device) to
+  /// the system to open: copied out of the archive a MiB at a time into a
+  /// temporary folder, never whole in memory. Answers `{"opened":bool}`.
+  void open(String req, String id, String filePath) => unawaited(() async {
+        try {
+          final b = await XprsCollectionBook.open(_localPath(id));
+          final String out;
+          try {
+            final e = (await b.describe(filePath))?.file;
+            if (e == null) throw StateError('$filePath is not in the collection');
+            final d = await Directory('${Directory.systemTemp.path}/xprs-collections/'
+                    '${e.shaHex.substring(0, 16)}')
+                .create(recursive: true);
+            out = '${d.path}/${filePath.split('/').last}';
+            if (!(await File(out).exists() && await File(out).length() == e.size)) {
+              final sink = File('$out.part').openWrite();
+              try {
+                for (var at = 0; at < e.size; at += 1 << 20) {
+                  final n = e.size - at < 1 << 20 ? e.size - at : 1 << 20;
+                  final bytes = await b.readRange(filePath, at, n);
+                  if (bytes == null) throw StateError('$filePath could not be read');
+                  sink.add(bytes);
+                }
+              } finally {
+                await sink.close();
+              }
+              await File('$out.part').rename(out);
+            }
+          } finally {
+            await b.close();
+          }
+          _answer(req, {'opened': await CoreHost.openFile(out)});
         } catch (e) {
           _fail(req, e);
         }
