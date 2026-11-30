@@ -1132,4 +1132,11 @@ and whoever one of the group's moderators named.
   least recently used closed first (never one reading), all closed after
   `idleClose` (10 min) without a read. `perf: collections reads= bytes=
   opens= closes= open=`.
+- `XprsHistoryServer.collectionHistory` (set by `XprsServedCollection`):
+  `cmd:history file:<collection id> only:<folder> since:` is answered from
+  the collection (signed `t:file` lines: `file: size: name:` and the path
+  in `m:`, then 200/206; 404 when not held or nothing changed). The holder
+  does nothing until asked. A served collection is also held under its id
+  (`XprsCollectionBook.id()`, the hash of version 1's bytes): range reads
+  of the id answer from the newest version of the `.zx`.
 

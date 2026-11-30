@@ -23,6 +23,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show Digest, sha256;
 import 'package:zx/zx.dart';
 import 'package:zx/zxdb.dart';
 
@@ -245,6 +246,43 @@ class XprsCollectionBook {
     return out;
   }
 
+  /// The newest version written at or before [t] (0 before the first).
+  Future<int> generationAt(DateTime t) async {
+    final db = await _db();
+    final r = await db.execute('SELECT number, time FROM zx_generations ORDER BY number');
+    var g = 0;
+    for (final row in r.rows) {
+      if (!_timeOf(row[1]).isAfter(t)) g = (row[0] as num).toInt();
+    }
+    return g;
+  }
+
+  /// The collection's id (docs/plan-collections.md §3.1): the SHA-256 of
+  /// the bytes of version 1, which zx never changes, as a `file:` ref
+  /// (`<b64u>.zx`). Null for an archive without seals (no version 1 end
+  /// known).
+  Future<String?> id() async {
+    final seals = await _archive.seals(full: true);
+    final first = seals.where((s) => s.generation == 1).firstOrNull;
+    if (first == null || first.footerEnd <= 0) return null;
+    final raf = await File(path).open();
+    try {
+      final out = _DigestSink();
+      final h = sha256.startChunkedConversion(out);
+      var left = first.footerEnd;
+      while (left > 0) {
+        final b = await raf.read(left < 1 << 20 ? left : 1 << 20);
+        if (b.isEmpty) break;
+        h.add(b);
+        left -= b.length;
+      }
+      h.close();
+      return '${base64Url.encode(out.value!.bytes).replaceAll('=', '')}.zx';
+    } finally {
+      await raf.close();
+    }
+  }
+
   /// [length] bytes of the file at [filePath] from [offset], decoding only
   /// the blocks that hold them.
   Future<Uint8List?> readRange(String filePath, int offset, int length) =>
@@ -287,4 +325,12 @@ DateTime _timeOf(Object? v) {
   }
   return DateTime.tryParse('$v')?.toUtc() ??
       DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+}
+
+class _DigestSink implements Sink<Digest> {
+  Digest? value;
+  @override
+  void add(Digest data) => value = data;
+  @override
+  void close() {}
 }

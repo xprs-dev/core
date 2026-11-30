@@ -18,6 +18,7 @@
  * (zx_files sha256 = ?), with the zx performance work.
  */
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -26,6 +27,8 @@ import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, PieceMask;
 import '../log_service.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_files.dart';
+import '../xprs/xprs_folder.dart' show xprsFileRefOf;
+import '../xprs/xprs_history_server.dart';
 import 'collection.dart';
 import 'collection_book_io.dart';
 import 'collection_pool_io.dart';
@@ -43,6 +46,12 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// The version served.
   int generation = 0;
 
+  /// The collection's id (`<b64u>.zx`, the hash of version 1), once known.
+  String? id;
+
+  /// The collections served here, by id: who answers `cmd:history file:`.
+  static final Map<String, XprsServedCollection> _byId = {};
+
   /// sha256 hex -> the file's path in the collection and its size.
   final Map<String, ({String path, int size})> _bySha = {};
 
@@ -50,6 +59,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
   int get files => _bySha.length;
 
   Future<void> start() async {
+    XprsHistoryServer.instance.collectionHistory ??= historyAnswer;
     _onVersion = XprsCollectionBook.versions
         .where((v) => v.path == path)
         .listen((_) => unawaited(refresh()));
@@ -68,6 +78,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
     try {
       entries = await b.entries();
       generation = b.generation;
+      id ??= await b.id();
     } finally {
       await b.close();
     }
@@ -86,14 +97,94 @@ class XprsServedCollection implements AsyncRangedFileSource {
           name: at.split('/').last,
           ext: e.ext));
     }
+    final myId = id;
+    if (myId != null) {
+      _byId[myId] = this;
+      // The collection itself, under its id: range reads answer from the
+      // newest version of the file (a follower reads its catalog, a keeper
+      // fetches the tail). Past version 1 the bytes are checked by the Seal
+      // chain, not by the id's hash (plan-collections-impl.md §8.3).
+      final size = await File(path).length();
+      XprsFileServer.instance.hold(XprsHeldFile(
+          path: path,
+          shaHex: _idHex(myId),
+          size: size,
+          name: path.split('/').last,
+          ext: 'zx'));
+    }
     await CollectionReaderPool.instance.reload(path);
     LogService.instance.add('collection ${path.split('/').last}: serving '
         '${_bySha.length} files (version $generation)');
   }
 
+  /// The lines of a `cmd:history file:<id> only:<folder> since:` answer:
+  /// one per file added or changed under the folder after that time, its
+  /// newest content, oldest first. Null when the collection is not served
+  /// here. Removals are read from the collection's catalog.
+  static Future<List<String>?> historyAnswer(
+      String fileRef, String only, int? sinceMs) async {
+    final c = _byId[fileRef];
+    if (c == null || c._stopped) return null;
+    final b = await XprsCollectionBook.open(c.path);
+    try {
+      final since = sinceMs == null
+          ? 0
+          : await b.generationAt(DateTime.fromMillisecondsSinceEpoch(sinceMs, isUtc: true));
+      final changes = await b.changesSince(since, prefix: only);
+      final last = <String, CollectionChange>{};
+      for (final ch in changes) {
+        if (ch.kind == CollectionChangeKind.deleted) {
+          last.remove(ch.path);
+        } else {
+          last[ch.path] = ch;
+        }
+      }
+      return [
+        for (final ch in last.values)
+          if (ch.shaHex != null)
+            'file:${xprsFileRefOf(ch.shaHex!, _ext(ch.path))} size:${ch.size ?? 0} '
+                'name:${_name(ch.path)} m:${ch.path}',
+      ];
+    } finally {
+      await b.close();
+    }
+  }
+
+  static String _ext(String path) {
+    final n = path.split('/').last;
+    final d = n.lastIndexOf('.');
+    return d <= 0 ? '' : n.substring(d + 1).toLowerCase();
+  }
+
+  /// `name:` is 1 to 64 characters with no space (XPRS.md 7.7.1).
+  static String _name(String path) {
+    var n = path.split('/').last.replaceAll(RegExp(r'\s+'), '_');
+    if (n.length > 64) n = n.substring(n.length - 64);
+    return n.isEmpty ? 'file' : n;
+  }
+
   Future<Uint8List?> _read(String item, int offset, int length) async {
     if (_stopped) return null;
     return CollectionReaderPool.instance.read(path, item, offset, length);
+  }
+
+  static String _idHex(String ref) {
+    final b64 = ref.split('.').first;
+    final pad = '=' * ((4 - b64.length % 4) % 4);
+    return _hex(Uint8List.fromList(base64Url.decode('$b64$pad')));
+  }
+
+  /// Raw bytes of the collection file (its id's reads).
+  Future<Uint8List?> _rawRange(int offset, int length) async {
+    final raf = await File(path).open();
+    try {
+      final size = await raf.length();
+      if (offset >= size) return Uint8List(0);
+      await raf.setPosition(offset);
+      return await raf.read(offset + length > size ? size - offset : length);
+    } finally {
+      await raf.close();
+    }
   }
 
   static String _hex(Uint8List h) =>
@@ -105,6 +196,8 @@ class XprsServedCollection implements AsyncRangedFileSource {
   @override
   Future<Uint8List?> readRangeAsync(
       Uint8List fileHash, int offset, int length) async {
+    final myId = id;
+    if (myId != null && _hex(fileHash) == _idHex(myId)) return _rawRange(offset, length);
     final at = _bySha[_hex(fileHash)];
     if (at == null) return null;
     return _read(at.path, offset, length);
@@ -112,6 +205,10 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   @override
   Future<PieceMask?> pieceMaskAsync(Uint8List fileHash, int pieceSize) async {
+    final myId = id;
+    if (myId != null && _hex(fileHash) == _idHex(myId)) {
+      return PieceMask.full(await File(path).length(), pieceSize);
+    }
     final at = _bySha[_hex(fileHash)];
     if (at == null) return null;
     return PieceMask.full(at.size, pieceSize);
@@ -119,6 +216,11 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   Future<void> stop() async {
     _stopped = true;
+    final myId = id;
+    if (myId != null) {
+      _byId.remove(myId);
+      XprsFileServer.instance.drop(_idHex(myId));
+    }
     await _onVersion?.cancel();
     RnsService.instance.removeFileSource(this);
     for (final sha in _bySha.keys) {

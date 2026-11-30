@@ -85,6 +85,14 @@ class XprsHistoryServer {
   /// room finds nothing here, so a third station finds the holders (12.9).
   List<String> Function(String group)? roomPeers;
 
+  /// `cmd:history file:<collection> only:<folder> since:` (docs/plan-
+  /// collections.md §3.1): what changed in a collection this station holds,
+  /// as `t:file` lines without `f:`, `d:`, `ts:` or `sig:` (added here),
+  /// newest last; null when the collection is not held here. Set by the
+  /// collections (XprsServedCollection).
+  Future<List<String>?> Function(String fileRef, String only, int? sinceMs)?
+      collectionHistory;
+
   static const int knownPerHour = 6;
   static const int strangerPerHour = 2;
   static const int globalPerHour = 12;
@@ -383,7 +391,8 @@ class XprsHistoryServer {
       // SCOPE — see `_ownOnlyFor` below.
       // (Followed rows are never served to a stranger: the follow list stays
       // on the device, 16.2, and answering from it would publish it.)
-      if (!archive.ready) return;
+      // A question about a collection reads the collection, not the spool.
+      if (!archive.ready && !(p.has('file') && collectionHistory != null)) return;
     }
 
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -405,7 +414,7 @@ class XprsHistoryServer {
     }
 
     // Flush so a window ending "now" sees what was heard seconds ago.
-    if (cmd == 'history') archive.flushBeforeRead(nowMs: now);
+    if (cmd == 'history' && archive.ready) archive.flushBeforeRead(nowMs: now);
 
     final selfIsAsking = _isOwn(from, selfBase);
     // A file this station holds FOR everyone -- a firmware image its mirror
@@ -481,6 +490,16 @@ class XprsHistoryServer {
           via: ArchiverService.arrivedOver(bearer),
           air: (code, {String? m}) =>
               _airControl(selfBase, from, cmdId, code, m: m));
+      return;
+    }
+
+    // A question about a collection (a `file:` beside `cmd:history`): the
+    // changes under `only:` since `since:`, answered from the collection,
+    // not from the spool. The holder does nothing until somebody asks.
+    final collections = collectionHistory;
+    if (p.has('file') && collections != null) {
+      if (!selfIsAsking) _recordAsk(from, now);
+      unawaited(_answerCollection(collections, p, selfBase, from, cmdId));
       return;
     }
 
@@ -750,6 +769,40 @@ class XprsHistoryServer {
   void _recordAsk(String from, int now) {
     _asksGlobal.add(now);
     _asksBy.putIfAbsent(from, () => []).add(now);
+  }
+
+  /// The answer to a collection's history question: a page of signed
+  /// `t:file` lines, one per file added or changed, then `200` (or `206`
+  /// when more follow: the asker asks again from the last one's time). 404
+  /// when the collection is not here or nothing changed.
+  Future<void> _answerCollection(
+      Future<List<String>?> Function(String, String, int?) collections,
+      XprsPacket p,
+      String selfBase,
+      String from,
+      String cmdId) async {
+    List<String>? lines;
+    try {
+      lines = await collections(
+          p['file'] ?? '', p['only'] ?? '', xprsParseTs(p['since']));
+    } catch (e) {
+      LogService.instance.add('XPRS: collection history for $from failed: $e');
+    }
+    if (lines == null || lines.isEmpty) {
+      notFound++;
+      _airControl(selfBase, from, cmdId, 404);
+      return;
+    }
+    answered++;
+    final page = lines.take(pageSize).toList();
+    var i = 0;
+    for (final l in page) {
+      final w = _signed('t:file f:$selfBase d:$from ts:${_ts()} r:$cmdId $l');
+      if (w == null) continue; // does not fit one packet
+      unawaited(_air('xprs-coll:$cmdId:${i++}', w.encode(),
+          const Duration(seconds: 60), to: from));
+    }
+    _airControl(selfBase, from, cmdId, lines.length > pageSize ? 206 : 200);
   }
 
   void _airControl(String self, String to, String cmdId, int code,
