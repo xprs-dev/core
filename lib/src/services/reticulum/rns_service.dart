@@ -325,6 +325,9 @@ class RnsService {
   /// files a person publishes (XPRS.md 7.7.3, the firmware folder). Added to
   /// the live composite, so it takes effect without restarting the node.
   void addFileSource(FileSource s) => _composite?.add(s);
+
+  /// Stops serving a source added with [addFileSource].
+  void removeFileSource(FileSource s) => _composite?.remove(s);
   // LXMF messaging (interop with Sideband/NomadNet/MeshChat).
   LxmfRouter? _lxmf;
   NomadNode? _nomad; // NomadNet page fetcher

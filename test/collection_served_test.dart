@@ -1,0 +1,143 @@
+// A collection's files served by hash on every lane (collection_served_io.dart):
+// held with a reader for HTTP and Bluetooth, an async source for Reticulum
+// pieces, and what is served follows each new version.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart' as crypto;
+import 'package:reticulum/reticulum.dart';
+import 'package:test/test.dart';
+import 'package:xprs_core/src/services/collections/collection_book_io.dart';
+import 'package:xprs_core/src/services/collections/collection_served_io.dart';
+import 'package:xprs_core/src/services/station/station_web_server_io.dart';
+import 'package:xprs_core/src/services/web_chat_api.dart';
+import 'package:xprs_core/src/services/xprs/xprs_files.dart';
+import 'package:zx/zx.dart' show nsecEncode;
+
+class _Loop {
+  late FileTransferNode node;
+  final List<RnsPacket> _inbox = [];
+  bool _pumping = false;
+  void deliver(Uint8List raw) {
+    final p = RnsPacket.parse(raw);
+    if (p == null) return;
+    _inbox.add(p);
+    _pump();
+  }
+
+  Future<void> _pump() async {
+    if (_pumping) return;
+    _pumping = true;
+    while (_inbox.isNotEmpty) {
+      final p = _inbox.removeAt(0);
+      try {
+        await node.handlePacket(p);
+      } catch (_) {}
+    }
+    _pumping = false;
+  }
+}
+
+void main() {
+  late Directory dir;
+  final admin = nsecEncode(List<int>.generate(32, (i) => i + 1));
+  final rnd = Random(4);
+  final film = Uint8List.fromList(List<int>.generate(3 << 20, (_) => rnd.nextInt(256)));
+  final filmHex = crypto.sha256.convert(film).toString();
+  String b64(String hex) => base64Url
+      .encode([for (var i = 0; i < 64; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)])
+      .replaceAll('=', '');
+
+  setUp(() => dir = Directory.systemTemp.createTempSync('collection_served_'));
+  tearDown(() => dir.deleteSync(recursive: true));
+
+  test('files inside a collection are served by hash: HTTP ranges and Reticulum pieces',
+      () async {
+    final p = '${dir.path}/films.zx';
+    final b = await XprsCollectionBook.create(p, name: 'Films', signKey: admin);
+    final f = File('${dir.path}/film.mp4')..writeAsBytesSync(film);
+    await b.add([(f.path, 'Docs/film.mp4')], signKey: admin);
+    await b.close();
+
+    final served = XprsServedCollection(p);
+    await served.start();
+    expect(served.files, 1);
+    final held = XprsFileServer.instance.heldFile(filmHex);
+    expect(held, isNotNull);
+    expect(held!.path, isEmpty);
+    expect(held.size, film.length);
+
+    // HTTP, by range, as any held file.
+    final api = WebChatApi(
+      publicRows: ({sinceMs, untilMs, required types, from, visitor, room, required limit}) => [],
+      held: (t) => 0,
+      receive: (_) {},
+      mayAir: (_) => true,
+      selfCallsign: () => 'X3TEST',
+      keyOf: (_) => null,
+      appPath: () => null,
+      fileStore: () => MediaArchive.forDirectory('${dir.path}/m'),
+      fileMax: 1 << 20,
+    );
+    final srv = StationWebServer(api: api, page: Uint8List.fromList(utf8.encode('<html></html>')));
+    await srv.start(port: 0, address: '127.0.0.1');
+    final http = HttpClient();
+    try {
+      final rq = await http.getUrl(
+          Uri.parse('http://127.0.0.1:${srv.port}/api/xprs/file/${b64(filmHex)}.mp4'));
+      rq.headers.set(HttpHeaders.rangeHeader, 'bytes=2000000-2099999');
+      final rs = await rq.close();
+      final got = <int>[];
+      await for (final c in rs) {
+        got.addAll(c);
+      }
+      expect(rs.statusCode, 206);
+      expect(got, film.sublist(2000000, 2100000));
+      expect(rs.headers.value('etag'), '"$filmHex"');
+    } finally {
+      http.close(force: true);
+      await srv.stop();
+    }
+
+    // Reticulum: the piece swarm assembles it from the collection.
+    final provId = await RnsIdentity.generate();
+    final fetchId = await RnsIdentity.generate();
+    final pl = _Loop(), fl = _Loop();
+    pl.node = FileTransferNode(identity: provId, source: CompositeFileSource([served]),
+        send: (raw) => fl.deliver(raw));
+    fl.node = FileTransferNode(identity: fetchId, source: const EmptyFileSource(),
+        send: (raw) => pl.deliver(raw));
+    const ps = 256 << 10;
+    final hashes = [
+      for (var o = 0; o < film.length; o += ps)
+        Uint8List.fromList(crypto.sha256
+            .convert(film.sublist(o, o + ps > film.length ? film.length : o + ps))
+            .bytes),
+    ];
+    final whole = await fl.node.fetchFilePieces(
+      fileHash: Uint8List.fromList(crypto.sha256.convert(film).bytes),
+      size: film.length,
+      pieceSize: ps,
+      pieceHashes: hashes,
+      providers: [RnsIdentity.fromPublicKey(provId.getPublicKey())],
+      timeout: const Duration(minutes: 3),
+    );
+    expect(whole, isNotNull);
+    expect(crypto.sha256.convert(whole!).toString(), filmHex);
+
+    // A new version: an added file is served, a removed one is not.
+    final t = File('${dir.path}/n.txt')..writeAsStringSync('notes');
+    await served.book.add([(t.path, 'Docs/n.txt')], signKey: admin);
+    await served.book.remove(['Docs/film.mp4'], signKey: admin);
+    await served.refresh();
+    expect(XprsFileServer.instance.heldFile(filmHex), isNull);
+    final nHex = crypto.sha256.convert(utf8.encode('notes')).toString();
+    final n = XprsFileServer.instance.heldFile(nHex);
+    expect(n, isNotNull);
+    expect(await n!.reader!(0, 100), utf8.encode('notes'));
+    await served.stop();
+    expect(XprsFileServer.instance.heldFile(nHex), isNull);
+  }, timeout: const Timeout(Duration(minutes: 6)));
+}

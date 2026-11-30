@@ -43,6 +43,10 @@ class XprsCollectionBook {
   /// The newest version (generation) of the archive.
   int get generation => _archive.numVersions;
 
+  /// Called after each edit made here, with the new version: whoever
+  /// serves the collection looks again (XprsServedCollection.refresh).
+  void Function(int generation)? onVersion;
+
   /// Makes a new collection at [path], sealed by [signKey] (an nsec or 64
   /// hex digits), which becomes its admin.
   static Future<XprsCollectionBook> create(String path,
@@ -87,7 +91,12 @@ class XprsCollectionBook {
     await _archive.reload();
     final r = _reader;
     if (r != null) await r.resetSql();
+    onVersion?.call(generation);
   }
+
+  /// Looks at the file again after another writer grew it (a keeper that
+  /// fetched a new tail).
+  Future<void> reload() => _serial(_afterWrite);
 
   /// Adds or replaces files: each `(file on disk, path in the collection)`.
   Future<void> add(List<(String, String)> files, {required String signKey}) =>

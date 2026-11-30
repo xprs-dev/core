@@ -1121,3 +1121,11 @@ and whoever one of the group's moderators named.
   read from zx's own `zx_files` / `zx_file_history`, never kept twice.
 - `CollectionEntry`, `CollectionChange`, `CollectionMeta`,
   `collectionPathUnder` (`collection.dart`): the plain values, web-safe.
+- `XprsServedCollection(path)` (`collection_served_io.dart`): serves a
+  collection's files by hash on every lane, like a disk folder: each held in
+  `XprsFileServer` with a reader, the collection an `AsyncRangedFileSource`
+  on Reticulum (`RnsService.addFileSource` / `removeFileSource`). One
+  `ZxRangeReader` (zx), opened on the first read, closed after 10 idle
+  minutes. `refresh()` after a new version (the book's `onVersion` calls
+  it). `perf: collections reads= bytes= opens=`.
+
