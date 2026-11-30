@@ -86,6 +86,34 @@ music-archive.zx
   their own key. That makes a different collection, told apart by its npub
   (zx-format §17.4), which is Arca's fork.
 
+## 2a. Where the bytes live is invisible (owner, 2026-11-30)
+
+zx is the default because it keeps things tidy. An archiver also serves files
+that are not in any zx, for example from a folder on disk (the maps in
+`/srv/maps`) or from its media store. From the outside:
+
+- **People ask for a hash and get the bytes.** The answer is the same
+  whether the file sits in a collection's zx, in the media store or in a disk
+  folder. Nothing on the wire says which, and nothing should: no source
+  field, no path, no collection name in a plain file answer.
+- **One seam in code.** Every place bytes can come from is a
+  `RangedFileSource` (reticulum-dart) behind `RnsService`'s live source and
+  `XprsFileServer`'s resolvers. `DiskFolderSource` is one already. A zx
+  collection becomes one more, answering `readRange` and `pieceMask` by
+  file hash. `cmd:file`, HTTP `Range:`, the Reticulum link ops and the piece
+  swarm all read through it unchanged.
+- **The exception: richer answers when a collection knows more.** When
+  someone asks about a file (what it is, who has it) and a collection the
+  archiver keeps lists that file, the answer may carry what the collection
+  knows about it:
+  - its description, title and tags (`name:`, `tag:`, `m:` on the `t:file`
+    record, §7.7.1);
+  - its companions: subtitles, screenshots, a cover, each one an ordinary
+    `t:file` record of its own, with `r:` naming the main file's record.
+
+  The reader fetches companions by hash like any file. A file served from a
+  bare disk folder gets the plain answer: hash, size and holders.
+
 ## 3. On the wire: existing XPRS words only
 
 No new word and no new value is needed (owner, 2026-11-30). Each need below
@@ -204,7 +232,8 @@ all.
    - The tail fetch (§3.2).
    - One holder-record system with expiry (§4).
    - The catalog's `files` table (in zx's docs, not in XPRS).
-2. **Core: write and read catalogs.**
+2. **Core: write and read catalogs.** The collection is a `RangedFileSource`
+   beside `DiskFolderSource` (§2a), so every lane serves its files unchanged.
    - An `XprsCollection` over zx: create, add/remove/edit as a new generation,
      seal, list, diff two generations, and export XFL1.
    - Tests on the Pi through `xbuild`.
