@@ -1,0 +1,228 @@
+# Plan: implementing collections as one library (2026-11-30)
+
+How `plan-collections.md` is built. There is one library, in the core, which
+the server edition (Linux, no screen), the desktop app and the phone app all
+run unchanged. Each host adds only its own way in: a config file and CLI on the
+server, a wapp screen in the app. Read with architecture.md §2a and §3 and
+performance.md §8.5, §8.6, §8.9 and §8.31.
+
+## 1. Where each piece goes (architecture.md §3)
+
+| Piece | Layer | Why there |
+|---|---|---|
+| Reading, writing and sealing a collection; serving its files; announcing, following, fetching tails; answering with metadata | **core**, `lib/src/services/collections/` | it moves bytes, uses the profile's key and owns a store (§3 rules 1 and 2) |
+| Async ranged reads on the Reticulum lane | **reticulum-dart**, `files/file_transfer.dart` | the transfer engine is there (§2 below) |
+| Which folders and collections a server keeps, plus authoring from a shell | **server**, `lib/config`, `lib/cli` | host configuration only, with no logic of its own |
+| Browse, follow, keep, create from a folder, suggest | **wapp** `apps/collections` | a screen (§3 rule 4). It calls one narrow `hal_collection_*` family |
+| Picking a folder, opening a file in the system viewer | **app**, through the existing `CoreHost.openFolder` / `openFile` seams | plugin-bound |
+
+Nothing in the core names the wapp. The wapp declares what it needs in its
+manifest, as Devices does.
+
+## 2. Step 0: let a source answer later (reticulum-dart + core)
+
+Every lane reads through a synchronous call today:
+- `RangedFileSource.readRange` on Reticulum;
+- `readFileRange(path…)`, a seek and read, for Bluetooth bulk and HTTP;
+- `XprsHeldFile` with either a disk `path` or a media `archiveToken`.
+
+A zx entry is read by decoding blocks, and that belongs in a worker. The
+change, in one place per lane:
+
+- **reticulum-dart.** `AsyncRangedFileSource` with
+  `Future<Uint8List?> readRangeAsync(...)` and `pieceMask`.
+  `FileTransferNode` awaits it when the source is one. Sync sources are
+  unchanged.
+- **core.** `XprsHeldFile` gains a third form, `reader:
+  Future<Uint8List?> Function(int off, int len)`, beside `path` and
+  `archiveToken`:
+  - `MeshBulkSpool` reads its window through it;
+  - `WebChatApi.openFile` passes it as the `WebChatFile` reader, which is
+    already a function of offset and length;
+  - `RnsService`'s live source forwards async sources.
+
+Test: a fake async source serves a 64 MB file over every lane in the
+existing tests.
+
+This step stands on its own value: any future source that is not a plain
+file uses it.
+
+## 3. The library: `core/lib/src/services/collections/`
+
+### 3.1 `collection.dart`: the model (pure Dart, compiles for web)
+- `XprsCollection`: `root` (the announcement id of version 1), `admin` and
+  `maintainers` (npubs), `generation`, `ref` (`file:<sha>.zx`), `size` and
+  `name`.
+- `CollectionEntry`: `path`, `ref`, `size`, `pieceListRef` and `meta`
+  (`arca-manifest/1` fields: title, description, tags, language, mime). It
+  also has `companions`, the paths of its subtitles, screenshots and cover,
+  matched Arca's way: `Name.<lang>.srt`, `Name.arca.json`, and the same stem.
+- `CollectionDiff`: added, removed and changed entries between two
+  generations.
+
+### 3.2 `collection_book_io.dart`: writing (server and desktop; phones too)
+Over `ZxApi`:
+- `create(path, name, signer)`: generation 1, sealing activated with the
+  profile's key, which becomes the admin.
+- `addFiles(sources)` streams files in from disk as `ZxSource`s, never
+  whole on the heap (performance.md §8.9). While each file streams, it
+  hashes the SHA-256 and the piece list together (64 KiB reads, off the UI
+  isolate) and writes the `files` row and the metadata rows in the same
+  update.
+- `remove`, `rename` and `setMeta`.
+- `sign`: every edit ends signed, by the admin or by a maintainer when the
+  write rule allows it.
+- `roles`: add and remove maintainers, hand over the admin role (zx
+  `sign(addMaintainers:, newAdmin:)`).
+- Arca sidecars: `.arca.json` beside a file is imported into the metadata
+  tables (zxdb `.import-arca`).
+
+The key never leaves the core: the profile's nsec goes from the keyring to
+the zx call inside the worker, as `openStoreDbWithSecret` does today.
+
+### 3.3 `collection_worker_io.dart`: one long-lived reader
+- One isolate per process keeps the open collections (`ZxArchiveReader`)
+  and answers range reads from a bounded queue (performance.md §8.5: never
+  `Isolate.run` per item). This avoids paying `ZxApi.readRange`'s
+  open-per-call on every 64 KiB piece.
+- `perf: collections reads= bytes= open= queue=` on the minute pass.
+- A collection unused for 10 minutes is closed. A one-shot timer is armed
+  only while something is open (performance.md §8.31 shape 7).
+
+### 3.4 `collection_index_io.dart`: which collection holds a hash
+- `collections.zx` is one store per owner (architecture.md "Storage"):
+  `sha → (collection, path, size)` and `root → current ref, generation`.
+- Keyed lookups only. It is rebuilt for one collection after each new
+  generation, from that generation's `files` table, never by a scan of the
+  bytes.
+- It registers once with `XprsFileServer.addResolver` and as an async source
+  with `RnsService`. Every lane then serves collection files by hash, and a
+  file's answer looks the same wherever the bytes live (plan-collections
+  §2a).
+
+### 3.5 `collection_publisher.dart`: announcing versions
+- It publishes `t:file file:<sha>.zx size: name: root: r:` through
+  `XprsPublisher` after each signed generation. These are existing words
+  only (plan-collections §3.1).
+- **The collection's own SHA-256 without re-reading it.** A zx file only
+  grows, so the SHA-256 state at the end of each generation is kept (in the
+  index store), and a new version hashes only its tail. The same holds for
+  its piece list: the earlier pieces stand, and only the last partial piece
+  and the new ones are hashed. A 2 TB collection with one added film costs the
+  film, not 2 TB. Dart's `crypto` hides the state between chunks, so this
+  needs a small SHA-256 that exposes it (`util/sha256_resumable.dart`,
+  tested against `crypto`).
+
+### 3.6 `collection_follow.dart`: following and keeping
+- **Following is by `root:`**, kept in `collections.zx`.
+- **An event starts the fetch.** Ingest sees a `t:file` of a `.zx` whose
+  `root:` is followed and hands it over. Nothing polls (architecture.md §3,
+  "Change arrives as an event").
+- **A keeper fetches the tail** with the resumable piece fetcher
+  (plan-file-sharing §2.2) from `off:` its current size, into its `.part`.
+  It then checks:
+  - the new Seals chain to the last trusted root (`ZxApi.seals()`);
+  - the whole file's sha matches the announcement (the resumed state of §3.5).
+
+  It then renames the file into place and reindexes it (§3.4).
+- **A reader fetches only the catalog part.** That is the Index of the newest
+  generation and the zxdb pages, read by range. It shows the diff.
+- **Retries listen for a holder.** They retry on `RnsService.uplinkUps` and
+  `relayPeerFound`. The `CoreHost.keepAlive` minute pass only retries
+  fetches that are pending, and does nothing when none are.
+- **Budget.** It uses the archiver's pinned class (§12.11.1), with one
+  budget per keeper. A version over budget is refused and the log says so.
+
+### 3.7 `collection_answers.dart`: answers that carry metadata
+When a question about a file (the §12.9 `kind:file` ask, or `q:have` with a
+reason to describe) names a hash that a kept collection lists:
+- the `t:file` answer carries `name:`, `tag:` and `m:` from the metadata;
+- each companion follows as its own `t:file`, with `r:` naming the main
+  record.
+
+A plain byte request (`cmd:file`, a Range read) gets bytes only, exactly as
+from a disk folder.
+
+### 3.8 Search
+The archiver answers the existing discovery ask (§12.6) from the full-text
+index of each kept collection, with a bounded result count. It adds no new
+service and asks no peer on the asker's behalf.
+
+## 4. The hosts
+
+### 4.1 Server edition
+- **Config.** A `collections:` list in the config: paths of `.zx` files to
+  serve and keep, beside today's `share_folders:` (`/srv/maps`). The list of
+  roots to follow is kept in `collections.zx`.
+- **CLI** (`server/lib/cli`): `xprs-server collection create|add|rm|meta|sign|maintainers|publish|follow|list`.
+  The owner authors on the machine that holds the disks. All of it is calls
+  into §3.2 and §3.6.
+- **The first collection.** `/srv/maps` stays a shared folder, served as
+  it is. `maps_monthly.sh` also writes `maps.zx` (each month a generation,
+  sealed with the server's key), so other archivers can follow it.
+- **Remote owner.** The Devices wapp's station page shows "collections
+  kept" from `cmd:zstore`. That is an API addition outside the spec
+  (architecture.md, "What an owner asks a station is an API").
+
+### 4.2 Desktop and phone app
+- **Wapp `apps/collections`** (C + geoui, like the others), on desktop and
+  phone:
+  - a list of followed, kept and own collections;
+  - a collection page: a tree, metadata, companions, versions with dates
+    (the zx timeline) and a diff;
+  - open a file, through `CoreHost.openFile` once fetched;
+  - follow, keep with a budget, and suggest (a message with `r:` to the
+    announcement and attachments, as in §7.7.7).
+- **Desktop only by capability, never by OS name:**
+  - "New collection from a folder" (`CoreHost.openFolder`);
+  - "Add files" (drag and drop);
+  - maintainers.
+
+  The wapp shows these when `hal_collection_caps` says the host can write
+  large files. The host decides, from free disk and the platform's file
+  access.
+- **HALs** form one narrow family, each a call into the library: `list`,
+  `open`, `diff`, `follow`, `keep`, `create`, `add`, `meta`, `sign`, `caps`.
+  Changes reach the wapp as `system.collections` events from the library's
+  change stream. The wapp does not poll.
+- It replaces the retired Files and Torrents wapps (app `89780fb`). Their
+  HALs (`hal_folder_*`, `hal_share_ctl`, `hal_media_infohash`) are removed in
+  step 7.
+
+### 4.3 The station's web page
+It is read-only, later: `/api/collections` (list, tree, metadata) for the
+portal's JS, following the rule that the API is generic and the logic lives
+in JS. It is not needed for the first release.
+
+## 5. Steps, each one shippable and tested
+
+| # | What | Done when |
+|---|---|---|
+| 0 | Async sources (§2) | a 64 MB file from a fake async source over Reticulum, Bluetooth bulk and HTTP Range, in core and reticulum-dart tests |
+| 1 | Model + writing (§3.1, 3.2) + resumable sha (§3.5 helper) | `dart test`: create, add 1 GB streamed (heap stays flat), seal, edit by a maintainer, refuse an edit signed by a stranger |
+| 2 | Worker + index + serving (§3.3, 3.4) | a file inside a collection is fetched by hash on every lane, with the same answer as from a disk folder. `perf:` line present |
+| 3 | Server config and CLI (§4.1); `maps.zx` | the Pi serves `maps.zx`. The portal draws world-z8 from inside it |
+| 4 | Announce + follow + tail fetch (§3.5, 3.6) | two server processes: B follows A's `maps.zx`. A adds a generation. B fetches only the tail, verifies the seal chain and serves it. Killed halfway, it resumes |
+| 5 | Answers with metadata + search (§3.7, 3.8) | asking about a film returns its subtitle and cover as `t:file` records. A word search returns the collection |
+| 6 | Wapp `collections` (§4.2) | on the Linux desktop: create from a folder, publish. On the C61: follow, browse, open a file. Screenshots of both |
+| 7 | Clean-up (plan-collections §6) | the retired HALs removed. TorrentService out of the default path. §37 rows updated. arch_guard clean |
+
+Each step:
+- arch_guard is clean;
+- core `dart analyze` and `dart test` pass, one file per run on the Pi;
+- the app's tests that touch it pass;
+- `docs/reusable.md` gains the new pieces (`AsyncRangedFileSource`, the
+  resumable SHA-256, `XprsHeldFile.reader`, the collection worker).
+
+## 6. Open items to settle in zx first
+
+1. **Edit and seal in one generation.** Can `add`/`delete` and `sign` write
+   one generation instead of two? Today `sign` is its own update.
+2. **Archive entries and zxdb tables in the same file.** Can one update write
+   both, and can the collection worker read entries while a writer appends
+   (one writer, many readers)?
+3. **Reading only the catalog part over the network.** A reader needs the
+   newest Index and the zxdb pages without the entries' blocks. Is the
+   catalog a contiguous tail, or does it need a range list from the Footer?
+4. **Measure on the C61 and the Pi:** pieces per second out of a 4 GB
+   collection through the worker, against the same file on disk.
