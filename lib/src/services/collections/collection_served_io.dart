@@ -127,9 +127,12 @@ class XprsServedCollection implements AsyncRangedFileSource {
     if (c == null || c._stopped) return null;
     final b = await XprsCollectionBook.open(c.path);
     try {
+      // `since:` has whole seconds: the second it names is seen whole
+      // (a version written at 12:00:00.7 is not new to "since 12:00:00").
       final since = sinceMs == null
           ? 0
-          : await b.generationAt(DateTime.fromMillisecondsSinceEpoch(sinceMs, isUtc: true));
+          : await b.generationAt(
+              DateTime.fromMillisecondsSinceEpoch(sinceMs + 999, isUtc: true));
       final changes = await b.changesSince(since, prefix: only);
       final last = <String, CollectionChange>{};
       for (final ch in changes) {
@@ -139,15 +142,24 @@ class XprsServedCollection implements AsyncRangedFileSource {
           last[ch.path] = ch;
         }
       }
+      // Each line carries the time of the version that wrote it (`ts:`):
+      // the record is the file as of then, and a follower paging on asks
+      // `since:` the newest it got.
       return [
         for (final ch in last.values)
           if (ch.shaHex != null)
-            'file:${xprsFileRefOf(ch.shaHex!, _ext(ch.path))} size:${ch.size ?? 0} '
-                'name:${_name(ch.path)} m:${ch.path}',
+            'ts:${_tsOf(ch.time)} file:${xprsFileRefOf(ch.shaHex!, _ext(ch.path))} '
+                'size:${ch.size ?? 0} name:${_name(ch.path)} m:${ch.path}',
       ];
     } finally {
       await b.close();
     }
+  }
+
+  static String _tsOf(DateTime t) {
+    final u = t.toUtc();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${u.year}-${two(u.month)}-${two(u.day)}_${two(u.hour)}:${two(u.minute)}:${two(u.second)}';
   }
 
   static String _ext(String path) {

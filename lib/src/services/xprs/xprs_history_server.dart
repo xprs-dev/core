@@ -87,8 +87,9 @@ class XprsHistoryServer {
 
   /// `cmd:history file:<collection> only:<folder> since:` (docs/plan-
   /// collections.md §3.1): what changed in a collection this station holds,
-  /// as `t:file` lines without `f:`, `d:`, `ts:` or `sig:` (added here),
-  /// newest last; null when the collection is not held here. Set by the
+  /// as `t:file` lines without `f:`, `d:` or `sig:` (added here; a line
+  /// may start with its own `ts:`, the time of the version that wrote it),
+  /// oldest first; null when the collection is not held here. Set by the
   /// collections (XprsServedCollection).
   Future<List<String>?> Function(String fileRef, String only, int? sinceMs)?
       collectionHistory;
@@ -797,7 +798,11 @@ class XprsHistoryServer {
     final page = lines.take(pageSize).toList();
     var i = 0;
     for (final l in page) {
-      final w = _signed('t:file f:$selfBase d:$from ts:${_ts()} r:$cmdId $l');
+      final own = l.startsWith('ts:');
+      final w = _signed(own
+          ? 't:file f:$selfBase d:$from ${l.substring(0, l.indexOf(' '))} r:$cmdId '
+              '${l.substring(l.indexOf(' ') + 1)}'
+          : 't:file f:$selfBase d:$from ts:${_ts()} r:$cmdId $l');
       if (w == null) continue; // does not fit one packet
       unawaited(_air('xprs-coll:$cmdId:${i++}', w.encode(),
           const Duration(seconds: 60), to: from));

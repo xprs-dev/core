@@ -1,0 +1,111 @@
+// A follower and a holder in one process: the follower asks the holder's
+// history server what changed under a folder, gets news, fetches it when its
+// switch says so, asks again from the newest change it saw, and keeps its
+// follows across a restart.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:reticulum/reticulum.dart';
+import 'package:test/test.dart';
+import 'package:xprs_core/src/profile/device_identity.dart';
+import 'package:xprs_core/src/services/collections/collection_book_io.dart';
+import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
+import 'package:xprs_core/src/services/collections/collection_served_io.dart';
+import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
+import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
+import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:zx/zx.dart' show nsecEncode;
+
+void main() {
+  late Directory dir;
+  final admin = nsecEncode(List<int>.generate(32, (i) => i + 1));
+  final keys = NostrKeyGenerator.generateKeyPair();
+
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('collection_follow_');
+    DeviceIdentity.instance
+      ..resetForTest()
+      ..adoptForTest(keys.nsec);
+  });
+  tearDown(() async {
+    await XprsCollectionFollows.instance.stopForTest();
+    DeviceIdentity.instance.resetForTest();
+    dir.deleteSync(recursive: true);
+  });
+
+  test('follow a folder: news, fetched by the switch, asked again from the newest',
+      () async {
+    File f(String n, String text) => File('${dir.path}/$n')..writeAsStringSync(text);
+    final p = '${dir.path}/talks.zx';
+    final b = await XprsCollectionBook.create(p, name: 'Talks', signKey: admin);
+    await b.add([(f('a.mp4', 'talk a').path, 'Talks/a.mp4'),
+      (f('n.txt', 'note').path, 'Notes/n.txt')], signKey: admin);
+    final id = (await b.id())!;
+    await b.close();
+    final served = XprsServedCollection(p);
+    await served.start();
+
+    // The holder's history server, wired to the follower through the ingest
+    // hooks, as the radio would.
+    final holder = DeviceIdentity.instance.callsign;
+    final srv = XprsHistoryServer.instance..install();
+    srv.txOverride = (key, bytes, ttl) async {
+      final a = XprsPacket.parse(utf8.decode(bytes))!;
+      if (a.type == 'file') XprsIngest.onHeardAny?.call(a);
+      if (a.type == 'result') XprsIngest.onResult?.call(a);
+      return true;
+    };
+    addTearDown(() => srv.txOverride = null);
+
+    final fol = XprsCollectionFollows.instance;
+    fol.self = () => 'X1FOLW';
+    fol.sendOverride = (wire) async {
+      XprsIngest.onCommand!(XprsPacket.parse(wire)!, selfBase: holder, bearer: 'lan');
+    };
+    fol.onWifiOverride = () async => true;
+    final fetched = <String>[];
+    fol.fetchOverride = (n, _) async {
+      fetched.add(n.path);
+      return true;
+    };
+    await fol.start(path: '${dir.path}/follows.json');
+
+    Future<void> settle(bool Function() done) async {
+      for (var i = 0; i < 100 && !done(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
+
+    final fw = await fol.follow(id, holder, prefix: 'Talks/', mode: CollectionFetchMode.wifi);
+    await settle(() => fw.seen != null);
+    expect([for (final n in fw.news) n.path], ['Talks/a.mp4']);
+    expect(fetched, ['Talks/a.mp4']);
+    final seen1 = fw.seen!;
+
+    // A new version: only what changed under the folder since then.
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    final e = await XprsCollectionBook.open(p);
+    await e.add([(f('b.mp4', 'talk b').path, 'Talks/b.mp4'),
+      (f('x.txt', 'other').path, 'Notes/x.txt')], signKey: admin);
+    await e.close();
+    await served.refresh();
+    await fol.clearNews(fw.key);
+    fetched.clear();
+    await fol.askNow(fw.key);
+    await settle(() => fw.seen != seen1);
+    expect([for (final n in fw.news) n.path], ['Talks/b.mp4']);
+    expect(fetched, ['Talks/b.mp4']);
+
+    // Only told, not fetched.
+    await fol.setMode(fw.key, CollectionFetchMode.notify);
+
+    // The follows survive a restart.
+    await fol.stopForTest();
+    await fol.start(path: '${dir.path}/follows.json');
+    final again = fol.follows.single;
+    expect(again.prefix, 'Talks/');
+    expect(again.mode, CollectionFetchMode.notify);
+    expect(again.seen, fw.seen);
+    await served.stop();
+  }, timeout: const Timeout(Duration(minutes: 3)));
+}

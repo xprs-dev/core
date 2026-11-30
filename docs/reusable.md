@@ -1139,4 +1139,12 @@ and whoever one of the group's moderators named.
   does nothing until asked. A served collection is also held under its id
   (`XprsCollectionBook.id()`, the hash of version 1's bytes): range reads
   of the id answer from the newest version of the `.zx`.
+- `XprsCollectionFollows.instance` (`collection_follow_io.dart`): what this
+  person follows (a collection's id, a folder in it, the holder) and the
+  news under each. `follow(id, holder, prefix:, mode:)`, `askNow`,
+  `setMode`, `clearNews`, `changes` (a stream for screens). It asks
+  `cmd:history file: only: since:` only when there is a reason (the holder in
+  reach again, the person looking, its own cadence of hours); news is
+  fetched or only shown by the follow's `CollectionFetchMode` (notify, wifi,
+  any). The hosts start it at boot (server `station.dart`, app `hostBoot`).
 
