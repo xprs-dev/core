@@ -633,8 +633,10 @@ class WebChatApi {
   }
 
   List<Map<String, Object>> get _ownMaps => [
+        // Wherever its bytes are (a disk folder, a collection): a held map.
         for (final f in XprsFileServer.instance.pinned)
-          if (f.path.isNotEmpty && f.ext.toLowerCase() == 'pmtiles')
+          if ((f.path.isNotEmpty || f.reader != null) &&
+              f.ext.toLowerCase() == 'pmtiles')
             {'ref': xprsFileRefOf(f.shaHex, 'pmtiles'), 'name': f.name, 'size': f.size},
       ];
 
