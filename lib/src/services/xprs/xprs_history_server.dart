@@ -523,20 +523,54 @@ class XprsHistoryServer {
 
     final sinceMs = xprsParseTs(p['since']);
     final untilMs = xprsParseTs(p['until']) ?? (now + 1);
-    final rows = archive.query(
-        sinceMs: sinceMs,
-        untilMs: untilMs,
-        only: p['only'],
-        types: _kinds(p) ?? XprsArchive.kXprsTalk.toList(),
-        ownOnly: !servingRoom &&
-            !_fellowMember(p['only'], from, person) &&
-            _ownOnlyFor(from, selfBase: selfBase),
-        // XPRS.md 12.1: mail is held for its addressee and never offered to
-        // a third party. Without this a public archiver's page was twelve of
-        // everybody's sealed DMs, and the asker's own mail competed with all
-        // of them for the slots (the C61, 2026-09-15).
-        mailFor: from,
-        limit: pageSize + 1)
+    final kinds = _kinds(p) ?? XprsArchive.kXprsTalk.toList();
+    final ownOnly = !servingRoom &&
+        !_fellowMember(p['only'], from, person) &&
+        _ownOnlyFor(from, selfBase: selfBase);
+    final rows = [
+      ...archive.query(
+          sinceMs: sinceMs,
+          untilMs: untilMs,
+          only: p['only'],
+          types: kinds,
+          ownOnly: ownOnly,
+          // XPRS.md 12.1: mail is held for its addressee and never offered to
+          // a third party. Without this a public archiver's page was twelve
+          // of everybody's sealed DMs, and the asker's own mail competed with
+          // all of them for the slots (the C61, 2026-09-15).
+          mailFor: from,
+          limit: pageSize + 1)
+    ];
+    // The rooms this station keeps are served to whoever asks, public
+    // archiver or not (XPRS.md 12): a room is undirected talk said to
+    // everybody in range, and a neighbour who was away has nobody else in
+    // earshot to read it from. Answered from its own words alone, a private
+    // phone left the phone beside it with a different Regional room for
+    // days (C61 and TANK2, 2026-12-01).
+    if (ownOnly) {
+      final roomKinds = [
+        for (final k in kinds)
+          if (roomTalk.contains(k)) k
+      ];
+      if (roomKinds.isNotEmpty) {
+        final have = {for (final r in rows) r['id']};
+        rows
+          ..addAll([
+            for (final r in archive.query(
+                sinceMs: sinceMs,
+                untilMs: untilMs,
+                only: p['only'],
+                types: roomKinds,
+                to: const [''],
+                limit: pageSize + 1))
+              if (have.add(r['id'])) r
+          ])
+          ..sort((a, b) =>
+              ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
+        if (rows.length > pageSize + 1) rows.length = pageSize + 1;
+      }
+    }
+    rows
       // XPRS.md 9.11: never served out of range. A record whose scope does
       // not admit the bearer this answer leaves on stays here (a Local-room
       // message asked for over Reticulum), and so does one heard on a bearer
@@ -776,6 +810,11 @@ class XprsHistoryServer {
   /// Set by the host in `peers_mode: named`: is [call] a trusted peer?
   /// Null means every station in reach is.
   static bool Function(String call)? trusted;
+
+  /// What a room is made of (9.11.1): its undirected talk, the reactions to
+  /// it and its moderation. Served to any asker from whatever this station
+  /// kept of the rooms, beside its own publications (XPRS.md 12).
+  static const Set<String> roomTalk = {'message', 'reaction', 'moderate'};
 
   /// Asks heard in the last hour, for the Archiver screen.
   int get asksLastHour {

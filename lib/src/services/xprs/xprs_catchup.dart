@@ -66,6 +66,11 @@ class XprsCatchup {
   @visibleForTesting
   List<String> Function()? announcedOverride;
 
+  /// Off in a test of the deliberate fetches alone: the conversation poll
+  /// goes first in a sweep (see [tick]) and would hold the one ask slot.
+  @visibleForTesting
+  bool pollsConversation = true;
+
   /// The stations heard over the internet, for a test (XprsMonitor.remote
   /// otherwise).
   @visibleForTesting
@@ -669,7 +674,24 @@ class XprsCatchup {
     // A fresh install has no hole: start keeping from now (12.10.1 rule 2).
     if (prefs.xprsCatchupWatermark == 0) {
       prefs.xprsCatchupWatermark = now ~/ 1000;
+      prefs.xprsCatchupRoomsAsked = true;
       return;
+    }
+    // Once: the stations asked so far answered a stranger from their own
+    // words only, and serve the rooms they keep now (XPRS.md 12), so every
+    // conversation mark goes back the week a background ask may reach (rule
+    // 4) and what those answers left out is asked for again.
+    if (!prefs.xprsCatchupRoomsAsked) {
+      final floor = now ~/ 1000 - maxWindow.inSeconds;
+      final marks = prefs.xprsCatchupMarks;
+      for (final k in marks.keys.toList()) {
+        if (!k.startsWith('names@') && marks[k]! > floor) marks[k] = floor;
+      }
+      prefs.xprsCatchupMarks = marks;
+      if (prefs.xprsCatchupWatermark > floor) {
+        prefs.xprsCatchupWatermark = floor;
+      }
+      prefs.xprsCatchupRoomsAsked = true;
     }
 
     var anyLocal = false;
@@ -770,6 +792,14 @@ class XprsCatchup {
         now,
         prefs,
         groups: true);
+    // The conversation first: it is what the poll is for (12.10.1), and
+    // the names and directory asks below share its one ask slot. Asked after
+    // them, it lost the slot on every sweep: on a phone that knows fifty
+    // archivers the names fetch always had one out, and the C61 asked
+    // nobody for a message for two days (2026-12-01) while it fetched
+    // identities by the thousand.
+    await _pollConversation(selfCallsign, fresh, deep, knownAlwaysOn, now, prefs);
+
     // Who exists, by name: the identities the archivers hold (12.9.4, "bulk
     // gossip is the history replay"). The archivers this station leans on
     // are where people and groups it never heard announced themselves, and
@@ -825,8 +855,18 @@ class XprsCatchup {
         .take(directoryArchivers)
         .toList();
     await _askDirectories(selfCallsign, _directoryWanted, now);
+  }
 
-    if (fresh.isEmpty && deep.isEmpty) return;
+  /// The conversation poll of 12.10.1: every station in earshot and every
+  /// always-on archiver, one ask at a time, each on its own window.
+  Future<void> _pollConversation(
+      String selfCallsign,
+      List<XprsStation> fresh,
+      List<String> deep,
+      List<String> knownAlwaysOn,
+      int now,
+      PreferencesService prefs) async {
+    if (!pollsConversation || (fresh.isEmpty && deep.isEmpty)) return;
 
     // ── The first-run backfill (12.10.1 rule 4's "fetched deliberately") ──
     // A device whose archive holds no conversation has nothing to show in

@@ -629,6 +629,15 @@ class PreferencesService {
   set xprsCatchupWatermark(int v) =>
       _prefs.setInt('xprs.catchupWatermark', v);
 
+  /// Set once this device's marks were taken back a week, because the
+  /// stations it had asked used to answer a stranger from their own words
+  /// only and now serve the rooms they keep (XPRS.md 12): what those answers
+  /// left out is asked for once more (XprsCatchup.tick).
+  bool get xprsCatchupRoomsAsked =>
+      _prefs.getBool('xprs.catchupRoomsAsked') ?? false;
+  set xprsCatchupRoomsAsked(bool v) =>
+      _prefs.setBool('xprs.catchupRoomsAsked', v);
+
   /// Per-station catch-up marks: base callsign -> epoch seconds of the end of
   /// the last window that station answered for.
   ///
