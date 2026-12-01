@@ -8,10 +8,12 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
+import 'package:xprs_core/src/services/collections/collection_served_io.dart' show collectionCallsignOf;
 import 'package:xprs_core/src/services/collections/collection_shelf_io.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 import 'dart:typed_data';
@@ -171,9 +173,14 @@ void main() {
     shelf.keyFor = (c) => c == 'X1MODR' ? hex(mod.publicKeyHex) : null;
     expect(await shelf.appoint(x6, 'X1NOKY'), contains('no signed packet'));
     expect(await shelf.appoint(x6, 'X1MODR'), isNull);
-    expect(shelf.moderators(x6), ['X1MODR']);
+    expect(shelf.moderators(x6), [
+      {'call': 'X1MODR', 'asked': true}
+    ]);
     expect(sent.single, contains('t:moderate f:$x6 d:$x6'));
     expect(sent.single, contains('grant:X1MODR role:mod'));
+    final grant = xprsIdentifier(XprsPacket.parse(sent.single)!);
+    final d = BigInt.parse(mod.privateKeyHex, radix: 16);
+    XprsPacket signed(String w) => xprsSign(XprsPacket.parse(w)!, d);
 
     XprsIngest.dispatchHeard(XprsPacket.parse(
         't:file f:X1OTHR d:$x6 ts:2026-12-01_10:00:00 file:AAAA.mp4 size:16 name:closing.mp4 m:Videos/ talk')!);
@@ -185,10 +192,17 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(shelf.submissions(x6), hasLength(1));
 
+    // Nothing they decide counts before they accept (10.3.1).
+    XprsIngest.dispatchHeard(signed('t:moderate f:X1MODR d:$x6 ts:2026-12-01_10:01:30 r:$sub add:file'));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(shelf.submissions(x6), hasLength(1));
+    XprsIngest.dispatchHeard(signed('t:moderate f:X1MODR d:$x6 ts:2026-12-01_10:01:40 r:$grant accept:mod'));
+    expect(shelf.moderators(x6), [
+      {'call': 'X1MODR'}
+    ]);
+
     // The moderator's, signed with their key, adds it.
-    final d = BigInt.parse(mod.privateKeyHex, radix: 16);
-    XprsIngest.dispatchHeard(xprsSign(
-        XprsPacket.parse('t:moderate f:X1MODR d:$x6 ts:2026-12-01_10:02:00 r:$sub add:file')!, d));
+    XprsIngest.dispatchHeard(signed('t:moderate f:X1MODR d:$x6 ts:2026-12-01_10:02:00 r:$sub add:file'));
     expect((await result('mod:$sub'))['path'], 'Videos/closing.mp4');
     expect(shelf.submissions(x6), isEmpty);
 
@@ -196,4 +210,32 @@ void main() {
     expect(sent.last, contains('revoke:X1MODR'));
     expect(shelf.moderators(x6), isEmpty);
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('asked to moderate a followed collection; accepting answers its X6', () async {
+    final owner = NostrCrypto.generateKeyPair();
+    final x6 = collectionCallsignOf(owner.publicKeyHex);
+    final fol = XprsCollectionFollows.instance;
+    fol.sendOverride = (_) async {};
+    fol.self = () => 'X1MODR';
+    final f = await fol.follow(x6, 'X3HOLD');
+    f.admin = owner.publicKeyHex; // its verified identity, as a holder's answer gives it
+    shelf.self = () => 'X1MODR';
+    final sent = <String>[];
+    shelf.send = (w) async => sent.add(w);
+    final d = BigInt.parse(owner.privateKeyHex, radix: 16);
+
+    // A grant nobody signed is nothing; the X6's own is a question.
+    XprsIngest.dispatchHeard(XprsPacket.parse('t:moderate f:$x6 d:$x6 ts:2026-12-01_10:00:00 grant:X1MODR role:mod')!);
+    expect(shelf.list().single.asked, isFalse);
+    final g = xprsSign(XprsPacket.parse('t:moderate f:$x6 d:$x6 ts:2026-12-01_10:00:01 grant:X1MODR role:mod')!, d);
+    XprsIngest.dispatchHeard(g);
+    expect(shelf.list().single.asked, isTrue);
+    expect(shelf.list().single.moderating, isFalse);
+
+    expect(await shelf.answerAsked(x6, true), isTrue);
+    expect(sent.single, startsWith('t:moderate f:X1MODR d:$x6 '));
+    expect(sent.single, contains('r:${xprsIdentifier(g)} accept:mod'));
+    expect(shelf.list().single.moderating, isTrue);
+    expect(shelf.list().single.asked, isFalse);
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

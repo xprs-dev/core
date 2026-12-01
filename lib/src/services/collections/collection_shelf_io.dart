@@ -60,7 +60,11 @@ class ShelfRow {
     this.mode = '',
     this.check,
     this.moderating = false,
+    this.asked = false,
   });
+
+  /// Its `X6` asked this profile to moderate it, not answered yet (10.3.1).
+  final bool asked;
 
   /// This profile is one of its moderators (it sees and decides submissions).
   final bool moderating;
@@ -92,6 +96,7 @@ class ShelfRow {
         'mode': mode,
         if (check != null) 'check': check,
         if (moderating) 'moderating': true,
+        if (asked) 'asked': true,
       };
 }
 
@@ -158,6 +163,14 @@ class XprsCollectionShelf {
   /// Collections this profile moderates (granted by their `X6`): `X6` -> 1.
   final Map<String, int> _moderating = {};
 
+  /// Appointed here but not accepted yet (10.3.1): `X6` -> callsign -> the
+  /// grant's id. Their acts count once they accept.
+  final Map<String, Map<String, String>> _offers = {};
+
+  /// Collections whose `X6` asked this profile to moderate: `X6` -> the
+  /// grant's id, until accepted or declined.
+  final Map<String, String> _asked = {};
+
   /// At most this many waiting per collection, and per person a day (10.3).
   static const int submissionsMax = 200;
   static const int submissionsPerDay = 3;
@@ -211,6 +224,10 @@ class XprsCollectionShelf {
         for (final x in (j['moderating'] as List? ?? const [])) {
           _moderating['$x'] = 1;
         }
+        for (final e in (j['offers'] as Map? ?? const {}).entries) {
+          _offers['${e.key}'] = Map<String, String>.from(e.value as Map);
+        }
+        _asked.addAll(Map<String, String>.from(j['asked'] as Map? ?? const {}));
       }
     } catch (e) {
       LogService.instance.add('collections: moderators not read: $e');
@@ -239,6 +256,8 @@ class XprsCollectionShelf {
     _submissions.clear();
     _moderators.clear();
     _moderating.clear();
+    _offers.clear();
+    _asked.clear();
     _own.clear();
     _seen.clear();
     _results.clear();
@@ -301,7 +320,8 @@ class XprsCollectionShelf {
           news: f.news.length,
           mode: f.mode.name,
           check: f.check,
-          moderating: _moderating.containsKey(f.id)));
+          moderating: _moderating.containsKey(f.id),
+          asked: _asked.containsKey(f.id)));
     }
     return out;
   }
@@ -539,8 +559,13 @@ class XprsCollectionShelf {
       if (admin == null || xprsVerify(p, _hexBytes(admin)) != XprsSigState.verified) return;
       final granted = (p['grant'] ?? '').toUpperCase().split(',').contains(me) && p['role'] == 'mod';
       final revoked = (p['revoke'] ?? '').toUpperCase().split(',').contains(me);
-      if (granted) _moderating[x6] = 1;
-      if (revoked) _moderating.remove(x6);
+      // Nobody is a moderator without saying so (10.3.1): asked, until the
+      // person accepts.
+      if (granted && !_moderating.containsKey(x6)) _asked[x6] = xprsIdentifier(p);
+      if (revoked) {
+        _moderating.remove(x6);
+        _asked.remove(x6);
+      }
       if (granted || revoked) {
         unawaited(_saveModerators());
         _listChanged();
@@ -551,6 +576,15 @@ class XprsCollectionShelf {
     final sub = p['r'];
     if (key == null || sub == null || keyOf(x6).isEmpty) return;
     if (xprsVerify(p, _hexBytes(key)) != XprsSigState.verified) return;
+    final offer = _offers[x6]?[from];
+    if (offer != null) {
+      if (p['accept'] == 'mod' && sub == offer) {
+        _offers[x6]!.remove(from);
+        unawaited(_saveModerators());
+        _listChanged();
+      }
+      return; // nothing counts before they accept
+    }
     if (p['add'] == 'file') {
       accept('mod:$sub', x6, sub);
     } else if (p['hide'] == 'message') {
@@ -567,15 +601,50 @@ class XprsCollectionShelf {
         for (var i = 0; i + 1 < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)
       ]);
 
-  Future<void> _saveModerators() async {
+  Future<void> _savingMods = Future.value();
+  Future<void> _saveModerators() =>
+      _savingMods = _savingMods.then((_) => _writeModerators()).catchError((Object e) {
+        LogService.instance.add('collections: moderators not saved: $e');
+      });
+
+  Future<void> _writeModerators() async {
     await Directory(dir).create(recursive: true);
     final tmp = File('$dir/moderators.json.tmp');
-    await tmp.writeAsString(jsonEncode({'of': _moderators, 'moderating': _moderating.keys.toList()}));
+    await tmp.writeAsString(jsonEncode({
+      'of': _moderators,
+      'moderating': _moderating.keys.toList(),
+      'offers': _offers,
+      'asked': _asked,
+    }));
     await tmp.rename('$dir/moderators.json');
   }
 
-  /// The moderators of own collection [x6], by callsign.
-  List<String> moderators(String x6) => (_moderators[x6.toUpperCase()]?.keys.toList() ?? [])..sort();
+  /// The moderators of own collection [x6]: `{call, asked}` (asked: not
+  /// accepted yet), by callsign.
+  List<Map<String, Object?>> moderators(String x6) {
+    final c = x6.toUpperCase();
+    final calls = (_moderators[c]?.keys.toList() ?? [])..sort();
+    return [
+      for (final w in calls) {'call': w, if (_offers[c]?.containsKey(w) == true) 'asked': true}
+    ];
+  }
+
+  /// Answers [x6]'s request to moderate it: accepting sends `accept:mod`
+  /// naming the grant (10.3.1), signed by this profile.
+  Future<bool> answerAsked(String x6, bool yes) async {
+    final c = x6.toUpperCase();
+    final grant = _asked.remove(c);
+    if (grant == null) return false;
+    if (yes) {
+      final me = self();
+      if (me.isEmpty) return false;
+      await send('t:moderate f:$me d:$c ts:${xprsNowTs()} r:$grant accept:mod');
+      _moderating[c] = 1;
+    }
+    await _saveModerators();
+    _listChanged();
+    return true;
+  }
 
   /// Makes [who] a moderator of own collection [x6] (§2b.2): their key, as
   /// this device knows it from their signed packets, is what their acts are
@@ -586,8 +655,9 @@ class XprsCollectionShelf {
     final k = keyFor(w.split('-').first);
     if (k == null) return 'no signed packet heard from $w yet: ask them to say something first';
     _moderators.putIfAbsent(c, () => {})[w] = k.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    final grant = await _actAsCollection(c, 'grant:$w role:mod');
+    if (grant != null) _offers.putIfAbsent(c, () => {})[w] = grant;
     await _saveModerators();
-    await _actAsCollection(c, 'grant:$w role:mod');
     _listChanged();
     return null;
   }
@@ -596,6 +666,7 @@ class XprsCollectionShelf {
   Future<bool> dismiss(String x6, String who) async {
     final c = x6.toUpperCase(), w = who.trim().toUpperCase();
     if (_moderators[c]?.remove(w) == null) return false;
+    _offers[c]?.remove(w);
     await _saveModerators();
     await _actAsCollection(c, 'revoke:$w');
     _listChanged();
@@ -609,11 +680,14 @@ class XprsCollectionShelf {
   /// A callsign's key as this device knows it (a test replaces it).
   Uint8List? Function(String call) keyFor = (c) => XprsArchive.instance.keyResolver?.call(c);
 
-  Future<void> _actAsCollection(String c, String words) async {
+  /// Sends an act signed as collection [c]; its id, or null.
+  Future<String?> _actAsCollection(String c, String words) async {
     final d = XprsGroupKeys.instance.scalarFor(c);
     final p = XprsPacket.parse('t:moderate f:$c d:$c ts:${xprsNowTs()} $words');
-    if (d == null || p == null) return;
-    await send(xprsSign(p, d).encode());
+    if (d == null || p == null) return null;
+    final signed = xprsSign(p, d);
+    await send(signed.encode());
+    return xprsIdentifier(signed);
   }
 
   Future<void> _saveSubmissions() =>
