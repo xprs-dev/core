@@ -234,7 +234,7 @@ String xprsAddressKind(String addr) {
   if (a.isEmpty) return '';
   final net = xprsNetworkOf(a);
   if (net != null) return 'foreign:$net';
-  final callsign = (a.length >= 6 && RegExp(r'^X[1-5]').hasMatch(a)) ||
+  final callsign = (a.length >= 6 && RegExp(r'^X[1-6]').hasMatch(a)) ||
       a.contains('-') ||
       RegExp(r'^.[0-9]|^..[0-9]').hasMatch(a);
   if (!callsign) return 'open';

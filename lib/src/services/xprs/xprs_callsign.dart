@@ -39,7 +39,7 @@ library;
 /// explicit that nothing in the format assumes a length.
 const int kXprsMaxCallsignChars = 15;
 
-/// Anything this format could carry in `f:` or `d:`: an `X1` to `X5` callsign
+/// Anything this format could carry in `f:` or `d:`: an `X1` to `X6` callsign
 /// this app's own keys derive, or one an authority issued, either with an
 /// optional device suffix (XPRS.md 3.1) and an optional `/` suffix.
 ///
@@ -47,7 +47,7 @@ const int kXprsMaxCallsignChars = 15;
 /// recognition, which must not refuse a longer callsign than we have met
 /// before; [xprsIssuedCallsignRefusal] is the strict side.
 final RegExp _shape = RegExp(
-  r'^(X[1-5][A-Z0-9]{2,5}'
+  r'^(X[1-6][A-Z0-9]{2,5}'
   r'|[A-Z0-9]{1,3}[0-9][A-Z0-9]*)'
   r'(-[0-9]{1,2})?(/[A-Z0-9]{1,4})?$',
 );
