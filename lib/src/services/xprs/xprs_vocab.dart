@@ -92,6 +92,7 @@ bool xprsAddressesStation(String? d) {
   if (s.isEmpty) return false;
   if (s.startsWith('#') || s.startsWith('!')) return false; // group, broadcast
   if (s.startsWith('X5')) return false; // closed group (26.1)
+  if (s.startsWith('X6')) return false; // a collection, a group of its kind (10.11)
   // Callsign-SHAPED, not merely "has a digit". The looser form would let an
   // open group called `NET21` or `ROOM7` pass as a station, which is the same
   // mistake in the other direction: it would be couriered as somebody's mail.
