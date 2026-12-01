@@ -23,7 +23,7 @@ about how files are grouped, versioned, described, found and kept.
 - **I2P is dropped for now.** No collection work targets I2P.
 - **A collection is an `X6`** (owner, 2026-12-01; §2b). It holds a key of its
   own, like a closed group (`X5`, XPRS.md §10), and reuses the group's
-  roster, moderators, room and succession. Its id is that key, shown as the
+  roster, moderators and succession. Its id is that key, shown as the
   `X6` callsign beside the collection's name, never a hash.
 - **Not the Wikipedia model.** Each collection is one archive with an admin
   and moderators. People submit files; a moderator accepts or refuses each
@@ -262,7 +262,7 @@ their bytes plus a small Index, not the collection again.
 ### 3.3 Submissions
 
 See §2b.3: a `t:file` to the `X6`, accepted by a moderator signing a new
-version, refused with `hide:message`, discussed in the `X6`'s room.
+version, refused with `hide:message`.
 
 ## 4. Finding collections and their files
 
