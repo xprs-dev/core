@@ -38,6 +38,16 @@ void main() {
     expect(xprsDistanceText(274000, errM: 5500), '274 km');
   });
 
+  test('a distance in any unit the spec allows', () {
+    expect(xprsMetresOf('1100'), 1100);
+    expect(xprsMetresOf('1100m'), 1100);
+    expect(xprsMetresOf('8.5km'), 8500);
+    expect(xprsMetresOf('2nmi'), 3704);
+    expect(xprsMetresOf('100ft'), 30);
+    expect(xprsMetresOf('far'), isNull);
+    expect(xprsMetresOf(null), isNull);
+  });
+
   test('a Meshtastic node, through a gateway, is as far as it said', () {
     // Sintra, from the node's own Position, cut to the two decimals its
     // sender kept.
@@ -48,6 +58,7 @@ void main() {
     expect(d.metres, inInclusiveRange(22000, 24000));
     // Two decimals claim 1.1 km; nothing pretends otherwise.
     expect(d.errM, greaterThanOrEqualTo(550));
+    expect(XprsMonitor.instance.stationJson('MTA1B2C3D4')!['acc'], 1100);
     expect(XprsDistance.textTo('MTA1B2C3D4'), '23 km');
     // And its readings are kept beside it, for its page.
     final row = XprsMonitor.instance.stationJson('MTA1B2C3D4')!;

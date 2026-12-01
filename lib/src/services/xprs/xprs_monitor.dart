@@ -27,6 +27,7 @@ import 'xprs_packet.dart';
 import 'xprs_presence.dart';
 import 'xprs_group_act.dart' show xprsGroupNickShown;
 import 'xprs_profiles.dart';
+import 'xprs_distance.dart' show xprsMetresOf;
 import 'xprs_shared_position.dart'
     show XprsPosUnlock, xprsPosCell, xprsPosStrip;
 import 'xprs_sig.dart';
@@ -445,7 +446,7 @@ class XprsMonitor {
         final said = p['pos']!;
         if (said != st.pos) st.posFine = '';
         st.pos = said;
-        st.acc = int.tryParse(p['acc'] ?? '') ?? 0;
+        st.acc = xprsMetresOf(p['acc']) ?? 0;
         st.posAtMs = at;
         // Hidden digits (6.2.1): opened only for a station whose code the
         // owner of this one was given, once per blob, off this isolate.
@@ -920,6 +921,12 @@ class XprsMonitor {
       if (npubOf?.call(s.callsign) case final npub?) 'npub': npub,
     };
   }
+
+  /// The name another network gave a node of its own (a Meshtastic long
+  /// name, through a gateway's unsigned `t:identity`), or null. Cheap: a
+  /// chat bubble asks it per sender.
+  String? foreignNickOf(String callsign) =>
+      _stations[callsign.trim().toUpperCase()]?.foreignNick;
 
   /// What the callsign says the station is (`user`, `station`, `device`,
   /// `foreign`), decided by the one rule in xprs_presence.dart so a wapp

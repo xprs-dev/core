@@ -33,6 +33,24 @@ int xprsMetres(({double lat, double lon}) a, ({double lat, double lon}) b) {
   return (2 * r * math.asin(math.sqrt(h))).round();
 }
 
+/// A distance as XPRS writes it (15.9: `m`, `km`, `ft`, `mi`, `nmi`; bare
+/// is metres), in whole metres, or null when it is not one. `acc:8.5km` is
+/// a Meshtastic node's position blurred to its sender's grid.
+int? xprsMetresOf(String? v) {
+  final m = RegExp(r'^\s*(\d+(?:\.\d+)?)\s*(m|km|ft|mi|nmi)?\s*$')
+      .firstMatch(v ?? '');
+  if (m == null) return null;
+  final n = double.parse(m.group(1)!);
+  final per = switch (m.group(2)) {
+    'km' => 1000.0,
+    'ft' => 0.3048,
+    'mi' => 1609.344,
+    'nmi' => 1852.0,
+    _ => 1.0,
+  };
+  return (n * per).round();
+}
+
 /// How far [metres] is, written for a person: "350 m", "4.2 km", "38 km",
 /// "1,240 km". Prefixed with "~" when [errM] is a real part of it, so a
 /// town-sized position never reads as a measured one.
