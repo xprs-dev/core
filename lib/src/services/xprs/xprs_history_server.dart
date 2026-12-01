@@ -475,7 +475,15 @@ class XprsHistoryServer {
       unawaited(_answerCollection(collections, p, selfBase, from, cmdId, askedX6: askedX6));
       return;
     }
-    if (!selfIsAsking && !freely && !servingRoom && !peerAsking && !_budgetAllows(from, now)) {
+    // The next page of an answer this station left at 206 is the same
+    // request (11.2.1: "206 closes a page rather than the request"), and is
+    // not a new one against the hour's budget. Metered per page, a week back
+    // at twelve a page could never finish: TANK2 and the C61 refused each
+    // other "over budget" on every continuation (2026-12-01), and the
+    // backlog stayed where the first page left it.
+    final continuing = cmd == 'history' && _continues(from, p, now);
+    if (!selfIsAsking && !freely && !servingRoom && !peerAsking && !continuing &&
+        !_budgetAllows(from, now)) {
       refused429++;
       refusedBudget++;
       LogService.instance
@@ -626,6 +634,7 @@ class XprsHistoryServer {
     }
     final until = paged.until;
     void control(int code) {
+      if (code == 206 && until != null) _left206(from, p, until, now);
       if (!directedOnly) {
         return _airControl(selfBase, from, cmdId, code,
             until: code == 206 ? until : null);
@@ -701,6 +710,35 @@ class XprsHistoryServer {
     LogService.instance.add('XPRS: history for $from — ${page.length} '
         'packet${page.length == 1 ? "" : "s"}${more ? ", more held" : ""}'
         '${directedOnly ? " (directed, beside the radio replay)" : ""}');
+  }
+
+  /// The answers this station left at 206, by asker and question: where
+  /// the page stopped, and when. A continuation names the same question with
+  /// `until:` at that point (the asker adds the boundary second back, 11.2.1).
+  final Map<String, ({int untilMs, int atMs})> _open206 = {};
+
+  static String _chainKey(String from, XprsPacket p) =>
+      '$from|${p['since'] ?? ''}|${p['kind'] ?? ''}|${p['only'] ?? ''}|${p['file'] ?? ''}';
+
+  void _left206(String from, XprsPacket p, String until, int now) {
+    final u = xprsParseTs(until);
+    if (u == null) return;
+    _open206.removeWhere((_, v) => now - v.atMs > 3600000);
+    if (_open206.length >= 1024) _open206.remove(_open206.keys.first);
+    _open206[_chainKey(from, p)] = (untilMs: u, atMs: now);
+  }
+
+  /// Is [p] the next page of an answer this station left at 206 within the
+  /// hour? Once per page: the entry is spent, and the next 206 sets another.
+  bool _continues(String from, XprsPacket p, int now) {
+    final u = xprsParseTs(p['until']);
+    if (u == null) return false;
+    final k = _chainKey(from, p);
+    final open = _open206[k];
+    if (open == null || now - open.atMs > 3600000) return false;
+    if (u < open.untilMs || u > open.untilMs + 1000) return false;
+    _open206.remove(k);
+    return true;
   }
 
   bool _budgetAllows(String from, int now) {
@@ -1077,6 +1115,7 @@ class XprsHistoryServer {
       lap('answer');
       return out;
     }
+    if (paged.until != null) _left206(from, cmd, paged.until!, now);
     final records = _withArchiverObservations(archive, rows);
     for (final w in records) {
       bytesServed += w.length;
@@ -1520,6 +1559,7 @@ class XprsHistoryServer {
   /// Tests only: forget budgets, dedup and any running chain.
   void reset() {
     _answeredIds.clear();
+    _open206.clear();
     _asksBy.clear();
     _asksGlobal.clear();
     for (final r in [if (_radio != null) _radio!, ..._directed]) {
