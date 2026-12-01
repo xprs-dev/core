@@ -14,6 +14,8 @@ import 'package:xprs_core/src/services/collections/collection_served_io.dart';
 import 'package:xprs_core/src/services/station/station_web_server_io.dart';
 import 'package:xprs_core/src/services/web_chat_api.dart';
 import 'package:xprs_core/src/services/xprs/xprs_files.dart';
+import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
 import 'package:zx/zx.dart' show nsecEncode;
 
 class _Loop {
@@ -170,5 +172,32 @@ void main() {
     for (final s in await starting) {
       await s.stop();
     }
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('a station\'s collection says what it is, signed by its own key beside it', () async {
+    // What the server's `collection create` makes: the archive and its X6's
+    // key in <file>.zx.key (a station keeps no group key store).
+    final kp = NostrCrypto.generateKeyPair();
+    final p = '${dir.path}/days.zx';
+    File(collectionKeyFileOf(p)).writeAsStringSync(kp.nsec);
+    final t = File('${dir.path}/t.txt')..writeAsStringSync('talk');
+    final b = await XprsCollectionBook.create(p, name: 'Field days', signKey: kp.nsec);
+    await b.add([(t.path, 'T/t.txt')], signKey: kp.nsec);
+    await b.close();
+    final served = XprsServedCollection(p);
+    await served.start();
+    final x6 = collectionCallsignOf(kp.publicKeyHex);
+    expect(served.x6, x6);
+    final lines = (await XprsServedCollection.historyAnswer(x6, '', null))!;
+    final who = XprsPacket.parse(lines.first)!;
+    expect(who.type, 'identity');
+    expect(who['f'], x6);
+    expect(who['nick'], 'Field_days');
+    final pub = Uint8List.fromList([
+      for (var i = 0; i < 64; i += 2) int.parse(kp.publicKeyHex.substring(i, i + 2), radix: 16)
+    ]);
+    expect(xprsVerify(who, pub), XprsSigState.verified);
+    expect(lines[1], contains('tag:collection m:Field days'));
+    await served.stop();
   }, timeout: const Timeout(Duration(minutes: 3)));
 }

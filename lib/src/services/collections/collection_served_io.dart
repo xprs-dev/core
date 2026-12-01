@@ -275,7 +275,8 @@ class XprsServedCollection implements AsyncRangedFileSource {
       final x6 = served.x6;
       final who = x6 == null
           ? null
-          : (collectionIdentity(x6, name) ?? identityOf?.call(x6));
+          : (collectionIdentity(x6, name, keyFile: collectionKeyFileOf(served.path)) ??
+              identityOf?.call(x6));
       return [
         if (who != null) who,
         'file:${served.id ?? fileRef} tag:collection m:${name.isEmpty ? 'collection' : name}',
@@ -417,13 +418,32 @@ class XprsServedCollection implements AsyncRangedFileSource {
 String collectionCallsignOf(String adminHex) =>
     'X6${NostrCrypto.deriveCallsign(adminHex)}';
 
+/// The key file of a collection a station made (`<file>.zx.key`, its
+/// nsec): a station keeps no group key store, so the collection's own key
+/// lives beside its archive, readable by the station's user only.
+String collectionKeyFileOf(String zxPath) => '$zxPath.key';
+
 /// The signed `t:identity` of a collection whose key this device holds:
-/// `k:` its key, `nick:` its name (XPRS.md §10.1, a space as `_`). Null
-/// when the key is not here.
-String? collectionIdentity(String x6, String name) {
+/// `k:` its key, `nick:` its name (XPRS.md §10.1, a space as `_`). The key
+/// is the group key store's (the app) or [keyFile]'s (a station). Null when
+/// the key is not here.
+String? collectionIdentity(String x6, String name, {String? keyFile}) {
   final keys = XprsGroupKeys.instance;
-  final d = keys.scalarFor(x6);
-  final npub = keys.npubFor(x6);
+  var d = keys.scalarFor(x6);
+  var npub = keys.npubFor(x6);
+  if (d == null && keyFile != null) {
+    try {
+      final f = File(keyFile);
+      if (f.existsSync()) {
+        final hex = NostrCrypto.decodeNsec(f.readAsStringSync().trim());
+        final pub = NostrCrypto.derivePublicKey(hex);
+        if (collectionCallsignOf(pub) == x6) {
+          d = BigInt.parse(hex, radix: 16);
+          npub = NostrCrypto.encodeNpub(pub);
+        }
+      }
+    } catch (_) {}
+  }
   if (d == null || npub == null || npub.isEmpty) return null;
   final nick = name.trim().replaceAll(RegExp(r'\s+'), '_').replaceAll(':', '');
   final p = XprsPacket.parse(
