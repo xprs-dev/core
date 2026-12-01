@@ -287,8 +287,11 @@ class XprsCollectionFollows {
   }
 
   Future<void> unfollow(String key) async {
-    _follows.remove(key);
+    final f = _follows.remove(key);
     await _save();
+    // Lists drawn from the follows hear it (the shelf's "list" event): a
+    // collection no longer followed stayed on the screen until a restart.
+    if (f != null) _changes.add(f);
   }
 
   /// Changes what a follow does with news.
