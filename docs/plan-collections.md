@@ -21,6 +21,14 @@ about how files are grouped, versioned, described, found and kept.
   the spec (§7.7.5). Nothing new is wired. TorrentService is not on any default
   path (§6).
 - **I2P is dropped for now.** No collection work targets I2P.
+- **A collection is an `X6`** (owner, 2026-12-01; §2b). It holds a key of its
+  own, like a closed group (`X5`, XPRS.md §10), and reuses the group's
+  roster, moderators, room and succession. Its id is that key, shown as the
+  `X6` callsign beside the collection's name, never a hash.
+- **Not the Wikipedia model.** Each collection is one archive with an admin
+  and moderators. People submit files; a moderator accepts or refuses each
+  one; the moderators talk about them in the collection's room. No proposals
+  against versions, no merging, no approval counts, no circles.
 
 ## 1. What each project brings
 
@@ -114,6 +122,105 @@ that are not in any zx, for example from a folder on disk (the maps in
   The reader fetches companions by hash like any file. A file served from a
   bare disk folder gets the plain answer: hash, size and holders.
 
+## 2b. A collection is an X6 (owner, 2026-12-01)
+
+The first build signed a collection with its creator's own profile key, named
+it by the hash of its first version, and let maintainers be set only from the
+server's CLI. Nobody could tell from the id where a collection came from
+(zx-format §17.4: "a reader learns the admin's key from outside the file"),
+the creator could not hand it on without handing over their identity, and
+nobody else could contribute. This section replaces that.
+
+### 2b.1 The collection's own key
+
+- Making a collection makes a keypair for it. Its callsign is `X6` plus the
+  characters derived from the key (XPRS.md §3, one new class beside `X5`;
+  spec change below). **That key belongs to the collection, not to the
+  person**, exactly as a group's does (§10.1).
+- The `X6` key is the **zx admin** of the archive (zx-format §17): it signs
+  the activation and every change of roles. It lives in the creator's key
+  store beside group keys (`XprsGroupKeys` takes a second class), encrypted
+  with the profile, never the profile's own nsec.
+- **The id is the `X6` and its key.** The collection announces itself as a
+  group does, with a self-signed `t:identity f:X6… k:npub… nick:Field_days`
+  (§7.3, §10.1): `nick:` is the name people read, `k:` the key every seal is
+  checked against. What people share is "Field days (X6K3TQ)"; a client
+  resolves the full key from the verified identity, never trusts the four
+  characters alone (§10.1, "a label").
+- **Handing it on is handing over the key** (§10.6): the callsign, the roles
+  and every version stay valid. No heir packet, no timer.
+
+### 2b.2 Moderators
+
+- Appointed and removed by the admin with the group words, signed as the
+  `X6`: `t:moderate f:X6… d:X6… grant:X1RD89 role:mod`, `revoke:X1RD89`
+  (§10.3); the person accepts (`accept:mod`, §10.3.1).
+- Each moderator signs with **their own key**. The admin writes the current
+  moderators into the archive as zx **maintainers** (write rule
+  `maintainers`) whenever the roster changes, so a follower checks every
+  version against the `X6` key and the moderators it named, with no network.
+  A moderator removed later leaves the versions they signed valid
+  (zx-format §17.3).
+- No members beyond the moderators: reading is open (or closed by the
+  reading key, §10.7.1, later), and submitting needs no membership.
+
+### 2b.3 Submissions
+
+- **Anyone submits a file by sending it to the collection**: a `t:file` with
+  `d:X6…`, the file's `file:` ref, `size:`, and `m:` saying where it goes and
+  why (`m:Videos/Day 2/ the closing talk`). The contributor serves the bytes
+  while it waits (§7.7, plan-file-sharing.md); nothing is uploaded.
+- It is the same act as asking to join a group (§10.3): an ordinary packet to
+  the `X6` from somebody not on its roster. The holders of the collection
+  keep it for the moderators, metered as §10.3 meters requests (three a day
+  per person and collection). Clients of non-moderators do not show it.
+- **Accepting** is a moderator fetching the file by its ref, adding it to
+  the archive at that path and signing the new version. The contributor sees
+  it in the next answer to anyone following (their `file:` listed).
+- **Refusing** is `t:moderate f:<moderator> d:X6… r:<submission> hide:message`
+  (§10.3): the submission leaves every moderator's queue. A refusal may carry
+  a reason as a reply (below).
+- The admin or a moderator chooses who may submit: **anyone** (`state:open`)
+  or **only moderators** (`state:closed`), with the act that closes a group
+  to new posts: `t:moderate f:X6… d:X6… state:closed` (§10.4.2).
+
+### 2b.4 The moderators' room
+
+- The `X6` has a room exactly as an `X5` has one: `t:message d:X6…`, replies
+  with `r:` (a reply to a submission discusses that submission), reactions,
+  corrections, `hide:` and `remove:` (§10.4.1). Its readers are the admin and
+  the moderators (the reading key, §10.7.1).
+- The Chat wapp shows it as it shows a group; the Collections wapp opens it
+  from the collection's menu, and shows each submission with its thread and
+  the Accept and Refuse buttons.
+
+### 2b.5 Following and holding
+
+- A follower follows the `X6`. It asks a holder
+  `cmd:history only:X6… since:` (§11.2: `only:` already names a group whose
+  traffic is wanted) and gets the collection's changes as `t:file` lines;
+  narrowing to one folder of the collection is an open question (§9).
+- It checks the archive's seals against the `X6` key from the verified
+  `t:identity` and the moderators the seals name. Nothing else is trusted:
+  a holder that serves another archive under that `X6` fails at the first
+  seal.
+- Archivers host an `X6` as they host an `X5`: one line in their directory
+  (§10.9.1), a byte ceiling per callsign (§10.9.3).
+
+### 2b.6 What changes in XPRS.md
+
+- §3: `X6 = collection (section 10.11)`, and the lists of self-generated
+  prefixes (§3, §6.4.1) gain `X6`.
+- §10.11 (new, short): a collection is a closed group whose subject is a zx
+  archive; what §2b.1 to §2b.5 say, by reference to §10.
+- No new field and no new packet type.
+
+### 2b.7 What the first build had that goes
+
+- Collections signed with the profile key, ids `file:<sha256 of version 1>.zx`,
+  `collection_cli` maintainers, "Share" lines carrying the hash. The test
+  collections made with them are remade, not migrated.
+
 ## 3. On the wire: existing XPRS words only
 
 No new word and no new value is needed (owner, 2026-11-30). Each need below
@@ -125,12 +232,9 @@ changes. They don't publish, push or notify. They only answer people who ask.
 Following is passive on the holder's side: it costs the holder one answer per
 question, and nothing when nobody follows.
 
-- **A collection's id stays the same across versions.** zx never changes a
-  byte it wrote, so the bytes of version 1 (up to its Footer) are fixed
-  forever. The id is their `file:` ref, `file:<sha256 of version 1>.zx`. It
-  is a ref like any other, so no new word is needed.
-- **It is a collection** because it is a `.zx` file whose Seal names an
-  admin. A map is a file with the `pmtiles` extension in the same way.
+- **A collection's id is its `X6`** (§2b.1), stable across versions and
+  owners. The archive file itself is still a `.zx` named by its hash when its
+  bytes are fetched.
 - **The follower asks "what changed".** The candidate is the existing
   history question, `cmd:history` with `file:` (the collection's id),
   `only:` (the folder followed, for example `Music/Jazz/`) and `since:` (the
@@ -164,13 +268,10 @@ tail with `cmd:file off:` (§11.2), or with an HTTP `Range:`, and then checks
 that the new Seals chain to the one it trusted. Adding a few files costs
 their bytes plus a small Index, not the collection again.
 
-### 3.3 Suggestions
-Anyone may propose an addition, removal or edit by sending the collection's
-admin a message that refers to the collection and attaches the files or a
-small patch catalog. That is an ordinary message: its `file:` names the
-collection's id, and the files are attached as in §7.7.7. A maintainer
-accepts by writing it into the next generation. Refusing needs no wire at
-all.
+### 3.3 Submissions
+
+See §2b.3: a `t:file` to the `X6`, accepted by a moderator signing a new
+version, refused with `hide:message`, discussed in the `X6`'s room.
 
 ## 4. Finding collections and their files
 
@@ -282,4 +383,7 @@ follower's choice. A follower's switch decides what happens to the news:
 - Whether a collection's catalog can be encrypted for private collections
   (zx §7 encryption plus the §11.2 audience rule) in the first version, or
   later.
-- Which existing words carry a suggestion (§3.3).
+- How a follower narrows `cmd:history only:X6…` to one folder of the
+  collection without a new word (a second `only:` value, or `m:`).
+- Where a submission waits when no moderator is in reach: the holders keep
+  it (§2b.3), but for how long.
