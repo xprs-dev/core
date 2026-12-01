@@ -103,6 +103,15 @@ class XprsHistoryServer {
   static const int strangerPerHour = 2;
   static const int globalPerHour = 12;
 
+  /// An asker on a short-range bearer (BLE, LAN/Wi-Fi: 9.11's local reach)
+  /// costs nobody shared airtime: 60 answers an hour each, outside the
+  /// station-wide [globalPerHour]. The 2–6 an hour of 31.2 stay for LoRa and
+  /// the internet. Two phones on one table asking each other every period
+  /// were refused "over budget" all afternoon (TANK2 and the C61,
+  /// 2026-12-01).
+  static const int nearPerHour = 60;
+  final Map<String, List<int>> _asksNearBy = {};
+
   /// Test seams. [txOverride] captures airings without a radio; [signingKey]
   /// stands in for the profile scalar.
   Future<bool> Function(String key, Uint8List bytes, Duration ttl)? txOverride;
@@ -483,7 +492,7 @@ class XprsHistoryServer {
     // backlog stayed where the first page left it.
     final continuing = cmd == 'history' && _continues(from, p, now);
     if (!selfIsAsking && !freely && !servingRoom && !peerAsking && !continuing &&
-        !_budgetAllows(from, now)) {
+        !_budgetAllows(from, now, bearer: bearer)) {
       refused429++;
       refusedBudget++;
       LogService.instance
@@ -496,7 +505,7 @@ class XprsHistoryServer {
     // above it is shared with `cmd:history` — for us, not a duplicate, not
     // forged, within budget — and everything below is the history reader.
     if (cmd == 'file') {
-      if (!selfIsAsking) _recordAsk(from, now);
+      if (!selfIsAsking) _recordAsk(from, now, bearer: bearer);
       // A private file is served only to a caller whose signature verifies as
       // the callsign it claims (§11.2). Compute that here, where the key
       // resolver lives; the server gates on it. The preamble above already
@@ -525,7 +534,7 @@ class XprsHistoryServer {
     // is not consent. The bytes follow on the per-bearer middle; the 202 here
     // only authorises and picks the lane.
     if (cmd == 'put') {
-      if (!selfIsAsking) _recordAsk(from, now);
+      if (!selfIsAsking) _recordAsk(from, now, bearer: bearer);
       XprsFileServer.instance.onPut(p,
           selfBase: selfBase,
           from: from,
@@ -604,7 +613,7 @@ class XprsHistoryServer {
       _airControl(selfBase, from, cmdId, 429, m: 'busy');
       return;
     }
-    if (!selfIsAsking) _recordAsk(from, now);
+    if (!selfIsAsking) _recordAsk(from, now, bearer: bearer);
 
     final more = paged.until != null;
     final page = _withArchiverObservations(archive, rows);
@@ -741,7 +750,12 @@ class XprsHistoryServer {
     return true;
   }
 
-  bool _budgetAllows(String from, int now) {
+  bool _budgetAllows(String from, int now, {String? bearer}) {
+    if (bearer != null && xprsBearerReach(bearer) == XprsReach.local) {
+      final near = _asksNearBy.putIfAbsent(from, () => [])
+        ..removeWhere((t) => now - t > 3600000);
+      return near.length < nearPerHour;
+    }
     // An always-on archiver (12.9.4) exists to be leaned on: thousands of asks a
     // minute is its design point, so the reference budgets scale rather
     // than apply.
@@ -815,7 +829,12 @@ class XprsHistoryServer {
     return _asksGlobal.length;
   }
 
-  void _recordAsk(String from, int now) {
+  void _recordAsk(String from, int now, {String? bearer}) {
+    if (bearer != null && xprsBearerReach(bearer) == XprsReach.local) {
+      _asksNearBy.putIfAbsent(from, () => []).add(now);
+      if (_asksNearBy.length > 1024) _asksNearBy.remove(_asksNearBy.keys.first);
+      return;
+    }
     _asksGlobal.add(now);
     _asksBy.putIfAbsent(from, () => []).add(now);
   }
@@ -1561,6 +1580,7 @@ class XprsHistoryServer {
     _answeredIds.clear();
     _open206.clear();
     _asksBy.clear();
+    _asksNearBy.clear();
     _asksGlobal.clear();
     for (final r in [if (_radio != null) _radio!, ..._directed]) {
       _stop(r);
