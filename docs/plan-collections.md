@@ -197,6 +197,13 @@ nobody else could contribute. This section replaces that.
   seal.
 - Archivers host an `X6` as they host an `X5`: one line in their directory
   (§10.9.1), a byte ceiling per callsign (§10.9.3).
+- **The owner is an app; stations keep copies** (owner, 2026-12-01). The
+  device with the `X6` key (a phone or a desktop) makes the collection,
+  receives submissions and applies moderators' decisions. A station keeps a
+  whole copy (`keep_collections`, the keeper of §3.2) and answers followers
+  from it; it takes no submissions of its own. A desktop owner serves its
+  copy to keepers and followers only with "host this device as a station" on
+  (`xprs.hostStation`), which answers visits over Reticulum.
 
 ### 2b.6 What changes in XPRS.md
 
