@@ -12,6 +12,9 @@ import 'package:xprs_core/src/services/collections/collection_shelf_io.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
+import 'package:reticulum/reticulum.dart' show NostrCrypto;
+import 'dart:typed_data';
 
 void main() {
   late Directory dir;
@@ -150,5 +153,47 @@ void main() {
     expect(await shelf.submit(x6, 'file:CCCC.jpg', 5, 'mast photo.jpg', 'Photos', 'from the hill'), isTrue);
     expect(sent.single, startsWith('t:file f:X1ME d:$x6 '));
     expect(sent.single, contains('name:mast_photo.jpg m:Photos/ from the hill'));
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('a moderator decides a submission; the device with the key adds it', () async {
+    final src = Directory('${dir.path}/days')..createSync();
+    File('${src.path}/a.txt').writeAsStringSync('a');
+    shelf.create('c1', 'Field days', src.path);
+    final x6 = (await result('c1'))['id'] as String;
+    final sent = <String>[];
+    shelf.send = (w) async => sent.add(w);
+    shelf.fetchFile = (ref, from, size) async => 'the closing talk'.codeUnits;
+
+    // Appointed by its X6 (§2b.2): the grant is signed as the collection.
+    final mod = NostrCrypto.generateKeyPair();
+    Uint8List hex(String h) => Uint8List.fromList(
+        [for (var i = 0; i < h.length; i += 2) int.parse(h.substring(i, i + 2), radix: 16)]);
+    shelf.keyFor = (c) => c == 'X1MODR' ? hex(mod.publicKeyHex) : null;
+    expect(await shelf.appoint(x6, 'X1NOKY'), contains('no signed packet'));
+    expect(await shelf.appoint(x6, 'X1MODR'), isNull);
+    expect(shelf.moderators(x6), ['X1MODR']);
+    expect(sent.single, contains('t:moderate f:$x6 d:$x6'));
+    expect(sent.single, contains('grant:X1MODR role:mod'));
+
+    XprsIngest.dispatchHeard(XprsPacket.parse(
+        't:file f:X1OTHR d:$x6 ts:2026-12-01_10:00:00 file:AAAA.mp4 size:16 name:closing.mp4 m:Videos/ talk')!);
+    final sub = shelf.submissions(x6).single['sub'] as String;
+
+    // Somebody else's "add" is nobody's decision.
+    XprsIngest.dispatchHeard(
+        XprsPacket.parse('t:moderate f:X1OTHR d:$x6 ts:2026-12-01_10:01:00 r:$sub add:file')!);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(shelf.submissions(x6), hasLength(1));
+
+    // The moderator's, signed with their key, adds it.
+    final d = BigInt.parse(mod.privateKeyHex, radix: 16);
+    XprsIngest.dispatchHeard(xprsSign(
+        XprsPacket.parse('t:moderate f:X1MODR d:$x6 ts:2026-12-01_10:02:00 r:$sub add:file')!, d));
+    expect((await result('mod:$sub'))['path'], 'Videos/closing.mp4');
+    expect(shelf.submissions(x6), isEmpty);
+
+    expect(await shelf.dismiss(x6, 'X1MODR'), isTrue);
+    expect(sent.last, contains('revoke:X1MODR'));
+    expect(shelf.moderators(x6), isEmpty);
   }, timeout: const Timeout(Duration(minutes: 3)));
 }

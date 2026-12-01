@@ -155,12 +155,13 @@ nobody else could contribute. This section replaces that.
 - Appointed and removed by the admin with the group words, signed as the
   `X6`: `t:moderate f:X6… d:X6… grant:X1RD89 role:mod`, `revoke:X1RD89`
   (§10.3); the person accepts (`accept:mod`, §10.3.1).
-- Each moderator signs with **their own key**. The admin writes the current
-  moderators into the archive as zx **maintainers** (write rule
-  `maintainers`) whenever the roster changes, so a follower checks every
-  version against the `X6` key and the moderators it named, with no network.
-  A moderator removed later leaves the versions they signed valid
-  (zx-format §17.3).
+- Moderators **decide, the key holder writes** (built 2026-12-01). The
+  archive only grows at its end, so a second writer's copy would fork it. A
+  moderator's decision is a `t:moderate` signed with their own key
+  (`r:<submission> add:file` to accept, `hide:message` to refuse); the device
+  with the `X6` key checks it against the key the moderator was appointed
+  with and applies it. Every version is therefore signed by the `X6` key, and
+  zx maintainers are not used.
 - No members beyond the moderators: reading is open (or closed by the
   reading key, §10.7.1, later), and submitting needs no membership.
 
