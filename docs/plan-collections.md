@@ -27,7 +27,7 @@ about how files are grouped, versioned, described, found and kept.
   `X6` callsign beside the collection's name, never a hash.
 - **Not the Wikipedia model.** Each collection is one archive with an admin
   and moderators. People submit files; a moderator accepts or refuses each
-  one; the moderators talk about them in the collection's room. No proposals
+  one. No room for moderators (owner, 2026-12-01). No proposals
   against versions, no merging, no approval counts, no circles.
 
 ## 1. What each project brings
@@ -184,16 +184,6 @@ nobody else could contribute. This section replaces that.
 - The admin or a moderator chooses who may submit: **anyone** (`state:open`)
   or **only moderators** (`state:closed`), with the act that closes a group
   to new posts: `t:moderate f:X6… d:X6… state:closed` (§10.4.2).
-
-### 2b.4 The moderators' room
-
-- The `X6` has a room exactly as an `X5` has one: `t:message d:X6…`, replies
-  with `r:` (a reply to a submission discusses that submission), reactions,
-  corrections, `hide:` and `remove:` (§10.4.1). Its readers are the admin and
-  the moderators (the reading key, §10.7.1).
-- The Chat wapp shows it as it shows a group; the Collections wapp opens it
-  from the collection's menu, and shows each submission with its thread and
-  the Accept and Refuse buttons.
 
 ### 2b.5 Following and holding
 
