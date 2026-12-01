@@ -325,6 +325,14 @@ content), `dirs`, and `parts` for files copied in from outside, which stream
 in and out in 256 KiB pieces. The same pieces pattern serves any large value
 a KV store must hold without putting it whole on the heap.
 
+### A thing as one archive — `ArchiveProfileStorage`, `XprsBotArchive`
+`profile/profile_storage_archive.dart`: a whole file tree inside one KV
+store of one zx archive (key: path, value: the file), a `ProfileStorage`
+for anything that must be carried whole. `services/xprs/xprs_bot_archive.dart`:
+a bot is `bots/bot_<CALL>.zx` (identity with its key, build, figures,
+approval, files, tables), one shared handle per archive (`of`), `delete`,
+`closeAll`, and `touchesHost` to keep a module's SQL off the host's part.
+
 ### `KeyDerivation` — `profile/key_derivation.dart`
 Sync HKDF-SHA256 and AES-256-GCM for code that cannot await (the WASM HAL):
 the profile key hierarchy and `SecureProfileFile`.

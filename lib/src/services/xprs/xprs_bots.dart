@@ -42,6 +42,7 @@ import '../../profile/profile_service.dart';
 import '../events/wapp_event_broker.dart';
 import '../log_service.dart';
 import 'xprs_archive.dart';
+import 'xprs_bot_archive.dart';
 import 'xprs_body.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
@@ -137,9 +138,14 @@ class XprsBots {
 
   // ── seams, so the whole gate runs in a unit test ──────────────────────
 
-  /// Read and write the stored list. Default: the active profile's storage.
-  Future<Map<String, dynamic>?> Function() read = _readProfile;
-  Future<void> Function(Map<String, dynamic> doc) write = _writeProfile;
+  /// Read and write the stored list. Default: each bot's own archive
+  /// (XprsBotArchive, `bots/bot_<CALL>.zx`), its key and gate under
+  /// `identity`.
+  Future<Map<String, dynamic>?> Function() read = _readArchives;
+  Future<void> Function(Map<String, dynamic> doc) write = _writeArchives;
+
+  /// A removed bot's archive goes, whole.
+  Future<void> Function(String call) forget = XprsBotArchive.delete;
 
   /// Air one composed wire (the publisher signs it by its `f:`).
   Future<void> Function(String wire)? air;
@@ -190,20 +196,37 @@ class XprsBots {
   int unopened = 0;
   int notAnswered = 0;
 
-  static Future<Map<String, dynamic>?> _readProfile() async {
-    final st = ProfileService.instance.activeProfileStorage();
-    if (st == null) return null;
-    try {
-      return await st.readJson(_file);
-    } catch (_) {
-      return null;
+  static Future<Map<String, dynamic>?> _readArchives() async {
+    await _moveList();
+    final list = <Map<String, dynamic>>[];
+    for (final c in await XprsBotArchive.calls()) {
+      final id = XprsBotArchive.of(c)?.json('identity');
+      if (id != null) list.add(id);
+    }
+    return {'bots': list};
+  }
+
+  static Future<void> _writeArchives(Map<String, dynamic> doc) async {
+    for (final e in (doc['bots'] as List? ?? const [])) {
+      if (e is! Map) continue;
+      XprsBotArchive.of((e['callsign'] ?? '').toString())?.putJson('identity', e);
     }
   }
 
-  static Future<void> _writeProfile(Map<String, dynamic> doc) async {
+  /// Bots made before each was its own archive were one list
+  /// (`xprs/bots.json`): each goes into its archive once, keys included,
+  /// and the list is deleted.
+  static Future<void> _moveList() async {
     final st = ProfileService.instance.activeProfileStorage();
-    if (st == null) return;
-    await st.writeString(_file, jsonEncode(doc));
+    if (st == null || !await st.exists(_file)) return;
+    try {
+      final doc = await st.readJson(_file);
+      await _writeArchives(doc ?? const {});
+      await st.delete(_file);
+      LogService.instance.add('bots: moved into their archives');
+    } catch (e) {
+      LogService.instance.add('bots: the old list did not move: $e');
+    }
   }
 
   static String _norm(String c) =>
@@ -214,6 +237,8 @@ class XprsBots {
   Future<void> ensure({bool reload = false}) async {
     if (_loaded && !reload) return;
     _loaded = true;
+    // Another profile's archives are not this one's.
+    if (reload) XprsBotArchive.closeAll();
     _bots.clear();
     _nsec.clear();
     _scalar.clear();
@@ -361,6 +386,7 @@ class XprsBots {
     _scalar.remove(c);
     _meter.remove(c);
     await _save();
+    await forget(c);
     LogService.instance.add('bots: removed $c');
     return true;
   }
