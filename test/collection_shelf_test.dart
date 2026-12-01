@@ -10,6 +10,8 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_shelf_io.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
+import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
+import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
 void main() {
   late Directory dir;
@@ -110,4 +112,43 @@ void main() {
     shelf.describe('d2', 'nope.zx', 'x');
     expect((await result('d2'))['error'], contains('not on this device'));
   }, timeout: const Timeout(Duration(minutes: 4)));
+
+  test('somebody submits a file; a moderator accepts one and refuses another', () async {
+    final src = Directory('${dir.path}/days')..createSync();
+    File('${src.path}/a.txt').writeAsStringSync('a');
+    shelf.create('c1', 'Field days', src.path);
+    final x6 = (await result('c1'))['id'] as String;
+    final sent = <String>[];
+    shelf.send = (w) async => sent.add(w);
+    shelf.fetchFile = (ref, from, size) async => from == 'X1OTHR' ? 'the closing talk'.codeUnits : null;
+
+    // Two files sent to the collection by somebody else (§2b.3).
+    for (final w in [
+      't:file f:X1OTHR d:$x6 ts:2026-12-01_10:00:00 file:AAAA.mp4 size:16 name:closing.mp4 m:Videos/ the closing talk',
+      't:file f:X1OTHR d:$x6 ts:2026-12-01_10:00:01 file:BBBB.mp4 size:9 name:spam.mp4 m:buy now',
+    ]) {
+      XprsIngest.dispatchHeard(XprsPacket.parse(w)!);
+    }
+    final waiting = shelf.submissions(x6);
+    expect([for (final s in waiting) s['name']], ['closing.mp4', 'spam.mp4']);
+    expect(shelf.list().single.news, 2);
+
+    shelf.accept('a1', x6, waiting.first['sub'] as String);
+    expect((await result('a1'))['path'], 'Videos/closing.mp4');
+    shelf.browse('b1', x6, 'Videos/');
+    expect([for (final f in (await result('b1'))['files'] as List) f['name']], ['closing.mp4']);
+
+    expect(await shelf.refuse(x6, waiting.last['sub'] as String), isTrue);
+    expect(sent.single, contains('t:moderate f:$x6 d:$x6'));
+    expect(sent.single, contains('hide:message'));
+    expect(sent.single, contains('sig:'));
+    expect(shelf.submissions(x6), isEmpty);
+
+    // A follower submits: a t:file to the X6, signed by the publisher.
+    shelf.self = () => 'X1ME';
+    sent.clear();
+    expect(await shelf.submit(x6, 'file:CCCC.jpg', 5, 'mast photo.jpg', 'Photos', 'from the hill'), isTrue);
+    expect(sent.single, startsWith('t:file f:X1ME d:$x6 '));
+    expect(sent.single, contains('name:mast_photo.jpg m:Photos/ from the hill'));
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }

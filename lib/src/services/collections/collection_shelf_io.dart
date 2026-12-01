@@ -22,11 +22,21 @@ import 'dart:io';
 import '../../platform/core_host.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 
+import '../../profile/profile_service.dart';
 import '../../profile/storage_paths.dart';
 import '../events/wapp_event_broker.dart';
 import '../log_service.dart';
 import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_folder.dart' show xprsFileRefOf;
+import '../xprs/xprs_id.dart';
+import '../xprs/xprs_ingest.dart';
+import '../xprs/xprs_packet.dart';
+import '../xprs/xprs_publisher.dart';
+import '../xprs/xprs_sig.dart';
+import '../xprs/xprs_vocab.dart' show xprsNowTs;
+import '../media/media_fetch.dart';
+import '../../platform/core_host.dart' show CoreHost;
+import 'package:reticulum/reticulum.dart' show MediaRef;
 import 'collection.dart';
 import 'collection_book_io.dart';
 import 'collection_follow_io.dart';
@@ -104,6 +114,23 @@ class XprsCollectionShelf {
   /// The nsec of an own collection's `X6`, or '' (a test replaces it).
   String Function(String x6) keyOf = (x6) => XprsGroupKeys.instance.nsecFor(x6) ?? '';
 
+  /// How a wire leaves (a test replaces it).
+  Future<void> Function(String wire) send =
+      (w) => XprsPublisher.instance.publishWire(w);
+
+  /// Fetches a submitted file from its contributor and gives its bytes
+  /// (a test replaces it).
+  Future<List<int>?> Function(String ref, String from, int size) fetchFile =
+      (ref, from, size) async {
+    final r = MediaRef.parse(ref.startsWith('file:') ? ref : 'file:$ref');
+    if (r == null) return null;
+    if (!await MediaFetch.instance.want(r, from: from, size: size, userTapped: true)) return null;
+    return CoreHost.mediaArchive()?.get(ref);
+  };
+
+  /// This profile's callsign, the `f:` of what it submits (a test replaces it).
+  String Function() self = () => ProfileService.instance.activeProfile?.wireCallsign ?? '';
+
   /// How an event reaches the wapps (a test replaces it).
   int Function(String topic, String json) publish =
       (t, j) => WappEventBroker.instance.publish('core', t, j);
@@ -112,6 +139,14 @@ class XprsCollectionShelf {
   final List<String> _own = [];
   final Map<String, ({String name, int version, int files, String id})> _seen = {};
   final Map<String, String> _results = {};
+
+  /// Files people submitted to own collections, waiting for a moderator
+  /// (plan-collections §2b.3), by `X6`, oldest first.
+  final Map<String, List<Map<String, Object?>>> _submissions = {};
+
+  /// At most this many waiting per collection, and per person a day (10.3).
+  static const int submissionsMax = 200;
+  static const int submissionsPerDay = 3;
   final List<StreamSubscription<Object?>> _subs = [];
   bool _started = false;
 
@@ -139,6 +174,20 @@ class XprsCollectionShelf {
       for (final f in follows.follows)
         if (f.keepPath case final p? when File(p).existsSync()) p,
     ];
+    try {
+      final f = File('${this.dir}/submissions.json');
+      if (await f.exists()) {
+        final j = jsonDecode(await f.readAsString()) as Map;
+        for (final e in j.entries) {
+          _submissions['${e.key}'] = [
+            for (final x in e.value as List) Map<String, Object?>.from(x as Map)
+          ];
+        }
+      }
+    } catch (e) {
+      LogService.instance.add('collections: submissions not read: $e');
+    }
+    XprsIngest.heardListeners.add(_onHeard);
     XprsServedCollection.stateDir ??= this.dir;
     await XprsServedCollection.startAll([..._own, ...kept]);
     for (final p in [..._own, ...kept]) {
@@ -158,6 +207,8 @@ class XprsCollectionShelf {
       await s.cancel();
     }
     _subs.clear();
+    XprsIngest.heardListeners.remove(_onHeard);
+    _submissions.clear();
     _own.clear();
     _seen.clear();
     _results.clear();
@@ -200,6 +251,7 @@ class XprsCollectionShelf {
           id: s?.id ?? '',
           role: 'own',
           name: s?.name ?? p.split('/').last,
+          news: _submissions[s?.id ?? '']?.length ?? 0,
           path: p,
           version: s?.version ?? 0,
           files: s?.files ?? 0));
@@ -399,6 +451,127 @@ class XprsCollectionShelf {
           _fail(req, e);
         }
       }());
+
+  // ── Submissions (plan-collections §2b.3) ──
+
+  /// A file somebody sends to an own collection: a `t:file` to its `X6`
+  /// from someone else. Kept for a moderator; three a day per person.
+  void _onHeard(XprsPacket p) {
+    if (p.type != 'file') return;
+    final x6 = (p['d'] ?? '').toUpperCase();
+    final from = (p['f'] ?? '').toUpperCase();
+    final ref = p['file'];
+    if (!x6.startsWith('X6') || ref == null || from.isEmpty || from == x6) return;
+    final path = pathOf(x6);
+    if (path == null || !_own.contains(path)) return;
+    final list = _submissions.putIfAbsent(x6, () => []);
+    final id = xprsIdentifier(p);
+    if (list.any((s) => s['sub'] == id)) return;
+    final day = DateTime.now().millisecondsSinceEpoch - 86400000;
+    if (list.where((s) => s['from'] == from && (s['at'] as int? ?? 0) > day).length >=
+        submissionsPerDay) {
+      return;
+    }
+    list.add({
+      'sub': id,
+      'from': from,
+      'ref': ref,
+      'size': int.tryParse(p['size'] ?? '') ?? 0,
+      'name': p['name'] ?? ref,
+      'm': p['m'] ?? '',
+      'at': DateTime.now().millisecondsSinceEpoch,
+    });
+    if (list.length > submissionsMax) list.removeAt(0);
+    unawaited(_saveSubmissions());
+    _listChanged();
+  }
+
+  /// Saves one after another: two arriving together share one temp file.
+  Future<void> _saving = Future.value();
+  Future<void> _saveSubmissions() =>
+      _saving = _saving.then((_) => _writeSubmissions()).catchError((Object e) {
+        LogService.instance.add('collections: submissions not saved: $e');
+      });
+
+  Future<void> _writeSubmissions() async {
+    await Directory(dir).create(recursive: true);
+    final tmp = File('$dir/submissions.json.tmp');
+    await tmp.writeAsString(jsonEncode(_submissions));
+    await tmp.rename('$dir/submissions.json');
+  }
+
+  /// What waits for a moderator in own collection [x6].
+  List<Map<String, Object?>> submissions(String x6) =>
+      List.of(_submissions[x6.toUpperCase()] ?? const []);
+
+  /// Sends the file [ref] (already in this device's archive, which serves
+  /// it) to collection [x6]: where it should go ([at], a folder) and why.
+  Future<bool> submit(String x6, String ref, int size, String name, String at,
+      String note) async {
+    final me = self();
+    if (me.isEmpty || !x6.toUpperCase().startsWith('X6')) return false;
+    final where = at.trim().isEmpty ? '' : '${at.trim().replaceAll(RegExp(r'/+$'), '')}/';
+    final words = '$where ${note.trim()}'.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final file = ref.startsWith('file:') ? ref.substring(5) : ref;
+    final wire = 't:file f:$me d:${x6.toUpperCase()} ts:${xprsNowTs()} file:$file '
+        'size:$size name:${name.replaceAll(RegExp(r'\s+'), '_')}'
+        '${words.isEmpty ? '' : ' m:$words'}';
+    if (XprsPacket.parse(wire) == null) return false;
+    await send(wire);
+    return true;
+  }
+
+  /// Accepts submission [sub] of own collection [x6]: fetches the file from
+  /// whoever sent it and adds it where they asked, in a version signed by
+  /// the collection's key. Answers `{"version":n}`.
+  void accept(String req, String x6, String sub) => unawaited(() async {
+        try {
+          final c = x6.toUpperCase();
+          final s = (_submissions[c] ?? const []).where((x) => x['sub'] == sub).firstOrNull;
+          if (s == null) throw StateError('no such submission');
+          final path = _ownPath(c);
+          final key = keyOf(c);
+          if (key.isEmpty) throw StateError('the key of $c is not on this device');
+          final bytes = await fetchFile('${s['ref']}', '${s['from']}', s['size'] as int? ?? 0);
+          if (bytes == null) throw StateError('${s['from']} did not send it: try again when in reach');
+          final m = '${s['m']}';
+          final first = m.split(' ').first;
+          final folder = first.endsWith('/') ? first : '';
+          final at = '$folder${'${s['name']}'.replaceAll('_', ' ')}';
+          final tmp = File('${Directory.systemTemp.path}/xprs-submit-${DateTime.now().microsecondsSinceEpoch}');
+          await tmp.writeAsBytes(bytes);
+          try {
+            await CollectionBookPool.instance.use(path, (b) async {
+              await b.add([(tmp.path, at)], signKey: key);
+              _answer(req, {'version': b.generation, 'path': at});
+            });
+          } finally {
+            if (await tmp.exists()) await tmp.delete();
+          }
+          _submissions[c]!.removeWhere((x) => x['sub'] == sub);
+          await _saveSubmissions();
+          _listChanged();
+        } catch (e) {
+          _fail(req, e);
+        }
+      }());
+
+  /// Refuses submission [sub]: `hide:message` signed as the collection
+  /// (§10.3), so every moderator's queue drops it.
+  Future<bool> refuse(String x6, String sub) async {
+    final c = x6.toUpperCase();
+    final list = _submissions[c];
+    if (list == null || !list.any((x) => x['sub'] == sub)) return false;
+    final d = XprsGroupKeys.instance.scalarFor(c);
+    if (d != null) {
+      final p = XprsPacket.parse('t:moderate f:$c d:$c ts:${xprsNowTs()} r:$sub hide:message');
+      if (p != null) await send(xprsSign(p, d).encode());
+    }
+    list.removeWhere((x) => x['sub'] == sub);
+    await _saveSubmissions();
+    _listChanged();
+    return true;
+  }
 
   /// Keeps a whole copy of [id] from [holder] in this device's folder.
   Future<void> keep(String id, String holder) async {
