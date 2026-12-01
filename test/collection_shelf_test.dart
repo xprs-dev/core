@@ -238,4 +238,20 @@ void main() {
     expect(shelf.list().single.moderating, isTrue);
     expect(shelf.list().single.asked, isFalse);
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('keeping a copy that has not arrived yet: still read from the news', () async {
+    final owner = NostrCrypto.generateKeyPair();
+    final x6 = collectionCallsignOf(owner.publicKeyHex);
+    final fol = XprsCollectionFollows.instance;
+    fol.sendOverride = (_) async {};
+    fol.rangeOverride = (h, ref, off, len) async => null; // the holder is not in reach
+    await fol.follow(x6, 'X3HOLD');
+    await shelf.keep(x6, 'X3HOLD');
+    final row = shelf.list().single;
+    expect(row.role, 'followed', reason: 'no copy here yet');
+    expect(row.keeping, isTrue);
+    shelf.browse('b1', x6, '');
+    final r = await result('b1');
+    expect(r['error'], isNull, reason: 'it reads the news, not a file that is not there');
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

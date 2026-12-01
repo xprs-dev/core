@@ -61,7 +61,11 @@ class ShelfRow {
     this.check,
     this.moderating = false,
     this.asked = false,
+    this.keeping = false,
   });
+
+  /// A whole copy is asked for and has not arrived yet.
+  final bool keeping;
 
   /// Its `X6` asked this profile to moderate it, not answered yet (10.3.1).
   final bool asked;
@@ -97,6 +101,7 @@ class ShelfRow {
         if (check != null) 'check': check,
         if (moderating) 'moderating': true,
         if (asked) 'asked': true,
+        if (keeping) 'keeping': true,
       };
 }
 
@@ -306,7 +311,10 @@ class XprsCollectionShelf {
           files: s?.files ?? 0));
     }
     for (final f in XprsCollectionFollows.instance.follows) {
-      final kp = f.keepPath;
+      // Kept once the copy is here: until its first bytes arrive it is
+      // still read from the news, never from a file that is not there yet.
+      final want = f.keepPath;
+      final kp = want != null && File(want).existsSync() ? want : null;
       final s = kp == null ? null : _seen[File(kp).absolute.path];
       out.add(ShelfRow(
           id: f.id,
@@ -321,6 +329,7 @@ class XprsCollectionShelf {
           mode: f.mode.name,
           check: f.check,
           moderating: _moderating.containsKey(f.id),
+          keeping: want != null && kp == null,
           asked: _asked.containsKey(f.id)));
     }
     return out;
