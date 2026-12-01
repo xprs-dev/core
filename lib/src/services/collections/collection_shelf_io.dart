@@ -366,10 +366,14 @@ class XprsCollectionShelf {
           final minted = mintKey(name);
           if (minted == null) throw StateError('no key store for collections');
           final key = minted.nsec;
-          await Directory(dir).create(recursive: true);
-          var path = '$dir/${_safe(name)}.zx';
+          // On the card the files are on, when they are on a memory card:
+          // a collection holds a copy of every file, and the phone's own
+          // storage is often the smaller one.
+          final home = await _homeFor(folder);
+          await Directory(home).create(recursive: true);
+          var path = '$home/${_safe(name)}.zx';
           for (var i = 2; await File(path).exists(); i++) {
-            path = '$dir/${_safe(name)}-$i.zx';
+            path = '$home/${_safe(name)}-$i.zx';
           }
           final b = await XprsCollectionBook.create(path, name: name, signKey: key);
           try {
@@ -382,7 +386,11 @@ class XprsCollectionShelf {
           await XprsServedCollection.startAll([path]);
           await _look(path);
           _listChanged();
-          _answer(req, {'id': _seen[File(path).absolute.path]?.id ?? '', 'path': path});
+          _answer(req, {
+            'id': _seen[File(path).absolute.path]?.id ?? '',
+            'path': path,
+            if (home != dir) 'card': true,
+          });
         } catch (e) {
           _fail(req, e);
         }
@@ -860,10 +868,41 @@ class XprsCollectionShelf {
     return out;
   }
 
+  /// Where a collection made from [folder] keeps its archive: on the same
+  /// memory card or USB drive (`<volume>/XPRS/collections`) when the folder
+  /// is on one and this device may write there, else in [dir].
+  Future<String> _homeFor(String folder) async {
+    final card = collectionCardHome(folder);
+    if (card == null) return dir;
+    try {
+      await Directory(card).create(recursive: true);
+      final probe = File('$card/.xprs-write-test');
+      await probe.writeAsString('ok');
+      await probe.delete();
+      return card;
+    } catch (e) {
+      LogService.instance.add('collections: $card not writable ($e); kept on this device');
+      return dir;
+    }
+  }
+
   static String _safe(String name) {
     final s = name.trim().replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '-');
     return s.isEmpty ? 'collection' : (s.length > 48 ? s.substring(0, 48) : s);
   }
+}
+
+/// The collections folder on the removable volume [folder] is on
+/// (`/storage/<id>/XPRS/collections`), or null when it is on the device's
+/// own storage. Android mounts each memory card or USB drive at
+/// `/storage/<id>`; `emulated` (the internal storage) and `self` are not
+/// cards.
+String? collectionCardHome(String folder) {
+  final m = RegExp(r'^/storage/([^/]+)(/|$)').firstMatch(folder);
+  if (m == null) return null;
+  final id = m.group(1)!;
+  if (id == 'emulated' || id == 'self') return null;
+  return '/storage/$id/XPRS/collections';
 }
 
 /// One folder level of a collection: the folders directly under [prefix]
