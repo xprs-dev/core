@@ -11,6 +11,7 @@ import 'package:xprs_core/src/profile/device_identity.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart';
+import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
 import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
@@ -29,6 +30,7 @@ void main() {
   });
   tearDown(() async {
     await XprsCollectionFollows.instance.stopForTest();
+    XprsGroupKeys.instance.close();
     DeviceIdentity.instance.resetForTest();
     dir.deleteSync(recursive: true);
   });
@@ -36,11 +38,15 @@ void main() {
   test('follow a folder: news, fetched by the switch, asked again from the newest',
       () async {
     File f(String n, String text) => File('${dir.path}/$n')..writeAsStringSync(text);
+    // The collection's own key, an X6, held by the holder (§2b.1).
+    XprsGroupKeys.instance.init('${dir.path}/groups.zx');
+    final g = XprsGroupKeys.instance.create(nick: 'Talks', prefix: 'X6')!;
+    final id = g.callsign;
+    final admin = XprsGroupKeys.instance.nsecFor(id)!;
     final p = '${dir.path}/talks.zx';
     final b = await XprsCollectionBook.create(p, name: 'Talks', signKey: admin);
     await b.add([(f('a.mp4', 'talk a').path, 'Talks/a.mp4'),
       (f('n.txt', 'note').path, 'Notes/n.txt')], signKey: admin);
-    final id = (await b.id())!;
     await b.close();
     final served = XprsServedCollection(p);
     await served.start();
@@ -51,7 +57,7 @@ void main() {
     final srv = XprsHistoryServer.instance..install();
     srv.txOverride = (key, bytes, ttl) async {
       final a = XprsPacket.parse(utf8.decode(bytes))!;
-      if (a.type == 'file') XprsIngest.dispatchHeard(a);
+      if (a.type == 'file' || a.type == 'identity') XprsIngest.dispatchHeard(a);
       if (a.type == 'result') XprsIngest.dispatchResult(a);
       return true;
     };
@@ -95,7 +101,9 @@ void main() {
     final fw = await fol.follow(id, holder, prefix: 'Talks/', mode: CollectionFetchMode.wifi);
     await settle(() => fetched.isNotEmpty);
     expect([for (final n in fw.news) n.path], ['Talks/a.mp4']);
-    expect(fw.name, 'Talks', reason: 'the holder says what it is called');
+    expect(fw.name, 'Talks', reason: 'the X6 says what it is called');
+    expect(fw.admin, isNotNull, reason: 'its signed identity was verified');
+    expect(fw.archive, endsWith('.zx'));
     expect(fw.check, 'ok');
     expect(fw.root, isNotNull);
     expect(reads, greaterThan(0));
@@ -151,7 +159,8 @@ void main() {
     final p = '${dir.path}/talks.zx';
     final b = await XprsCollectionBook.create(p, name: 'Talks', signKey: admin);
     await b.add([(f('a.mp4', 'talk a' * 1000).path, 'Talks/a.mp4')], signKey: admin);
-    final id = (await b.id())!;
+    final ref = (await b.id())!;
+    final adminHex = NostrCrypto.decodeNpub((await b.admin())!);
 
     final fol = XprsCollectionFollows.instance;
     fol.self = () => 'X1KEEP';
@@ -172,10 +181,17 @@ void main() {
     await fol.start(path: '${dir.path}/follows.json');
     final copy = '${dir.path}/kept/talks.zx';
     await Directory('${dir.path}/kept').create();
-    final k = await fol.keep(id, 'X3HOLD', copy);
-    for (var i = 0; i < 100 && k.check != 'ok'; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
+    final k = await fol.keep('X6TALK', 'X3HOLD', copy);
+    // What the holder's answer and the X6's identity tell a keeper.
+    k
+      ..archive = ref
+      ..admin = adminHex;
+    // An archive another key signs is not kept.
+    k.admin = 'ab' * 32;
+    expect(await fol.keepNow(k.key), isFalse);
+    expect(File(copy).existsSync() && File(copy).lengthSync() > 0, isFalse);
+    k.admin = adminHex;
+    expect(await fol.keepNow(k.key), isTrue);
     expect(File(copy).readAsBytesSync(), File(p).readAsBytesSync());
 
     // A new version: only the tail crosses.

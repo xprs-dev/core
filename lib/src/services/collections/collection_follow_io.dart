@@ -25,7 +25,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart' show sha256;
 import 'package:zx/zx.dart' show zxCheckSealsAt, zxCheckSealsRemote;
 
 import '../../platform/core_host.dart';
@@ -34,7 +33,7 @@ import '../../profile/storage_paths.dart';
 import '../files/capacity_governor.dart';
 import '../log_service.dart';
 import '../media/media_fetch.dart';
-import 'package:reticulum/reticulum.dart' show MediaRef;
+import 'package:reticulum/reticulum.dart' show MediaRef, NostrCrypto;
 import '../reticulum/rns_service.dart';
 import '../station/station_visits.dart';
 import '../web_chat_api.dart';
@@ -43,6 +42,8 @@ import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
 import 'collection_pool_io.dart';
+import 'collection_served_io.dart' show XprsServedCollection, collectionCallsignOf;
+import '../xprs/xprs_sig.dart';
 
 /// What a follower does with news.
 enum CollectionFetchMode {
@@ -87,6 +88,9 @@ class CollectionFollow {
       this.check,
       this.keepPath,
       this.name = '',
+      this.admin,
+      this.archive,
+      this.identity,
       this.askedMs = 0,
       List<CollectionNews>? news})
       : news = news ?? [];
@@ -96,8 +100,19 @@ class CollectionFollow {
   /// `tag:collection` line, `m:` its name). '' until either says.
   String name;
 
-  /// The collection's id (`<b64u>.zx`).
+  /// The collection's `X6` (plan-collections §2b.1).
   final String id;
+
+  /// The `X6`'s key (x-only, hex), from its verified `t:identity`: every
+  /// seal of the archive must name it as admin. Null until heard.
+  String? admin;
+
+  /// The archive's own ref (`<b64u>.zx`), read by range; from the holder's
+  /// answer.
+  String? archive;
+
+  /// The `X6`'s signed `t:identity`, as verified (a kept copy serves it).
+  String? identity;
 
   /// The station asked (its callsign).
   String holder;
@@ -134,6 +149,9 @@ class CollectionFollow {
         'check': check,
         if (keepPath != null) 'keep': keepPath,
         if (name.isNotEmpty) 'name': name,
+        if (admin != null) 'admin': admin,
+        if (archive != null) 'archive': archive,
+        if (identity != null) 'identity': identity,
         'askedMs': askedMs,
         'news': [for (final n in news) n.toJson()],
       };
@@ -151,6 +169,9 @@ class CollectionFollow {
       check: j['check'] as String?,
       keepPath: j['keep'] as String?,
       name: '${j['name'] ?? ''}',
+      admin: j['admin'] as String?,
+      archive: j['archive'] as String?,
+      identity: j['identity'] as String?,
       askedMs: (j['askedMs'] as num?)?.toInt() ?? 0,
       news: [
         for (final n in (j['news'] as List? ?? const []))
@@ -215,6 +236,8 @@ class XprsCollectionFollows {
     _started = true;
     _path = path ?? '${activeProfileRoot().basePath}/collections/follows.json';
     await _load();
+    XprsServedCollection.identityOf =
+        (x6) => _follows.values.where((f) => f.id == x6 && f.identity != null).firstOrNull?.identity;
     // Listeners of the ingest's own, not a wrap of its hooks: the mesh
     // assigns those again when it starts, after this on the app.
     XprsIngest.heardListeners.add(_onHeard);
@@ -293,8 +316,9 @@ class XprsCollectionFollows {
     if (f == null || me.isEmpty) return false;
     final now = DateTime.now();
     final ts = _ts(now);
-    final wire = 't:command f:$me d:${f.holder} ts:$ts cmd:history file:${f.id}'
-        '${f.prefix.isEmpty ? '' : ' only:${f.prefix}'}'
+    // Asked by its X6, as a group's traffic is (plan-collections §2b.5); a
+    // followed folder is kept from the answer here.
+    final wire = 't:command f:$me d:${f.holder} ts:$ts cmd:history only:${f.id}'
         '${f.seen == null ? '' : ' since:${f.seen}'}';
     final p = XprsPacket.parse(wire);
     if (p == null || !p.fits) {
@@ -327,22 +351,32 @@ class XprsCollectionFollows {
   }
 
   void _onHeard(XprsPacket p) {
+    if (p.type == 'identity') return _onIdentity(p);
     if (p.type != 'file') return;
     final ask = _pending[p['r'] ?? ''];
     if (ask == null) return;
     final f = _follows[ask.key];
     final ref = p['file'], path = p['m'];
     if (f == null || ref == null || path == null) return;
-    // The collection itself (its holder says what it is called), not news.
-    if (ref == f.id && (p['tag'] ?? '').split(',').contains('collection')) {
+    // The archive itself (its ref, read by range, and its name), not news.
+    if ((p['tag'] ?? '').split(',').contains('collection')) {
       final name = path.trim();
-      if (name.isNotEmpty && name != f.name) {
+      var changed = false;
+      if (f.archive != ref) {
+        f.archive = ref;
+        changed = true;
+      }
+      if (f.name.isEmpty && name.isNotEmpty) {
         f.name = name;
+        changed = true;
+      }
+      if (changed) {
         _changes.add(f);
         unawaited(_save());
       }
       return;
     }
+    if (f.prefix.isNotEmpty && !path.startsWith(f.prefix)) return;
     final ts = p['ts'] ?? '';
     if (ask.newest == null || ts.compareTo(ask.newest!) > 0) ask.newest = ts;
     f.news.removeWhere((n) => n.path == path);
@@ -352,6 +386,35 @@ class XprsCollectionFollows {
     if (f.news.length > newsMax) f.news.removeAt(0);
     ask.got.add(n);
     _changes.add(f);
+  }
+
+  /// A collection's own `t:identity`: its key, checked to produce its `X6`
+  /// and to sign the packet, and its name. The key never changes for an
+  /// `X6` (the callsign derives from it), so a second one is ignored.
+  void _onIdentity(XprsPacket p) {
+    final who = (p['f'] ?? '').toUpperCase();
+    if (!who.startsWith('X6')) return;
+    final mine = [for (final f in _follows.values) if (f.id == who) f];
+    if (mine.isEmpty) return;
+    final k = p['k'] ?? '';
+    String hex;
+    try {
+      hex = k.startsWith('npub') ? NostrCrypto.decodeNpub(k) : k;
+    } catch (_) {
+      return;
+    }
+    if (hex.length != 64 || collectionCallsignOf(hex) != who) return;
+    if (xprsVerify(p, _bytes(hex)) != XprsSigState.verified) return;
+    final nick = (p['nick'] ?? '').replaceAll('_', ' ').trim();
+    for (final f in mine) {
+      if (f.admin != null && f.admin != hex) continue;
+      f
+        ..admin = hex
+        ..identity = p.encode();
+      if (nick.isNotEmpty) f.name = nick;
+      _changes.add(f);
+    }
+    unawaited(_save());
   }
 
   void _onResult(XprsPacket p) {
@@ -389,12 +452,15 @@ class XprsCollectionFollows {
   Future<bool> keepNow(String key) async {
     final f = _follows[key];
     final path = f?.keepPath;
-    if (f == null || path == null || !_keeping.add(key)) return false;
+    final ref = f?.archive;
+    if (f == null || path == null || ref == null || f.admin == null || !_keeping.add(key)) {
+      return false;
+    }
     final read = rangeOverride ?? _visitRange;
     try {
       final local = File(path);
       final have = await local.exists() ? await local.length() : 0;
-      final head = await read(f.holder, f.id, 0, 1);
+      final head = await read(f.holder, ref, 0, 1);
       if (head == null) {
         LogService.instance.add('collections: ${f.holder} not reached for ${f.id}; '
             'kept on the next answer');
@@ -416,7 +482,7 @@ class XprsCollectionFollows {
       try {
         while (at < size) {
           final n = size - at < (1 << 20) ? size - at : 1 << 20;
-          final r = await read(f.holder, f.id, at, n);
+          final r = await read(f.holder, ref, at, n);
           if (r == null || r.$1.isEmpty) return false; // resumed next time
           sink.add(r.$1);
           at += r.$1.length;
@@ -435,9 +501,9 @@ class XprsCollectionFollows {
             'do not check; not kept');
         return false;
       }
-      if (have == 0 && checked.$2 != f.id) {
+      if (checked.$2 != f.admin) {
         await tail.delete();
-        LogService.instance.add('collections: ${f.holder} sent another collection than ${f.id}');
+        LogService.instance.add('collections: ${f.holder} sent an archive ${f.id} does not sign');
         return false;
       }
       final out = local.openWrite(mode: FileMode.append);
@@ -496,14 +562,9 @@ class XprsCollectionFollows {
           trustedRoot: a.root == null ? null : _bytes(a.root!), full: true);
       final newest = r.newestValid;
       if (newest == null) return null;
-      // The collection's id: the hash of version 1's bytes.
-      final first = r.generations.where((g) => g.generation == 1).firstOrNull;
-      var id = '';
-      if (first != null && first.footerEnd > 0) {
-        final h = sha256.convert(readAt(0, first.footerEnd));
-        id = '${base64Url.encode(h.bytes).replaceAll('=', '')}.zx';
-      }
-      return (_hex(newest.seal!.root), id);
+      // Its admin: the key every version answers to (the X6's).
+      final admin = newest.policy?.admin;
+      return (_hex(newest.seal!.root), admin == null ? '' : _hex(admin));
     } on Object {
       return null;
     } finally {
@@ -534,22 +595,25 @@ class XprsCollectionFollows {
   /// not. Null: the holder did not answer the reads (checked next time).
   Future<bool?> _check(CollectionFollow f) async {
     final read = rangeOverride ?? _visitRange;
+    final ref = f.archive, admin = f.admin;
+    if (ref == null || admin == null) return null; // the X6 not heard yet
     int? size;
     Future<Uint8List> fetch(int off, int len) async {
-      final r = await read(f.holder, f.id, off, len);
+      final r = await read(f.holder, ref, off, len);
       if (r == null) throw StateError('${f.holder} did not answer');
       size ??= r.$2;
       return r.$1;
     }
 
     try {
-      final head = await read(f.holder, f.id, 0, 1);
+      final head = await read(f.holder, ref, 0, 1);
       if (head == null) return null;
       size = head.$2;
       final seals = await zxCheckSealsRemote(fetch, size!,
           trustedRoot: f.root == null ? null : _bytes(f.root!));
       final newest = seals.newestValid;
-      if (newest == null) {
+      final signer = newest?.policy?.admin;
+      if (newest == null || signer == null || _hex(signer) != admin) {
         f.check = 'broken';
         await _save();
         _changes.add(f);

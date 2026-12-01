@@ -20,10 +20,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../platform/core_host.dart';
-import '../../profile/profile_service.dart';
+import 'package:reticulum/reticulum.dart' show NostrCrypto;
+
 import '../../profile/storage_paths.dart';
 import '../events/wapp_event_broker.dart';
 import '../log_service.dart';
+import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'collection.dart';
 import 'collection_book_io.dart';
@@ -89,9 +91,18 @@ class XprsCollectionShelf {
   /// Results waiting to be read, by request tag (the oldest dropped).
   static const int resultsMax = 16;
 
-  /// The key own collections are signed with: the profile's (a test
-  /// replaces it).
-  String Function() signKey = () => ProfileService.instance.activeProfile?.nsec ?? '';
+  /// Mints a new collection's own key (its `X6`, plan-collections §2b.1)
+  /// named [name]: its callsign and nsec, kept with the group keys. A test
+  /// replaces it.
+  ({String x6, String nsec})? Function(String name) mintKey = (name) {
+    final keys = XprsGroupKeys.instance;
+    final g = keys.create(nick: name, prefix: 'X6');
+    final nsec = g == null ? null : keys.nsecFor(g.callsign);
+    return nsec == null ? null : (x6: g!.callsign, nsec: nsec);
+  };
+
+  /// The nsec of an own collection's `X6`, or '' (a test replaces it).
+  String Function(String x6) keyOf = (x6) => XprsGroupKeys.instance.nsecFor(x6) ?? '';
 
   /// How an event reaches the wapps (a test replaces it).
   int Function(String topic, String json) publish =
@@ -164,12 +175,18 @@ class XprsCollectionShelf {
           name: (await b.name()).name,
           version: b.generation,
           files: await b.count(),
-          id: was?.id.isNotEmpty == true ? was!.id : (await b.id() ?? ''),
+          id: was?.id.isNotEmpty == true ? was!.id : await _x6Of(b),
         );
       });
     } catch (e) {
       LogService.instance.add('collections: $path not read: $e');
     }
+  }
+
+  /// The collection's `X6`, from the admin its seals name.
+  static Future<String> _x6Of(XprsCollectionBook b) async {
+    final admin = await b.admin();
+    return admin == null ? '' : collectionCallsignOf(NostrCrypto.decodeNpub(admin));
   }
 
   void _listChanged() => publish(changedTopic, jsonEncode({'list': list().length}));
@@ -232,10 +249,11 @@ class XprsCollectionShelf {
   /// `{"id","path"}`.
   void create(String req, String name, String folder) => unawaited(() async {
         try {
-          final key = signKey();
-          if (key.isEmpty) throw StateError('no profile key');
           final files = await _filesUnder(folder);
           if (files.isEmpty) throw StateError('nothing to add in $folder');
+          final minted = mintKey(name);
+          if (minted == null) throw StateError('no key store for collections');
+          final key = minted.nsec;
           await Directory(dir).create(recursive: true);
           var path = '$dir/${_safe(name)}.zx';
           for (var i = 2; await File(path).exists(); i++) {
@@ -263,8 +281,8 @@ class XprsCollectionShelf {
   void add(String req, String id, String from, {String at = ''}) => unawaited(() async {
         try {
           final path = _ownPath(id);
-          final key = signKey();
-          if (key.isEmpty) throw StateError('no profile key');
+          final key = keyOf(id);
+          if (key.isEmpty) throw StateError('the key of $id is not on this device');
           final files = await _filesUnder(from, at: at);
           if (files.isEmpty) throw StateError('nothing to add in $from');
           await CollectionBookPool.instance.use(path, (b) async {

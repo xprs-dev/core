@@ -9,7 +9,7 @@ import 'dart:io';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_shelf_io.dart';
-import 'package:zx/zx.dart' show nsecEncode;
+import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
 
 void main() {
   late Directory dir;
@@ -20,7 +20,8 @@ void main() {
 
   setUp(() async {
     dir = Directory.systemTemp.createTempSync('collection_shelf_');
-    shelf.signKey = () => nsecEncode(List<int>.generate(32, (i) => i + 7));
+    // A new collection mints its own X6 key into the group key store.
+    XprsGroupKeys.instance.init('${dir.path}/groups.zx');
     shelf.publish = (topic, json) {
       final j = jsonDecode(json) as Map<String, dynamic>;
       events.add(j);
@@ -34,6 +35,7 @@ void main() {
   tearDown(() async {
     await shelf.stopForTest();
     await XprsCollectionFollows.instance.stopForTest();
+    XprsGroupKeys.instance.close();
     dir.deleteSync(recursive: true);
   });
 
@@ -64,7 +66,10 @@ void main() {
     shelf.create('c1', 'Field talks', src.path);
     final made = await result('c1');
     final id = made['id'] as String;
-    expect(id, endsWith('.zx'));
+    // Its id is its own X6, whose key signs it (plan-collections §2b.1).
+    expect(id, startsWith('X6'));
+    expect(XprsGroupKeys.instance.nsecFor(id), isNotNull);
+    expect(XprsGroupKeys.instance.mine(), isEmpty, reason: 'not a group');
     expect(File(made['path'] as String).existsSync(), isTrue);
     expect(events.any((e) => e.containsKey('list')), isTrue);
 

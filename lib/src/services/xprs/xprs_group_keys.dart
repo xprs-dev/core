@@ -89,14 +89,18 @@ class XprsGroupKeys {
   /// [callsign] picks one of the keys [candidates] offered, so the person
   /// creates the group whose callsign they chose; one not in the pool (or
   /// none) mints a fresh key as before. Either way the pool is spent.
-  XprsOwnGroup? create({String nick = '', String? callsign}) {
+  ///
+  /// [prefix] `X6` mints a collection's key instead (plan-collections §2b.1):
+  /// the same store, because that key is exactly as sensitive and belongs to
+  /// the collection as a group's belongs to the group.
+  XprsOwnGroup? create({String nick = '', String? callsign, String prefix = 'X5'}) {
     final db = _db;
     if (db == null) return null;
     final want = callsign?.trim().replaceFirst('#', '').toUpperCase();
     final kp = (want == null ? null : _candidates[want]) ??
         NostrCrypto.generateKeyPair();
     _candidates.clear();
-    final call = 'X5${NostrCrypto.deriveCallsign(kp.publicKeyHex)}';
+    final call = '$prefix${NostrCrypto.deriveCallsign(kp.publicKeyHex)}';
     final now = DateTime.now().millisecondsSinceEpoch;
     // A collision means somebody already holds a group whose key produced
     // these characters. Section 26.1: the group is its full public key, and
@@ -190,6 +194,16 @@ class XprsGroupKeys {
     }
   }
 
+  /// The nsec of a key we hold (a collection's `X6` signs its archive with
+  /// it, plan-collections §2b.1), or null.
+  String? nsecFor(String callsign) {
+    final rows = _db?.select(
+        "SELECT nsec FROM xprs_groups WHERE callsign = ? AND nsec != ''",
+        [callsign.trim().toUpperCase()]);
+    if (rows == null || rows.isEmpty) return null;
+    return (rows.first['nsec'] ?? '').toString();
+  }
+
   /// The npub for a group we hold, so its `t:identity` can carry `k:`.
   String? npubFor(String callsign) {
     final rows = _db?.select(
@@ -233,7 +247,7 @@ class XprsGroupKeys {
   List<XprsOwnGroup> mine() {
     final rows = _db?.select(
         "SELECT callsign, npub, nick, created FROM xprs_groups "
-        "WHERE nsec != '' ORDER BY created DESC");
+        "WHERE nsec != '' AND callsign LIKE 'X5%' ORDER BY created DESC");
     if (rows == null) return const [];
     return [
       for (final r in rows)
@@ -285,8 +299,8 @@ class XprsGroupKeys {
   /// Every X5 group this station keeps state for -- administered OR a member of.
   List<String> followedGroups() {
     final rows = _db?.select(
-        'SELECT callsign FROM xprs_groups '
-        'UNION SELECT DISTINCT callsign FROM xprs_group_acts');
+        "SELECT callsign FROM xprs_groups WHERE callsign LIKE 'X5%' "
+        "UNION SELECT DISTINCT callsign FROM xprs_group_acts WHERE callsign LIKE 'X5%'");
     if (rows == null) return const [];
     return [for (final r in rows) (r['callsign'] ?? '').toString()];
   }

@@ -398,7 +398,11 @@ class XprsHistoryServer {
       // (Followed rows are never served to a stranger: the follow list stays
       // on the device, 16.2, and answering from it would publish it.)
       // A question about a collection reads the collection, not the spool.
-      if (!archive.ready && !(p.has('file') && collectionHistory != null)) return;
+      if (!archive.ready &&
+          !((p.has('file') || (p['only'] ?? '').startsWith('X6')) &&
+              collectionHistory != null)) {
+        return;
+      }
     }
 
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -452,7 +456,10 @@ class XprsHistoryServer {
     // own meter, not the spool's (31.2): one answer a minute per asker and
     // collection, so a follower's catch-up does not spend its follows.
     final collections = collectionHistory;
-    if (cmd == 'history' && p.has('file') && collections != null) {
+    // A collection is asked by its archive (`file:`) or by its X6 (`only:`,
+    // as a group's traffic is asked, plan-collections §2b.5).
+    final askedX6 = (p['only'] ?? '').startsWith('X6');
+    if (cmd == 'history' && (p.has('file') || askedX6) && collections != null) {
       final k = '$from|${p['file']}|${p['only'] ?? ''}';
       final last = _collectionAskAt[k];
       if (!selfIsAsking && !peerAsking && last != null &&
@@ -465,7 +472,7 @@ class XprsHistoryServer {
       if (_collectionAskAt.length > 4096) {
         _collectionAskAt.remove(_collectionAskAt.keys.first);
       }
-      unawaited(_answerCollection(collections, p, selfBase, from, cmdId));
+      unawaited(_answerCollection(collections, p, selfBase, from, cmdId, askedX6: askedX6));
       return;
     }
     if (!selfIsAsking && !freely && !servingRoom && !peerAsking && !_budgetAllows(from, now)) {
@@ -837,11 +844,12 @@ class XprsHistoryServer {
       XprsPacket p,
       String selfBase,
       String from,
-      String cmdId) async {
+      String cmdId,
+      {bool askedX6 = false}) async {
     List<String>? lines;
     try {
-      lines = await collections(
-          p['file'] ?? '', p['only'] ?? '', xprsParseTs(p['since']));
+      lines = await collections(askedX6 ? p['only']! : p['file'] ?? '',
+          askedX6 ? '' : p['only'] ?? '', xprsParseTs(p['since']));
     } catch (e) {
       LogService.instance.add('XPRS: collection history for $from failed: $e');
     }
@@ -854,6 +862,13 @@ class XprsHistoryServer {
     final page = lines.take(pageSize).toList();
     var i = 0;
     for (final l in page) {
+      if (l.startsWith('t:')) {
+        // Somebody else's signed packet (a collection's own t:identity):
+        // aired as it is, its signature intact.
+        unawaited(_air('xprs-coll:$cmdId:${i++}', l,
+            const Duration(seconds: 60), to: from));
+        continue;
+      }
       final own = l.startsWith('ts:');
       final w = _signed(own
           ? 't:file f:$selfBase d:$from ${l.substring(0, l.indexOf(' '))} r:$cmdId '

@@ -21,7 +21,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, PieceMask;
+import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, NostrCrypto, PieceMask;
 
 import '../log_service.dart';
 import '../reticulum/rns_service.dart';
@@ -33,6 +33,7 @@ import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_sig.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs;
+import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_history_server.dart';
 import 'collection.dart';
 import 'collection_book_io.dart';
@@ -56,6 +57,16 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   /// The collections served here, by id: who answers `cmd:history file:`.
   static final Map<String, XprsServedCollection> _byId = {};
+
+  /// The collection's `X6` (plan-collections §2b.1), from its admin key.
+  String? x6;
+
+  /// The same collections by their `X6`: who answers `cmd:history only:X6…`.
+  static final Map<String, XprsServedCollection> _byX6 = {};
+
+  /// The signed `t:identity` of an `X6` this device does not hold the key
+  /// of (a kept copy): the one its follow verified. Set by the follows.
+  static String? Function(String x6)? identityOf;
 
   /// sha256 hex -> the file's path in the collection and its size.
   final Map<String, ({String path, int size})> _bySha = {};
@@ -165,6 +176,10 @@ class XprsServedCollection implements AsyncRangedFileSource {
       generation = b.generation;
       id ??= await b.id();
       _about ??= await b.name();
+      if (x6 == null) {
+        final admin = await b.admin();
+        if (admin != null) x6 = collectionCallsignOf(NostrCrypto.decodeNpub(admin));
+      }
       return all;
     });
     final now = <String, CollectionEntry>{for (final e in entries) e.shaHex: e};
@@ -182,6 +197,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
           name: at.split('/').last,
           ext: e.ext));
     }
+    if (x6 case final c?) _byX6[c] = this;
     final myId = id;
     if (myId != null) {
       _byId[myId] = this;
@@ -211,10 +227,11 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// here. Removals are read from the collection's catalog.
   static Future<List<String>?> historyAnswer(
       String fileRef, String only, int? sinceMs) async {
-    var c = _byId[fileRef];
+    final byX6 = fileRef.startsWith('X6');
+    var c = byX6 ? _byX6[fileRef] : _byId[fileRef];
     if (c == null) {
       await _startingAll;
-      c = _byId[fileRef];
+      c = byX6 ? _byX6[fileRef] : _byId[fileRef];
     }
     if (c == null) return _aboutFile(fileRef);
     if (c._stopped) return null;
@@ -249,12 +266,19 @@ class XprsServedCollection implements AsyncRangedFileSource {
                 'size:${ch.size ?? 0} name:${_name(ch.path)} m:${ch.path}',
       ];
       if (lines.isEmpty) return lines;
-      // First, what the collection is called: a follower shows its name,
-      // never its hash (`tag:collection`, `m:` the name, as announced).
+      // First what the collection is: the X6's own signed identity (its key,
+      // which every seal is checked against, and its name), then the archive
+      // by its ref (`tag:collection`, `m:` the name), which a follower reads
+      // by range. A follower shows the name, never a hash.
       served._about ??= await b.name();
       final name = served._about!.name.trim().replaceAll(RegExp(r'\s+'), ' ');
+      final x6 = served.x6;
+      final who = x6 == null
+          ? null
+          : (collectionIdentity(x6, name) ?? identityOf?.call(x6));
       return [
-        if (name.isNotEmpty) 'file:$fileRef tag:collection m:$name',
+        if (who != null) who,
+        'file:${served.id ?? fileRef} tag:collection m:${name.isEmpty ? 'collection' : name}',
         ...lines,
       ];
     });
@@ -377,6 +401,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
       _byId.remove(myId);
       XprsFileServer.instance.drop(_idHex(myId));
     }
+    if (x6 case final c?) _byX6.remove(c);
     await _onVersion?.cancel();
     RnsService.instance.removeFileSource(this);
     for (final sha in _bySha.keys) {
@@ -385,6 +410,27 @@ class XprsServedCollection implements AsyncRangedFileSource {
     _bySha.clear();
     CollectionReaderPool.instance.forget(path);
   }
+}
+
+/// A collection's `X6` from its admin's key (x-only, hex): the callsign
+/// that key produces (plan-collections §2b.1, XPRS.md §3).
+String collectionCallsignOf(String adminHex) =>
+    'X6${NostrCrypto.deriveCallsign(adminHex)}';
+
+/// The signed `t:identity` of a collection whose key this device holds:
+/// `k:` its key, `nick:` its name (XPRS.md §10.1, a space as `_`). Null
+/// when the key is not here.
+String? collectionIdentity(String x6, String name) {
+  final keys = XprsGroupKeys.instance;
+  final d = keys.scalarFor(x6);
+  final npub = keys.npubFor(x6);
+  if (d == null || npub == null || npub.isEmpty) return null;
+  final nick = name.trim().replaceAll(RegExp(r'\s+'), '_').replaceAll(':', '');
+  final p = XprsPacket.parse(
+      't:identity f:$x6 ts:${xprsNowTs()} k:$npub${nick.isEmpty ? '' : ' nick:$nick'}');
+  if (p == null) return null;
+  final w = xprsSign(p, d);
+  return w.fits ? w.encode() : null;
 }
 
 /// The signed `t:file` that says what a collection is (XPRS.md 7.7.1):
