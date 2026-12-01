@@ -331,7 +331,9 @@ store of one zx archive (key: path, value: the file), a `ProfileStorage`
 for anything that must be carried whole. `services/xprs/xprs_bot_archive.dart`:
 a bot is `bots/bot_<CALL>.zx` (identity with its key, build, figures,
 approval, files, tables), one shared handle per archive (`of`), `delete`,
-`closeAll`, and `touchesHost` to keep a module's SQL off the host's part.
+`closeAll`, `touchesHost` to keep a module's SQL off the host's part, and
+`takeTablesOf(path)` to copy another zx database's tables in, page by page
+(never over the host's part).
 
 ### `KeyDerivation` — `profile/key_derivation.dart`
 Sync HKDF-SHA256 and AES-256-GCM for code that cannot await (the WASM HAL):

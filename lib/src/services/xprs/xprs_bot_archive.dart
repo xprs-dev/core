@@ -211,6 +211,39 @@ class XprsBotArchive {
   ProfileStorage get files =>
       ArchiveProfileStorage(db.kv(filesKv), fileNameOf(callsign));
 
+  /// The tables of another database at [path] (a script's own, from before
+  /// a bot was one archive) copied into this one, a page of rows at a time.
+  void takeTablesOf(String path) {
+    const page = 500;
+    final old = openStoreDb(path);
+    try {
+      final tables = old.select(
+          "SELECT name, sql FROM zx_schema WHERE type = 'table' LIMIT 1000");
+      for (final t in tables) {
+        final name = '${t['name']}';
+        if (touchesHost(name)) continue;
+        try {
+          db.execute('${t['sql']}');
+        } catch (_) {
+          continue; // there already
+        }
+        for (var at = 0;; at += page) {
+          final rows = old.select('SELECT * FROM "$name" LIMIT $page OFFSET $at');
+          if (rows.isEmpty) break;
+          final marks = List.filled(rows.columnNames.length, '?').join(', ');
+          db.execute('BEGIN');
+          for (final r in rows.rows) {
+            db.execute('INSERT INTO "$name" VALUES ($marks)', r);
+          }
+          db.execute('COMMIT');
+          if (rows.length < page) break;
+        }
+      }
+    } finally {
+      old.dispose();
+    }
+  }
+
   /// Whether [sql] names the host's part (refused to a script).
   static bool touchesHost(String sql) => sql.toLowerCase().contains(hostKv);
 }
