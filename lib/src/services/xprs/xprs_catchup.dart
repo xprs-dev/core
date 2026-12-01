@@ -71,6 +71,43 @@ class XprsCatchup {
   @visibleForTesting
   bool pollsConversation = true;
 
+  /// What makes two callsigns one station: the LXMF address they share. A
+  /// device answers as the person's `X1` and as its own `X3` (XPRS.md 12),
+  /// and both names carry the install's one address (`lx:`), so a hearer
+  /// keeps it under both. Null when unknown. Injected in a test.
+  String? Function(String call) stationKeyOf = (c) {
+    final hex = RnsService.instance.lxmfDestForCallsign(c);
+    return hex.isEmpty ? null : hex;
+  };
+
+  /// One name per station, in the order given: where a person's `X1` and the
+  /// device's `X3` both stand in [calls], only the `X3` (the archiver, 12)
+  /// is kept. Asked under both, a neighbour was asked twice a period and
+  /// once more for its service and its identity, and its budget (30.2) was
+  /// gone before the first page of a window: TANK2 and the C61 answered each
+  /// other "over budget" all afternoon (2026-12-01).
+  List<String> oneNameEach(Iterable<String> calls) {
+    final byKey = <String, String>{};
+    final keyOf = <String, String?>{};
+    for (final c in calls) {
+      final k = stationKeyOf(c);
+      keyOf[c] = k;
+      if (k == null) continue;
+      final held = byKey[k];
+      if (held == null ||
+          (!_looksLikeStation(held) && _looksLikeStation(c))) {
+        byKey[k] = c;
+      }
+    }
+    final out = <String>[];
+    for (final c in calls) {
+      final k = keyOf[c];
+      final one = k == null ? c : byKey[k]!;
+      if (!out.contains(one)) out.add(one);
+    }
+    return out;
+  }
+
   /// The stations heard over the internet, for a test (XprsMonitor.remote
   /// otherwise).
   @visibleForTesting
@@ -867,6 +904,20 @@ class XprsCatchup {
       int now,
       PreferencesService prefs) async {
     if (!pollsConversation || (fresh.isEmpty && deep.isEmpty)) return;
+    // A neighbour heard under two names is asked under one (see
+    // [oneNameEach]); the X3's own station record carries its count:.
+    {
+      final keep = oneNameEach(
+          [for (final st in fresh) _base(st.callsign), ...deep]).toSet();
+      fresh = [
+        for (final st in fresh)
+          if (keep.remove(_base(st.callsign))) st
+      ];
+      deep = [
+        for (final c in deep)
+          if (keep.remove(c)) c
+      ];
+    }
 
     // ── The first-run backfill (12.10.1 rule 4's "fetched deliberately") ──
     // A device whose archive holds no conversation has nothing to show in
@@ -1459,6 +1510,7 @@ class XprsCatchup {
 
   Future<void> _askDirectories(
       String self, List<String> archivers, int now) async {
+    archivers = oneNameEach(archivers);
     // The one asked longest ago first (never asked: first of all, in the
     // order given). One ask goes out a sweep and the first in the list comes
     // due again every half hour, so taken in order it was asked for ever and
@@ -1544,6 +1596,7 @@ class XprsCatchup {
 
   Future<void> _pullFollowed(String self, List<String> archivers, int now,
       PreferencesService prefs, {bool groups = false, bool names = false}) async {
+    archivers = oneNameEach(archivers);
     final followed = names
         ? const <String>[namesTarget]
         : groups
