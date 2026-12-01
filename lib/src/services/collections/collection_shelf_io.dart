@@ -486,16 +486,32 @@ class XprsCollectionShelf {
         }
       }());
 
+  /// Copies handed to the system to open, kept a day (a viewer may still be
+  /// reading one), then removed.
+  Future<void> _pruneOpened() async {
+    final d = Directory('$dir/.opened');
+    if (!await d.exists()) return;
+    final cut = DateTime.now().subtract(const Duration(days: 1));
+    await for (final e in d.list(followLinks: false)) {
+      try {
+        if ((await e.stat()).modified.isBefore(cut)) await e.delete(recursive: true);
+      } catch (_) {}
+    }
+  }
+
   /// Hands the file at [filePath] of collection [id] (on this device) to
-  /// the system to open: copied out of the archive a MiB at a time into a
-  /// temporary folder, never whole in memory. Answers `{"opened":bool}`.
+  /// the system to open: copied out of the archive a MiB at a time into the
+  /// app's own `.opened` folder, never whole in memory. Answers `{"opened":bool}`.
   void open(String req, String id, String filePath) => unawaited(() async {
         try {
           final out = await CollectionBookPool.instance.use(_localPath(id), (b) async {
             final e = (await b.describe(filePath))?.file;
             if (e == null) throw StateError('$filePath is not in the collection');
-            final d = await Directory('${Directory.systemTemp.path}/xprs-collections/'
-                    '${e.shaHex.substring(0, 16)}')
+            // Inside the app's own folder, which it may hand to another app
+            // (Android shares files from there; the system temp folder was
+            // not among them, so every Open said nothing opens it).
+            await _pruneOpened();
+            final d = await Directory('$dir/.opened/${e.shaHex.substring(0, 16)}')
                 .create(recursive: true);
             final to = '${d.path}/${filePath.split('/').last}';
             if (!(await File(to).exists() && await File(to).length() == e.size)) {

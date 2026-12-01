@@ -10,6 +10,7 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart' show collectionCallsignOf;
 import 'package:xprs_core/src/services/collections/collection_shelf_io.dart';
+import 'package:xprs_core/src/platform/core_host.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
@@ -101,6 +102,20 @@ void main() {
     final d = await result('d1');
     expect(d['file']['name'], 'Talk.webm');
     expect([for (final c in d['companions'] as List) c['name']], ['Talk.en.srt']);
+
+    // Open hands the system a copy inside the app's own folder, which Android
+    // may share with a viewer (the system temp folder was not shareable).
+    final handed = <String>[];
+    final was = CoreHost.openFile;
+    CoreHost.openFile = (p) async {
+      handed.add(p);
+      return true;
+    };
+    addTearDown(() => CoreHost.openFile = was);
+    shelf.open('o1', id, 'Old/first.mp4');
+    expect((await result('o1'))['opened'], isTrue);
+    expect(handed.single, startsWith('${shelf.dir}/.opened/'));
+    expect(File(handed.single).readAsStringSync(), 'old talk');
 
     shelf.search('s1', id, 'first');
     expect([for (final f in (await result('s1'))['files'] as List) f['path']], ['Old/first.mp4']);
