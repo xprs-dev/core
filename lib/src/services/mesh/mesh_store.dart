@@ -633,6 +633,12 @@ class MeshStore {
     // has this store and nothing else behind it, our own has the LXMF retry
     // ladder. What changes is only the order WITHIN each class.
     //
+    // URGENCY FIRST: an answer the peer is waiting for right now (a history
+    // page, a 202/200, an ask: offered urgent by XprsPublisher) goes before
+    // everything carried. TANK2 queued its answers to the C61 behind 500 rows
+    // of carried mail, and sessions that closed every half minute never
+    // reached them (2026-12-01).
+    //
     // `rowid DESC` breaks ties: `ts` has second-to-millisecond resolution and a
     // burst parks several rows inside one tick, so without it "newest" is
     // whatever the engine feels like returning. Insertion order is the real
@@ -640,7 +646,7 @@ class MeshStore {
     for (final r in db.select(
         'SELECT am,target,sender,wire,ts FROM mesh_store '
         'WHERE state = 0 AND target = ? '
-        'ORDER BY (sender = ?) ASC, ts DESC, rowid DESC LIMIT ?',
+        'ORDER BY urg DESC, (sender = ?) ASC, ts DESC, rowid DESC LIMIT ?',
         [p, self, max])) {
       take(r);
     }

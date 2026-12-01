@@ -54,6 +54,7 @@ import 'package:crypto/crypto.dart' show sha256;
 
 import 'package:reticulum/reticulum.dart';
 import '../log_service.dart';
+import '../../profile/device_identity.dart';
 import '../../profile/profile_service.dart';
 import '../reticulum/rns_service.dart';
 import '../receive/wapp_delivery.dart';
@@ -1267,7 +1268,24 @@ class MeshCourier {
     final f = MeshFrame.parse(wire);
     if (f == null) return false;
     final self = MeshService.instance.tableCallsign.trim();
-    if (self.isEmpty || f.to.toUpperCase() != self.toUpperCase()) return false;
+    if (self.isEmpty) return false;
+    // Handed over a session though not addressed to our callsign: a record
+    // on a page of a history answer (no `d:` at all), or an ask or answer to
+    // this device's own X3 (12, the device and its people). Taken as heard:
+    // the funnel archives it, answers it or counts it for the page, as it
+    // would off the air beside us, and nothing is delivered to an inbox.
+    if (f.isXprs && f.to.toUpperCase() != self.toUpperCase()) {
+      final dev = DeviceIdentity.instance;
+      if (f.to.isEmpty || (dev.ready && dev.isDevice(f.to))) {
+        XprsIngest.heard(f.packet!,
+            bearer: via == 'mesh' ? 'ble' : via,
+            selfCallsign: self,
+            selfAliases: MeshService.instance.tableAliases);
+        return true;
+      }
+      return false;
+    }
+    if (f.to.toUpperCase() != self.toUpperCase()) return false;
     if (f.isXprs) return _ingestXprs(f, via: via);
 
     final (from, to, text) = (f.from, f.to, f.body);

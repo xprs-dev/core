@@ -1242,7 +1242,12 @@ class XprsHistoryServer {
       }
     }
     return XprsPublisher.instance
-        .publishWire(wire, slot: key, ttl: ttl, verbatim: true)
+        .publishWire(wire,
+            slot: key,
+            ttl: ttl,
+            verbatim: true,
+            // A page's records name nobody: the asker is who they are for.
+            sessionTo: to)
         .then((r) => r.values.any((v) => v == 'sent'));
   }
 

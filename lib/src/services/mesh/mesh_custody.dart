@@ -18,6 +18,7 @@ import 'dart:typed_data';
 
 import 'package:reticulum/reticulum.dart';
 
+import '../../profile/device_identity.dart';
 import '../log_service.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_airtime.dart';
@@ -358,11 +359,21 @@ class MeshCustodyDelegate implements MeshSessionDelegate {
     final (from, to) = (f.from, f.to);
 
     final self = MeshService.instance.tableCallsign;
-    if (to.toUpperCase() == self.toUpperCase()) {
+    // An undirected wire handed over the session is a publication the peer
+    // gave us directly -- a record on a page of a history answer we asked
+    // for (XprsPublisher.publishWire sessionTo) -- and is delivered like one
+    // addressed to us: it names nobody to carry it to, so there is no
+    // custody to take.
+    // So is one to this device's own X3: the same install as the person's
+    // callsign the session runs under (12, the device and its people).
+    final dev = DeviceIdentity.instance;
+    if (to.isEmpty ||
+        to.toUpperCase() == self.toUpperCase() ||
+        (dev.ready && dev.isDevice(to))) {
       if (m.am.isNotEmpty && store.wasReceived(m.am)) return MspMsgRej.duplicate;
       store.recordReceivedAm(key);
       MeshCustodyCounters.delivered++;
-      _log('custody delivery from $peer: $from -> $to');
+      _log('custody delivery from $peer: $from -> ${to.isEmpty ? "(undirected)" : to}');
       // THE CORE OWNS DELIVERY, AND IT OWNS IT ALONE. `ingest` is the one
       // receive funnel (docs/architecture.md): it reassembles parts (6.6),
       // opens the seal (9.2), verifies what can be verified, dedups the

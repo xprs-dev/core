@@ -696,7 +696,8 @@ class XprsPublisher {
     return true;
   }
 
-  bool _sessionTakes(String dest) {
+  bool _sessionTakes(String dest,
+      {MeshUrgency urg = MeshUrgency.normal}) {
     final ask = MeshSessionManager.instance.hooks.canTakeCustody;
     if (ask == null || !ask(dest)) return false;
     final store = MeshStore.instance;
@@ -709,7 +710,7 @@ class XprsPublisher {
           target: dest,
           sender: self,
           wire: Uint8List.fromList(utf8.encode(w)),
-          urg: MeshUrgency.normal,
+          urg: urg,
           ours: true)) {
         took = true;
       }
@@ -720,6 +721,18 @@ class XprsPublisher {
         'XPRS: $dest is next to us — ${_sessionPending.length} wire(s) handed '
         'to the session');
     return true;
+  }
+
+  /// [_sessionTakes] for the station [dest] is, under whichever of its names
+  /// the session runs (xprs_same_station.dart): the C61's session with TANK2
+  /// is "X1U3K8", and an ask to X3CAYV, the same phone, found no session.
+  bool _sessionTakesStation(String dest,
+      {MeshUrgency urg = MeshUrgency.normal}) {
+    if (_sessionTakes(dest, urg: urg)) return true;
+    for (final o in xprsSiblingsInEarshot(dest)) {
+      if (_sessionTakes(o, urg: urg)) return true;
+    }
+    return false;
   }
 
   /// The wires the current fan-out is placing, so [_sessionTakes] can queue
@@ -767,6 +780,10 @@ class XprsPublisher {
     /// A wire this station did not write (a replay). It is aired and nothing
     /// else: not carried, not deposited, not filed as ours.
     bool verbatim = false,
+    /// A station the wire is FOR though it names nobody (a page of a history
+    /// answer: the originals carry no `d:` of ours). Handed to a live session
+    /// with it as well as aired; see [publishWire].
+    String? sessionTo,
   }) async {
     final report = <String, String>{};
     String? carriedBy;
@@ -851,16 +868,24 @@ class XprsPublisher {
         report[b.name] = 'gatt-1:1';
         return false;
       }
-      if (b.name == 'ble5' && dest.isNotEmpty && _sessionTakes(dest)) {
-        // Mail is aired as well (2026-11-27): the session carries it in
-        // seconds when the peer is there, and the airings are what let a
+      if (b.name == 'ble5' &&
+          dest.isNotEmpty &&
+          _sessionTakesStation(dest,
+              urg: p0 != null && xprsIsMail(p0)
+                  ? MeshUrgency.normal
+                  : MeshUrgency.urgent)) {
+        // Aired as well, mail or not. Mail (2026-11-27): the airings let a
         // station nearby keep a copy for a peer that has just walked away
-        // (MeshCustodyDelegate.onAirFrame, the same trade). An ask or its
-        // answer is two stations' business and stays off the street.
-        if (p0 == null || !xprsIsMail(p0)) {
-          report[b.name] = 'session';
-          return false;
-        }
+        // (MeshCustodyDelegate.onAirFrame). An ask or its answer: it is
+        // first in the session's queue (urgent), but a session that keeps
+        // closing before it drains carried nothing -- TANK2's 202/200 to the
+        // C61 sat behind 500 rows of carried mail while the C61 waited
+        // (2026-12-01) -- so the advert goes too.
+      } else if (b.name == 'ble5' &&
+          dest.isEmpty &&
+          sessionTo != null &&
+          sessionTo.isNotEmpty) {
+        _sessionTakesStation(sessionTo, urg: MeshUrgency.urgent);
       }
       final bearerReach = xprsBearerReach(b.name);
       if (!xprsReachAdmits(reach, bearerReach) ||
@@ -1904,7 +1929,14 @@ class XprsPublisher {
       /// Skip the section 12.0 path choice and air on every bearer. For a
       /// copy sent again because the first went unanswered: the silence is
       /// evidence against the path that was chosen (XprsCommandCourier).
-      bool spread = false}) async {
+      bool spread = false,
+      /// The station an undirected wire is meant for: a record on a page of
+      /// a history answer. With a live session to it, the wire is handed over
+      /// there too (urgent, ahead of carried mail) as well as aired: the
+      /// C61 heard TANK2's adverts too rarely to catch a replayed page
+      /// (2026-12-01). The receiver takes an undirected wire handed over a
+      /// session as heard (MeshCustodyDelegate.msgReceived).
+      String? sessionTo}) async {
     if (!datagram) LogService.instance.add('XPRS: publishWire <- $wireIn');
     var p = XprsPacket.parse(wireIn.trim());
     if (p == null) {
@@ -2076,7 +2108,8 @@ class XprsPublisher {
         prefer: chosen,
         urgent: never.contains(p.type),
         onlyBearers: onlyBearers,
-        datagram: datagram);
+        datagram: datagram,
+        sessionTo: sessionTo);
     final report = air.report;
     final carriedBy = air.carriedBy;
 
