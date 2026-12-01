@@ -43,6 +43,7 @@ import 'xprs_id.dart';
 import 'xprs_groups.dart';
 import 'xprs_ingest.dart';
 import 'xprs_monitor.dart';
+import 'xprs_same_station.dart';
 import 'xprs_owned_stations.dart';
 import 'xprs_packet.dart';
 import 'xprs_callsign.dart';
@@ -75,10 +76,7 @@ class XprsCatchup {
   /// device answers as the person's `X1` and as its own `X3` (XPRS.md 12),
   /// and both names carry the install's one address (`lx:`), so a hearer
   /// keeps it under both. Null when unknown. Injected in a test.
-  String? Function(String call) stationKeyOf = (c) {
-    final hex = RnsService.instance.lxmfDestForCallsign(c);
-    return hex.isEmpty ? null : hex;
-  };
+  String? Function(String call) stationKeyOf = (c) => xprsStationKeyOf(c);
 
   /// One name per station, in the order given: where a person's `X1` and the
   /// device's `X3` both stand in [calls], only the `X3` (the archiver, 12)
@@ -1290,6 +1288,15 @@ class XprsCatchup {
       LogService.instance.add(
           'XPRS catch-up: $st refused (429) — not asked again for '
           '${backoff ~/ 1000}s');
+      return;
+    }
+    // 403: the station holds records in the window but none may travel the
+    // way its answer could go (9.11's scope: a Regional record and a hub).
+    // Not "nothing held": the window stays open and the mark where it is,
+    // for the next ask, which may reach it on the air beside it.
+    if (code == 403) {
+      _pending.remove(r);
+      _noteAnswer(st, XprsAnswer.quiet);
       return;
     }
     if (code != 200 && code != 206 && code != 404) return; // 202: page follows

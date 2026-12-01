@@ -1197,3 +1197,12 @@ and whoever one of the group's moderators named.
   seal by `zxCheckSealsAt` off the UI isolate, appended; served copies
   follow through `XprsCollectionBook.versions`).
 
+
+- **One station under two names** (`services/xprs/xprs_same_station.dart`):
+  `xprsStationKeyOf(call)` (the LXMF address both names carry, replaceable in
+  a test), `xprsSiblingsInEarshot(call)` (its other names heard directly now)
+  and `xprsLocalLaneOfStation(call)` (the short-range lane any of its names is
+  heard on directly, via `XprsMonitor.localLaneOf`). Used by the catch-up
+  (`oneNameEach`), the publisher's path choice and the history server's
+  answer lane. `XprsMonitor.stationOf(call)` reads one record without copying
+  the table, which `stations` does.

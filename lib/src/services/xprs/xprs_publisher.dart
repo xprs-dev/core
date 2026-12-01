@@ -53,6 +53,7 @@ import 'xprs_body.dart';
 import 'xprs_group_keys.dart';
 import 'xprs_id.dart';
 import 'xprs_monitor.dart';
+import 'xprs_same_station.dart';
 import 'xprs_mailbox.dart';
 import 'xprs_archiver_push.dart';
 import 'xprs_packet.dart';
@@ -2254,22 +2255,34 @@ class XprsPublisher {
     // `via:` (section 37, unimplemented) a beacon heard RELAYED over the
     // internet is byte-identical to one heard on the air, so a phone on a
     // different network still advertises `link:ble` straight into our ear.
-    final st = XprsMonitor.instance.stations[dest];
-    final declared = st == null
-        ? const <String>{}
-        : st
-            .declaredBearersFresh(
-                DateTime.now().millisecondsSinceEpoch, _evidenceMs)
-            .toSet();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final st = XprsMonitor.instance.stationOf(dest);
+    final declared = <String>{
+      if (st != null) ...st.declaredBearersFresh(now, _evidenceMs),
+    };
+    // HEARD, local, under any of the station's names: a device is its
+    // person's X1 and its own X3, one install (xprs_same_station.dart). The
+    // C61 heard TANK2 as X1U3K8 on Bluetooth and X3CAYV only relayed, pinned
+    // an ask to X3CAYV to Reticulum, and the Regional answer could not come
+    // back on it (2026-12-01).
+    final lane = xprsLocalLaneOfStation(dest, nowMs: now);
 
     // The decision itself is pure, and lives in [choosePreferredBearer] so it
     // can be tested without the RNS transport, the GATT peer and the monitor.
     // Everything above is just gathering the three signals it weighs.
-    return choosePreferredBearer(
+    final chosen = choosePreferredBearer(
       bleSessionProven: false, // already returned 'ble5' above when proven
       netProven: netProven,
       declaredLocal: declared,
     );
+    // Heard on the air beside us, under this name or the station's other:
+    // never pinned to a lane that is not local, fanned out instead, so the
+    // short-range copy goes too (12.0: answer on every path when unsure).
+    if (lane != null &&
+        (chosen == null || xprsBearerReach(chosen) != XprsReach.local)) {
+      return null;
+    }
+    return chosen;
   }
 
   /// The section 12.0 path decision, pure. Given the evidence for one station:

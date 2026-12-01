@@ -342,6 +342,32 @@ class XprsMonitor {
   List<XprsSighting> get ring => List.unmodifiable(_ring);
   Map<String, XprsStation> get stations => Map.unmodifiable(_stations);
 
+  /// One station's record, without copying the table ([stations] does).
+  XprsStation? stationOf(String callsign) =>
+      _stations[callsign.trim().toUpperCase()];
+
+  /// The short-range lane (`ble`, `lan`, ...: 9.11's local reach) [callsign]
+  /// was last heard on DIRECTLY within [within], or null. What a path choice
+  /// and an answer's scope need: a station on our table, not one a relay or
+  /// a hub brought.
+  String? localLaneOf(String callsign,
+      {Duration within = staleAfter, int? nowMs}) {
+    final st = stationOf(callsign);
+    if (st == null || st.lastDirectMs <= 0) return null;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final w = within.inMilliseconds;
+    if (now - st.lastDirectMs > w) return null;
+    String? best;
+    var bestMs = -1;
+    for (final e in st.bearers.entries) {
+      if (now - e.value > w || e.value <= bestMs) continue;
+      if (xprsBearerReach(e.key) != XprsReach.local) continue;
+      best = e.key;
+      bestMs = e.value;
+    }
+    return best;
+  }
+
   /// Record a packet that arrived over [bearer].
   ///
   /// Silently ignores a bearer outside [kBearers] — including `internet`. A

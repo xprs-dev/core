@@ -48,6 +48,7 @@ import 'xprs_checkin_point.dart';
 import 'xprs_device_admin.dart';
 import 'xprs_station_api.dart';
 import 'xprs_publisher.dart';
+import 'xprs_same_station.dart';
 import 'xprs_sig.dart';
 import 'xprs_vocab.dart';
 import 'package:xprs_core/src/platform/core_host.dart';
@@ -545,18 +546,37 @@ class XprsHistoryServer {
       return;
     }
 
+    // The lane the page may leave on (9.11): where the ask came from, or a
+    // short-range lane its station is heard on directly right now, by either
+    // of its names (xprs_same_station.dart). An ask relayed in over a hub
+    // from a phone on this table is answered on the air beside it; the
+    // radio replay goes through the publisher, which airs each record only
+    // on the bearers its scope admits.
+    final lane = xprsBearerReach(bearer) == XprsReach.local
+        ? bearer
+        : (xprsLocalLaneOfStation(from, nowMs: now) ?? bearer);
     final paged = _page(p,
         from: from,
         person: person,
         selfBase: selfBase,
         servingRoom: servingRoom,
         onlyBase: onlyBase,
-        bearer: bearer,
+        bearer: lane,
         now: now,
         size: pageSize);
-    final rows = paged.rows;
+    var rows = paged.rows;
     answered++;
 
+    // Held, but none of it may travel the way this answer can go: not
+    // "nothing held" (404 would close the asker's window and move its mark
+    // past what it is owed), but "not to you, this way" -- 403, which leaves
+    // the window open for a lane that can carry it.
+    if (rows.isEmpty && paged.until == null && paged.withheld > 0) {
+      LogService.instance.add('XPRS: history for $from — ${paged.withheld} '
+          'held, none may leave on $lane (403)');
+      _airControl(selfBase, from, cmdId, 403, m: 'scope');
+      return;
+    }
     if (rows.isEmpty && paged.until == null) {
       // Logged because an unexpected 404 is the first thing a person
       // debugging a silent replay needs to see.
@@ -615,6 +635,14 @@ class XprsHistoryServer {
     }
     if (!selfIsAsking) _recordAsk(from, now, bearer: bearer);
 
+    // The directed lane is Reticulum: what the page took for the air beside
+    // the asker may not ride it.
+    if (directedOnly && lane != bearer) {
+      rows = [
+        for (final r in rows)
+          if (_admitted(r, 'rns')) r
+      ];
+    }
     final more = paged.until != null;
     final page = _withArchiverObservations(archive, rows);
     // The keys ride the same page (12.9.4): an observation about the asked
@@ -894,7 +922,8 @@ class XprsHistoryServer {
   /// the bearer does not admit, a hosted room not shared), so a page thinned
   /// by them still says 206 and still says where to go on from; counting
   /// after the drop answered 200 on a window that held more.
-  ({List<Map<String, dynamic>> rows, String? until}) _page(XprsPacket p,
+  ({List<Map<String, dynamic>> rows, String? until, int withheld}) _page(
+      XprsPacket p,
       {required String from,
       required String person,
       required String selfBase,
@@ -967,21 +996,27 @@ class XprsHistoryServer {
     // not admit the bearer this answer leaves on stays here (a Local-room
     // message asked for over Reticulum), and so does one heard on a bearer
     // wider than its scope. Our own records were sent in range.
-    covered.removeWhere((r) {
-      final pk = XprsPacket.parse(r['wire'] as String? ?? '');
-      if (pk == null) return false;
-      final reach = xprsScopeReach(pk);
-      if (!xprsReachAdmits(reach, xprsBearerReach(bearer))) return true;
-      final own = r['own'] == true || r['own'] == 1;
-      return !own &&
-          !xprsReachAdmits(reach, xprsBearerReach(r['bearer'] as String? ?? ''));
-    });
+    final held = covered.length;
+    covered.removeWhere((r) => !_admitted(r, bearer));
+    final withheld = held - covered.length;
     // A hosted room's rows go to whom it is shared with and to nobody else
     // (10.10.1), whatever else the ask matched.
     if (hostedRoom != null) {
       covered.removeWhere((r) => _withheldRoomRow(r, onlyBase, from));
     }
-    return (rows: covered, until: until);
+    return (rows: covered, until: until, withheld: withheld);
+  }
+
+  /// May [r] leave on [bearer]? Its scope must admit the bearer, and a
+  /// record not our own must have been heard in range of it (9.11).
+  static bool _admitted(Map<String, dynamic> r, String bearer) {
+    final pk = XprsPacket.parse(r['wire'] as String? ?? '');
+    if (pk == null) return true;
+    final reach = xprsScopeReach(pk);
+    if (!xprsReachAdmits(reach, xprsBearerReach(bearer))) return false;
+    final own = r['own'] == true || r['own'] == 1;
+    return own ||
+        xprsReachAdmits(reach, xprsBearerReach(r['bearer'] as String? ?? ''));
   }
 
   void _airControl(String self, String to, String cmdId, int code,
