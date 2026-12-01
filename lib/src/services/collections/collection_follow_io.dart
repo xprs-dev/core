@@ -86,9 +86,15 @@ class CollectionFollow {
       this.root,
       this.check,
       this.keepPath,
+      this.name = '',
       this.askedMs = 0,
       List<CollectionNews>? news})
       : news = news ?? [];
+
+  /// What the collection is called, as people read it ("Field days"): from
+  /// the line it was shared with, then from its holder's answers (the
+  /// `tag:collection` line, `m:` its name). '' until either says.
+  String name;
 
   /// The collection's id (`<b64u>.zx`).
   final String id;
@@ -127,6 +133,7 @@ class CollectionFollow {
         'root': root,
         'check': check,
         if (keepPath != null) 'keep': keepPath,
+        if (name.isNotEmpty) 'name': name,
         'askedMs': askedMs,
         'news': [for (final n in news) n.toJson()],
       };
@@ -143,6 +150,7 @@ class CollectionFollow {
       root: j['root'] as String?,
       check: j['check'] as String?,
       keepPath: j['keep'] as String?,
+      name: '${j['name'] ?? ''}',
       askedMs: (j['askedMs'] as num?)?.toInt() ?? 0,
       news: [
         for (final n in (j['news'] as List? ?? const []))
@@ -224,12 +232,15 @@ class XprsCollectionFollows {
 
   /// Follows [prefix] of collection [id] at [holder] ('' for all of it).
   Future<CollectionFollow> follow(String id, String holder,
-      {String prefix = '', CollectionFetchMode mode = CollectionFetchMode.notify}) async {
+      {String prefix = '',
+      CollectionFetchMode mode = CollectionFetchMode.notify,
+      String name = ''}) async {
     final f = _follows.putIfAbsent('$id|$prefix',
         () => CollectionFollow(id: id, holder: holder, prefix: prefix, mode: mode));
     f
       ..holder = holder
       ..mode = mode;
+    if (name.trim().isNotEmpty) f.name = name.trim();
     await _save();
     _changes.add(f);
     unawaited(askNow(f.key));
@@ -322,6 +333,16 @@ class XprsCollectionFollows {
     final f = _follows[ask.key];
     final ref = p['file'], path = p['m'];
     if (f == null || ref == null || path == null) return;
+    // The collection itself (its holder says what it is called), not news.
+    if (ref == f.id && (p['tag'] ?? '').split(',').contains('collection')) {
+      final name = path.trim();
+      if (name.isNotEmpty && name != f.name) {
+        f.name = name;
+        _changes.add(f);
+        unawaited(_save());
+      }
+      return;
+    }
     final ts = p['ts'] ?? '';
     if (ask.newest == null || ts.compareTo(ask.newest!) > 0) ask.newest = ts;
     f.news.removeWhere((n) => n.path == path);

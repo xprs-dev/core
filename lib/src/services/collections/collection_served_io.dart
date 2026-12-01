@@ -242,11 +242,20 @@ class XprsServedCollection implements AsyncRangedFileSource {
       // Each line carries the time of the version that wrote it (`ts:`):
       // the record is the file as of then, and a follower paging on asks
       // `since:` the newest it got.
-      return [
+      final lines = [
         for (final ch in last.values)
           if (ch.shaHex != null)
             'ts:${_tsOf(ch.time)} file:${xprsFileRefOf(ch.shaHex!, _ext(ch.path))} '
                 'size:${ch.size ?? 0} name:${_name(ch.path)} m:${ch.path}',
+      ];
+      if (lines.isEmpty) return lines;
+      // First, what the collection is called: a follower shows its name,
+      // never its hash (`tag:collection`, `m:` the name, as announced).
+      served._about ??= await b.name();
+      final name = served._about!.name.trim().replaceAll(RegExp(r'\s+'), ' ');
+      return [
+        if (name.isNotEmpty) 'file:$fileRef tag:collection m:$name',
+        ...lines,
       ];
     });
   }

@@ -161,7 +161,11 @@ void main() {
     final answer = XprsServedCollection.historyAnswer(cId, '', null);
     final lines = await answer;
     expect(lines, isNotNull, reason: 'not "not here" while still starting');
-    expect(lines!.single, contains('m:T/t.txt'));
+    // First what the collection is called (a follower shows it, never the
+    // hash), then the files.
+    expect(lines!.first, 'file:$cId tag:collection m:$c');
+    expect(lines.length, 2);
+    expect(lines.last, contains('m:T/t.txt'));
     expect(await XprsServedCollection.historyAnswer('none.zx', '', null), isNull);
     for (final s in await starting) {
       await s.stop();

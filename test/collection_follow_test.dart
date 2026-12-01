@@ -95,6 +95,7 @@ void main() {
     final fw = await fol.follow(id, holder, prefix: 'Talks/', mode: CollectionFetchMode.wifi);
     await settle(() => fetched.isNotEmpty);
     expect([for (final n in fw.news) n.path], ['Talks/a.mp4']);
+    expect(fw.name, 'Talks', reason: 'the holder says what it is called');
     expect(fw.check, 'ok');
     expect(fw.root, isNotNull);
     expect(reads, greaterThan(0));
@@ -141,6 +142,7 @@ void main() {
     expect(again.prefix, 'Talks/');
     expect(again.mode, CollectionFetchMode.notify);
     expect(again.seen, fw.seen);
+    expect(again.name, 'Talks');
     await served.stop();
   }, timeout: const Timeout(Duration(minutes: 3)));
 

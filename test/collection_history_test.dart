@@ -82,7 +82,13 @@ void main() {
     }
 
     final got = await ask('X1ASKA', id!);
-    final files = got.where((x) => x.type == 'file').toList();
+    // First the collection itself, by its name (a follower shows that,
+    // never the hash), then what changed.
+    final about = got.firstWhere((x) => x.type == 'file');
+    expect(about['file'], id);
+    expect(about['tag'], 'collection');
+    expect(about['m'], 'Talks');
+    final files = got.where((x) => x.type == 'file' && x['tag'] != 'collection').toList();
     expect(files, hasLength(1));
     expect(files.single['m'], 'Talks/Field Day/b.mp4');
     expect(files.single['name'], 'b.mp4');

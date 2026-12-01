@@ -193,7 +193,7 @@ class XprsCollectionShelf {
       out.add(ShelfRow(
           id: f.id,
           role: kp != null ? 'kept' : 'followed',
-          name: s?.name ?? '',
+          name: s?.name ?? f.name,
           holder: f.holder,
           prefix: f.prefix,
           path: kp,
