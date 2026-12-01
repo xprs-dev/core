@@ -528,77 +528,19 @@ class XprsHistoryServer {
       return;
     }
 
-    final sinceMs = xprsParseTs(p['since']);
-    final untilMs = xprsParseTs(p['until']) ?? (now + 1);
-    final kinds = _kinds(p) ?? XprsArchive.kXprsTalk.toList();
-    final ownOnly = !servingRoom &&
-        !_fellowMember(p['only'], from, person) &&
-        _ownOnlyFor(from, selfBase: selfBase);
-    final rows = [
-      ...archive.query(
-          sinceMs: sinceMs,
-          untilMs: untilMs,
-          only: p['only'],
-          types: kinds,
-          ownOnly: ownOnly,
-          // XPRS.md 12.1: mail is held for its addressee and never offered to
-          // a third party. Without this a public archiver's page was twelve
-          // of everybody's sealed DMs, and the asker's own mail competed with
-          // all of them for the slots (the C61, 2026-09-15).
-          mailFor: from,
-          limit: pageSize + 1)
-    ];
-    // The rooms this station keeps are served to whoever asks, public
-    // archiver or not (XPRS.md 12): a room is undirected talk said to
-    // everybody in range, and a neighbour who was away has nobody else in
-    // earshot to read it from. Answered from its own words alone, a private
-    // phone left the phone beside it with a different Regional room for
-    // days (C61 and TANK2, 2026-12-01).
-    if (ownOnly) {
-      final roomKinds = [
-        for (final k in kinds)
-          if (roomTalk.contains(k)) k
-      ];
-      if (roomKinds.isNotEmpty) {
-        final have = {for (final r in rows) r['id']};
-        rows
-          ..addAll([
-            for (final r in archive.query(
-                sinceMs: sinceMs,
-                untilMs: untilMs,
-                only: p['only'],
-                types: roomKinds,
-                to: const [''],
-                limit: pageSize + 1))
-              if (have.add(r['id'])) r
-          ])
-          ..sort((a, b) =>
-              ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
-        if (rows.length > pageSize + 1) rows.length = pageSize + 1;
-      }
-    }
-    rows
-      // XPRS.md 9.11: never served out of range. A record whose scope does
-      // not admit the bearer this answer leaves on stays here (a Local-room
-      // message asked for over Reticulum), and so does one heard on a bearer
-      // wider than its scope. Our own records were sent in range.
-      ..removeWhere((r) {
-        final pk = XprsPacket.parse(r['wire'] as String? ?? '');
-        if (pk == null) return false;
-        final reach = xprsScopeReach(pk);
-        if (!xprsReachAdmits(reach, xprsBearerReach(bearer))) return true;
-        final own = r['own'] == true || r['own'] == 1;
-        return !own &&
-            !xprsReachAdmits(reach, xprsBearerReach(r['bearer'] as String? ?? ''));
-      });
-    // A hosted room's rows go to whom it is shared with and to nobody else
-    // (10.10.1), whatever else the ask matched.
-    if (hostedRoom != null) {
-      rows.removeWhere((r) => _withheldRoomRow(r, onlyBase, from));
-    }
+    final paged = _page(p,
+        from: from,
+        person: person,
+        selfBase: selfBase,
+        servingRoom: servingRoom,
+        onlyBase: onlyBase,
+        bearer: bearer,
+        now: now,
+        size: pageSize);
+    final rows = paged.rows;
     answered++;
 
-    if (rows.isEmpty) {
+    if (rows.isEmpty && paged.until == null) {
       // Logged because an unexpected 404 is the first thing a person
       // debugging a silent replay needs to see.
       LogService.instance
@@ -656,8 +598,8 @@ class XprsHistoryServer {
     }
     if (!selfIsAsking) _recordAsk(from, now);
 
-    final more = rows.length > pageSize;
-    final page = _withArchiverObservations(archive, rows.take(pageSize));
+    final more = paged.until != null;
+    final page = _withArchiverObservations(archive, rows);
     // The keys ride the same page (12.9.4): an observation about the asked
     // callsign is signed by its OBSERVER, and an asker who has never met
     // that observer cannot verify it — so a page of sightings without the
@@ -666,7 +608,7 @@ class XprsHistoryServer {
     // the page, once each, before the observations they vouch for.
     {
       final signers = <String>{};
-      for (final r in rows.take(pageSize)) {
+      for (final r in rows) {
         if (r['type'] == 'observation') {
           final s = (r['from'] as String? ?? '').trim();
           if (s.isNotEmpty && s != from) signers.add(s);
@@ -682,9 +624,14 @@ class XprsHistoryServer {
       }
       page.insertAll(0, ids);
     }
+    final until = paged.until;
     void control(int code) {
-      if (!directedOnly) return _airControl(selfBase, from, cmdId, code);
-      final r = _result(selfBase, from, cmdId, code);
+      if (!directedOnly) {
+        return _airControl(selfBase, from, cmdId, code,
+            until: code == 206 ? until : null);
+      }
+      final r = _result(selfBase, from, cmdId, code,
+          until: code == 206 ? until : null);
       if (r != null) unawaited(_sendDirected(from, r.encode()));
     }
 
@@ -881,9 +828,108 @@ class XprsHistoryServer {
     _airControl(selfBase, from, cmdId, lines.length > pageSize ? 206 : 200);
   }
 
+  /// One page of a `cmd:history` answer, the same on every door: what [from]
+  /// may be served of the asked window, newest first, at most [size].
+  ///
+  /// [until] is set when more is held than the page carries: the `ts:` of
+  /// the oldest record the page covers, which the 206 says (11.2.1). It is
+  /// taken BEFORE the records this answer may not carry are dropped (a scope
+  /// the bearer does not admit, a hosted room not shared), so a page thinned
+  /// by them still says 206 and still says where to go on from; counting
+  /// after the drop answered 200 on a window that held more.
+  ({List<Map<String, dynamic>> rows, String? until}) _page(XprsPacket p,
+      {required String from,
+      required String person,
+      required String selfBase,
+      required bool servingRoom,
+      required String onlyBase,
+      required String bearer,
+      required int now,
+      required int size}) {
+    final archive = XprsArchive.instance;
+    final sinceMs = xprsParseTs(p['since']);
+    final untilMs = xprsParseTs(p['until']) ?? (now + 1);
+    final kinds = _kinds(p) ?? XprsArchive.kXprsTalk.toList();
+    final ownOnly = !servingRoom &&
+        !_fellowMember(p['only'], from, person) &&
+        _ownOnlyFor(from, selfBase: selfBase);
+    final raw = [
+      ...archive.query(
+          sinceMs: sinceMs,
+          untilMs: untilMs,
+          only: p['only'],
+          types: kinds,
+          ownOnly: ownOnly,
+          // XPRS.md 12.1: mail is held for its addressee and never offered
+          // to a third party. Without this a public archiver's page was
+          // twelve of everybody's sealed DMs, and the asker's own mail
+          // competed with all of them for the slots (the C61, 2026-09-15).
+          mailFor: from,
+          limit: size + 1)
+    ];
+    // The rooms this station keeps are served to whoever asks, public
+    // archiver or not (XPRS.md 12): a room is undirected talk said to
+    // everybody in range, and a neighbour who was away has nobody else in
+    // earshot to read it from. Answered from its own words alone, a private
+    // phone left the phone beside it with a different Regional room for
+    // days (C61 and TANK2, 2026-12-01).
+    if (ownOnly) {
+      final roomKinds = [
+        for (final k in kinds)
+          if (roomTalk.contains(k)) k
+      ];
+      if (roomKinds.isNotEmpty) {
+        final have = {for (final r in raw) r['id']};
+        raw
+          ..addAll([
+            for (final r in archive.query(
+                sinceMs: sinceMs,
+                untilMs: untilMs,
+                only: p['only'],
+                types: roomKinds,
+                to: const [''],
+                limit: size + 1))
+              if (have.add(r['id'])) r
+          ])
+          ..sort((a, b) =>
+              ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
+      }
+    }
+    final more = raw.length > size;
+    final covered = raw.take(size).toList();
+    String? until;
+    if (more) {
+      var oldest = (covered.last['ts'] as num?)?.toInt();
+      for (final r in covered) {
+        final t = (r['ts'] as num?)?.toInt();
+        if (t != null && (oldest == null || t < oldest)) oldest = t;
+      }
+      if (oldest != null) until = xprsNowTs(oldest * 1000);
+    }
+    // XPRS.md 9.11: never served out of range. A record whose scope does
+    // not admit the bearer this answer leaves on stays here (a Local-room
+    // message asked for over Reticulum), and so does one heard on a bearer
+    // wider than its scope. Our own records were sent in range.
+    covered.removeWhere((r) {
+      final pk = XprsPacket.parse(r['wire'] as String? ?? '');
+      if (pk == null) return false;
+      final reach = xprsScopeReach(pk);
+      if (!xprsReachAdmits(reach, xprsBearerReach(bearer))) return true;
+      final own = r['own'] == true || r['own'] == 1;
+      return !own &&
+          !xprsReachAdmits(reach, xprsBearerReach(r['bearer'] as String? ?? ''));
+    });
+    // A hosted room's rows go to whom it is shared with and to nobody else
+    // (10.10.1), whatever else the ask matched.
+    if (hostedRoom != null) {
+      covered.removeWhere((r) => _withheldRoomRow(r, onlyBase, from));
+    }
+    return (rows: covered, until: until);
+  }
+
   void _airControl(String self, String to, String cmdId, int code,
-      {String? m, int? size}) {
-    final p = _result(self, to, cmdId, code, m: m, size: size);
+      {String? m, int? size, String? until}) {
+    final p = _result(self, to, cmdId, code, m: m, size: size, until: until);
     if (p == null) return;
     // A slot per answer: keyed by the code alone, two askers answered the
     // same code within the slot's life shared one advert and the second
@@ -893,13 +939,14 @@ class XprsHistoryServer {
   }
 
   XprsPacket? _result(String self, String to, String cmdId, int code,
-      {String? m, int? size}) {
+      {String? m, int? size, String? until}) {
     final now = DateTime.now().toUtc();
     String two(int n) => n.toString().padLeft(2, '0');
     final ts = '${now.year}-${two(now.month)}-${two(now.day)}_'
         '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
     var p = XprsPacket.parse('t:result f:$self d:$to ts:$ts r:$cmdId '
         'code:$code${size == null ? '' : ' size:$size'}'
+        '${until == null ? '' : ' until:$until'}'
         '${m == null ? '' : ' m:$m'}');
     if (p == null) return null;
     final d = _keyFor(self);
@@ -1011,49 +1058,35 @@ class XprsHistoryServer {
       ];
     }
     final servingRoom = roomVerdict == true;
-    final rows = archive.query(
-        sinceMs: xprsParseTs(cmd['since']),
-        untilMs: xprsParseTs(cmd['until']) ?? (now + 1),
-        only: cmd['only'],
-        types: _kinds(cmd) ?? XprsArchive.kXprsTalk.toList(),
-        limit: inlinePageSize + 1,
-        ownOnly: !servingRoom &&
-            !_fellowMember(cmd['only'], from, person) &&
-            _ownOnlyFor(from, selfBase: selfBase),
-        mailFor: from); // 12.1, as on every other lane
-    // 9.11, as on the paced door: nothing leaves on a bearer its scope does
-    // not admit, nor anything this station heard out of its range.
-    rows.removeWhere((r) {
-      final pk = XprsPacket.parse(r['wire'] as String? ?? '');
-      if (pk == null) return false;
-      final reach = xprsScopeReach(pk);
-      if (!xprsReachAdmits(reach, xprsBearerReach(bearer))) return true;
-      final own = r['own'] == true || r['own'] == 1;
-      return !own &&
-          !xprsReachAdmits(
-              reach, xprsBearerReach(r['bearer'] as String? ?? ''));
-    });
-    if (hostedRoom != null) {
-      rows.removeWhere((r) => _withheldRoomRow(r, onlyBase, from));
-    }
+    final paged = _page(cmd,
+        from: from,
+        person: person,
+        selfBase: selfBase,
+        servingRoom: servingRoom,
+        onlyBase: onlyBase,
+        bearer: bearer,
+        now: now,
+        size: inlinePageSize);
+    final rows = paged.rows;
     lap('query');
     answered++;
-    if (rows.isEmpty) {
+    if (rows.isEmpty && paged.until == null) {
       final out = [
         if (_result(selfBase, from, cmdId, 404) case final p?) p.encode()
       ];
       lap('answer');
       return out;
     }
-    final more = rows.length > inlinePageSize;
-    final records = _withArchiverObservations(archive, rows.take(inlinePageSize));
+    final records = _withArchiverObservations(archive, rows);
     for (final w in records) {
       bytesServed += w.length;
     }
     return [
       if (_result(selfBase, from, cmdId, 202) case final p?) p.encode(),
       ...records,
-      if (_result(selfBase, from, cmdId, more ? 206 : 200) case final p?)
+      if (_result(selfBase, from, cmdId, paged.until != null ? 206 : 200,
+              until: paged.until)
+          case final p?)
         p.encode(),
     ];
   }

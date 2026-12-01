@@ -1256,7 +1256,14 @@ class XprsCatchup {
       // boundary packet is free"). A continuation that reaches back no
       // further than the last one is a loop: the window waits for the next
       // one instead of asking again every few seconds.
-      final oldest = w.pageOldestMs;
+      // The station says where its page stopped (`until:` on the 206), and
+      // that wins over what was counted here: every replay on the air looks
+      // like this one's (an original, old, inside the window), and with a
+      // week-back ask on every phone at once the C61 took another station's
+      // Global message for TANK2's oldest and skipped two days of the page
+      // it was owed (2026-12-01). A station that does not say keeps the count.
+      final said = xprsParseTs(p['until']);
+      final oldest = said ?? w.pageOldestMs;
       final next = oldest == null ? null : (oldest ~/ 1000) * 1000 + 1000;
       final prev = w.untilMs;
       final progressed = next != null && (prev == null || next < prev);
