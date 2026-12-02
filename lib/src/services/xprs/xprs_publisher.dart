@@ -1995,6 +1995,7 @@ class XprsPublisher {
     // authenticates itself.
     if (!verbatim &&
         !datagram &&
+        xprsSignsByDefault(p) &&
         call.isNotEmpty &&
         // Any of our names, not only the active one: a conversation keeps the
         // issued callsign it began under (XprsSelf), and a 1:1 from a name
@@ -2005,7 +2006,7 @@ class XprsPublisher {
       if (d != null) p = xprsSign(p, d);
     } else if (!verbatim &&
         !datagram &&
-        !p.has('sig') &&
+        xprsSignsByDefault(p) &&
         DeviceIdentity.instance.ready &&
         DeviceIdentity.instance.isDevice(from)) {
       // The device's X3 is the archiver (docs/architecture.md, "The device
@@ -2014,7 +2015,7 @@ class XprsPublisher {
       // place, as the person's are above.
       final d = DeviceIdentity.instance.scalar;
       if (d != null) p = xprsSign(p, d);
-    } else if (!verbatim && !datagram && !p.has('sig')) {
+    } else if (!verbatim && !datagram && xprsSignsByDefault(p)) {
       // A bot this install runs (XPRS.md 3.3) signs with its own key: the
       // third signer, beside the person and the device.
       final d = XprsBots.instance.scalarFor(from);
@@ -2488,3 +2489,11 @@ class XprsPublisher {
     return (wires: out, whole: signedJoined);
   }
 }
+
+/// Whether the publisher signs [p] for its author on the way out (9.1: a
+/// station signs by default). Not when it is signed already, and never a part
+/// of a split message (6.6): 9.1.1 signs a split message ONCE, over the packet
+/// the parts reassemble into, and the splitter puts that signature on the
+/// last part. Signing the others separately gave every part a signature over
+/// itself, which no receiver can verify (the archive files them unverified).
+bool xprsSignsByDefault(XprsPacket p) => !p.has('sig') && !p.has('n');
