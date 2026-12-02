@@ -1228,6 +1228,10 @@ alone, without a job's own loop.
 **Many rows a statement.** zx takes `INSERT ... VALUES (...), (...), ...`;
 50 to 100 rows a statement cost a fifth of one row at a time (more through
 `ZxDatabaseAsync`, where each statement is a round trip to its worker).
+But zx reads `WHERE k IN (?, ?, ...)` as a filter over the whole table, never
+through an index: ask keyed questions one at a time through a prepared
+statement (`db.prepare`), and to learn which rows of a batch were new, use
+`INSERT OR IGNORE` and `SELECT changes()`.
 
 **A bar whose size is not known yet.** People rows take `progress: -1`
 (a moving bar); the foreground notification takes
