@@ -335,4 +335,14 @@ void main() {
 
     expect(shelf.list().single.files, 70);
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('an archive nothing names (an interrupted copy) is removed at start', () async {
+    await shelf.stopForTest();
+    final home = Directory('${dir.path}/collections')..createSync(recursive: true);
+    final orphan = File('${home.path}/Half-made.zx')..writeAsBytesSync(List.filled(4096, 1));
+    File('${orphan.path}.zx-lock').writeAsStringSync('');
+    await shelf.start(dir: home.path);
+    expect(orphan.existsSync(), isFalse);
+    expect(File('${orphan.path}.zx-lock').existsSync(), isFalse);
+  });
 }

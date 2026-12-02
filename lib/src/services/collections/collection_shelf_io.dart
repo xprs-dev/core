@@ -290,12 +290,37 @@ class XprsCollectionShelf {
         _listChanged();
       }));
     _listChanged();
+    await _dropOrphans(kept);
     // Work cut short (the app stopped, the phone restarted) goes on.
     for (final j in List.of(_pending)) {
       final path = j['path'] ?? '';
       if (!_own.contains(path)) continue;
       unawaited(_filesUnder(j['from'] ?? '', at: j['at'] ?? '')
           .then((files) => _runJob(path, files, j['kind'] ?? 'add')));
+    }
+  }
+
+  /// Archives in [dir] that nothing names (neither made here nor a kept
+  /// copy): what a collection interrupted while it still copied its files
+  /// left behind, gigabytes on a phone. Removed, with their lock files.
+  Future<void> _dropOrphans(List<String> kept) async {
+    final d = Directory(dir);
+    if (!await d.exists()) return;
+    final named = {
+      for (final p in [..._own, ...kept]) File(p).absolute.path,
+    };
+    await for (final e in d.list(followLinks: false)) {
+      if (e is! File || !e.path.endsWith('.zx')) continue;
+      if (named.contains(e.absolute.path)) continue;
+      try {
+        final size = await e.length();
+        await e.delete();
+        final lock = File('${e.path}.zx-lock');
+        if (await lock.exists()) await lock.delete();
+        LogService.instance.add('collections: removed ${e.path} ($size bytes), named by nothing');
+      } catch (err) {
+        LogService.instance.add('collections: ${e.path} not removed: $err');
+      }
     }
   }
 
