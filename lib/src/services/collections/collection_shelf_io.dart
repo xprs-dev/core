@@ -18,17 +18,21 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import '../../platform/core_host.dart';
+import '../../platform/off_thread.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 
 import '../../profile/profile_service.dart';
 import '../../profile/storage_paths.dart';
+import '../../storage/store_db.dart';
 import '../events/wapp_event_broker.dart';
 import '../log_service.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_group_keys.dart';
+import '../xprs/xprs_files.dart';
 import '../xprs/xprs_folder.dart' show xprsFileRefOf;
 import '../xprs/xprs_id.dart';
 import '../xprs/xprs_ingest.dart';
@@ -43,7 +47,8 @@ import 'collection.dart';
 import 'collection_book_io.dart';
 import 'collection_follow_io.dart';
 import 'collection_pool_io.dart';
-import 'collection_hash_io.dart';
+import 'collection_job_io.dart';
+import 'collection_state_io.dart';
 import 'collection_served_io.dart';
 
 /// One collection on the shelf, as a screen lists it.
@@ -128,9 +133,10 @@ class XprsCollectionShelf {
   /// Mints a new collection's own key (its `X6`, plan-collections §2b.1)
   /// named [name]: its callsign and nsec, kept with the group keys. A test
   /// replaces it.
-  ({String x6, String nsec})? Function(String name) mintKey = (name) {
+  Future<({String x6, String nsec})?> Function(String name) mintKey = (name) async {
     final keys = XprsGroupKeys.instance;
-    final g = keys.create(nick: name, prefix: 'X6');
+    final pair = await offThread((_) => NostrCrypto.generateKeyPair(), null, debugLabel: 'collection-key');
+    final g = keys.create(nick: name, prefix: 'X6', pair: pair);
     final nsec = g == null ? null : keys.nsecFor(g.callsign);
     return nsec == null ? null : (x6: g!.callsign, nsec: nsec);
   };
@@ -177,17 +183,24 @@ class XprsCollectionShelf {
   final StreamController<CollectionJob> _jobChanges = StreamController.broadcast();
   Stream<CollectionJob> get jobChanges => _jobChanges.stream;
 
-  /// The jobs running now.
+  /// The jobs in hand: the one running first, then those waiting.
   List<CollectionJob> get jobs => List.of(_jobs.values);
 
-  /// Hashes already worked out, by `<file on disk>|<size>|<modified ms>`,
-  /// so a job resumed or a folder added again is not read twice.
-  Map<String, String>? _hashes;
+  /// Files listed by reference per version: a version per batch of at most
+  /// this many files or [batchMs] of work, so an interrupted job keeps what
+  /// it did and a follower sees the collection grow without a version per
+  /// handful of files (a version is a generation of the archive).
+  static int batchMax = 5000;
+  static int batchMs = 30000;
 
-  /// Files listed by reference per version: a version per batch, so an
-  /// interrupted job keeps what it did and a follower sees the collection
-  /// grow.
-  static const int refBatch = 200;
+  /// The worker of the job running now (one at a time: a card is read by
+  /// one reader, and each job's progress is honest).
+  SendPort? _worker;
+  Isolate? _workerIso;
+
+  /// The file index the job worker writes (collection_job_io.dart), read
+  /// here by keyed lookups only: what a holder serves by hash.
+  ZxSqlDb? _index;
 
   /// Files people submitted to own collections, waiting for a moderator
   /// (plan-collections §2b.3), by `X6`, oldest first.
@@ -222,14 +235,15 @@ class XprsCollectionShelf {
     if (_started) return;
     _started = true;
     _dir = dir;
+    final st = CollectionState.at(this.dir);
     try {
-      final f = File('${this.dir}/shelf.json');
-      if (await f.exists()) {
-        final j = jsonDecode(await f.readAsString());
-        for (final p in (j is Map ? j['own'] as List? : null) ?? const []) {
-          if (p is String && await File(p).exists()) _own.add(p);
-        }
-        for (final e in ((j as Map)['roots'] as Map? ?? const {}).entries) {
+      await st.open();
+      final j = await st.getOrImport('shelf', '${this.dir}/shelf.json');
+      for (final p in (j is Map ? j['own'] as List? : null) ?? const []) {
+        if (p is String && await File(p).exists()) _own.add(p);
+      }
+      if (j is Map) {
+        for (final e in (j['roots'] as Map? ?? const {}).entries) {
           _roots['${e.key}'] = Map<String, String>.from(e.value as Map);
         }
         _pending.addAll([
@@ -237,45 +251,38 @@ class XprsCollectionShelf {
             if (x is Map) Map<String, String>.from(x)
         ]);
       }
+      final subs = await st.getOrImport('submissions', '${this.dir}/submissions.json');
+      for (final e in (subs is Map ? subs : const {}).entries) {
+        _submissions['${e.key}'] = [
+          for (final x in e.value as List) Map<String, Object?>.from(x as Map)
+        ];
+      }
+      final mods = await st.getOrImport('moderators', '${this.dir}/moderators.json');
+      if (mods is Map) {
+        for (final e in (mods['of'] as Map? ?? const {}).entries) {
+          _moderators['${e.key}'] = Map<String, String>.from(e.value as Map);
+        }
+        for (final x in (mods['moderating'] as List? ?? const [])) {
+          _moderating['$x'] = 1;
+        }
+        for (final e in (mods['offers'] as Map? ?? const {}).entries) {
+          _offers['${e.key}'] = Map<String, String>.from(e.value as Map);
+        }
+        _asked.addAll(Map<String, String>.from(mods['asked'] as Map? ?? const {}));
+      }
+      // What the hash cache was before the file index: nothing reads it.
+      final old = File('${this.dir}/hashes.json');
+      if (await old.exists()) await old.delete();
     } catch (e) {
-      LogService.instance.add('collections: shelf not read: $e');
+      LogService.instance.add('collections: state not read: $e');
     }
     final follows = XprsCollectionFollows.instance;
     final kept = [
       for (final f in follows.follows)
-        if (f.keepPath case final p? when File(p).existsSync()) p,
+        if (f.keepPath case final p?) p,
     ];
-    try {
-      final f = File('${this.dir}/submissions.json');
-      if (await f.exists()) {
-        final j = jsonDecode(await f.readAsString()) as Map;
-        for (final e in j.entries) {
-          _submissions['${e.key}'] = [
-            for (final x in e.value as List) Map<String, Object?>.from(x as Map)
-          ];
-        }
-      }
-    } catch (e) {
-      LogService.instance.add('collections: submissions not read: $e');
-    }
-    try {
-      final f = File('${this.dir}/moderators.json');
-      if (await f.exists()) {
-        final j = jsonDecode(await f.readAsString()) as Map;
-        for (final e in (j['of'] as Map? ?? const {}).entries) {
-          _moderators['${e.key}'] = Map<String, String>.from(e.value as Map);
-        }
-        for (final x in (j['moderating'] as List? ?? const [])) {
-          _moderating['$x'] = 1;
-        }
-        for (final e in (j['offers'] as Map? ?? const {}).entries) {
-          _offers['${e.key}'] = Map<String, String>.from(e.value as Map);
-        }
-        _asked.addAll(Map<String, String>.from(j['asked'] as Map? ?? const {}));
-      }
-    } catch (e) {
-      LogService.instance.add('collections: moderators not read: $e');
-    }
+    XprsFileServer.instance.addResolver(_heldByRef);
+    XprsServedCollection.byRef = _byRef;
     XprsIngest.heardListeners.add(_onHeard);
     XprsServedCollection.stateDir ??= this.dir;
     XprsServedCollection.diskOf = diskOf;
@@ -291,13 +298,13 @@ class XprsCollectionShelf {
       }));
     _listChanged();
     await _dropOrphans(kept);
-    // Work cut short (the app stopped, the phone restarted) goes on.
-    for (final j in List.of(_pending)) {
-      final path = j['path'] ?? '';
-      if (!_own.contains(path)) continue;
-      unawaited(_filesUnder(j['from'] ?? '', at: j['at'] ?? '')
-          .then((files) => _runJob(path, files, j['kind'] ?? 'add')));
+    // Work cut short (the app stopped, the phone restarted) goes on where
+    // it was: the worker kept what it had looked at and read.
+    _pending.removeWhere((j) => !_own.contains(j['path']));
+    for (final j in _pending) {
+      _queue(j);
     }
+    _next();
   }
 
   /// Archives in [dir] that nothing names (neither made here nor a kept
@@ -311,6 +318,8 @@ class XprsCollectionShelf {
     };
     await for (final e in d.list(followLinks: false)) {
       if (e is! File || !e.path.endsWith('.zx')) continue;
+      final base = e.path.split('/').last;
+      if (base == 'collections.zx' || base == indexFile) continue;
       if (named.contains(e.absolute.path)) continue;
       try {
         final size = await e.length();
@@ -328,14 +337,22 @@ class XprsCollectionShelf {
   final List<Map<String, String>> _pending = [];
 
   Future<void> stopForTest() async {
-    for (final j in _jobs.values) {
-      j._cancel?.call();
-    }
+    _worker?.send('stop');
+    _workerIso?.kill(priority: Isolate.immediate);
+    _worker = null;
+    _workerIso = null;
+    if (_jobs.isNotEmpty) await CoreHost.keepAlive.release('collections');
+    XprsFileServer.instance.removeResolver(_heldByRef);
+    XprsServedCollection.byRef = null;
     await XprsServedCollection.stopAllForTest();
+    try {
+      _index?.dispose();
+    } catch (_) {}
+    _index = null;
+    CollectionState.closeAll();
     _jobs.clear();
     _pending.clear();
     _roots.clear();
-    _hashes = null;
     for (final s in _subs) {
       await s.cancel();
     }
@@ -395,10 +412,11 @@ class XprsCollectionShelf {
           files: s?.files ?? 0));
     }
     for (final f in XprsCollectionFollows.instance.follows) {
-      // Kept once the copy is here: until its first bytes arrive it is
-      // still read from the news, never from a file that is not there yet.
+      // Kept once the copy is here (read once it arrived, [_look]): until
+      // then it is still read from the news, never from a file that is not
+      // there yet. No look at the disk while the list is drawn.
       final want = f.keepPath;
-      final kp = want != null && File(want).existsSync() ? want : null;
+      final kp = want != null && _seen.containsKey(File(want).absolute.path) ? want : null;
       final s = kp == null ? null : _seen[File(kp).absolute.path];
       out.add(ShelfRow(
           id: f.id,
@@ -450,9 +468,10 @@ class XprsCollectionShelf {
   /// progress the list shows; answered as soon as it exists.
   void create(String req, String name, String folder) => unawaited(() async {
         try {
-          final files = await _filesUnder(folder);
-          if (files.isEmpty) throw StateError('nothing to add in $folder');
-          final minted = mintKey(name);
+          if (!await FileSystemEntity.isDirectory(folder) && !await File(folder).exists()) {
+            throw StateError('$folder is not on this device');
+          }
+          final minted = await mintKey(name);
           if (minted == null) throw StateError('no key store for collections');
           final key = minted.nsec;
           await Directory(dir).create(recursive: true);
@@ -464,54 +483,264 @@ class XprsCollectionShelf {
           await b.close();
           path = File(path).absolute.path;
           _own.add(path);
-          _roots[path] = {'': Directory(folder).absolute.path};
-          _pending.add({'path': path, 'from': folder, 'at': '', 'kind': 'create'});
-          await _saveShelf();
-          await XprsServedCollection.startAll([path]);
+          _roots[path] = {'': File(folder).absolute.path};
           await _look(path);
-          // The job is on the shelf before the answer, so whoever asks next
-          // sees it running.
-          final run = _runJob(path, files, 'create');
-          _answer(req, {'id': _seen[path]?.id ?? '', 'path': path, 'files': files.length});
-          await run;
+          // On the shelf, with its job, before the answer and before it is
+          // served: whoever asks next sees it looking at the folder, before
+          // a single file is touched.
+          _start(path, {'from': folder, 'at': '', 'kind': 'create'});
+          _answer(req, {'id': _seen[path]?.id ?? '', 'path': path});
+          await XprsServedCollection.startAll([path]);
         } catch (e) {
           _fail(req, e);
         }
       }());
 
   /// Adds every file under [from] (a file or a folder) at [at] in own
-  /// collection [id]. Answers `{"version":n}`.
+  /// collection [id]. Answers `{"queued":bool}` at once; the job tells the
+  /// rest.
   void add(String req, String id, String from, {String at = ''}) => unawaited(() async {
         try {
           final path = File(_ownPath(id)).absolute.path;
           if (keyOf(id).isEmpty) throw StateError('the key of $id is not on this device');
           if (_jobs.containsKey(path)) throw StateError('still working on it: wait or cancel');
-          final files = await _filesUnder(from, at: at);
-          if (files.isEmpty) throw StateError('nothing to add in $from');
+          final isDir = await FileSystemEntity.isDirectory(from);
+          if (!isDir && !await File(from).exists()) throw StateError('$from is not on this device');
           // Where these files are: the folder (or the one file) at [at].
           final base = at.replaceAll(RegExp(r'/+$'), '');
-          final key = await FileSystemEntity.isDirectory(from)
+          final key = isDir
               ? base
               : (base.isEmpty ? from.split('/').last : '$base/${from.split('/').last}');
           (_roots[path] ??= {})[key] = File(from).absolute.path;
-          _pending.add({'path': path, 'from': from, 'at': at, 'kind': 'add'});
-          await _saveShelf();
-          final run = _runJob(path, files, 'add');
-          _answer(req, {'files': files.length});
-          await run;
+          _start(path, {'from': from, 'at': at, 'kind': 'add'});
+          _answer(req, {'queued': _jobs[path]?.state == 'queued'});
         } catch (e) {
           _fail(req, e);
         }
       }());
 
-  /// Stops the work on [id]; what was listed stays listed.
+  /// Stops the work on [id] (running or waiting); what was listed stays
+  /// listed.
   bool cancel(String id) {
     final p = pathOf(id);
-    final j = p == null ? null : _jobs[File(p).absolute.path];
+    final zx = p == null ? null : File(p).absolute.path;
+    final j = zx == null ? null : _jobs[zx];
     if (j == null) return false;
     j.cancelled = true;
-    j._cancel?.call();
+    if (j.state == 'queued') {
+      _jobs.remove(zx);
+      _pending.removeWhere((x) => x['path'] == zx);
+      _saveShelf();
+      j.state = 'cancelled';
+      _told(zx!, j, force: true);
+      _listChanged();
+    } else {
+      _worker?.send('stop');
+    }
     return true;
+  }
+
+  /// The name of the file index in [dir].
+  static const String indexFile = 'collection_files.zx';
+
+  /// Saves job [j] (`{from, at, kind}`) of [zxPath] and queues it.
+  void _start(String zxPath, Map<String, String> j) {
+    final saved = {'path': zxPath, ...j};
+    _pending.add(saved);
+    _saveShelf();
+    _queue(saved);
+    _next();
+  }
+
+  void _queue(Map<String, String> j) {
+    final zx = j['path']!;
+    if (_jobs.containsKey(zx)) return;
+    final job = CollectionJob(
+        id: _seen[zx]?.id ?? '', kind: j['kind'] ?? 'add', name: _seen[zx]?.name ?? '')
+      ..state = 'queued'
+      .._spec = j;
+    _jobs[zx] = job;
+    _told(zx, job, force: true);
+    _listChanged();
+  }
+
+  /// Starts the first job waiting when none runs.
+  void _next() {
+    if (_worker != null || _starting) return;
+    final first = _jobs.entries.where((e) => e.value.state == 'queued').firstOrNull;
+    if (first == null) return;
+    _starting = true;
+    unawaited(_runJob(first.key, first.value).whenComplete(() => _starting = false));
+  }
+
+  bool _starting = false;
+
+  /// Runs [job] on its worker (collection_job_io.dart): it looks at the
+  /// folder, reads what it has not read, and hands batches here, each
+  /// written into the collection as one version, signed. While it runs
+  /// this device stays awake (the foreground service on a phone,
+  /// performance.md §8.2); its progress is told on [changedTopic] and
+  /// [jobChanges] from its first moment.
+  Future<void> _runJob(String zxPath, CollectionJob job) async {
+    final key = keyOf(job.id);
+    if (key.isEmpty) {
+      _end(zxPath, job, 'failed', 'the key of ${job.id} is not on this device');
+      return;
+    }
+    job.state = 'running';
+    job.phase = 'looking';
+    _told(zxPath, job, force: true);
+    if (_jobs.values.where((j) => j.state == 'running').length == 1) {
+      await CoreHost.keepAlive.hold('collections');
+    }
+    final spec = job._spec ?? const {};
+    final store = '$dir/$indexFile';
+    try {
+      final w = await collectionJobSpawn(
+          store: store,
+          secret: storeSecretFor(store),
+          spec: CollectionJobSpec(zxPath, [(spec['from'] ?? '', spec['at'] ?? '')]),
+          batchMax: batchMax,
+          batchMs: batchMs,
+          onMessage: (m) => _fromWorker(zxPath, job, key, m));
+      _worker = w.to;
+      _workerIso = w.iso;
+      if (job.cancelled) _worker?.send('stop');
+    } catch (e) {
+      _end(zxPath, job, 'failed', '$e');
+    }
+  }
+
+  /// What the worker of [job] says (see collection_job_io.dart).
+  void _fromWorker(String zxPath, CollectionJob job, String key, List m) {
+    // A worker's last words after the shelf stopped (a profile switch, a
+    // test's tear-down): nobody to tell.
+    if (!identical(_jobs[zxPath], job)) return;
+    switch (m[0]) {
+      case 'looking':
+        job.phase = 'looking';
+        job.files = m[1] as int;
+        job.bytes = m[2] as int;
+        job.done = m[3] as int;
+        _told(zxPath, job);
+      case 'reading':
+        job.phase = 'reading';
+        job.done = m[1] as int;
+        job.files = m[2] as int;
+        job.bytesDone = m[3] as int;
+        job.bytes = m[4] as int;
+        job.current = m[5] as String;
+        _told(zxPath, job);
+      case 'batch':
+        final id = m[1];
+        final refs = [
+          for (final r in m[2] as List)
+            (path: (r as List)[0] as String, size: r[1] as int, shaHex: r[2] as String),
+        ];
+        unawaited(() async {
+          try {
+            final t = DateTime.now().millisecondsSinceEpoch;
+            await CollectionBookPool.instance.use(zxPath, (b) => b.addRefs(refs, signKey: key));
+            _perf['writeMs'] = (_perf['writeMs'] ?? 0) + DateTime.now().millisecondsSinceEpoch - t;
+            _worker?.send(['ack', id]);
+          } catch (e) {
+            // Not listed: the worker keeps them to read again next time.
+            job.error = '$e';
+            _worker?.send('stop');
+          }
+        }());
+      case 'end':
+        job.failed = m[2] as int;
+        _lastPerf = Map<String, int>.from(m[4] as Map);
+        _addPerf(_lastPerf);
+        if (m[2] as int > 0) {
+          LogService.instance.add('collections: ${job.name}: ${m[2]} files could not be read '
+              '(the first: ${m[3]})');
+        }
+        _finished = (m[1] as String, m[1] == 'failed' ? m[3] as String? : job.error);
+      case 'exit':
+        final (state, error) = _finished ?? ('failed', job.error ?? 'the work stopped');
+        _finished = null;
+        _worker = null;
+        _workerIso = null;
+        _end(zxPath, job, state, error);
+    }
+  }
+
+  (String, String?)? _finished;
+
+  /// What the jobs cost since the last `perf:` line (performance.md §8.5),
+  /// and the main isolate's share: writing each batch into the collection.
+  final Map<String, int> _perf = {};
+  bool _perfOn = false;
+  void _addPerf(Map<String, int> m) {
+    m.forEach((k, v) => _perf[k] = (_perf[k] ?? 0) + v);
+    if (_perfOn) return;
+    _perfOn = true;
+    CoreHost.perfSources['collection-job'] = () {
+      final out = Map<String, int>.of(_perf);
+      _perf.clear();
+      return out;
+    };
+  }
+
+  /// The last job's costs, for a test or a tool (not cleared by the line).
+  Map<String, int> get lastPerf => Map.of(_lastPerf);
+  Map<String, int> _lastPerf = {};
+
+  void _end(String zxPath, CollectionJob job, String state, String? error) => unawaited(() async {
+        job.state = state;
+        job.error = state == 'done' ? null : error;
+        if (state != 'failed') _pending.removeWhere((p) => p['path'] == zxPath);
+        await _saveShelf();
+        // The list shows the new count before the job leaves it, and the
+        // job's last word comes after: whoever waits on either sees it done.
+        await _look(zxPath);
+        _jobs.remove(zxPath);
+        _told(zxPath, job, force: true);
+        _listChanged();
+        if (!_jobs.values.any((j) => j.state == 'running')) {
+          await CoreHost.keepAlive.release('collections');
+        }
+        _next();
+      }());
+
+  /// A file listed by reference that this device holds, by its hash: looked
+  /// up in the file index (one keyed read), served from where it is.
+  XprsHeldFile? _heldByRef(String shaHex) {
+    final r = _byRef(shaHex);
+    if (r == null) return null;
+    final name = r.path.split('/').last;
+    final dot = name.lastIndexOf('.');
+    return XprsHeldFile(
+        reader: (o, n) => XprsServedCollection.readDisk(r.disk, r.size, r.mtime, o, n),
+        shaHex: shaHex.toLowerCase(),
+        size: r.size,
+        name: name,
+        ext: dot > 0 ? name.substring(dot + 1).toLowerCase() : '');
+  }
+
+  /// Where the file with hash [shaHex] of an own collection is on this
+  /// device (and its size and time when it was read), or null.
+  ({String path, String disk, int size, int mtime})? _byRef(String shaHex) {
+    if (shaHex.length != 64) return null;
+    try {
+      final db = _index ??= openStoreDb('$dir/$indexFile', pageSize: 4096);
+      final rows = db.select(
+          'SELECT zx, path, disk, size, mtime FROM files WHERE sha = ? LIMIT 4', [_hexBytes(shaHex)]);
+      for (final r in rows) {
+        if (!_own.contains(r['zx'])) continue;
+        return (
+          path: r['path'] as String,
+          disk: r['disk'] as String,
+          size: r['size'] as int,
+          mtime: r['mtime'] as int
+        );
+      }
+    } catch (_) {
+      // No index yet (nothing listed by reference on this device).
+    }
+    return null;
   }
 
   /// Where the file at [collectionPath] of own collection [zxPath] is on
@@ -530,107 +759,6 @@ class XprsCollectionShelf {
     return '$at/${best.isEmpty ? collectionPath : collectionPath.substring(best.length + 1)}';
   }
 
-  /// Lists [files] (on disk, at a path in the collection) in [zxPath] by
-  /// reference: each hashed once on a worker, in batches of [refBatch] per
-  /// version; while it runs this device stays awake (the foreground service
-  /// on a phone, performance.md §8.2) and its progress is told on
-  /// [changedTopic] and [jobChanges].
-  Future<void> _runJob(String zxPath, List<(String, String)> files, String kind) async {
-    final id = _seen[zxPath]?.id ?? '';
-    final key = keyOf(id);
-    if (key.isEmpty) return;
-    final job = CollectionJob(id: id, kind: kind, name: _seen[zxPath]?.name ?? '', files: files.length);
-    _jobs[zxPath] = job;
-    await CoreHost.keepAlive.hold('collections');
-    try {
-      // What is listed already with the same size (a job resumed).
-      final listed = <String, int>{};
-      await CollectionBookPool.instance.use(zxPath, (b) async {
-        for (final e in await b.entries()) {
-          listed[e.path] = e.size;
-        }
-      });
-      final hashes = await _hashCache();
-      final batch = <({String path, int size, String shaHex})>[];
-      final todo = <(String, String, String)>[]; // disk, at, cache key
-      for (final (disk, at) in files) {
-        final st = await File(disk).stat();
-        job.bytes += st.size;
-        if (listed[at] == st.size) {
-          job.done++;
-          job.bytesDone += st.size;
-          continue;
-        }
-        final ck = '$disk|${st.size}|${st.modified.millisecondsSinceEpoch}';
-        final known = hashes[ck];
-        if (known != null) {
-          batch.add((path: at, size: st.size, shaHex: known));
-          job.done++;
-          job.bytesDone += st.size;
-        } else {
-          todo.add((disk, at, ck));
-        }
-      }
-      _told(zxPath, job, force: true);
-      Future<void> flush() async {
-        if (batch.isEmpty) return;
-        final out = List.of(batch);
-        batch.clear();
-        await CollectionBookPool.instance.use(zxPath, (b) => b.addRefs(out, signKey: key));
-        await _saveHashes();
-      }
-
-      await flush();
-      if (todo.isNotEmpty && !job.cancelled) {
-        final done = Completer<void>();
-        late final StreamSubscription<CollectionHashEvent> sub;
-        sub = collectionHashFiles([for (final t in todo) t.$1]).listen((ev) {
-          job.bytesDone += ev.bytes;
-          final i = ev.index;
-          if (i != null) {
-            job.done++;
-            job.current = todo[i].$2;
-            if (ev.shaHex != null) {
-              hashes[todo[i].$3] = ev.shaHex!;
-              batch.add((path: todo[i].$2, size: ev.size ?? 0, shaHex: ev.shaHex!));
-            } else {
-              job.failed++;
-              LogService.instance.add('collections: ${todo[i].$1} not read: ${ev.error}');
-            }
-            if (batch.length >= refBatch) {
-              sub.pause();
-              flush().whenComplete(sub.resume);
-            }
-          }
-          _told(zxPath, job);
-        }, onDone: () {
-          if (!done.isCompleted) done.complete();
-        });
-        job._cancel = () {
-          unawaited(sub.cancel());
-          if (!done.isCompleted) done.complete();
-        };
-        await done.future;
-      }
-      await flush();
-      job.state = job.cancelled ? 'cancelled' : 'done';
-      _pending.removeWhere((p) => p['path'] == zxPath);
-      await _saveShelf();
-    } catch (e) {
-      job.state = 'failed';
-      job.error = '$e';
-      LogService.instance.add('collections: work on $zxPath stopped: $e');
-    } finally {
-      // The list shows the new count before the job leaves it, and the job's
-      // last word comes after: whoever waits on either sees it finished.
-      await _look(zxPath);
-      _jobs.remove(zxPath);
-      _told(zxPath, job, force: true);
-      _listChanged();
-      if (_jobs.isEmpty) await CoreHost.keepAlive.release('collections');
-    }
-  }
-
   int _toldMs = 0;
 
   /// A job's progress, at most twice a second (and every change of state).
@@ -642,34 +770,10 @@ class XprsCollectionShelf {
     publish(changedTopic, jsonEncode({'progress': job.id, ...job.toJson()}));
   }
 
-  Future<Map<String, String>> _hashCache() async {
-    final known = _hashes;
-    if (known != null) return known;
-    final out = <String, String>{};
-    try {
-      final f = File('$dir/hashes.json');
-      if (await f.exists()) {
-        out.addAll(Map<String, String>.from(jsonDecode(await f.readAsString()) as Map));
-      }
-    } catch (_) {}
-    return _hashes = out;
-  }
-
-  Future<void> _saveHashes() async {
-    final h = _hashes;
-    if (h == null) return;
-    await Directory(dir).create(recursive: true);
-    final tmp = File('$dir/hashes.json.tmp');
-    await tmp.writeAsString(jsonEncode(h));
-    await tmp.rename('$dir/hashes.json');
-  }
-
   /// What is directly under [prefix] ('' or a folder ending in '/') of
   /// collection [id]: folders first, then files, at most [pageMax]. From
-  /// the archive when it is on this device, else from the follow's news.
-  /// It reads the catalog under [prefix] to fold it into one level; a
-  /// catalog of millions wants zx's folder rows, with the zx performance
-  /// work.
+  /// the archive when it is on this device (a grouped query, never the
+  /// catalog in memory), else from the follow's news.
   /// Answers `{"folders":[{"name","files"}],"files":[{"path","name","size",
   /// "ref","title"}],"more":bool}`.
   void browse(String req, String id, String prefix) => unawaited(() async {
@@ -677,16 +781,8 @@ class XprsCollectionShelf {
           final path = pathOf(id);
           final all = <({String path, int size, String ref, String? title})>[];
           if (path != null) {
-            await CollectionBookPool.instance.use(path, (b) async {
-              for (final e in await b.entries(prefix: prefix)) {
-                all.add((
-                  path: e.path,
-                  size: e.size,
-                  ref: xprsFileRefOf(e.shaHex, e.ext),
-                  title: e.title,
-                ));
-              }
-            });
+            _answer(req, await CollectionBookPool.instance.use(path, (b) => b.level(prefix, max: pageMax)));
+            return;
           } else {
             for (final f in XprsCollectionFollows.instance.follows) {
               if (f.id != id) continue;
@@ -900,15 +996,13 @@ class XprsCollectionShelf {
       });
 
   Future<void> _writeModerators() async {
-    await Directory(dir).create(recursive: true);
-    final tmp = File('$dir/moderators.json.tmp');
-    await tmp.writeAsString(jsonEncode({
+    await CollectionState.at(dir).open();
+    CollectionState.at(dir).put('moderators', {
       'of': _moderators,
       'moderating': _moderating.keys.toList(),
       'offers': _offers,
       'asked': _asked,
-    }));
-    await tmp.rename('$dir/moderators.json');
+    });
   }
 
   /// The moderators of own collection [x6]: `{call, asked}` (asked: not
@@ -988,10 +1082,8 @@ class XprsCollectionShelf {
       });
 
   Future<void> _writeSubmissions() async {
-    await Directory(dir).create(recursive: true);
-    final tmp = File('$dir/submissions.json.tmp');
-    await tmp.writeAsString(jsonEncode(_submissions));
-    await tmp.rename('$dir/submissions.json');
+    await CollectionState.at(dir).open();
+    CollectionState.at(dir).put('submissions', _submissions);
   }
 
   /// What waits for a moderator in own collection [x6].
@@ -1109,10 +1201,8 @@ class XprsCollectionShelf {
       pathOf(id) ?? (throw StateError('not on this device: follow and keep it first'));
 
   Future<void> _saveShelf() async {
-    await Directory(dir).create(recursive: true);
-    final tmp = File('$dir/shelf.json.tmp');
-    await tmp.writeAsString(jsonEncode({'own': _own, 'roots': _roots, 'jobs': _pending}));
-    await tmp.rename('$dir/shelf.json');
+    await CollectionState.at(dir).open();
+    CollectionState.at(dir).put('shelf', {'own': _own, 'roots': _roots, 'jobs': _pending});
   }
 
   static Map<String, Object?> _entryJson(CollectionEntry e) => {
@@ -1125,24 +1215,6 @@ class XprsCollectionShelf {
         if (e.tags.isNotEmpty) 'tags': e.tags,
         if (e.byRef) 'byref': true,
       };
-
-  static Future<List<(String, String)>> _filesUnder(String from, {String at = ''}) async {
-    final out = <(String, String)>[];
-    final base = at.replaceAll(RegExp(r'/+$'), '');
-    if (await FileSystemEntity.isDirectory(from)) {
-      final root = Directory(from).absolute.path;
-      await for (final e in Directory(root).list(recursive: true, followLinks: false)) {
-        if (e is! File) continue;
-        final rel = e.path.substring(root.length + 1);
-        if (rel.split('/').any((s) => s.startsWith('.'))) continue; // hidden
-        out.add((e.path, base.isEmpty ? rel : '$base/$rel'));
-      }
-    } else if (await File(from).exists()) {
-      final name = from.split(Platform.pathSeparator).last;
-      out.add((from, base.isEmpty ? name : '$base/$name'));
-    }
-    return out;
-  }
 
   static String _safe(String name) {
     final s = name.trim().replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '-');
@@ -1192,30 +1264,44 @@ Map<String, Object?> collectionLevel(
 
 /// The work on one collection: making it from a folder, or adding to it.
 class CollectionJob {
-  CollectionJob({required this.id, required this.kind, required this.name, required this.files});
+  CollectionJob({required this.id, required this.kind, required this.name});
 
   /// The collection's X6, `create` or `add`, its name.
   final String id, kind, name;
 
-  /// Files and bytes to list, and those done (hashed, or known already).
-  final int files;
-  int done = 0, failed = 0, bytes = 0, bytesDone = 0;
+  /// Files and bytes found so far (all of them once looked at), and those
+  /// done (read, or known already).
+  int files = 0, done = 0, failed = 0, bytes = 0, bytesDone = 0;
+
+  /// While running: `looking` at the folder (how much is not known yet),
+  /// then `reading` what is new.
+  String phase = '';
 
   /// The path in the collection of the file read last.
   String current = '';
 
-  /// running, done, cancelled or failed (with [error]).
+  /// queued, running, done, cancelled or failed (with [error]).
   String state = 'running';
   String? error;
   bool cancelled = false;
-  void Function()? _cancel;
+  Map<String, String>? _spec;
 
-  /// How far, 0 to 1, by bytes (a file of gigabytes moves the bar too).
-  double get fraction => bytes <= 0 ? (files == 0 ? 1 : done / files) : bytesDone / bytes;
+  /// How far, 0 to 1; 0 while it is still looking (how much there is is
+  /// not known yet). Half by files, half by bytes: a card of 30,000
+  /// pictures and six films sat at 0% by bytes alone while thousands of
+  /// pictures were read, and one film of gigabytes does not move a count
+  /// of files.
+  double get fraction {
+    if (phase == 'looking') return 0;
+    final f = files == 0 ? 1.0 : done / files;
+    final b = bytes <= 0 ? f : bytesDone / bytes;
+    return (f + b) / 2;
+  }
 
   Map<String, Object?> toJson() => {
         'kind': kind,
         'state': state,
+        if (phase.isNotEmpty) 'phase': phase,
         'files': files,
         'done': done,
         if (failed > 0) 'failed': failed,

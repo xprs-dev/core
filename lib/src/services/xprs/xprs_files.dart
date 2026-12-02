@@ -121,6 +121,10 @@ class XprsFileServer {
   void addResolver(XprsHeldFile? Function(String shaHex) fn) =>
       _resolvers.add(fn);
 
+  /// Takes a lookup added with [addResolver] away (its owner stopped).
+  void removeResolver(XprsHeldFile? Function(String shaHex) fn) =>
+      _resolvers.remove(fn);
+
   /// Legacy single-slot setter: REPLACES the chain (its old semantics), and
   /// `= null` clears it. Production code registers with [addResolver] so owners
   /// coexist; this stays for the tests and callers that owned the one slot.

@@ -93,11 +93,15 @@ class XprsGroupKeys {
   /// [prefix] `X6` mints a collection's key instead (plan-collections §2b.1):
   /// the same store, because that key is exactly as sensitive and belongs to
   /// the collection as a group's belongs to the group.
-  XprsOwnGroup? create({String nick = '', String? callsign, String prefix = 'X5'}) {
+  ///
+  /// [pair]: a key minted already (off the isolate that draws: a curve
+  /// operation there pauses the screen).
+  XprsOwnGroup? create(
+      {String nick = '', String? callsign, String prefix = 'X5', NostrKeyPair? pair}) {
     final db = _db;
     if (db == null) return null;
     final want = callsign?.trim().replaceFirst('#', '').toUpperCase();
-    final kp = (want == null ? null : _candidates[want]) ??
+    final kp = pair ?? (want == null ? null : _candidates[want]) ??
         NostrCrypto.generateKeyPair();
     _candidates.clear();
     final call = '$prefix${NostrCrypto.deriveCallsign(kp.publicKeyHex)}';

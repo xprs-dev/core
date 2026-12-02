@@ -27,6 +27,7 @@ import 'package:crypto/crypto.dart' show Digest, sha256;
 import 'package:zx/zx.dart';
 import 'package:zx/zxdb.dart';
 
+import '../xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'collection.dart';
 
 class XprsCollectionBook {
@@ -47,12 +48,48 @@ class XprsCollectionBook {
   /// file whose bytes stay on the owner's device. Who owns the collection
   /// knows where each one is; the archive never says (a phone's folders are
   /// its own business).
+  /// `dir`: the folder it is in ('' the top, else ending in '/'), so one
+  /// folder's files are a keyed read in a catalog of millions.
   static const String _refsTable = 'CREATE TABLE IF NOT EXISTS xprs_refs ('
-      'path TEXT PRIMARY KEY, size INTEGER, sha256 BLOB, since_generation INTEGER)';
+      'path TEXT PRIMARY KEY, size INTEGER, sha256 BLOB, since_generation INTEGER, dir TEXT)';
+
+  /// Each folder of the files listed by reference with how many files are
+  /// under it (all levels; '' is the whole collection), counted as they
+  /// are listed: browsing and counting never scan the catalog.
+  static const String _dirsTable = 'CREATE TABLE IF NOT EXISTS xprs_dirs ('
+      'dir TEXT PRIMARY KEY, parent TEXT, name TEXT, files INTEGER)';
+
+  /// The questions asked of them by hash, by version and by folder are keyed.
+  static const List<String> _refsIndexes = [
+    'CREATE INDEX IF NOT EXISTS xprs_refs_sha ON xprs_refs (sha256)',
+    'CREATE INDEX IF NOT EXISTS xprs_refs_gen ON xprs_refs (since_generation)',
+    'CREATE INDEX IF NOT EXISTS xprs_refs_dir ON xprs_refs (dir, path)',
+    'CREATE INDEX IF NOT EXISTS xprs_dirs_parent ON xprs_dirs (parent, name)',
+  ];
+
+  /// The folder [path] is in: '' at the top, else ending in '/'.
+  static String _dirOf(String path) {
+    final i = path.lastIndexOf('/');
+    return i < 0 ? '' : path.substring(0, i + 1);
+  }
 
   /// Whether this archive has the references table (one made before it
   /// lists only the files inside). Asked once per reader.
   bool? _hasRefs;
+
+  bool? _hasDirs;
+
+  /// Whether the folders of the references are counted (xprs_dirs).
+  Future<bool> _dirs() async {
+    final known = _hasDirs;
+    if (known != null) return known;
+    try {
+      await (await _db()).execute('SELECT 1 FROM xprs_dirs LIMIT 1');
+      return _hasDirs = true;
+    } catch (_) {
+      return _hasDirs = false;
+    }
+  }
 
   Future<bool> _refs() async {
     final known = _hasRefs;
@@ -70,13 +107,13 @@ class XprsCollectionBook {
   /// by path. Each half keeps its own index; [tail] follows the union
   /// (`ORDER BY path LIMIT ?`).
   Future<List<List<Object?>>> _catalog(String where, List<Object?> params,
-      {String tail = 'ORDER BY 1'}) async {
+      {String tail = 'ORDER BY 1', bool packedOnly = false}) async {
     final db = await _db();
-    const cols = 'f.path, f.size, f.sha256, f.since_generation, m.title, m.description, m.tags';
+    const cols = _cols;
     var q = 'SELECT $cols, 0 FROM zx_files f LEFT JOIN zx_meta m ON m.sha256 = f.sha256 '
         "WHERE f.kind = 'file' AND $where";
     var p = [...params];
-    if (await _refs()) {
+    if (!packedOnly && await _refs()) {
       q += ' UNION ALL SELECT $cols, 1 FROM xprs_refs f '
           'LEFT JOIN zx_meta m ON m.sha256 = f.sha256 WHERE $where';
       p = [...params, ...params];
@@ -84,6 +121,10 @@ class XprsCollectionBook {
     final r = await db.execute('$q $tail', p);
     return [for (final row in r.rows) row];
   }
+
+  /// The columns of a catalog row (see [_entryOf]).
+  static const String _cols =
+      'f.path, f.size, f.sha256, f.since_generation, m.title, m.description, m.tags';
 
   CollectionEntry _entryOf(List<Object?> row) => CollectionEntry(
         path: row[0] as String,
@@ -98,47 +139,84 @@ class XprsCollectionBook {
 
   /// Lists [refs] by reference, in one version signed by [signKey]: each
   /// file's path in the collection, size and hash (hex). A path listed
-  /// before is replaced, by reference or inside.
+  /// before is replaced, by reference or inside. The folders' counts grow
+  /// by the paths not listed before.
   Future<void> addRefs(List<({String path, int size, String shaHex})> refs,
           {required String signKey}) =>
       _serial(() async {
         if (refs.isEmpty) return;
+        // A catalog from before the folder counts (2026-12-02) stays as it
+        // is: its folders are counted by a grouped query when browsed.
+        final legacy = await _refs() && !await _dirs();
         final db = await ZxDatabaseAsync.open(path,
             options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
         try {
           final g = generation + 1;
           await db.execute('BEGIN');
-          await db.execute(_refsTable);
-          for (final r in refs) {
-            await db.execute(
-                'INSERT OR REPLACE INTO xprs_refs (path, size, sha256, since_generation) '
-                'VALUES (?, ?, ?, ?)',
-                [r.path, r.size, _bytesOfHex(r.shaHex), g]);
+          if (!legacy) {
+            await db.execute(_refsTable);
+            await db.execute(_dirsTable);
+            for (final q in _refsIndexes) {
+              await db.execute(q);
+            }
+          }
+          final grew = <String, int>{};
+          // Many rows a statement: each is a round trip to the store's
+          // worker, and one row at a time cost five times as much.
+          for (var i = 0; i < refs.length; i += 100) {
+            final rows = refs.skip(i).take(100).toList();
+            if (legacy) {
+              await db.execute(
+                  'INSERT OR REPLACE INTO xprs_refs (path, size, sha256, since_generation) VALUES '
+                  '${List.filled(rows.length, '(?, ?, ?, ?)').join(', ')}',
+                  [for (final r in rows) ...[r.path, r.size, _bytesOfHex(r.shaHex), g]]);
+              continue;
+            }
+            // A folder at a time: the rows new to the catalog go in, and
+            // changes() says how many (zx reads `path IN (...)` as a filter
+            // over the whole table, so which paths are known is not asked);
+            // only a folder where some were listed before is written again.
+            final byDir = <String, List<({String path, int size, String shaHex})>>{};
+            for (final r in rows) {
+              (byDir[_dirOf(r.path)] ??= []).add(r);
+            }
+            for (final MapEntry(key: dir, value: some) in byDir.entries) {
+              final values = List.filled(some.length, '(?, ?, ?, ?, ?)').join(', ');
+              final params = [
+                for (final r in some) ...[r.path, r.size, _bytesOfHex(r.shaHex), g, dir],
+              ];
+              await db.execute(
+                  'INSERT OR IGNORE INTO xprs_refs (path, size, sha256, since_generation, dir) VALUES $values',
+                  params);
+              final added = ((await db.execute('SELECT changes()')).rows.first[0] as num).toInt();
+              if (added < some.length) {
+                await db.execute(
+                    'INSERT OR REPLACE INTO xprs_refs (path, size, sha256, since_generation, dir) VALUES $values',
+                    params);
+              }
+              if (added == 0) continue;
+              // The new files count in every folder above them, and the top.
+              var d = dir;
+              while (true) {
+                grew[d] = (grew[d] ?? 0) + added;
+                if (d.isEmpty) break;
+                d = _dirOf(d.substring(0, d.length - 1));
+              }
+            }
+          }
+          // Each folder touched: made when new, then its count grown (two
+          // keyed writes; a batch touches a few hundred folders at most).
+          for (final MapEntry(key: d, value: n) in grew.entries) {
+            final parent = d.isEmpty ? null : _dirOf(d.substring(0, d.length - 1));
+            await db.execute('INSERT OR IGNORE INTO xprs_dirs (dir, parent, name, files) VALUES (?, ?, ?, 0)',
+                [d, parent, d.isEmpty ? '' : d.substring(parent!.length, d.length - 1)]);
+            await db.execute('UPDATE xprs_dirs SET files = files + ? WHERE dir = ?', [n, d]);
           }
           await db.execute('COMMIT');
         } finally {
           await db.close();
         }
         _hasRefs = null;
-        await _afterWrite();
-      });
-
-  /// Takes [paths] (and everything below a folder) off the references.
-  Future<void> removeRefs(List<String> paths, {required String signKey}) =>
-      _serial(() async {
-        if (paths.isEmpty || !await _refs()) return;
-        final db = await ZxDatabaseAsync.open(path,
-            options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
-        try {
-          await db.execute('BEGIN');
-          for (final p in paths) {
-            await db.execute('DELETE FROM xprs_refs WHERE path = ? OR (path >= ? AND path < ?)',
-                [p, '$p/', '$p/\u{10FFFF}']);
-          }
-          await db.execute('COMMIT');
-        } finally {
-          await db.close();
-        }
         await _afterWrite();
       });
 
@@ -185,6 +263,10 @@ class XprsCollectionBook {
           create: true, options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
       try {
         await db.execute(_refsTable);
+        await db.execute(_dirsTable);
+        for (final q in _refsIndexes) {
+          await db.execute(q);
+        }
       } finally {
         await db.close();
       }
@@ -212,6 +294,7 @@ class XprsCollectionBook {
     final r = _reader;
     if (r != null) await r.resetSql();
     _hasRefs = null;
+    _hasDirs = null;
     if (tell) _versions.add((path: File(path).absolute.path, generation: generation));
   }
 
@@ -315,8 +398,12 @@ class XprsCollectionBook {
   /// The files under [prefix] ('' for all, a folder ends with '/'), with
   /// their metadata, sorted by path. The descriptor is not a file of the
   /// collection.
-  Future<List<CollectionEntry>> entries({String prefix = ''}) async {
-    final rows = await _catalog('f.path >= ? AND f.path < ?', [prefix, '$prefix\u{10FFFF}']);
+  ///
+  /// [packedOnly]: only the files inside the archive (what a holder reads
+  /// out of it), not those listed by reference, which may be millions.
+  Future<List<CollectionEntry>> entries({String prefix = '', bool packedOnly = false}) async {
+    final rows = await _catalog('f.path >= ? AND f.path < ?', [prefix, '$prefix\u{10FFFF}'],
+        packedOnly: packedOnly);
     return [
       for (final row in rows)
         if (row[0] != descriptorPath && collectionPathUnder(row[0] as String, prefix))
@@ -324,14 +411,95 @@ class XprsCollectionBook {
     ];
   }
 
-  /// How many files the collection holds (one COUNT, the descriptor not
-  /// counted).
+  /// One folder level under [prefix] ('' or a folder ending in '/'): the
+  /// folders directly in it with how many files each holds, then its files
+  /// by name, at most [max] rows together; `more` when some were left out.
+  /// Asked of the catalog, not built from it: a folder of millions costs a
+  /// grouped count in the reader's worker, never a list in memory.
+  Future<Map<String, Object?>> level(String prefix, {int max = 200}) async {
+    final p = prefix.isEmpty || prefix.endsWith('/') ? prefix : '$prefix/';
+    final n = p.length + 1;
+    const rest = 'substr(f.path, ?)';
+    final range = [p, '$p\u{10FFFF}'];
+    final db = await _db();
+    final folders = <String, int>{};
+    Future<void> group(String from, String kind) async {
+      final r = await db.execute(
+          'SELECT substr($rest, 1, instr($rest, \'/\') - 1) AS d, COUNT(*) FROM $from f '
+          'WHERE $kind f.path >= ? AND f.path < ? AND instr($rest, \'/\') > 0 GROUP BY d',
+          [n, n, ...range, n]);
+      for (final row in r.rows) {
+        final d = row[0] as String;
+        folders[d] = (folders[d] ?? 0) + (row[1] as num).toInt();
+      }
+    }
+
+    // The files inside the archive are few (submissions accepted): grouped.
+    await group('zx_files', "f.kind = 'file' AND");
+    final counted = await _dirs();
+    if (counted) {
+      // The references' folders as counted when they were listed.
+      final r = await db.execute(
+          'SELECT name, files FROM xprs_dirs WHERE parent = ? ORDER BY name LIMIT ${max + 1}', [p]);
+      for (final row in r.rows) {
+        final d = row[0] as String;
+        folders[d] = (folders[d] ?? 0) + (row[1] as num).toInt();
+      }
+    } else if (await _refs()) {
+      await group('xprs_refs', '');
+    }
+    final names = folders.keys.toList()..sort();
+    final room = max - (names.length < max ? names.length : max);
+    final directly = 'f.path >= ? AND f.path < ? AND instr(substr(f.path, ?), \'/\') = 0';
+    final files = room <= 0
+        ? const <List<Object?>>[]
+        : counted
+            ? [
+                ...await _catalog(directly, [...range, n],
+                    tail: 'ORDER BY 1 LIMIT ${room + 1}', packedOnly: true),
+                ...[
+                  for (final row in (await db.execute(
+                          'SELECT $_cols, 1 FROM xprs_refs f LEFT JOIN zx_meta m ON m.sha256 = f.sha256 '
+                          'WHERE f.dir = ? ORDER BY f.path LIMIT ${room + 1}',
+                          [p]))
+                      .rows)
+                    row,
+                ],
+              ]
+            : await _catalog(directly, [...range, n], tail: 'ORDER BY 1 LIMIT ${room + 1}');
+    final listed = [
+      for (final row in files)
+        if (row[0] != descriptorPath) _entryOf(row),
+    ]..sort((a, b) => a.path.compareTo(b.path));
+    return {
+      'folders': [
+        for (final d in names.take(max)) {'name': d, 'files': folders[d]},
+      ],
+      'files': [
+        for (final e in listed.take(room < 0 ? 0 : room))
+          {
+            'path': e.path,
+            'name': e.path.substring(p.length),
+            'size': e.size,
+            'ref': xprsFileRefOf(e.shaHex, e.ext),
+            if (e.title != null) 'title': e.title,
+          },
+      ],
+      'more': names.length > max || listed.length > room,
+    };
+  }
+
+  /// How many files the collection holds (the descriptor not counted).
   Future<int> count() async {
     final db = await _db();
     final r = await db.execute(
         "SELECT COUNT(*) FROM zx_files WHERE kind = 'file' AND path <> ?", [descriptorPath]);
     var n = r.rows.isEmpty ? 0 : (r.rows.first[0] as num).toInt();
-    if (await _refs()) {
+    if (await _dirs()) {
+      // Counted as they were listed: one keyed read, not a scan of millions.
+      final q = await db.execute("SELECT files FROM xprs_dirs WHERE dir = '' LIMIT 1");
+      n += q.rows.isEmpty ? 0 : (q.rows.first[0] as num).toInt();
+    } else if (await _refs()) {
       final q = await db.execute('SELECT COUNT(*) FROM xprs_refs');
       n += q.rows.isEmpty ? 0 : (q.rows.first[0] as num).toInt();
     }

@@ -22,6 +22,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, NostrCrypto, PieceMask;
+import 'package:zx/zxdb.dart' show ZxDbException, ZxDbError;
 
 import '../log_service.dart';
 import '../reticulum/rns_service.dart';
@@ -52,6 +53,19 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// The version served.
   int generation = 0;
 
+  /// How many files the version served lists (inside and by reference).
+  int _count = 0;
+
+  /// When this collection was last announced, and the one announcement of
+  /// its newest version waiting for [announceEvery] to pass.
+  DateTime? _announcedAt;
+  Timer? _announceLater;
+
+  /// At most one announcement per collection in this long: a card listed
+  /// in batches makes a version every few thousand files, and each is not
+  /// news for the mesh (the last one is announced when the time is up).
+  static Duration announceEvery = const Duration(minutes: 10);
+
   /// The collection's id (`<b64u>.zx`, the hash of version 1), once known.
   String? id;
 
@@ -75,6 +89,10 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// Where a file an own collection lists by reference is on this device
   /// (plan-collections §2c): set by the shelf, which alone knows.
   static String? Function(String zxPath, String collectionPath)? diskOf;
+
+  /// Where a file listed by reference is on this device, by its hash (the
+  /// shelf's file index); null when it is not one of them.
+  static ({String path, String disk, int size, int mtime})? Function(String shaHex)? byRef;
 
   /// How many files are served.
   int get files => _bySha.length;
@@ -114,7 +132,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
         self: self,
         id: myId,
         size: size,
-        count: _bySha.length,
+        count: _count,
         name: about.name,
         description: about.description,
         ts: xprsNowTs(),
@@ -171,15 +189,30 @@ class XprsServedCollection implements AsyncRangedFileSource {
   }
 
   /// Serves the newest version: holds its files, drops the gone ones. The
-  /// archive is opened for this and closed again.
-  Future<void> refresh() => _refreshing ??= _refresh().catchError((Object e) async {
-        // The archive went away while it was being read: stop serving it.
-        if (e is FileSystemException && !await File(path).exists()) {
-          await stop();
-          return;
-        }
-        throw e;
-      }).whenComplete(() => _refreshing = null);
+  /// archive is opened for this and closed again. Asked while a pass runs,
+  /// one more pass follows it (the version may have moved since it began),
+  /// and the answer waits for that one.
+  Future<void> refresh() {
+    final running = _refreshing;
+    if (running != null) {
+      return _again ??= running.then((_) {
+        _again = null;
+        return refresh();
+      });
+    }
+    return _refreshing = _refresh().catchError((Object e) async {
+      // The archive went away while it was being read: stop serving it.
+      // (zx says so as its own notFound, the file system as an exception.)
+      final gone = e is FileSystemException || (e is ZxDbException && e.kind == ZxDbError.notFound);
+      if (gone && !await File(path).exists()) {
+        await stop();
+        return;
+      }
+      throw e;
+    }).whenComplete(() => _refreshing = null);
+  }
+
+  Future<void>? _again;
 
   /// Stops every collection served in this process (a test's tear-down).
   static Future<void> stopAllForTest() async {
@@ -198,10 +231,13 @@ class XprsServedCollection implements AsyncRangedFileSource {
       return;
     }
     final entries = await CollectionBookPool.instance.use(path, (b) async {
-      final all = await b.entries();
+      // Only the files inside the archive: those listed by reference (a
+      // card of millions) are found by hash when asked (byRef).
+      final all = await b.entries(packedOnly: true);
       generation = b.generation;
       id ??= await b.id();
       _about ??= await b.name();
+      _count = await b.count();
       if (x6 == null) {
         final admin = await b.admin();
         if (admin != null) x6 = collectionCallsignOf(NostrCrypto.decodeNpub(admin));
@@ -215,21 +251,6 @@ class XprsServedCollection implements AsyncRangedFileSource {
     }
     for (final e in now.values) {
       final at = e.path;
-      if (e.byRef) {
-        // Served from where it is; not served when it is not there any more
-        // (moved, deleted, a card taken out), and never another file's bytes.
-        final disk = diskOf?.call(path, at);
-        if (disk == null) continue;
-        final f = File(disk);
-        if (!f.existsSync() || f.lengthSync() != e.size) {
-          LogService.instance.add('collection $at: not where it was ($disk)');
-          continue;
-        }
-        _bySha[e.shaHex] = (path: at, size: e.size, disk: disk);
-        XprsFileServer.instance.hold(XprsHeldFile(
-            path: disk, shaHex: e.shaHex, size: e.size, name: at.split('/').last, ext: e.ext));
-        continue;
-      }
       _bySha[e.shaHex] = (path: at, size: e.size, disk: null);
       XprsFileServer.instance.hold(XprsHeldFile(
           reader: (o, n) => _read(at, o, n),
@@ -255,7 +276,20 @@ class XprsServedCollection implements AsyncRangedFileSource {
           size: size,
           name: path.split('/').last,
           ext: 'zx'));
-      await _announce(myId, size);
+      final since = _announcedAt == null ? null : DateTime.now().difference(_announcedAt!);
+      if (since == null || since >= announceEvery) {
+        _announceLater?.cancel();
+        _announceLater = null;
+        _announcedAt = DateTime.now();
+        await _announce(myId, size);
+      } else {
+        // A one-shot deadline: the newest version is announced once the
+        // time is up (a later refresh moves nothing, the timer stands).
+        _announceLater ??= Timer(announceEvery - since, () {
+          _announceLater = null;
+          if (!_stopped) unawaited(refresh());
+        });
+      }
     }
     await CollectionReaderPool.instance.reload(path);
     LogService.instance.add('collection ${path.split('/').last}: serving '
@@ -420,22 +454,31 @@ class XprsServedCollection implements AsyncRangedFileSource {
       Uint8List fileHash, int offset, int length) async {
     final myId = id;
     if (myId != null && _hex(fileHash) == _idHex(myId)) return _rawRange(offset, length);
-    final at = _bySha[_hex(fileHash)];
-    if (at == null) return null;
-    final disk = at.disk;
-    if (disk != null) return _readDisk(disk, offset, length);
+    final sha = _hex(fileHash);
+    final at = _bySha[sha];
+    if (at == null) {
+      final r = byRef?.call(sha);
+      return r == null ? null : readDisk(r.disk, r.size, r.mtime, offset, length);
+    }
     return _read(at.path, offset, length);
   }
 
-  static Future<Uint8List?> _readDisk(String disk, int offset, int length) async {
-    final raf = await File(disk).open();
+  /// A range of a file listed by reference, read where it is: null when it
+  /// is not there any more or not as it was read (moved, changed, a card
+  /// taken out), so another file's bytes are never served under its hash.
+  static Future<Uint8List?> readDisk(String disk, int size, int mtime, int offset, int length) async {
+    RandomAccessFile? raf;
     try {
+      final f = File(disk);
+      final st = await f.stat();
+      if (st.size != size || st.modified.millisecondsSinceEpoch != mtime) return null;
+      raf = await f.open();
       await raf.setPosition(offset);
       return await raf.read(length);
     } catch (_) {
       return null;
     } finally {
-      await raf.close();
+      await raf?.close();
     }
   }
 
@@ -445,13 +488,16 @@ class XprsServedCollection implements AsyncRangedFileSource {
     if (myId != null && _hex(fileHash) == _idHex(myId)) {
       return PieceMask.full(await File(path).length(), pieceSize);
     }
-    final at = _bySha[_hex(fileHash)];
-    if (at == null) return null;
-    return PieceMask.full(at.size, pieceSize);
+    final sha = _hex(fileHash);
+    final size = _bySha[sha]?.size ?? byRef?.call(sha)?.size;
+    if (size == null) return null;
+    return PieceMask.full(size, pieceSize);
   }
 
   Future<void> stop() async {
     _stopped = true;
+    _announceLater?.cancel();
+    _announceLater = null;
     final myId = id;
     if (myId != null) {
       _byId.remove(myId);

@@ -21,7 +21,6 @@
  * Kept in `collections/follows.json` under the active profile.
  */
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -43,6 +42,7 @@ import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
 import 'collection_pool_io.dart';
 import 'collection_served_io.dart' show XprsServedCollection, collectionCallsignOf;
+import 'collection_state_io.dart';
 import '../xprs/xprs_sig.dart';
 
 /// What a follower does with news.
@@ -673,9 +673,9 @@ class XprsCollectionFollows {
     final p = _path;
     if (p == null) return;
     try {
-      final f = File(p);
-      if (!await f.exists()) return;
-      final j = jsonDecode(await f.readAsString());
+      final st = CollectionState.at(File(p).parent.path);
+      await st.open();
+      final j = await st.getOrImport('follows', p);
       for (final x in (j is List ? j : const [])) {
         final c = CollectionFollow.fromJson(x);
         if (c != null) _follows[c.key] = c;
@@ -693,11 +693,10 @@ class XprsCollectionFollows {
   Future<void> _write() async {
     final p = _path;
     if (p == null) return;
-    final f = File(p);
-    await f.parent.create(recursive: true);
-    final tmp = File('$p.tmp');
-    await tmp.writeAsString(jsonEncode([for (final x in _follows.values) x.toJson()]));
-    await tmp.rename(p);
+    // In the collections' store (collection_state_io.dart), beside [p].
+    final st = CollectionState.at(File(p).parent.path);
+    await st.open();
+    st.put('follows', [for (final x in _follows.values) x.toJson()]);
   }
 
   /// Stops listening (tests, a host closing).

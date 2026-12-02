@@ -239,13 +239,35 @@ has no room for a second copy, and nobody should wait for one.
 - **Followers download the archive** (the catalog) and fetch files by hash
   from whoever holds them. A keeper with room may build a full copy on its
   own side.
-- **Making or adding is a job.** The collection appears at once; each file is
-  hashed once on a worker, a MiB at a time (cached by path, size and time, so
-  a resumed job or a folder added again is not read twice); 200 files per
-  version; progress on `core.collections` twice a second, shown as a bar on
-  the collection's row and inside it, with Stop; the device kept awake
-  meanwhile (the foreground service on a phone, whose notification shows the
-  same progress and says when it is done); resumed after a restart.
+- **Making or adding is a job, sized for a card of millions** (a 400 GB
+  card of 8 million files took two minutes before its first progress in the
+  first build, which listed the folder on the isolate that draws). Now:
+  - The collection and its row appear at once (the wapp shows "Getting
+    ready" from the tap; the row says "Looking at the folder" with a moving
+    bar within a second), its key minted off the UI isolate.
+  - One worker per job (`collection_job_io.dart`) walks the folder
+    synchronously, a chunk of 500 files at a time, compares each chunk with
+    its own store (`collection_files.zx`: every file listed by reference on
+    this device, where it is, size, time, hash; what is left to read; how
+    far the job got), then reads what is new, a MiB at a time. Nothing of a
+    folder's size is held in memory, on either isolate.
+  - The catalog grows a batch at a time: at most 5000 files or 30 s per
+    version, written by the main isolate (signed) and acknowledged before
+    the worker notes them as listed.
+  - One job at a time; others wait, shown as waiting, with Stop.
+  - Progress on `core.collections` twice a second (`phase` looking or
+    reading, files, bytes); the device kept awake (the foreground service
+    on a phone, its notification with the same text and bar, a moving bar
+    while looking); resumed after a restart where it was; Stop keeps what
+    was listed.
+  - Serving by hash looks the file up in that store when asked (one keyed
+    read); nothing is registered per file.
+  - The shelf's own state (made here, jobs, submissions, moderators,
+    follows) is one profile store, `collections.zx`, encrypted with the
+    profile; the JSON files of the first build are moved in once.
+  - Measured (`core/tool/collection_scale.dart`, compiled, Pi 4): 200,000
+    files, first progress after 0.28 s, about 2,000 files a second, the
+    main isolate never paused 50 ms, memory 70 to 120 MiB throughout.
 
 ## 3. On the wire: existing XPRS words only
 

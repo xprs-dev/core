@@ -1206,3 +1206,29 @@ and whoever one of the group's moderators named.
   (`oneNameEach`), the publisher's path choice and the history server's
   answer lane. `XprsMonitor.stationOf(call)` reads one record without copying
   the table, which `stations` does.
+
+## A long job over a folder of millions, on its own worker
+
+`services/collections/collection_job_io.dart` (`collectionJobSpawn`): one
+isolate per job that walks a folder synchronously (a directory read and a
+stat each cost a round trip to the I/O thread when asked asynchronously,
+ten times slower on a card), compares a chunk of 500 files at a time with
+its own zx store (`... IN (?, ?, ...)`, one query per chunk), keeps what is
+left to do in that store (a phone holds no list of millions; a job cut
+short goes on where it was), reads with one reused buffer, and hands the
+main isolate batches it must acknowledge before writing its own rows (so a
+crash never thinks something is done that is not). The main isolate gets
+counts twice a second and reads the store by keyed lookups only. Measure
+with `core/tool/collection_scale.dart <files>` compiled ahead of time, as a
+phone runs it: first progress, longest pause of the main isolate, memory.
+Reuse the shape for any other job whose size is the user's data (an import,
+an index of a card). `StoreWorker` is the better fit for a store's writes
+alone, without a job's own loop.
+
+**Many rows a statement.** zx takes `INSERT ... VALUES (...), (...), ...`;
+50 to 100 rows a statement cost a fifth of one row at a time (more through
+`ZxDatabaseAsync`, where each statement is a round trip to its worker).
+
+**A bar whose size is not known yet.** People rows take `progress: -1`
+(a moving bar); the foreground notification takes
+`AndroidForegroundService.moving`.

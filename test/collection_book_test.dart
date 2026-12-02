@@ -60,6 +60,42 @@ void main() {
     await b.close();
   });
 
+  test('files listed by reference: folders counted as listed, a path listed again counted once',
+      () async {
+    final b = await XprsCollectionBook.create('${dir.path}/c.zx', name: 'Card', signKey: admin);
+    String sha(int n) => List.filled(32, n.toRadixString(16).padLeft(2, '0')).join();
+    await b.addRefs([
+      for (var i = 0; i < 250; i++) (path: 'DCIM/Cam${i % 3}/p$i.jpg', size: i, shaHex: sha(i % 200)),
+      (path: 'top.txt', size: 1, shaHex: sha(201)),
+    ], signKey: admin);
+    // The same paths again (one changed), and two new ones.
+    await b.addRefs([
+      (path: 'DCIM/Cam0/p0.jpg', size: 99, shaHex: sha(250)),
+      (path: 'DCIM/Cam1/p1.jpg', size: 1, shaHex: sha(1)),
+      (path: 'DCIM/Cam1/new.jpg', size: 5, shaHex: sha(251)),
+      (path: 'Music/a.mp3', size: 7, shaHex: sha(252)),
+    ], signKey: admin);
+    expect(await b.count(), 253);
+    final top = await b.level('');
+    expect(top['folders'], [
+      {'name': 'DCIM', 'files': 251},
+      {'name': 'Music', 'files': 1},
+    ]);
+    expect([for (final f in top['files'] as List) f['name']], ['top.txt']);
+    final dcim = await b.level('DCIM/');
+    expect(dcim['folders'], [
+      {'name': 'Cam0', 'files': 84},
+      {'name': 'Cam1', 'files': 84},
+      {'name': 'Cam2', 'files': 83},
+    ]);
+    final cam1 = await b.level('DCIM/Cam1', max: 10);
+    expect((cam1['files'] as List).length, 10);
+    expect(cam1['more'], isTrue);
+    // The changed file is the new one.
+    expect((await b.describe('DCIM/Cam0/p0.jpg'))?.file.size, 99);
+    await b.close();
+  });
+
   test('metadata and changes under a folder since a version', () async {
     final b = await XprsCollectionBook.create('${dir.path}/c.zx',
         name: 'Talks', signKey: admin);

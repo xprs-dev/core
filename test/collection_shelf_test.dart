@@ -10,6 +10,7 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart' show collectionCallsignOf;
 import 'package:xprs_core/src/services/collections/collection_shelf_io.dart';
+import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:xprs_core/src/platform/core_host.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
@@ -50,8 +51,8 @@ void main() {
 
   /// Until no work runs on the shelf (a job ends with a forced word).
   Future<void> settled() async {
-    for (var i = 0; i < 600 && shelf.jobs.isNotEmpty; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+    if (shelf.jobs.isNotEmpty) {
+      await shelf.jobChanges.firstWhere((_) => shelf.jobs.isEmpty).timeout(const Duration(minutes: 2));
     }
     expect(shelf.jobs, isEmpty, reason: 'the job ended');
   }
@@ -141,7 +142,7 @@ void main() {
         .firstWhere((_) => shelf.list().single.files == 4)
         .timeout(const Duration(minutes: 1));
     shelf.add('a1', id, more.path, at: 'Docs');
-    expect((await result('a1'))['files'], 1);
+    expect((await result('a1'))['queued'], isFalse);
     await grown;
     await settled();
     shelf.describe('d3', id, 'Docs/notes.txt');
@@ -310,7 +311,9 @@ void main() {
     final held = XprsFileServer.instance.heldFile(
         [for (final b in base64Url.decode('${ref.split('.').first}=')) b.toRadixString(16).padLeft(2, '0')].join());
     expect(held, isNotNull);
-    expect(held!.path, '${src.absolute.path}/clip7.mp4');
+    // Read where it is (not copied, not registered one by one).
+    expect(await held!.reader!(0, 4), [7, 7, 7, 7]);
+    expect(held.size, 200 << 10);
 
     // Cancelled half way: what was listed stays listed.
     final more = Directory('${dir.path}/more')..createSync();
@@ -318,10 +321,7 @@ void main() {
       File('${more.path}/take$i.mp4').writeAsBytesSync(List.filled(400 << 10, i));
     }
     shelf.add('a1', id, more.path, at: 'More');
-    expect((await result('a1'))['files'], 40);
-    for (var i = 0; i < 200 && shelf.jobs.isEmpty; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
+    await result('a1');
     expect(shelf.cancel(id), isTrue);
     await settled();
     final cancelled = [for (final e in events) if (e['progress'] == id) e].last;
@@ -344,5 +344,49 @@ void main() {
     await shelf.start(dir: home.path);
     expect(orphan.existsSync(), isFalse);
     expect(File('${orphan.path}.zx-lock').existsSync(), isFalse);
+    // The collections' own stores are not orphans.
+    expect(File('${home.path}/collections.zx').existsSync(), isTrue);
   });
+
+  test('a folder of thousands shows progress at once, versions by the batch, jobs queue',
+      () async {
+    final src = Directory('${dir.path}/card')..createSync();
+    for (var d = 0; d < 40; d++) {
+      final sub = Directory('${src.path}/d$d')..createSync();
+      for (var i = 0; i < 100; i++) {
+        File('${sub.path}/f$i.jpg').writeAsStringSync('$d/$i');
+      }
+    }
+    XprsCollectionShelf.batchMax = 1500;
+    addTearDown(() => XprsCollectionShelf.batchMax = 5000);
+    final versions = <int>[];
+    final sub = XprsCollectionBook.versions.listen((v) => versions.add(v.generation));
+    addTearDown(sub.cancel);
+    final t = Stopwatch()..start();
+    final firstWord = shelf.jobChanges.first;
+    shelf.create('c1', 'Card', src.path);
+    final id = (await result('c1'))['id'] as String;
+    // Told before a single file is read: it is looking at the folder.
+    final j = await firstWord;
+    expect(t.elapsedMilliseconds, lessThan(1000));
+    expect(j.state, anyOf('queued', 'running'));
+    // A second collection waits for the first.
+    final other = Directory('${dir.path}/other')..createSync();
+    File('${other.path}/a.txt').writeAsStringSync('a');
+    shelf.create('c2', 'Other', other.path);
+    await result('c2');
+    expect([for (final x in shelf.jobs) x.state], ['running', 'queued']);
+    await settled();
+    final row = shelf.list().firstWhere((r) => r.id == id);
+    expect(row.files, 4000);
+    // 4000 files at most 1500 a version: three versions, not twenty.
+    expect(versions.length, inInclusiveRange(3, 6));
+    // Browsing asks for one level: forty folders with their counts.
+    shelf.browse('b1', id, '');
+    final top = await result('b1');
+    expect((top['folders'] as List).length, 40);
+    expect((top['folders'] as List).first, {'name': 'd0', 'files': 100});
+    shelf.browse('b2', id, 'd3/');
+    expect(((await result('b2'))['files'] as List).length, 100);
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }
