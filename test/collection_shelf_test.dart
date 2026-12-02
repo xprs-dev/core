@@ -18,6 +18,7 @@ import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 import 'dart:typed_data';
+import 'package:xprs_core/src/services/xprs/xprs_files.dart';
 
 void main() {
   late Directory dir;
@@ -46,6 +47,14 @@ void main() {
     XprsGroupKeys.instance.close();
     dir.deleteSync(recursive: true);
   });
+
+  /// Until no work runs on the shelf (a job ends with a forced word).
+  Future<void> settled() async {
+    for (var i = 0; i < 600 && shelf.jobs.isNotEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(shelf.jobs, isEmpty, reason: 'the job ended');
+  }
 
   Future<Map<String, dynamic>> result(String req) async {
     // A request that fails at once is answered before anyone listens.
@@ -79,13 +88,21 @@ void main() {
     expect(XprsGroupKeys.instance.nsecFor(id), isNotNull);
     expect(XprsGroupKeys.instance.mine(), isEmpty, reason: 'not a group');
     expect(File(made['path'] as String).existsSync(), isTrue);
+    await settled();
     expect(events.any((e) => e.containsKey('list')), isTrue);
+    // Its progress was told, and the last word is that it is done.
+    final told = [for (final e in events) if (e['progress'] == id) e];
+    expect(told.last['state'], 'done');
+    expect(told.last['done'], 3);
+    expect(told.last['percent'], 100);
 
     final row = shelf.list().single;
     expect(row.role, 'own');
     expect(row.name, 'Field talks');
     expect(row.files, 3, reason: 'the hidden file is not shared');
     expect(row.version, greaterThanOrEqualTo(2));
+    // Listed by reference: nothing copied, the archive is the catalog.
+    expect(File(made['path'] as String).lengthSync(), lessThan(64 << 10));
 
     shelf.browse('b1', id, '');
     final top = await result('b1');
@@ -103,8 +120,7 @@ void main() {
     expect(d['file']['name'], 'Talk.webm');
     expect([for (final c in d['companions'] as List) c['name']], ['Talk.en.srt']);
 
-    // Open hands the system a copy inside the app's own folder, which Android
-    // may share with a viewer (the system temp folder was not shareable).
+    // Open hands the system the file where it is: nothing to copy.
     final handed = <String>[];
     final was = CoreHost.openFile;
     CoreHost.openFile = (p) async {
@@ -114,8 +130,7 @@ void main() {
     addTearDown(() => CoreHost.openFile = was);
     shelf.open('o1', id, 'Old/first.mp4');
     expect((await result('o1'))['opened'], isTrue);
-    expect(handed.single, startsWith('${shelf.dir}/.opened/'));
-    expect(File(handed.single).readAsStringSync(), 'old talk');
+    expect(handed.single, '${Directory(src.path).absolute.path}/Old/first.mp4');
 
     shelf.search('s1', id, 'first');
     expect([for (final f in (await result('s1'))['files'] as List) f['path']], ['Old/first.mp4']);
@@ -126,8 +141,11 @@ void main() {
         .firstWhere((_) => shelf.list().single.files == 4)
         .timeout(const Duration(minutes: 1));
     shelf.add('a1', id, more.path, at: 'Docs');
-    expect((await result('a1'))['version'], greaterThan(row.version));
+    expect((await result('a1'))['files'], 1);
     await grown;
+    await settled();
+    shelf.describe('d3', id, 'Docs/notes.txt');
+    expect((await result('d3'))['file']['byref'], isTrue);
 
     shelf.describe('d2', 'nope.zx', 'x');
     expect((await result('d2'))['error'], contains('not on this device'));
@@ -138,6 +156,7 @@ void main() {
     File('${src.path}/a.txt').writeAsStringSync('a');
     shelf.create('c1', 'Field days', src.path);
     final x6 = (await result('c1'))['id'] as String;
+    await settled();
     final sent = <String>[];
     shelf.send = (w) async => sent.add(w);
     shelf.fetchFile = (ref, from, size) async => from == 'X1OTHR' ? 'the closing talk'.codeUnits : null;
@@ -177,6 +196,7 @@ void main() {
     File('${src.path}/a.txt').writeAsStringSync('a');
     shelf.create('c1', 'Field days', src.path);
     final x6 = (await result('c1'))['id'] as String;
+    await settled();
     final sent = <String>[];
     shelf.send = (w) async => sent.add(w);
     shelf.fetchFile = (ref, from, size) async => 'the closing talk'.codeUnits;
@@ -269,4 +289,50 @@ void main() {
     final r = await result('b1');
     expect(r['error'], isNull, reason: 'it reads the news, not a file that is not there');
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a large folder is listed by reference, served from where it is, and can be cancelled',
+      () async {
+    final src = Directory('${dir.path}/big')..createSync();
+    for (var i = 0; i < 30; i++) {
+      File('${src.path}/clip$i.mp4').writeAsBytesSync(List.filled(200 << 10, i));
+    }
+    shelf.create('c1', 'Big', src.path);
+    final id = (await result('c1'))['id'] as String;
+    await settled();
+
+    final zx = shelf.list().single.path!;
+    // 6 MB of files; the archive stays a catalog.
+    expect(File(zx).lengthSync(), lessThan(128 << 10));
+    expect(shelf.list().single.files, 30);
+    // Each file is served from its place on disk, by its hash.
+    shelf.describe('d1', id, 'clip7.mp4');
+    final ref = (await result('d1'))['file']['ref'] as String;
+    final held = XprsFileServer.instance.heldFile(
+        [for (final b in base64Url.decode('${ref.split('.').first}=')) b.toRadixString(16).padLeft(2, '0')].join());
+    expect(held, isNotNull);
+    expect(held!.path, '${src.absolute.path}/clip7.mp4');
+
+    // Cancelled half way: what was listed stays listed.
+    final more = Directory('${dir.path}/more')..createSync();
+    for (var i = 0; i < 40; i++) {
+      File('${more.path}/take$i.mp4').writeAsBytesSync(List.filled(400 << 10, i));
+    }
+    shelf.add('a1', id, more.path, at: 'More');
+    expect((await result('a1'))['files'], 40);
+    for (var i = 0; i < 200 && shelf.jobs.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(shelf.cancel(id), isTrue);
+    await settled();
+    final cancelled = [for (final e in events) if (e['progress'] == id) e].last;
+    expect(cancelled['state'], 'cancelled');
+    expect(shelf.list().single.files, inInclusiveRange(30, 70));
+
+    // Added again: what is listed already is not read twice.
+    shelf.add('a2', id, more.path, at: 'More');
+    await result('a2');
+    await settled();
+
+    expect(shelf.list().single.files, 70);
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }

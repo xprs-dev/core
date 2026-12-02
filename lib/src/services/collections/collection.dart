@@ -18,7 +18,13 @@ class CollectionEntry {
     this.title,
     this.description,
     this.tags = const [],
+    this.byRef = false,
   });
+
+  /// Listed by reference: the catalog names it (path, size, hash) and the
+  /// bytes stay where they are on the owner's device, served from there
+  /// (plan-collections §2c). False: its bytes are inside the archive.
+  final bool byRef;
 
   /// Its path inside the collection (`Music/Jazz/take5.flac`).
   final String path;

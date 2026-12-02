@@ -43,6 +43,105 @@ class XprsCollectionBook {
   /// The file's length when this book last read it.
   int _length;
 
+  /// Files listed by reference (plan-collections §2c): the catalog row of a
+  /// file whose bytes stay on the owner's device. Who owns the collection
+  /// knows where each one is; the archive never says (a phone's folders are
+  /// its own business).
+  static const String _refsTable = 'CREATE TABLE IF NOT EXISTS xprs_refs ('
+      'path TEXT PRIMARY KEY, size INTEGER, sha256 BLOB, since_generation INTEGER)';
+
+  /// Whether this archive has the references table (one made before it
+  /// lists only the files inside). Asked once per reader.
+  bool? _hasRefs;
+
+  Future<bool> _refs() async {
+    final known = _hasRefs;
+    if (known != null) return known;
+    try {
+      await (await _db()).execute('SELECT 1 FROM xprs_refs LIMIT 1');
+      return _hasRefs = true;
+    } catch (_) {
+      return _hasRefs = false;
+    }
+  }
+
+  /// The catalog rows matching [where] (over `f.path`, with [params]):
+  /// the files inside and those listed by reference, with their metadata,
+  /// by path. Each half keeps its own index; [tail] follows the union
+  /// (`ORDER BY path LIMIT ?`).
+  Future<List<List<Object?>>> _catalog(String where, List<Object?> params,
+      {String tail = 'ORDER BY 1'}) async {
+    final db = await _db();
+    const cols = 'f.path, f.size, f.sha256, f.since_generation, m.title, m.description, m.tags';
+    var q = 'SELECT $cols, 0 FROM zx_files f LEFT JOIN zx_meta m ON m.sha256 = f.sha256 '
+        "WHERE f.kind = 'file' AND $where";
+    var p = [...params];
+    if (await _refs()) {
+      q += ' UNION ALL SELECT $cols, 1 FROM xprs_refs f '
+          'LEFT JOIN zx_meta m ON m.sha256 = f.sha256 WHERE $where';
+      p = [...params, ...params];
+    }
+    final r = await db.execute('$q $tail', p);
+    return [for (final row in r.rows) row];
+  }
+
+  CollectionEntry _entryOf(List<Object?> row) => CollectionEntry(
+        path: row[0] as String,
+        size: (row[1] as num?)?.toInt() ?? 0,
+        shaHex: _hexOf(row[2]),
+        sinceGeneration: (row[3] as num?)?.toInt() ?? 0,
+        title: row[4] as String?,
+        description: row[5] as String?,
+        tags: _tagsOf(row[6]),
+        byRef: row[7] == 1,
+      );
+
+  /// Lists [refs] by reference, in one version signed by [signKey]: each
+  /// file's path in the collection, size and hash (hex). A path listed
+  /// before is replaced, by reference or inside.
+  Future<void> addRefs(List<({String path, int size, String shaHex})> refs,
+          {required String signKey}) =>
+      _serial(() async {
+        if (refs.isEmpty) return;
+        final db = await ZxDatabaseAsync.open(path,
+            options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+        try {
+          final g = generation + 1;
+          await db.execute('BEGIN');
+          await db.execute(_refsTable);
+          for (final r in refs) {
+            await db.execute(
+                'INSERT OR REPLACE INTO xprs_refs (path, size, sha256, since_generation) '
+                'VALUES (?, ?, ?, ?)',
+                [r.path, r.size, _bytesOfHex(r.shaHex), g]);
+          }
+          await db.execute('COMMIT');
+        } finally {
+          await db.close();
+        }
+        _hasRefs = null;
+        await _afterWrite();
+      });
+
+  /// Takes [paths] (and everything below a folder) off the references.
+  Future<void> removeRefs(List<String> paths, {required String signKey}) =>
+      _serial(() async {
+        if (paths.isEmpty || !await _refs()) return;
+        final db = await ZxDatabaseAsync.open(path,
+            options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+        try {
+          await db.execute('BEGIN');
+          for (final p in paths) {
+            await db.execute('DELETE FROM xprs_refs WHERE path = ? OR (path >= ? AND path < ?)',
+                [p, '$p/', '$p/\u{10FFFF}']);
+          }
+          await db.execute('COMMIT');
+        } finally {
+          await db.close();
+        }
+        await _afterWrite();
+      });
+
   /// The entry that names the collection; written in version 1, so the id
   /// (the bytes of version 1) says what the collection was made as.
   static const String descriptorPath = '.collection.json';
@@ -84,7 +183,11 @@ class XprsCollectionBook {
       // every later commit is an ordinary one.
       final db = await ZxDatabaseAsync.open(path,
           create: true, options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
-      await db.close();
+      try {
+        await db.execute(_refsTable);
+      } finally {
+        await db.close();
+      }
       await a.reload();
       return XprsCollectionBook._(path, a);
     } finally {
@@ -108,6 +211,7 @@ class XprsCollectionBook {
     _length = _lengthOf(path);
     final r = _reader;
     if (r != null) await r.resetSql();
+    _hasRefs = null;
     if (tell) _versions.add((path: File(path).absolute.path, generation: generation));
   }
 
@@ -212,27 +316,11 @@ class XprsCollectionBook {
   /// their metadata, sorted by path. The descriptor is not a file of the
   /// collection.
   Future<List<CollectionEntry>> entries({String prefix = ''}) async {
-    final db = await _db();
-    final r = await db.execute(
-        'SELECT f.path, f.size, f.sha256, f.since_generation, '
-        'm.title, m.description, m.tags '
-        'FROM zx_files f LEFT JOIN zx_meta m ON m.sha256 = f.sha256 '
-        "WHERE f.kind = 'file' AND f.path >= ? AND f.path < ? "
-        'ORDER BY f.path',
-        [prefix, '$prefix\u{10FFFF}']);
+    final rows = await _catalog('f.path >= ? AND f.path < ?', [prefix, '$prefix\u{10FFFF}']);
     return [
-      for (final row in r.rows)
-        if (row[0] != descriptorPath &&
-            collectionPathUnder(row[0] as String, prefix))
-          CollectionEntry(
-            path: row[0] as String,
-            size: (row[1] as num?)?.toInt() ?? 0,
-            shaHex: _hexOf(row[2]),
-            sinceGeneration: (row[3] as num?)?.toInt() ?? 0,
-            title: row[4] as String?,
-            description: row[5] as String?,
-            tags: _tagsOf(row[6]),
-          ),
+      for (final row in rows)
+        if (row[0] != descriptorPath && collectionPathUnder(row[0] as String, prefix))
+          _entryOf(row),
     ];
   }
 
@@ -242,32 +330,21 @@ class XprsCollectionBook {
     final db = await _db();
     final r = await db.execute(
         "SELECT COUNT(*) FROM zx_files WHERE kind = 'file' AND path <> ?", [descriptorPath]);
-    return r.rows.isEmpty ? 0 : (r.rows.first[0] as num).toInt();
+    var n = r.rows.isEmpty ? 0 : (r.rows.first[0] as num).toInt();
+    if (await _refs()) {
+      final q = await db.execute('SELECT COUNT(*) FROM xprs_refs');
+      n += q.rows.isEmpty ? 0 : (q.rows.first[0] as num).toInt();
+    }
+    return n;
   }
 
   /// The files whose paths lie in [lo, hi), with their metadata: one
   /// keyed range of the catalog.
   Future<List<CollectionEntry>> _range(String lo, String hi) async {
-    final db = await _db();
-    final r = await db.execute(
-        'SELECT f.path, f.size, f.sha256, f.since_generation, '
-        'm.title, m.description, m.tags '
-        'FROM zx_files f LEFT JOIN zx_meta m ON m.sha256 = f.sha256 '
-        "WHERE f.kind = 'file' AND f.path >= ? AND f.path < ? "
-        'ORDER BY f.path',
-        [lo, hi]);
+    final rows = await _catalog('f.path >= ? AND f.path < ?', [lo, hi]);
     return [
-      for (final row in r.rows)
-        if (row[0] != descriptorPath)
-          CollectionEntry(
-            path: row[0] as String,
-            size: (row[1] as num?)?.toInt() ?? 0,
-            shaHex: _hexOf(row[2]),
-            sinceGeneration: (row[3] as num?)?.toInt() ?? 0,
-            title: row[4] as String?,
-            description: row[5] as String?,
-            tags: _tagsOf(row[6]),
-          ),
+      for (final row in rows)
+        if (row[0] != descriptorPath) _entryOf(row),
     ];
   }
 
@@ -320,12 +397,11 @@ class XprsCollectionBook {
           w.replaceAll(RegExp(r'[*"%_]'), ''),
     ].where((w) => w.isNotEmpty).toList();
     if (out.length < n && words.isNotEmpty) {
-      final r = await db.execute(
-          "SELECT path FROM zx_files WHERE kind = 'file' AND "
-          "${List.filled(words.length, 'lower(path) LIKE ?').join(' AND ')} "
-          'ORDER BY path LIMIT ?',
-          [for (final w in words) '%$w%', n + 1]);
-      for (final row in r.rows) {
+      final rows = await _catalog(
+          List.filled(words.length, 'lower(f.path) LIKE ?').join(' AND '),
+          [for (final w in words) '%$w%'],
+          tail: 'ORDER BY 1 LIMIT ${n + 1}');
+      for (final row in rows) {
         await addPath(row[0] as String);
       }
     }
@@ -376,6 +452,26 @@ class XprsCollectionBook {
           },
         ));
       }
+    }
+    if (await _refs() && generation < this.generation) {
+      final r = await db.execute(
+          'SELECT r.path, r.since_generation, g.time, r.sha256, r.size FROM xprs_refs r '
+          'LEFT JOIN zx_generations g ON g.number = r.since_generation '
+          'WHERE r.since_generation > ?',
+          [generation]);
+      for (final row in r.rows) {
+        final p = row[0] as String;
+        if (!collectionPathUnder(p, prefix)) continue;
+        out.add(CollectionChange(
+          path: p,
+          generation: (row[1] as num).toInt(),
+          time: _timeOf(row[2]),
+          shaHex: _hexOf(row[3]),
+          size: (row[4] as num?)?.toInt(),
+          kind: CollectionChangeKind.added,
+        ));
+      }
+      out.sort((a, b) => a.generation.compareTo(b.generation));
     }
     return out;
   }

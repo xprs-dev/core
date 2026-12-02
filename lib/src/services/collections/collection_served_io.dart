@@ -68,8 +68,13 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// of (a kept copy): the one its follow verified. Set by the follows.
   static String? Function(String x6)? identityOf;
 
-  /// sha256 hex -> the file's path in the collection and its size.
-  final Map<String, ({String path, int size})> _bySha = {};
+  /// sha256 hex -> the file's path in the collection, its size, and where
+  /// it is on disk when the collection lists it by reference.
+  final Map<String, ({String path, int size, String? disk})> _bySha = {};
+
+  /// Where a file an own collection lists by reference is on this device
+  /// (plan-collections §2c): set by the shelf, which alone knows.
+  static String? Function(String zxPath, String collectionPath)? diskOf;
 
   /// How many files are served.
   int get files => _bySha.length;
@@ -167,10 +172,31 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   /// Serves the newest version: holds its files, drops the gone ones. The
   /// archive is opened for this and closed again.
-  Future<void> refresh() => _refreshing ??= _refresh().whenComplete(() => _refreshing = null);
+  Future<void> refresh() => _refreshing ??= _refresh().catchError((Object e) async {
+        // The archive went away while it was being read: stop serving it.
+        if (e is FileSystemException && !await File(path).exists()) {
+          await stop();
+          return;
+        }
+        throw e;
+      }).whenComplete(() => _refreshing = null);
+
+  /// Stops every collection served in this process (a test's tear-down).
+  static Future<void> stopAllForTest() async {
+    for (final c in {..._byId.values, ..._byX6.values}) {
+      await c.stop();
+    }
+  }
 
   Future<void> _refresh() async {
     if (_stopped) return;
+    // Its archive deleted (by its owner, a test's folder) since it was
+    // served: nothing to serve, so it stops instead of failing each version.
+    if (!await File(path).exists()) {
+      LogService.instance.add('collection $path: gone; no longer served');
+      await stop();
+      return;
+    }
     final entries = await CollectionBookPool.instance.use(path, (b) async {
       final all = await b.entries();
       generation = b.generation;
@@ -188,8 +214,23 @@ class XprsServedCollection implements AsyncRangedFileSource {
       XprsFileServer.instance.drop(gone);
     }
     for (final e in now.values) {
-      _bySha[e.shaHex] = (path: e.path, size: e.size);
       final at = e.path;
+      if (e.byRef) {
+        // Served from where it is; not served when it is not there any more
+        // (moved, deleted, a card taken out), and never another file's bytes.
+        final disk = diskOf?.call(path, at);
+        if (disk == null) continue;
+        final f = File(disk);
+        if (!f.existsSync() || f.lengthSync() != e.size) {
+          LogService.instance.add('collection $at: not where it was ($disk)');
+          continue;
+        }
+        _bySha[e.shaHex] = (path: at, size: e.size, disk: disk);
+        XprsFileServer.instance.hold(XprsHeldFile(
+            path: disk, shaHex: e.shaHex, size: e.size, name: at.split('/').last, ext: e.ext));
+        continue;
+      }
+      _bySha[e.shaHex] = (path: at, size: e.size, disk: null);
       XprsFileServer.instance.hold(XprsHeldFile(
           reader: (o, n) => _read(at, o, n),
           shaHex: e.shaHex,
@@ -381,7 +422,21 @@ class XprsServedCollection implements AsyncRangedFileSource {
     if (myId != null && _hex(fileHash) == _idHex(myId)) return _rawRange(offset, length);
     final at = _bySha[_hex(fileHash)];
     if (at == null) return null;
+    final disk = at.disk;
+    if (disk != null) return _readDisk(disk, offset, length);
     return _read(at.path, offset, length);
+  }
+
+  static Future<Uint8List?> _readDisk(String disk, int offset, int length) async {
+    final raf = await File(disk).open();
+    try {
+      await raf.setPosition(offset);
+      return await raf.read(length);
+    } catch (_) {
+      return null;
+    } finally {
+      await raf.close();
+    }
   }
 
   @override
