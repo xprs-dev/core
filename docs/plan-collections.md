@@ -219,6 +219,34 @@ nobody else could contribute. This section replaces that.
   `collection_cli` maintainers, "Share" lines carrying the hash. The test
   collections made with them are remade, not migrated.
 
+## 2c. Files by reference, not copied (owner, 2026-12-02)
+
+Replaces "every file is inside the zx by default" (§2) for collections made
+on a device from its own folders. A phone holding gigabytes on a memory card
+has no room for a second copy, and nobody should wait for one.
+
+- **The archive is the catalog.** Its database holds `xprs_refs` (path in
+  the collection, size, SHA-256, the version that listed it) beside the
+  entries of files inside (still used for files accepted from submissions).
+  Every listing (browse, describe, search, count, "what changed since")
+  reads both. A collection of 600 MB of films is a 5 KB archive.
+- **Where each file is stays on the device.** The shelf keeps, per own
+  collection, which folder (or file) each path in it comes from. The archive
+  never says; a follower knows files by their hash only.
+- **Served from where they are.** The holder serves each listed file from
+  its place on disk by its hash (HTTP ranges, Reticulum pieces). A file moved,
+  changed or deleted is not served, never with another file's bytes.
+- **Followers download the archive** (the catalog) and fetch files by hash
+  from whoever holds them. A keeper with room may build a full copy on its
+  own side.
+- **Making or adding is a job.** The collection appears at once; each file is
+  hashed once on a worker, a MiB at a time (cached by path, size and time, so
+  a resumed job or a folder added again is not read twice); 200 files per
+  version; progress on `core.collections` twice a second, shown as a bar on
+  the collection's row and inside it, with Stop; the device kept awake
+  meanwhile (the foreground service on a phone, whose notification shows the
+  same progress and says when it is done); resumed after a restart.
+
 ## 3. On the wire: existing XPRS words only
 
 No new word and no new value is needed (owner, 2026-11-30). Each need below
