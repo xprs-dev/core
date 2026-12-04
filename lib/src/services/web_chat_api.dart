@@ -2549,7 +2549,10 @@ class WebChatApi {
 
   // ---- the administrator -------------------------------------------------
 
-  static const _kAdmin = 'webchat.admin';
+  /// Store key holding the administrator as `{call, key}`. Public so a host
+  /// installer can seed one before the station starts.
+  static const adminKey = 'webchat.admin';
+  static const _kAdmin = adminKey;
 
   /// The store key holding the settings as one JSON object (a host reads its
   /// own switches from it when the API is not running, e.g. from a timer).
