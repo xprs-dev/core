@@ -27,6 +27,7 @@ import 'dart:typed_data';
 
 import '../media/media_preview.dart';
 import 'package:reticulum/reticulum.dart' show MediaRef;
+import 'xprs_card_line.dart';
 import 'xprs_page_meta.dart';
 
 /// A card for one link. [file] is the picture's `file:` token, or null.
@@ -40,12 +41,14 @@ class XprsLinkCard {
   final String url, title, summary, site;
   final String? file;
 
-  /// What the `link.card` functionality answers (wapp-interfaces.md 5).
+  /// What the `link.card` functionality answers (wapp-interfaces.md 5),
+  /// with `line`: the words the card adds to a message (xprsCardLine).
   Map<String, dynamic> toJson() => {
         'url': url,
         'title': title,
         'summary': summary,
         'site': site,
+        'line': xprsCardLine(title, summary),
         if (file != null) 'file': file,
       };
 }
