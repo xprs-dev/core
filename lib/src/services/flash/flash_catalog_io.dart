@@ -119,7 +119,9 @@ class FlashCatalog {
   /// fetch fails, so a phone without internet still lists what it knew.
   Future<bool> refresh({bool force = false}) async {
     await load();
-    if (!force && !stale && _catalog.isNotEmpty) return true;
+    // The folder too: a catalogue fetched before this app read the folder
+    // would otherwise go an hour offering the last stable build.
+    if (!force && !stale && _catalog.isNotEmpty && _folder.isNotEmpty) return true;
     await _refreshFolder();
     final path = '${await dir()}/boards.json';
     final tmp = '$path.part';
