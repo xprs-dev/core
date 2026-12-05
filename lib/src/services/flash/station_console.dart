@@ -163,6 +163,34 @@ Future<ConsoleStation> readStationOverConsole(
   }
 }
 
+/// What an nRF52 station (the P1-Pro, the T1000-E) says it is. Its USB
+/// descriptor is the XIAO's whatever it runs, so the console is asked: `?`
+/// answers `call=X3S7S8 fw=0.7.1 ...` on a running XPRS image. Opening its
+/// port does not restart it (native USB, no DTR reset), so nothing waits
+/// for a boot. [port] is open. Never throws; null when nothing answered
+/// (another firmware, or XPRS too old to know `?`).
+Future<({String call, String fw, ConsoleStation station})?> askNrf52OverConsole(
+  SerialPort port, {
+  bool Function()? cancelled,
+  int answerMs = 1500,
+  Future<void> Function(int ms)? sleep,
+  void Function(String line)? log,
+}) async {
+  final c = _Console(port, cancelled ?? () => false,
+      sleep ?? (ms) => Future<void>.delayed(Duration(milliseconds: ms)), answerMs, log ?? (_) {});
+  try {
+    final m = await c._ask('?', RegExp(r'call=([A-Z0-9][A-Z0-9-]{3,11}) fw=([0-9][^\s(]*)'), tries: 3);
+    if (m == null) return null;
+    final call = m.group(1)!, fw = m.group(2)!;
+    c.station = call;
+    final st = await c.read(0);
+    return (call: call, fw: fw, station: st);
+  } catch (e) {
+    c.log('nrf52 ask: $e');
+    return null;
+  }
+}
+
 /// The settings a person gives a board, in the words of XPRS.md 11.10's
 /// setup keys (`nick`, `zone`, `ap`, `ssid`, `pass`, `wifi`, `nsec`), turned
 /// into the console's `cfg` lines. A value the console would refuse is

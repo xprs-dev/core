@@ -52,7 +52,7 @@ class FlashPhase {
 
 /// What a session was asked to do, sendable to an isolate.
 class _Job {
-  final String kind; // probe | write | setup | nrf52touch | nrf52dfu
+  final String kind; // probe | write | setup | nrf52ask | nrf52touch | nrf52dfu
   final String portId;
   final bool nativeUsb;
   final String family; // expected, for write
@@ -290,23 +290,7 @@ class FlashService {
       _set(FlashPhase.failed, err: 'Not allowed to use it');
       return false;
     }
-    if (isNrf52UsbVendor(d.vid)) {
-      // An nRF52 board (Adafruit or Seeed USB): no ROM loader to ask, and
-      // the ESP32 sync bytes would only confuse its CDC console. Its USB
-      // product string names it; the bootloader's DFU writes it.
-      await catalog.load();
-      probe = FlashProbe('nrf52', 0, project: d.product);
-      match = matchBoards(probe!, catalog.boards);
-      final s = match!.suggested;
-      _set(FlashPhase.idle,
-          msg: s != null
-              ? 'Looks like a ${s.name}'
-              : match!.likely.isEmpty
-                  ? 'An nRF52 board: no published firmware for it yet'
-                  : '${match!.likely.length} nRF52 boards fit');
-      _publish();
-      return true;
-    }
+    if (isNrf52UsbVendor(d.vid)) return _probeNrf52(d);
     _busy = true;
     _cancel = false;
     _statSessions++;
@@ -339,6 +323,45 @@ class FlashService {
       LogService.instance.add('flash: probe ${d.port} failed: $e');
       _set(FlashPhase.failed, err: '$e');
       return false;
+    } finally {
+      _busy = false;
+      _publish();
+    }
+  }
+
+  /// An nRF52 board (Adafruit or Seeed USB): no ROM loader to ask, and the
+  /// ESP32 sync bytes would only confuse its CDC console. Its USB product id
+  /// says which board it is (the descriptor names the module, a XIAO, on
+  /// the P1-Pro whatever it runs); its console says whether it runs XPRS,
+  /// which version and who it is. Asking does not restart it.
+  Future<bool> _probeNrf52(SerialDevice d) async {
+    _busy = true;
+    _cancel = false;
+    _set(FlashPhase.probing, msg: 'Asking it what it runs...');
+    try {
+      await catalog.load();
+      Map<String, Object> r = const {};
+      try {
+        r = await _run(_Job('nrf52ask', d.id, false));
+      } catch (e) {
+        LogService.instance.add('flash: nrf52 ask ${d.port}: $e');
+      }
+      final fw = r['fw'] as String? ?? '';
+      probe = FlashProbe('nrf52', 0,
+          project: fw.isNotEmpty ? 'xprs' : d.product, version: fw, product: d.product, usbPid: d.pid);
+      match = matchBoards(probe!, catalog.boards);
+      station = ConsoleStation.fromMap(r['station']);
+      LogService.instance.add('flash: probe ${d.port}: nRF52 ${d.product} pid=${d.pid.toRadixString(16)} '
+          'runs ${fw.isEmpty ? 'no XPRS answer' : 'XPRS $fw as ${r['call']}'} '
+          'best=${match!.suggested?.id ?? '-'}');
+      final s = match!.suggested;
+      _set(FlashPhase.idle,
+          msg: s != null
+              ? 'Looks like a ${s.name}'
+              : match!.likely.isEmpty
+                  ? 'An nRF52 board: no published firmware for it yet'
+                  : '${match!.likely.length} nRF52 boards fit');
+      return true;
     } finally {
       _busy = false;
       _publish();
@@ -865,6 +888,17 @@ Future<Map<String, Object>> runFlashJob(
     bool Function() cancelled) async {
   final job = _Job.fromMap(jobMap);
   if (job.kind == 'setup') return _runSetup(port, job, progress, cancelled);
+  if (job.kind == 'nrf52ask') {
+    await port.open(115200);
+    try {
+      final a = await askNrf52OverConsole(port, cancelled: cancelled, log: (l) => progress({'log': l}));
+      if (a == null) return const {};
+      final st = a.station.toMap()..['station'] = a.call;
+      return {'call': a.call, 'fw': a.fw, 'station': st};
+    } finally {
+      await port.close();
+    }
+  }
   if (job.kind == 'nrf52touch') {
     await Nrf52Dfu.touch1200(port);
     return const {};

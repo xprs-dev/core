@@ -27,6 +27,10 @@ class FlashBoard {
   final String manifestUrl;
   final String status;
   final String photoUrl; // the catalogue's first product picture
+  /// The USB product id its XPRS image runs as (boards.json firmware.usb
+  /// pid_app); 0 when the catalogue does not say. What tells two nRF52
+  /// boards apart on a cable: their descriptors name the same module.
+  final int usbPid;
 
   const FlashBoard({
     required this.id,
@@ -42,6 +46,7 @@ class FlashBoard {
     required this.manifestUrl,
     this.status = '',
     this.photoUrl = '',
+    this.usbPid = 0,
   });
 
   /// An nRF52 board the app writes over the Adafruit bootloader's serial
@@ -150,7 +155,11 @@ class FlashProbe {
   final int flashBytes;
   final String project;
   final String version;
-  const FlashProbe(this.family, this.flashBytes, {this.project = '', this.version = ''});
+  /// The port's USB product string and id (nRF52 boards: what names them).
+  final String product;
+  final int usbPid;
+  const FlashProbe(this.family, this.flashBytes,
+      {this.project = '', this.version = '', this.product = '', this.usbPid = 0});
 }
 
 class FlashMatch {
@@ -164,14 +173,19 @@ class FlashMatch {
 /// 0x20020 settles it when one board's image says its name.
 FlashMatch matchBoards(FlashProbe p, List<FlashBoard> boards) {
   if (p.family == 'nrf52') {
-    // No ROM to ask: every flashable nRF52 board fits; the project name the
-    // port's USB product string carried settles it when it names one.
+    // No ROM to ask: every flashable nRF52 board fits. The USB product id
+    // settles it when one board runs as it (the P1-Pro's XIAO, 0x8044);
+    // else the product string, when it names one.
     final c = boards.where((b) => b.flashable && b.isNrf52).toList();
     FlashBoard? named;
+    final byPid = p.usbPid == 0 ? const <FlashBoard>[] : c.where((b) => b.usbPid == p.usbPid).toList();
+    if (byPid.length == 1) named = byPid.first;
+    final words = p.product.isNotEmpty ? p.product : p.project;
     for (final b in c) {
-      if (p.project.isNotEmpty &&
-          (b.name.toLowerCase().contains(p.project.toLowerCase()) ||
-              p.project.toLowerCase().contains(b.id.split('-').last))) {
+      if (named != null) break;
+      if (words.isNotEmpty &&
+          (b.name.toLowerCase().contains(words.toLowerCase()) ||
+              words.toLowerCase().contains(b.id.split('-').last))) {
         named = b;
       }
     }
@@ -244,6 +258,7 @@ List<FlashBoard> parseBoards(String json, {required String site}) {
       manifestUrl: '$site/models/$id/prebuilt/manifest.json',
       status: e['status'] as String? ?? '',
       photoUrl: _firstPhoto(e['images']),
+      usbPid: ((fw['usb'] as Map?)?['pid_app'] as num?)?.toInt() ?? 0,
     ));
   }
   return out;
