@@ -46,6 +46,12 @@ const _pollin = 0x0001;
 
 /// Bxxx constants (asm-generic/termbits.h).
 const Map<int, int> _baudCodes = {
+  // 1200 is not a rate anybody talks at here: it is the Adafruit nRF52
+  // bootloader's touch (Nrf52Dfu.touch1200). Without it the port opened at
+  // 115200 instead, and the P1-Pro never entered its bootloader (2026-12-05).
+  1200: 0x0009,
+  2400: 0x000B,
+  4800: 0x000C,
   9600: 0x000D,
   19200: 0x000E,
   38400: 0x000F,
