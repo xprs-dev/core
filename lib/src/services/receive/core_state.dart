@@ -64,6 +64,11 @@ class CoreState {
   /// a write advanced, a session ended. The wapp reads hal_flash_state.
   static const flash = 'core.flash';
 
+  /// A firmware update over the air moved (xprs_fw_update.dart): a phone
+  /// sending one over Bluetooth, or a carrier station reporting. The wapp
+  /// reads hal_fwup_state.
+  static const fwup = 'core.fwup';
+
   /// A background task started, finished, paused or failed.
   static const tasks = 'core.tasks';
 

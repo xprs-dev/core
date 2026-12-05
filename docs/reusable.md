@@ -1127,6 +1127,31 @@ and whoever one of the group's moderators named.
   `xprsKnownArchivers()` from the store, since just after a start few are
   heard.
 
+## Firmware over the air from the owner's phone (`xprs_fw_*`, 2026-12-05)
+
+`firmware/docs/update-carriers.md` is the contract. Reuse, do not re-spell:
+
+- `xprs_fw_wire.dart` — every word of a transfer, pure: `xfwUpdateWire`,
+  `xfwChunkWire` (128-byte `cmd:zfw` chunks, padded to a word, base85),
+  `xfwSigWire`, `xfwQueryWire`, `xfwCarryWire`/`xfwCarryStopWire`,
+  `xfwChanWire`, `xfwApprovalLine`, `xfwParseMissing` (`3,7,20-41`),
+  `xfwResult`, `xfwCarryProgress`, `xfwTs`. A new road speaks these.
+- `XfwSender` — the phone as sender to a station in reach: signed
+  `cmd:update`, XBLOB when the station starts it, `zfw` text when not,
+  `zfwsig`, `zfwq` rounds, resume. Written against `XfwLink`, so a test
+  drives it with a fake station (`test/xprs_fw_sender_test.dart` has one that
+  loses chunks).
+- `XfwCarry` — the owner's side of a carrier: the target's signed
+  `cmd:update`, the carrier's `cmd:zcarry` naming it by id, the optional
+  `cmd:zchan` lease, and the carrier's 202/206/200 reports.
+- `XprsFwUpdate` — the one entry (`hal_fwup_*`, `core.fwup`): picks the image
+  from the publisher's folder (`xfwParseFolder`, `xfwPick`, `xfwVerCmp`),
+  dials the station (`GattPeer` + `hooks.dial`), runs one of the two.
+- `services/flash/nrf52_dfu.dart` — the Adafruit nRF52 bootloader's serial
+  DFU (SLIP, HCI frame, nrfutil CRC-16, START/INIT/DATA/STOP,
+  `Nrf52Package.fromZip`, `touch1200`), and `isNrf52UsbVendor`. The flash
+  service routes an nRF52 port here and never to the ESP32 ROM loader.
+
 ## Collections: one sealed zx archive (`services/collections/`, 2026-11-30)
 
 - `XprsCollectionBook` (`collection_book_io.dart`): `create(path, name:,

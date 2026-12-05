@@ -19,6 +19,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import '../../profile/profile_service.dart';
 import '../background_service.dart';
@@ -28,6 +29,7 @@ import 'esp_image.dart';
 import 'esp_rom_loader.dart';
 import 'flash_catalog.dart';
 import 'flash_catalog_io.dart';
+import 'nrf52_dfu.dart';
 import 'serial/serial_linux_io.dart';
 import 'serial/serial_port.dart';
 import 'station_console.dart';
@@ -50,7 +52,7 @@ class FlashPhase {
 
 /// What a session was asked to do, sendable to an isolate.
 class _Job {
-  final String kind; // probe | write
+  final String kind; // probe | write | setup | nrf52touch | nrf52dfu
   final String portId;
   final bool nativeUsb;
   final String family; // expected, for write
@@ -179,6 +181,15 @@ class FlashService {
 
   void _publish() => CoreState.instance.changed(CoreState.flash);
 
+  /// The device list was read again (a scan, or a USB change on Android).
+  final StreamController<void> _devChanges = StreamController<void>.broadcast();
+
+  Future<void> _relist() async {
+    devices = await _listDevices();
+    _devChanges.add(null);
+    _publish();
+  }
+
   void _set(String p, {String? msg, String? err}) {
     phase = p;
     if (msg != null) message = msg;
@@ -205,6 +216,7 @@ class FlashService {
     _publish();
     try {
       devices = await _listDevices();
+      _devChanges.add(null);
       // What is already on disk first (the catalogue as last fetched, the
       // firmwares downloaded): a board on the cable is named, pictured and
       // installable at once. The network refresh after it took 100 s on a
@@ -277,6 +289,23 @@ class FlashService {
     if (!await _permit(d)) {
       _set(FlashPhase.failed, err: 'Not allowed to use it');
       return false;
+    }
+    if (isNrf52UsbVendor(d.vid)) {
+      // An nRF52 board (Adafruit or Seeed USB): no ROM loader to ask, and
+      // the ESP32 sync bytes would only confuse its CDC console. Its USB
+      // product string names it; the bootloader's DFU writes it.
+      await catalog.load();
+      probe = FlashProbe('nrf52', 0, project: d.product);
+      match = matchBoards(probe!, catalog.boards);
+      final s = match!.suggested;
+      _set(FlashPhase.idle,
+          msg: s != null
+              ? 'Looks like a ${s.name}'
+              : match!.likely.isEmpty
+                  ? 'An nRF52 board: no published firmware for it yet'
+                  : '${match!.likely.length} nRF52 boards fit');
+      _publish();
+      return true;
     }
     _busy = true;
     _cancel = false;
@@ -375,6 +404,7 @@ class FlashService {
       _set(FlashPhase.failed, err: 'Not allowed to use it');
       return false;
     }
+    if (b.isNrf52) return _writeNrf52(d, b, l);
     final fam = EspFamily.fromWebTools(b.family) ?? l.family;
     final wipeList = <Map<String, Object>>[];
     // The partition table image says exactly where NVS and otadata sit.
@@ -460,6 +490,103 @@ class FlashService {
       _publish();
       unawaited(Future<void>.delayed(const Duration(seconds: 2), () async {
         // The CDC device re-enumerates after the reset.
+        devices = await _listDevices();
+        _publish();
+      }));
+    }
+  }
+
+  /// The nRF52 bootloader's port after the touch, told by the device list
+  /// changing: Android says so itself (onDevicesChanged -> scan); on Linux
+  /// the CDC node appearing under /dev is the event. Null after 10 s quiet.
+  Future<SerialDevice?> _awaitBootloader(SerialDevice d, Set<String> before) async {
+    StreamSubscription<FileSystemEvent>? watch;
+    if (Platform.isLinux) {
+      watch = Directory('/dev')
+          .watch(events: FileSystemEvent.create | FileSystemEvent.delete)
+          .where((e) => e.path.contains('ttyACM'))
+          .listen((_) => unawaited(_relist()));
+    }
+    var gone = false;
+    SerialDevice? pick() {
+      final ids = {for (final x in devices) x.id};
+      if (!ids.contains(d.id)) gone = true;
+      for (final x in devices) {
+        if (!isNrf52UsbVendor(x.vid)) continue;
+        if (!before.contains(x.id) || (gone && x.id == d.id)) return x;
+      }
+      return null;
+    }
+
+    try {
+      await for (final _ in _devChanges.stream.timeout(const Duration(seconds: 10))) {
+        final b = pick();
+        if (b != null) return b;
+      }
+    } on TimeoutException {
+      return null;
+    } finally {
+      await watch?.cancel();
+    }
+    return null;
+  }
+
+  /// An nRF52 board (firmware/docs/update-carriers.md 2.8): the 1200-baud
+  /// touch puts it in its bootloader, which comes back as a new USB device;
+  /// the package goes over the bootloader's serial DFU. LittleFS (key,
+  /// owner, configuration) is not touched, so the station keeps who it is.
+  Future<bool> _writeNrf52(SerialDevice d, FlashBoard b, FlashLocal l) async {
+    final zip = l.parts.isEmpty ? null : l.parts.first;
+    if (zip == null) {
+      _set(FlashPhase.failed, err: 'Download it first');
+      return false;
+    }
+    device = d;
+    boardId = b.id;
+    _busy = true;
+    _cancel = false;
+    _statSessions++;
+    partIndex = 0;
+    partCount = 1;
+    done = 0;
+    total = 0;
+    _set(FlashPhase.writing, msg: 'Asking ${b.name} to start its bootloader...');
+    try {
+      final before = {for (final x in devices) x.id};
+      try {
+        await _run(_Job('nrf52touch', d.id, false));
+      } catch (_) {
+        // A port already in its bootloader may refuse 1200 baud: go on.
+      }
+      // The bootloader re-enumerates: wait for an nRF52 device that was not
+      // there, or for the same one to come back. None within 10 s: the port
+      // was already the bootloader's (a double-tapped reset).
+      final boot = await _awaitBootloader(d, before) ?? _find(d.id) ?? d;
+      if (!await _permit(boot)) {
+        _set(FlashPhase.failed, err: 'Not allowed to use its bootloader');
+        return false;
+      }
+      _set(FlashPhase.writing, msg: 'Writing ${b.name} ${l.version}...');
+      await _run(_Job('nrf52dfu', boot.id, false, parts: [
+        {'name': zip.name, 'offset': 0, 'path': zip.path, 'sha256': ''},
+      ]));
+      _set(FlashPhase.done,
+          msg: '${b.name} ${l.version} written. It restarts and keeps its callsign, key and owner.');
+      LogService.instance.add('flash: ${b.id} ${l.version} -> ${boot.port} (nRF52 DFU)');
+      return true;
+    } on EspCancelled {
+      _set(FlashPhase.failed,
+          err: 'Stopped before it finished: it stays in its bootloader until written again');
+      return false;
+    } catch (e) {
+      _statFailed++;
+      _set(FlashPhase.failed, err: '$e');
+      LogService.instance.add('flash: ${b.id} -> ${d.port} (nRF52) failed: $e');
+      return false;
+    } finally {
+      _busy = false;
+      _publish();
+      unawaited(Future<void>.delayed(const Duration(seconds: 2), () async {
         devices = await _listDevices();
         _publish();
       }));
@@ -714,6 +841,35 @@ Future<Map<String, Object>> runFlashJob(
     bool Function() cancelled) async {
   final job = _Job.fromMap(jobMap);
   if (job.kind == 'setup') return _runSetup(port, job, progress, cancelled);
+  if (job.kind == 'nrf52touch') {
+    await Nrf52Dfu.touch1200(port);
+    return const {};
+  }
+  if (job.kind == 'nrf52dfu') {
+    // The package is bounded by the chip: an nRF52840 app slot is 256 KB and
+    // its flash 1 MB, so a bigger file is not a package for it at all.
+    final raf = await File(job.parts.first['path'] as String).open();
+    final Uint8List zip;
+    try {
+      final len = await raf.length();
+      if (len > 1024 * 1024) throw const Nrf52DfuException('the package is larger than the chip');
+      zip = await raf.read(len);
+    } finally {
+      await raf.close();
+    }
+    final pkg = Nrf52Package.fromZip(zip);
+    if (pkg == null) throw const Nrf52DfuException('the package is not an nRF52 DFU zip');
+    await port.open(115200);
+    try {
+      await Nrf52Dfu(port).run(pkg, onProgress: (d, t) {
+        if (cancelled()) throw const EspCancelled();
+        progress({'done': d, 'total': t});
+      });
+    } finally {
+      await port.close();
+    }
+    return const {};
+  }
   final loader = EspRomLoader(port,
       nativeUsb: job.nativeUsb,
       cancelled: cancelled,

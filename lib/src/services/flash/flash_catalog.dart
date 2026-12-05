@@ -20,7 +20,7 @@ class FlashBoard {
   final String family; // boards.json silicon.family
   final int flashMb;
   final int psramMb;
-  final String port; // native-usb | usb-serial | uf2
+  final String port; // native-usb | usb-serial | uf2 | nrf52-dfu
   final String env;
   final String image; // the CMake project name, when the catalogue says
   final String version;
@@ -44,9 +44,17 @@ class FlashBoard {
     this.photoUrl = '',
   });
 
-  /// An ESP family with a serial loader and a published prebuilt.
-  bool get flashable =>
-      port != 'uf2' && EspFamily.fromWebTools(family) != null && version.isNotEmpty;
+  /// An nRF52 board the app writes over the Adafruit bootloader's serial
+  /// DFU (firmware/docs/update-carriers.md 2.8). A `uf2`-only board is still
+  /// not flashable here: drag-and-drop is the person's, on a desktop.
+  bool get isNrf52 => family == 'nrf52';
+
+  /// An ESP family with a serial loader and a published prebuilt, or an
+  /// nRF52 board with a published DFU package.
+  bool get flashable => version.isNotEmpty &&
+      (isNrf52
+          ? port == 'nrf52-dfu'
+          : port != 'uf2' && EspFamily.fromWebTools(family) != null);
 
   Map<String, Object> toJson() => {
         'id': id,
@@ -155,6 +163,20 @@ class FlashMatch {
 /// size next, and the project name the board's own firmware wrote at
 /// 0x20020 settles it when one board's image says its name.
 FlashMatch matchBoards(FlashProbe p, List<FlashBoard> boards) {
+  if (p.family == 'nrf52') {
+    // No ROM to ask: every flashable nRF52 board fits; the project name the
+    // port's USB product string carried settles it when it names one.
+    final c = boards.where((b) => b.flashable && b.isNrf52).toList();
+    FlashBoard? named;
+    for (final b in c) {
+      if (p.project.isNotEmpty &&
+          (b.name.toLowerCase().contains(p.project.toLowerCase()) ||
+              p.project.toLowerCase().contains(b.id.split('-').last))) {
+        named = b;
+      }
+    }
+    return FlashMatch(named ?? (c.length == 1 ? c.first : null), c);
+  }
   var c = boards
       .where((b) => b.flashable && EspFamily.fromWebTools(b.family) == p.family)
       .toList();

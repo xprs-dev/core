@@ -138,6 +138,26 @@ class FlashCatalog {
     }
   }
 
+  /// An nRF52 board's DFU package, `firmware.zip` beside its manifest
+  /// (firmware/docs/update-carriers.md 2.8).
+  Future<FlashLocal> _fetchNrf52(FlashBoard b, String base, String bdir,
+      void Function(int done, int total) onProgress) async {
+    final vdir = '$bdir/${b.version.isEmpty ? 'latest' : b.version}';
+    await Directory(vdir).create(recursive: true);
+    final path = '$vdir/firmware.zip';
+    final ok = await _download('$base/firmware.zip', '$path.part', onProgress);
+    if (!ok) throw StateError('could not fetch the package for ${b.name}');
+    await File('$path.part').rename(path);
+    try {
+      await File('$path.part.etag').delete();
+    } catch (_) {}
+    final size = await File(path).length();
+    final local = FlashLocal(b.id, b.version, 'nrf52', false,
+        [FlashLocalPart('firmware.zip', 0, path, size, '')]);
+    await File('$bdir/local.json').writeAsString(jsonEncode(local.toJson()));
+    return local;
+  }
+
   /// Fetch [id]'s manifest and parts, check each and record them. Progress
   /// is bytes over the whole set once the manifest is in.
   Future<FlashLocal> fetch(String id, void Function(int done, int total) onProgress) async {
@@ -146,6 +166,7 @@ class FlashCatalog {
     final base = b.manifestUrl.substring(0, b.manifestUrl.lastIndexOf('/'));
     final bdir = '${await dir()}/$id';
     await Directory(bdir).create(recursive: true);
+    if (b.isNrf52) return _fetchNrf52(b, base, bdir, onProgress);
     final mpath = '$bdir/manifest.json';
     if (!await _download(b.manifestUrl, mpath, null, resume: false)) {
       throw StateError('could not fetch the manifest for ${b.name}');

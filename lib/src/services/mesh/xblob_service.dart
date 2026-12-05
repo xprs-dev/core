@@ -78,6 +78,18 @@ class XblobService {
   XblobSession? _session;
   Timer? _tick;
 
+  /// Told when a session starts (true) and when it ends (false): a firmware
+  /// sender waits on this instead of looking (xprs_fw_update.dart).
+  final Set<void Function(bool active)> sessionListeners = {};
+
+  void _tellSession(bool active) {
+    for (final l in List.of(sessionListeners)) {
+      try {
+        l(active);
+      } catch (_) {}
+    }
+  }
+
   // A parked image, served when a START names its sha.
   Uint8List? _imgSha;
   Uint8List? _image;
@@ -157,6 +169,7 @@ class XblobService {
       LogService.instance.add('XBLOB: link down mid-session');
       _stopTick();
       _session = null;
+      _tellSession(false);
     }
   }
 
@@ -166,6 +179,7 @@ class XblobService {
 
   void _start(XblobSession s) {
     _session = s;
+    _tellSession(true);
     // Alive only while a transfer runs: created on session start, cancelled
     // on completion/link-down/death seconds later. Costs nothing screen-off
     // (no session exists then); 100ms is the stall-timer resolution (750ms).
@@ -178,6 +192,7 @@ class XblobService {
       if (ses.dead) {
         _session = null;
         _stopTick();
+        _tellSession(false);
       }
     });
   }
@@ -187,6 +202,7 @@ class XblobService {
     _stopTick();
     _session = null;
     onDone?.call(ok);
+    _tellSession(false);
   }
 
   void _stopTick() {
