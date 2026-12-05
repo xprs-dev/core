@@ -11,6 +11,7 @@ library;
 
 import 'dart:convert';
 
+import '../xprs/xprs_fw_folder.dart';
 import 'esp_image.dart';
 
 class FlashBoard {
@@ -48,6 +49,13 @@ class FlashBoard {
     this.photoUrl = '',
     this.usbPid = 0,
   });
+
+  /// The same board offered at another published [version], whose
+  /// manifest is [manifestUrl].
+  FlashBoard at(String version, String manifestUrl) => FlashBoard(
+      id: id, name: name, vendor: vendor, family: family, flashMb: flashMb, psramMb: psramMb,
+      port: port, env: env, image: image, version: version, manifestUrl: manifestUrl,
+      status: status, photoUrl: photoUrl, usbPid: usbPid);
 
   /// An nRF52 board the app writes over the Adafruit bootloader's serial
   /// DFU (firmware/docs/update-carriers.md 2.8). A `uf2`-only board is still
@@ -302,4 +310,25 @@ FlashManifest? parseManifest(String json, {required String baseUrl}) {
     raw['new_install_prompt_erase'] as bool? ?? false,
     parts,
   );
+}
+
+/// The boards as the cable offers them: boards.json says what each board is,
+/// and its version is the last stable catalogue build; the signed firmware
+/// folder (docs/firmware.json) says what is published now. Each board gets
+/// the newest image on [channel] ("beta" also sees stable, as a station on
+/// beta does), with the manifest beside that image (`prebuilt` or
+/// `prebuilt-beta`), when it is newer than the catalogue's. A board the
+/// folder does not list stays as the catalogue has it.
+List<FlashBoard> boardsWithFolder(
+    List<FlashBoard> boards, List<XfwMember> folder, String channel, {required String site}) {
+  if (folder.isEmpty) return boards;
+  return [
+    for (final b in boards)
+      () {
+        final m = xfwPick(folder, b.id, channel: channel);
+        if (m == null || (b.version.isNotEmpty && xfwVerCmp(m.version, b.version) <= 0)) return b;
+        final sub = m.channel == 'beta' ? 'prebuilt-beta' : 'prebuilt';
+        return b.at(m.version, '$site/models/${b.id}/$sub/manifest.json');
+      }(),
+  ];
 }

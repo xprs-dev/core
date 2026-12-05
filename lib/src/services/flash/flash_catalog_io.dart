@@ -17,6 +17,7 @@ import 'package:xprs_core/src/platform/core_host.dart';
 import '../background_service.dart';
 
 import 'esp_image.dart';
+import '../xprs/xprs_fw_folder.dart';
 import 'flash_catalog.dart';
 
 /// sha256 of a file in 64 KiB chunks. Top-level so runOffThread can take it.
@@ -48,12 +49,40 @@ class _DigestSink implements Sink<crypto.Digest> {
 class FlashCatalog {
   static const site = 'https://xprs.dev/firmware';
   static const boardsUrl = '$site/docs/boards.json';
+  /// The signed folder the stations follow: what is published now, per
+  /// channel ([boardsWithFolder]).
+  static const folderUrl = '$site/docs/firmware.json';
   static const staleAfter = Duration(hours: 1);
 
   final String? _dirOverride;
   FlashCatalog({String? dir}) : _dirOverride = dir;
 
-  List<FlashBoard> boards = const [];
+  /// boards.json as fetched; [boards] is what the cable offers.
+  List<FlashBoard> _catalog = const [];
+  List<XfwMember> _folder = const [];
+  List<FlashBoard>? _offered;
+  String _offeredChannel = '';
+
+  /// The boards with the newest published image on the channel the person
+  /// follows (CoreHost.followsBeta: the app's own update track).
+  List<FlashBoard> get boards {
+    final ch = CoreHost.followsBeta() ? 'beta' : 'stable';
+    if (_offered == null || ch != _offeredChannel) {
+      _offered = boardsWithFolder(_catalog, _folder, ch, site: site);
+      _offeredChannel = ch;
+    }
+    return _offered!;
+  }
+
+  set _boards(List<FlashBoard> b) {
+    _catalog = b;
+    _offered = null;
+  }
+
+  set _folderNow(List<XfwMember> f) {
+    _folder = f;
+    _offered = null;
+  }
   DateTime? fetchedAt;
   String lastError = '';
 
@@ -70,11 +99,13 @@ class FlashCatalog {
 
   /// The cached boards.json, if any. Cheap; called at first use.
   Future<void> load() async {
-    if (boards.isNotEmpty) return;
+    if (_catalog.isNotEmpty) return;
     try {
+      final ff = File('${await dir()}/firmware.json');
+      if (await ff.exists()) _folderNow = xfwParseFolder(await ff.readAsString());
       final f = File('${await dir()}/boards.json');
       if (!await f.exists()) return;
-      boards = parseBoards(await f.readAsString(), site: site);
+      _boards = parseBoards(await f.readAsString(), site: site);
       fetchedAt = (await f.stat()).modified;
     } catch (e) {
       lastError = 'catalogue unreadable: $e';
@@ -88,7 +119,8 @@ class FlashCatalog {
   /// fetch fails, so a phone without internet still lists what it knew.
   Future<bool> refresh({bool force = false}) async {
     await load();
-    if (!force && !stale && boards.isNotEmpty) return true;
+    if (!force && !stale && _catalog.isNotEmpty) return true;
+    await _refreshFolder();
     final path = '${await dir()}/boards.json';
     final tmp = '$path.part';
     final ok = await _download(boardsUrl, tmp, null, resume: false);
@@ -103,7 +135,7 @@ class FlashCatalog {
         return false;
       }
       await File(tmp).rename(path);
-      boards = parsed;
+      _boards = parsed;
       fetchedAt = DateTime.now();
       lastError = '';
       return true;
@@ -111,6 +143,19 @@ class FlashCatalog {
       lastError = 'boards.json unreadable: $e';
       return false;
     }
+  }
+
+  /// The folder, kept beside boards.json. A failed fetch keeps the old copy:
+  /// the catalogue then offers what it offered before.
+  Future<void> _refreshFolder() async {
+    final path = '${await dir()}/firmware.json';
+    if (!await _download(folderUrl, '$path.part', null, resume: false)) return;
+    try {
+      final f = xfwParseFolder(await File('$path.part').readAsString());
+      if (f.isEmpty) return;
+      await File('$path.part').rename(path);
+      _folderNow = f;
+    } catch (_) {}
   }
 
   FlashBoard? board(String id) {

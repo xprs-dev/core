@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/flash/flash_catalog.dart';
 import 'package:xprs_core/src/services/flash/serial/serial_port.dart';
 import 'package:xprs_core/src/services/flash/station_console.dart';
+import 'package:xprs_core/src/services/xprs/xprs_fw_folder.dart';
 
 /// The P1-Pro's console as main.cpp has it: `?` answers at once, `c` reads
 /// the rest of the line as `fg get <key>`.
@@ -100,5 +101,46 @@ void main() {
     final m = matchBoards(
         const FlashProbe('nrf52', 0, product: 'XIAO nRF52840', usbPid: 0x1234), const [t1000, p1]);
     expect(m.suggested, isNull);
+  });
+
+  group('the cable offers what the folder publishes', () {
+    const site = 'https://xprs.dev/firmware';
+    const tdeck = FlashBoard(
+        id: 'tdeck', name: 'T-Deck', family: 'esp32s3', port: 'native-usb', version: '0.6.0',
+        manifestUrl: '$site/models/tdeck/prebuilt/manifest.json');
+    const p1old = FlashBoard(
+        id: 'sensecap-p1-pro', name: 'SenseCAP Solar Node P1-Pro', family: 'nrf52',
+        port: 'nrf52-dfu', version: '0.1.0', manifestUrl: '$site/models/sensecap-p1-pro/prebuilt/manifest.json');
+    final folder = xfwParseFolder("""{
+      "stable": {"members": [{"board": "tdeck", "version": "0.6.0", "sha256": "${'a' * 64}", "size": 1, "url": "u"}]},
+      "beta": {"members": [
+        {"board": "tdeck", "version": "0.7.1", "sha256": "${'b' * 64}", "size": 1, "url": "u"},
+        {"board": "sensecap-p1-pro", "version": "0.7.1", "sha256": "${'c' * 64}", "size": 1, "url": "u"}]}
+    }""");
+
+    test('on stable: the catalogue as it is', () {
+      final b = boardsWithFolder(const [tdeck, p1old], folder, 'stable', site: site);
+      expect(b[0].version, '0.6.0');
+      expect(b[1].version, '0.1.0');
+    });
+
+    test('on beta: the newest beta, its manifest in prebuilt-beta', () {
+      final b = boardsWithFolder(const [tdeck, p1old], folder, 'beta', site: site);
+      expect(b[0].version, '0.7.1');
+      expect(b[0].manifestUrl, '$site/models/tdeck/prebuilt-beta/manifest.json');
+      expect(b[1].version, '0.7.1');
+      expect(b[1].manifestUrl, '$site/models/sensecap-p1-pro/prebuilt-beta/manifest.json');
+      expect(b[1].usbPid, p1old.usbPid);
+    });
+
+    test('a stable newer than the beta wins on beta too', () {
+      final f = xfwParseFolder("""{
+        "stable": {"members": [{"board": "tdeck", "version": "0.8.0", "sha256": "${'a' * 64}", "size": 1, "url": "u"}]},
+        "beta": {"members": [{"board": "tdeck", "version": "0.7.1", "sha256": "${'b' * 64}", "size": 1, "url": "u"}]}
+      }""");
+      final b = boardsWithFolder(const [tdeck], f, 'beta', site: site);
+      expect(b[0].version, '0.8.0');
+      expect(b[0].manifestUrl, '$site/models/tdeck/prebuilt/manifest.json');
+    });
   });
 }

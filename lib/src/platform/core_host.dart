@@ -70,6 +70,12 @@ class CoreHost {
   /// reader, so it takes the battery-friendly cadence.
   static bool Function() anyoneLooking = () => false;
 
+  /// Whether the person follows betas: the app's own update track (a beta
+  /// build, or betas switched on). The cable then offers a board the newest
+  /// beta firmware, as the app offers itself the newest beta. Default: no,
+  /// stable only.
+  static bool Function() followsBeta = () => false;
+
   /// Hold a public hub up for [reason] for [hold] (a phone on battery has
   /// none; a station's are up anyway). Idempotent: callers ask at the moment
   /// they know a transfer or a directed wire needs the shared transport, and

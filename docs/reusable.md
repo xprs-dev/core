@@ -1144,6 +1144,11 @@ and whoever one of the group's moderators named.
 - `XfwCarry` — the owner's side of a carrier: the target's signed
   `cmd:update`, the carrier's `cmd:zcarry` naming it by id, the optional
   `cmd:zchan` lease, and the carrier's 202/206/200 reports.
+- `xprs_fw_folder.dart` — the publisher's folder, pure: `XfwMember`,
+  `xfwParseFolder`, `xfwPick` (beta also sees stable), `xfwVerCmp`. Anything
+  that asks "what is published for this board" reads it: the over-the-air
+  updates, and the cable catalogue (`boardsWithFolder`, which offers each
+  board the newest image on the channel `CoreHost.followsBeta` names).
 - `XprsFwUpdate` — the one entry (`hal_fwup_*`, `core.fwup`): picks the image
   from the publisher's folder (`xfwParseFolder`, `xfwPick`, `xfwVerCmp`),
   dials the station (`GattPeer` + `hooks.dial`), runs one of the two.
