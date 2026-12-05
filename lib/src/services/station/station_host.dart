@@ -26,6 +26,7 @@ import '../mesh/mesh_service.dart';
 import '../receive/packet_gateway.dart';
 import '../reticulum/rns_service.dart';
 import '../web_chat_api.dart';
+import '../linkcards/xprs_link_cards_io.dart';
 import '../web_chat_rns.dart';
 import '../xprs/xprs_group_index.dart';
 import '../xprs/xprs_group_rank_rows.dart';
@@ -150,6 +151,9 @@ WebChatApi stationWebChatApi({
     )
       ..ownIdentity = XprsPublisher.instance.ownIdentityWire
       ..groupHolders = XprsGroupRanking.instance.holdersOf
+      // Link cards for the web chat page, made here as the phone's Link
+      // cards wapp makes them (one maker, xprs_link_cards_io.dart).
+      ..linkCard = xprsLinkCardJson
       // A station that shares no world map reads one through a visit to an
       // archiver that does (WebChatApi.borrowMaps).
       ..mapSources = (() {

@@ -327,6 +327,19 @@ class WebChatApi {
   final ({int sources, List<Map<String, Object?>> rows}) Function(String by)?
       groupRank;
 
+  /// A link card for the web chat page (`GET /api/linkcard?url=&session=`):
+  /// the page's title, summary, site and picture, made by this station so
+  /// the browser never contacts the site and the card travels in the message
+  /// as the app's does. `{ok:true, url, title, summary, site, file?}` or
+  /// `{ok:false, error}`. Null on a host without the internet (a board): the
+  /// page then sends a link with no card. See xprsLinkCardJson.
+  Future<Map<String, dynamic>> Function(String url)? linkCard;
+
+  /// Cards asked per session in the current minute: a visitor may not turn
+  /// this station into a fetcher of anything at any rate.
+  final Map<String, ({int minute, int n})> _cardsAsked = {};
+  static const int cardsPerMinute = 20;
+
   /// The archivers that list one group in their index (12.9.7):
   /// `GET /api/xprs/groups?g=<name or X5 callsign>`. What a link to a group
   /// is resolved with. Null where the host keeps no ranking.
@@ -589,6 +602,20 @@ class WebChatApi {
       final r = groupRank!(by);
       return WebChatReply(200, {'ok': true, 'by': by, 'sources': r.sources, 'rows': r.rows});
     }
+    if (method == 'GET' && path == '/api/linkcard' && linkCard != null) {
+      final token = query['session'];
+      if (sessionCall(token) == null) {
+        return WebChatReply(403, {'ok': false, 'error': 'prove your key first'});
+      }
+      final minute = now().millisecondsSinceEpoch ~/ 60000;
+      final was = _cardsAsked[token!];
+      final n = was != null && was.minute == minute ? was.n + 1 : 1;
+      _cardsAsked[token] = (minute: minute, n: n);
+      if (n > cardsPerMinute) {
+        return WebChatReply(429, {'ok': false, 'error': 'busy: too many cards asked'});
+      }
+      return WebChatReply(200, await linkCard!(query['url'] ?? ''));
+    }
     if (method == 'GET' && path == '/api/xprs/devices' && devices != null) {
       final rows = devices!();
       return WebChatReply(200, {'ok': true, 'count': rows.length, 'devices': rows});
@@ -796,6 +823,8 @@ class WebChatApi {
         'config': false,
         // This host gives a visitor who proves their key their own mail.
         'session': true,
+        // And makes link cards for what they share (GET /api/linkcard).
+        'linkcard': linkCard != null,
         // And tells them where their mail is kept and how much waits
         // (`holders`, `offer`, `mail` on `/api/session`), and takes their
         // signed `t:mailbox` and `t:receipt` through `/api/xprs/send`.
