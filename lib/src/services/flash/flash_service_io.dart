@@ -499,7 +499,8 @@ class FlashService {
   /// The nRF52 bootloader's port after the touch, told by the device list
   /// changing: Android says so itself (onDevicesChanged -> scan); on Linux
   /// the CDC node appearing under /dev is the event. Null after 10 s quiet.
-  Future<SerialDevice?> _awaitBootloader(SerialDevice d, Set<String> before) async {
+  Future<SerialDevice?> _awaitBootloader(
+      SerialDevice d, Set<String> before, Future<void> Function() touch) async {
     StreamSubscription<FileSystemEvent>? watch;
     if (Platform.isLinux) {
       watch = Directory('/dev')
@@ -513,22 +514,31 @@ class FlashService {
       if (!ids.contains(d.id)) gone = true;
       for (final x in devices) {
         if (!isNrf52UsbVendor(x.vid)) continue;
+        // The same board in its bootloader: same USB serial number, another
+        // product id (a XIAO: 0x8044 running, 0x0044 in the bootloader).
+        if (d.serial.isNotEmpty && x.serial == d.serial && x.pid != d.pid) return x;
         if (!before.contains(x.id) || (gone && x.id == d.id)) return x;
       }
       return null;
     }
 
+    final found = Completer<SerialDevice?>();
+    final sub = _devChanges.stream.listen((_) {
+      final b = pick();
+      if (b != null && !found.isCompleted) found.complete(b);
+    });
     try {
-      await for (final _ in _devChanges.stream.timeout(const Duration(seconds: 10))) {
-        final b = pick();
-        if (b != null) return b;
-      }
-    } on TimeoutException {
-      return null;
+      await touch();
+      // Whatever arrived while the touch ran, the watch's events included.
+      await _relist();
+      final now = pick();
+      if (now != null) return now;
+      return await found.future
+          .timeout(const Duration(seconds: 10), onTimeout: () => null);
     } finally {
+      await sub.cancel();
       await watch?.cancel();
     }
-    return null;
   }
 
   /// An nRF52 board (firmware/docs/update-carriers.md 2.8): the 1200-baud
@@ -553,15 +563,22 @@ class FlashService {
     _set(FlashPhase.writing, msg: 'Asking ${b.name} to start its bootloader...');
     try {
       final before = {for (final x in devices) x.id};
-      try {
-        await _run(_Job('nrf52touch', d.id, false));
-      } catch (_) {
-        // A port already in its bootloader may refuse 1200 baud: go on.
-      }
       // The bootloader re-enumerates: wait for an nRF52 device that was not
       // there, or for the same one to come back. None within 10 s: the port
-      // was already the bootloader's (a double-tapped reset).
-      final boot = await _awaitBootloader(d, before) ?? _find(d.id) ?? d;
+      // was already the bootloader's (a double-tapped reset). The watch is
+      // up BEFORE the touch: a XIAO's bootloader is on the bus within two
+      // seconds, under another ttyACM number, and a watch started after the
+      // touch missed it, so the old, vanished port was written to and the
+      // install failed as "write stalled" (the P1-Pro, 2026-12-05).
+      final boot = await _awaitBootloader(d, before, () async {
+            try {
+              await _run(_Job('nrf52touch', d.id, false));
+            } catch (_) {
+              // A port already in its bootloader may refuse 1200 baud: go on.
+            }
+          }) ??
+          _find(d.id) ??
+          d;
       if (!await _permit(boot)) {
         _set(FlashPhase.failed, err: 'Not allowed to use its bootloader');
         return false;
