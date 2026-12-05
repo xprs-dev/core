@@ -61,13 +61,19 @@ String xfwUpdateWire(String owner, String target, String ts,
 /// What the owner asks a carrier (section 2.2), before signing. [updateId]
 /// is the section 5 identifier of the target's signed `cmd:update` that
 /// follows on the same lane.
+///
+/// [approval85] is the publisher's `xprsfw1` approval of the image
+/// (`docs/firmware.json` `members[].approval`), copied by the phone as
+/// `apv:`: the carrier verifies it with its pinned key before it airs a
+/// byte, and the target checks it again before it installs.
 String xfwCarryWire(String owner, String carrier, String ts,
         {required String target,
         required String updateId,
+        required String approval85,
         String bearer = 'lora',
         String src = 'folder'}) =>
     't:command f:$owner d:$carrier ts:$ts cmd:zcarry to:$target r:$updateId '
-    'bearer:$bearer src:$src';
+    'bearer:$bearer src:$src apv:$approval85';
 
 /// Ask a carrier to stop and forget its transfer to [target].
 String xfwCarryStopWire(String owner, String carrier, String ts, String target) =>

@@ -19,7 +19,7 @@ class FakeCarrierLink implements XfwCarryLink {
   int nowMs() => now;
 }
 
-XfwCarry carry(FakeCarrierLink l, {bool lease = false}) => XfwCarry(
+XfwCarry carry(FakeCarrierLink l, {bool lease = false, String apv = 'P1PRO_APPROVAL_678901234567890123456789012345678901234567890'}) => XfwCarry(
       link: l,
       owner: 'X1OWNR',
       carrier: 'X3SEP2',
@@ -27,6 +27,7 @@ XfwCarry carry(FakeCarrierLink l, {bool lease = false}) => XfwCarry(
       version: '0.7.0',
       size: 150000,
       shaHex: 'a' * 64,
+      approval85: apv,
       lease: lease,
     );
 
@@ -47,6 +48,8 @@ void main() {
     expect(zcarry['to'], 'X3S7S8');
     expect(zcarry['bearer'], 'lora');
     expect(zcarry['src'], 'folder');
+    // The publisher's approval, copied for the carrier to check.
+    expect(zcarry['apv'], 'P1PRO_APPROVAL_678901234567890123456789012345678901234567890');
     expect(l.sent[0].verbatim, isFalse);
     expect(update['cmd'], 'update');
     expect(update['d'], 'X3S7S8');
@@ -112,5 +115,12 @@ void main() {
     final l2 = FakeCarrierLink()..canSign = false;
     expect(await carry(l2).start(), isFalse);
     expect(l2.sent, isEmpty);
+
+    // No approval in the folder: nothing is asked of the carrier.
+    final l3 = FakeCarrierLink();
+    final c3 = carry(l3, apv: '');
+    expect(await c3.start(), isFalse);
+    expect(l3.sent, isEmpty);
+    expect(c3.message, contains('no approval'));
   });
 }

@@ -40,6 +40,7 @@ class XfwCarry {
     required this.version,
     required this.size,
     required this.shaHex,
+    required this.approval85,
     this.bearer = 'lora',
     this.src = 'folder',
     this.lease = false,
@@ -49,6 +50,9 @@ class XfwCarry {
 
   final XfwCarryLink link;
   final String owner, carrier, target, version, shaHex, bearer, src;
+
+  /// The publisher's approval of the image, sent as `apv:`.
+  final String approval85;
   final int size;
 
   /// Send the `cmd:zchan` lease too (a target running firmware that knows it).
@@ -93,6 +97,10 @@ class XfwCarry {
 
   /// Sign the pair (and the lease) and hand them to the carrier.
   Future<bool> start() async {
+    if (approval85.length != 60) {
+      _fail(0, 'the folder carries no approval for $version yet');
+      return false;
+    }
     final now = DateTime.fromMillisecondsSinceEpoch(link.nowMs());
     final ts = xfwTs(now);
     final upd = link.sign(xfwUpdateWire(owner, target, ts,
@@ -104,7 +112,7 @@ class XfwCarry {
     }
     updateId = xprsIdentifier(updP);
     final carry = link.sign(xfwCarryWire(owner, carrier, ts,
-        target: target, updateId: updateId, bearer: bearer, src: src));
+        target: target, updateId: updateId, approval85: approval85, bearer: bearer, src: src));
     final carryP = carry == null ? null : XprsPacket.parse(carry);
     if (carryP == null) {
       _fail(0, 'this profile cannot sign the carrier command');

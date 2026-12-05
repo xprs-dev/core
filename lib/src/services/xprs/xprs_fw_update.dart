@@ -310,6 +310,11 @@ class XprsFwUpdate {
     if (_via == 'carrier') {
       final carrier = (req['carrier'] as String? ?? '').trim().toUpperCase();
       if (carrier.isEmpty) return _refuse('which station carries it?');
+      // The carrier checks the publisher's approval before it airs a byte
+      // (update-carriers.md 2.2, apv:); the phone can only copy it.
+      if (m.approval.length != 60) {
+        return _refuse('the folder carries no approval for $board ${m.version} yet');
+      }
       _carry = XfwCarry(
         link: _CoreCarryLink(),
         owner: owner,
@@ -318,6 +323,7 @@ class XprsFwUpdate {
         version: m.version,
         size: m.size,
         shaHex: m.sha256,
+        approval85: m.approval,
         bearer: req['bearer'] as String? ?? 'lora',
         lease: req['lease'] == true,
         onChange: _changed,
