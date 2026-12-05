@@ -518,13 +518,17 @@ void main() {
       expect((await send(a, one)).status, 200);
       expect(received.last, one);
       // The whole post never leaves the page: the station sees parts, the
-      // first unsigned and the last signed over a whole it cannot see, and
-      // airs each as it would any heard part (API-HTTP.md, /api/xprs/send).
+      // first unsigned and the last signed over the whole. It holds them
+      // until the set is whole, judges the whole as one packet, then passes
+      // the parts on as they came (API-HTTP.md, /api/xprs/send).
       final head = 't:blog f:X1BOBB ts:${ts(1)} title:field-day';
       final whole = XprsPacket.parse('$head m:We set up on the hill. The wind took the mast twice.')!;
       final sig = xprsSign(whole, _bob)['sig']!;
-      expect((await send(a, '$head n:1/2 m:We set up on the hill.')).status, 200);
-      expect((await send(a, '$head n:2/2 sig:$sig m:The wind took the mast twice.')).status, 200);
+      expect((await send(a, '$head n:1/2 m:We set up on the hill.')).status, 202);
+      expect(received.where((w) => w.contains('field-day')), isEmpty, reason: 'held');
+      final last = await send(a, '$head n:2/2 sig:$sig m:The wind took the mast twice.');
+      expect(last.status, 200);
+      expect(last.json['id'], xprsIdentifier(whole));
       expect(received.where((w) => w.contains('field-day')).toList(), [
         '$head n:1/2 m:We set up on the hill.',
         '$head n:2/2 sig:$sig m:The wind took the mast twice.',
@@ -535,6 +539,34 @@ void main() {
       // And never as this station, nor a part to somebody else's group.
       expect((await send(a, 't:blog f:X3STAT ts:${ts(2)} title:t n:1/2 m:a')).status, 403);
       expect((await send(a, 't:blog f:X1BOBB d:X5ELSE ts:${ts(2)} title:t n:1/2 m:a')).status, 400);
+    });
+
+    test('a message too long for one packet: its parts, judged whole (7.6, 9.1.1)', () async {
+      final a = make();
+      // A link card made it long: the words, a blank line, the card's line.
+      final head = 't:message f:X1BOBB ts:${ts(3)} d:TESTERS file:Uc3nRw8kFa5xPd1qGz7mYb0tJe6vHs2iLoA9XfCqK4E.jpg';
+      final whole = XprsPacket.parse('$head m:look at this\u2028\u2028Antenna survives the storm')!;
+      final sig = xprsSign(whole, _bob)['sig']!;
+      expect((await send(a, '$head n:1/2 m:look at this\u2028\u2028Antenna')).status, 202);
+      final r = await send(a, '$head n:2/2 sig:$sig m:survives the storm');
+      expect(r.status, 200);
+      expect(r.json['id'], xprsIdentifier(whole));
+      expect(received.where((w) => w.contains('d:TESTERS')).toList(), [
+        '$head n:1/2 m:look at this\u2028\u2028Antenna',
+        '$head n:2/2 sig:$sig m:survives the storm',
+      ], reason: 'the parts pass on as they came, after the whole was judged');
+      // A whole whose signature is somebody else's is refused, and nothing
+      // of it passes on.
+      final h2 = 't:message f:X1BOBB ts:${ts(4)} d:TESTERS';
+      final forged = xprsSign(XprsPacket.parse('$h2 m:one two')!, _carol)['sig']!;
+      expect((await send(a, '$h2 n:1/2 m:one')).status, 202);
+      expect((await send(a, '$h2 n:2/2 sig:$forged m:two')).status, 400);
+      expect(received.where((w) => w.contains(h2)), isEmpty);
+      // A set with no signature at all is refused when it is whole.
+      final h3 = 't:message f:X1BOBB ts:${ts(5)} d:TESTERS';
+      expect((await send(a, '$h3 n:1/2 m:one')).status, 202);
+      expect((await send(a, '$h3 n:2/2 m:two')).status, 400);
+      expect(received.where((w) => w.contains(h3)), isEmpty);
     });
   });
 

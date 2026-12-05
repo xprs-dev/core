@@ -1538,15 +1538,37 @@ class WebChatApi {
       return no(403, 'not as this station');
     }
     if (!mayAir(p)) return no(403, 'not a member of that group');
-    if (!_allowed(peer)) return no(429, 'slow down');
-    // A post longer than one packet comes as its parts (7.6), signed once
-    // over the whole on the last (9.1.1): a part alone is neither signed nor
-    // verifiable, and is aired as given, like any heard part. The page that
-    // reads the feed joins the set and judges the signature on the whole.
-    // Only a post to everybody: one to a room went the room's way above,
-    // and a part to anybody else's group is not the page's to send.
-    final part = p.type == 'blog' && p.has('n') && !p.has('d');
-    if (!part) {
+    // A message or a post longer than one packet comes as its parts (7.6),
+    // signed once over the whole on the last (9.1.1): a part alone is
+    // neither signed nor verifiable. The parts are held until the set is
+    // whole; the whole is judged as one packet is, and only then are the
+    // parts passed on, as they came (one airs at most 250 bytes). Only to
+    // everybody or an open group: one to a hosted room went the room's way
+    // above. A set is paced once, on its first part.
+    final part = _isPart(p) && (!p.has('d') || xprsIsOpenGroupName(p['d']!));
+    List<String>? parts;
+    XprsPacket judged = p;
+    if (part) {
+      final key = xprsSetKey(p);
+      if (key == null || int.tryParse((p['n'] ?? '').split('/').first) == null) {
+        return no(400, 'a part needs ts: and n:');
+      }
+      if (!_openParts.containsKey(key) && !_allowed(peer)) return no(429, 'slow down');
+      final held = _openParts.putIfAbsent(key, () => <String>[]);
+      if (held.length >= XprsPartTable.maxParts) return no(400, 'too many parts');
+      held.add(p.encode());
+      while (_openParts.length > XprsPartTable.maxSets) {
+        _openParts.remove(_openParts.keys.first);
+      }
+      final done = _parts.offer(p, clear: p['m'] ?? '', now: now());
+      if (done == null) return WebChatReply(202, {'ok': true, 'held': held.length});
+      parts = _openParts.remove(key);
+      judged = done.sig == null ? done.packet : done.packet.with_('sig', done.sig!);
+    } else if (!_allowed(peer)) {
+      return no(429, 'slow down');
+    }
+    {
+      final p = judged;
       if (!p.has('sig')) return no(400, 'unsigned');
       // When this station already knows the key that callsign is bound to,
       // the signature must hold; with none known it is relayed as
@@ -1576,18 +1598,31 @@ class WebChatApi {
         if (state != XprsSigState.verified) return no(400, 'forged');
       }
     }
-    final w = p.encode();
     final door = receiveFrom;
-    if (door != null) {
-      door(w, local: isLocalPeer(peer));
-    } else {
-      receive(w);
+    for (final w in parts ?? [p.encode()]) {
+      if (door != null) {
+        door(w, local: isLocalPeer(peer));
+      } else {
+        receive(w);
+      }
+      // A part of a split post (7.6) is aired as given by the door's own
+      // rule; a whole signed packet goes out once, now.
+      if (parts == null) airVerbatim?.call(w);
     }
-    // A part of a split post (7.6) is aired as given by the door's own rule;
-    // a whole signed packet goes out once, now.
-    if (!part) airVerbatim?.call(w);
-    return WebChatReply(200, {'ok': true, 'id': _idOf(p), 'wire': w});
+    return WebChatReply(200, {
+      'ok': true,
+      'id': _idOf(judged),
+      'wire': judged.encode(),
+      if (parts != null) 'parts': parts.length,
+    });
   }
+
+  /// A part of a message or a post too long for one packet (7.6).
+  static bool _isPart(XprsPacket p) =>
+      (p.type == 'blog' || p.type == 'message') && p.has('n');
+
+  /// Parts sent to everybody or an open group, held by set until whole.
+  final Map<String, List<String>> _openParts = {};
 
   String _idOf(XprsPacket p) => xprsIdentifier(p);
 
@@ -1884,7 +1919,7 @@ class WebChatApi {
     // A split post is signed once, on its last part, over the packet the
     // parts reassemble into (9.1.1): the parts are held and the whole is
     // verified when it is complete. Who may post is decided before holding.
-    final split = p.type == 'blog' && p.has('n');
+    final split = _isPart(p);
     if (!split &&
         xprsVerify(p, keyOf(_base(from))) != XprsSigState.verified) {
       // The record is judged by signature, so a room takes only a wire it can

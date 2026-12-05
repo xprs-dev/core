@@ -99,6 +99,9 @@ class XprsPartTable {
   /// first, which is also the one closest to expiring anyway.
   static const int maxSets = 64;
 
+  /// Section 6.6: "A set is limited to 9 parts".
+  static const int maxParts = 9;
+
   final Map<String, _Set> _sets = {};
 
   int get pending => _sets.length;
@@ -123,7 +126,7 @@ class XprsPartTable {
     // Section 4.3: a `ratio` is two digits 1 to 9. Section 6.6: "A set is
     // limited to 9 parts". Anything else is a malformed value and is skipped.
     if (i == null || total == null) return null;
-    if (i < 1 || total < 1 || total > 9 || i > total) return null;
+    if (i < 1 || total < 1 || total > maxParts || i > total) return null;
     if (clear == null) return null;
 
     // Keyed on (f, ts) exactly as 6.6 says. Without `ts:` there is nothing to
