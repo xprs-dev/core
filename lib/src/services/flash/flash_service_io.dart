@@ -504,7 +504,9 @@ class FlashService {
     StreamSubscription<FileSystemEvent>? watch;
     if (Platform.isLinux) {
       watch = Directory('/dev')
-          .watch(events: FileSystemEvent.create | FileSystemEvent.delete)
+          // modify too: udev gives a new node its group (dialout) a moment
+          // after it is created, and that arrives as an attribute change.
+          .watch(events: FileSystemEvent.create | FileSystemEvent.delete | FileSystemEvent.modify)
           .where((e) => e.path.contains('ttyACM'))
           .listen((_) => unawaited(_relist()));
     }
@@ -514,6 +516,11 @@ class FlashService {
       if (!ids.contains(d.id)) gone = true;
       for (final x in devices) {
         if (!isNrf52UsbVendor(x.vid)) continue;
+        // On Linux a bootloader node seen the instant it appears is still
+        // root's: taken then, the install failed "Not allowed to use its
+        // bootloader" (the P1-Pro, 2026-12-05). Wait for udev's dialout.
+        // Android asks the person for it below instead.
+        if (!x.permitted && !Platform.isAndroid) continue;
         // The same board in its bootloader: same USB serial number, another
         // product id (a XIAO: 0x8044 running, 0x0044 in the bootloader).
         if (d.serial.isNotEmpty && x.serial == d.serial && x.pid != d.pid) return x;
