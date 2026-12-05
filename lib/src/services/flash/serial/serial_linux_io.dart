@@ -134,10 +134,16 @@ class _Libc {
   late final _CfsetspeedD cfsetospeed;
   late final _IoctlD ioctl;
   late final _PollD poll;
+  late final Pointer<Int32> Function() errnoLocation;
+
+  /// The errno of the last call that failed on this thread.
+  int get errno => errnoLocation().value;
 
   _Libc._() {
     _lib = DynamicLibrary.process();
     open = _lib.lookupFunction<_OpenN, _OpenD>('open');
+    errnoLocation =
+        _lib.lookupFunction<Pointer<Int32> Function(), Pointer<Int32> Function()>('__errno_location');
     close = _lib.lookupFunction<_CloseN, _CloseD>('close');
     read = _lib.lookupFunction<_ReadN, _ReadD>('read');
     write = _lib.lookupFunction<_WriteN, _WriteD>('write');
@@ -228,7 +234,7 @@ class LinuxSerialPort implements SerialPort {
     final p = path.toNativeUtf8();
     try {
       final fd = _c.open(p, _oRdwr | _oNoctty | _oNonblock);
-      if (fd < 0) throw SerialException('cannot open $path');
+      if (fd < 0) throw SerialException('cannot open $path (errno ${_c.errno})');
       _fd = fd;
       if (!_configure(baud)) {
         _c.close(fd);

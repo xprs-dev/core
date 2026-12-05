@@ -917,7 +917,21 @@ Future<Map<String, Object>> runFlashJob(
     }
     final pkg = Nrf52Package.fromZip(zip);
     if (pkg == null) throw const Nrf52DfuException('the package is not an nRF52 DFU zip');
-    await port.open(115200);
+    // A bootloader port taken the moment it is listed has refused to open
+    // ("cannot open /dev/ttyACM1", the P1-Pro, 2026-12-05) though it opened
+    // a moment later: the kernel says nothing when its CDC is ready, so a
+    // few bounded tries, then the real error.
+    for (var tries = 1;; tries++) {
+      try {
+        await port.open(115200);
+        if (tries > 1) progress({'log': 'flash: bootloader port opened on try $tries'});
+        break;
+      } on SerialException catch (e) {
+        if (tries >= 6 || cancelled()) rethrow;
+        progress({'log': 'flash: bootloader port: $e, try $tries'});
+        await Future<void>.delayed(Duration(milliseconds: 250 * tries));
+      }
+    }
     try {
       await Nrf52Dfu(port).run(pkg, onProgress: (d, t) {
         if (cancelled()) throw const EspCancelled();
