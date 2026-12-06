@@ -886,7 +886,10 @@ class XprsCatchup {
       ...named,
       ...[...announced, ...heard].map(_base).where(_isStationCall),
     }
-        .where((c) => c.isNotEmpty && c != _base(selfCallsign))
+        .where((c) =>
+            c.isNotEmpty &&
+            c != _base(selfCallsign) &&
+            !DeviceIdentity.instance.isDevice(c))
         .take(directoryArchivers)
         .toList();
     await _askDirectories(selfCallsign, _directoryWanted, now);
@@ -1549,7 +1552,9 @@ class XprsCatchup {
       _directoryAskedAtMs[a] = now;
       _directoryAnswered.remove(a);
       directoryAsks++;
-      final wire = 't:command f:$self d:$a ts:${_ts(now)} '
+      // The archive's own question, about another archive: asked as the
+      // device (XPRS.md 12, archive-to-archive is f:X3 to d:X3).
+      final wire = 't:command f:${DeviceIdentity.instance.asker(self)} d:$a ts:${_ts(now)} '
           'cmd:history kind:service only:$a '
           'since:${_ts(now - directoryWindow.inMilliseconds)}';
       final asked = XprsPacket.parse(wire);
@@ -1708,7 +1713,11 @@ class XprsCatchup {
     final untilMs = _followResume[k];
     // A station: identity first, since the observations verify against a key
     // that may ride the same page (the order XprsGossip.askAlwaysOn uses).
-    final wire = StringBuffer('t:command f:$self d:$archiver ts:${_ts(now)} '
+    // A closed group's traffic is served to its members, who are people
+    // (the X1); stations, names and kinds are public archive work, asked as
+    // the device (XPRS.md 12).
+    final asker = group ? self : DeviceIdentity.instance.asker(self);
+    final wire = StringBuffer('t:command f:$asker d:$archiver ts:${_ts(now)} '
         '${kind != null ? 'cmd:history kind:$kind' : group ? 'cmd:history kind:$_groupKinds only:$station' : 'cmd:history kind:identity,observation only:$station'} '
         'since:${_ts(sinceMs)}');
     if (untilMs != null) wire.write(' until:${_ts(untilMs)}');

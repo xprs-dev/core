@@ -304,6 +304,46 @@ void main() {
     expect(browse.list(search: 'lor')['total'], 1);
   });
 
+  // A phone's station is its device (X3), not the person on it (X1): the
+  // Mesh list offers "Visit" on the X3, and a proof signed as the person
+  // was refused as "identity is not X3..." (2026-12-06).
+  test('a device station proves itself as its X3, with the device key', () async {
+    final device = BigInt.parse('77aa77aa77aa77aa77aa77aa77aa77aa', radix: 16);
+    final x3 = 'X3${NostrCrypto.deriveCallsign(HEX.encode(XprsCrypto.publicKeyXOnly(device)))}';
+    final x1 = _callOf(_alice);
+    WebChatApi api({required String self, required BigInt key, required String idOf}) => WebChatApi(
+          publicRows: ({sinceMs, untilMs, required types, from, visitor, room, required limit}) => [],
+          held: (t) => 0,
+          receive: (_) {},
+          mayAir: (_) => true,
+          selfCallsign: () => self,
+          stationOwners: () => [x1],
+          keyOf: (_) => null,
+          appPath: () => null,
+          signAsStation: (c) => xprsSign(XprsPacket.parse(c)!, key),
+        )..ownIdentity = () => _signed(
+            't:identity f:$idOf ts:${ts()} k:${_npubOf(key)}', key);
+    final link = Uint8List.fromList([0xab, 0x12]);
+    final good = await webChatLinkProof(api(self: x3, key: device, idOf: x3), 'nonce123', link);
+    expect(stationProofFault(good, x3, 'nonce123', 'ab12'), isNull);
+    // As it was: the person's name and key answering for the device.
+    final old = await webChatLinkProof(api(self: x1, key: _alice, idOf: x1), 'nonce123', link);
+    expect(stationProofFault(old, x3, 'nonce123', 'ab12'), startsWith(stationProofOther));
+  });
+
+  test('a call that gets no answer is told, an error status is not', () async {
+    var silent = 0;
+    StationReply? next;
+    final carry = stationCarrierWatched(
+        (m, p, q, b, {headers = const {}}) async => next, () => silent++);
+    next = const StationReply(404);
+    expect((await carry('GET', '/api/services', const {}, null))!.status, 404);
+    expect(silent, 0, reason: 'the station answered');
+    next = null;
+    expect(await carry('GET', '/api/services', const {}, null), isNull);
+    expect(silent, 1, reason: 'a lost link: the visit is left and opened again');
+  });
+
   test('a proof holds only for the station, this link and this nonce', () {
     final station = 'X3${NostrCrypto.deriveCallsign(HEX.encode(XprsCrypto.publicKeyXOnly(_station)))}';
     final id = _signed('t:identity f:$station ts:${ts()} k:${_npubOf(_station)}', _station);

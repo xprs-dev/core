@@ -227,6 +227,23 @@ the unsigned wire or null when it does not fit 250 bytes), `XprsArchivePolicy`
 `XprsCadence` (how often to ask it), `XprsOwnedStations` (stations an operator
 owns).
 
+### Which archivers to ask for something — `xprsMapSources` and `DeviceIdentity.asker`
+
+Anything a device did not hear itself is asked of archivers (app
+`docs/archiver.md`): the chosen ones first (`prefs.xprsArchivers`), then the
+known always-on ones in choosing order (`xprsKnownArchivers()`), stations
+only. `xprsMapSources(chosen:, known:)` (`xprs_archivers_known.dart`) builds
+that list; reuse it for any "who may hold X" search instead of reading the
+heard table, which LAN-digipeated strangers crowd. Ask the archive's own
+questions as the device's X3 (`DeviceIdentity.instance.asker(self)`,
+`XprsArchive.archiverName`); the person's mail and closed groups stay X1,
+since `d:` mail is served only to its addressee.
+
+A result found by a search that outlives the first request is announced on an
+`Observable` (`WebChatApi.borrowedRevision`, with `borrowing` while it runs)
+and kept in the station store (`station.borrowedMaps`), so a screen redraws
+when it lands and after a restart, never on a clock.
+
 ### Files go where their publications go (XPRS.md 12.9.2)
 
 `XprsPublisher.depositArchivers` hands a copy of each of this station's own

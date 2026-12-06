@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
+import 'package:xprs_core/src/platform/key_value_store.dart';
 import 'package:xprs_core/src/services/web_chat_api.dart';
+import 'package:xprs_core/src/services/xprs/xprs_archivers_known.dart';
 
 /// A station that shares no world map lists, and reads through a visit, the
 /// one an archiver it hears shares: its page draws the same base map.
@@ -11,8 +14,9 @@ void main() {
   late List<String> asked;
   late List<String> sources;
   late bool reachable;
+  late Future<void> Function(String station) delay;
 
-  WebChatApi make() => WebChatApi(
+  WebChatApi make({KeyValueStore? store}) => WebChatApi(
         publicRows: ({sinceMs, untilMs, required types, from, visitor, room, required limit}) => [],
         held: (t) => 0,
         receive: (_) {},
@@ -20,12 +24,14 @@ void main() {
         selfCallsign: () => 'X3QKHH',
         keyOf: (_) => null,
         appPath: () => null,
+        store: store,
       )
         ..mapSources = (() => sources)
         ..visitGet = (station, path, headers) async {
           asked.add('$station $path ${headers['Range'] ?? ''}');
           if (!reachable || station != 'X3PTZM') return null;
           if (path == '/api/services') {
+            await delay(station);
             return (
               status: 200,
               bytes: Uint8List.fromList(utf8.encode(jsonEncode({
@@ -51,6 +57,7 @@ void main() {
     asked = [];
     sources = ['X3QKHH', 'X3NONE', 'X3PTZM'];
     reachable = true;
+    delay = (_) async {};
   });
 
   test('services lists the world map an archiver shares, with who holds it', () async {
@@ -94,5 +101,60 @@ void main() {
     expect((await a.handle('GET', '/api/services', {}, '')).json['maps'], isEmpty);
     await a.handle('GET', '/api/services', {}, '');
     expect(asked, ['X3NONE /api/services ']);
+  });
+
+  // The user's phone on LAN (2026-12-06): twenty stations heard, its chosen
+  // archiver the only one holding a map, in slot 8 of 8 by recency or not
+  // there at all. Candidates come from the archivers (archiver.md), never
+  // from the heard table.
+  test('map sources: chosen archivers first, then known ones; stations only', () {
+    expect(
+      xprsMapSources(
+        chosen: ['X3N5K5', 'X1WATT', 'x3ptzm-2'],
+        known: ['X3PTZM', 'X3AAAA', 'X1BOB1', 'X5GRP1', 'X3N5K5', 'CT1ABC'],
+      ),
+      ['X3N5K5', 'X3PTZM', 'X3AAAA', 'CT1ABC'],
+      reason: 'a person (X1) or a group (X5) is never asked as an archiver',
+    );
+  });
+
+  test('the chosen archiver is asked even when twenty others are about', () async {
+    final heard = [for (var i = 0; i < 20; i++) 'X3H${i.toString().padLeft(3, '0')}'];
+    sources = xprsMapSources(chosen: ['X3PTZM'], known: heard);
+    final a = make();
+    final maps = (await a.handle('GET', '/api/services', {}, '')).json['maps'] as List;
+    expect(maps.single['from'], 'X3PTZM');
+    expect(asked.first, 'X3PTZM /api/services ', reason: 'asked first, not crowded out');
+    expect(asked, hasLength(WebChatApi.borrowAsks));
+  });
+
+  test('a slow holder is told when it lands, and the search is seen running', () async {
+    final slow = Completer<void>();
+    delay = (_) => slow.future;
+    final a = make();
+    var rises = 0;
+    a.borrowedRevision.addListener(() => rises++);
+    final first = await a.handle('GET', '/api/services', {}, '');
+    expect(first.json['maps'], isEmpty, reason: 'not found within the wait');
+    expect(a.borrowing, isTrue, reason: 'still asking: no "no map in reach" yet');
+    slow.complete();
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    expect(rises, greaterThan(0), reason: 'the map is told, not left to a clock');
+    expect(a.borrowing, isFalse);
+    final again = await a.handle('GET', '/api/services', {}, '');
+    expect((again.json['maps'] as List).single['from'], 'X3PTZM');
+  }, timeout: const Timeout(Duration(seconds: 30)));
+
+  test('a borrowed map is kept across a restart, its holder asked first', () async {
+    final store = MemoryKeyValueStore();
+    await make(store: store).handle('GET', '/api/services', {}, '');
+    asked.clear();
+    reachable = false; // nobody answers after the restart
+    sources = ['X3NONE'];
+    final b = make(store: store);
+    final maps = (await b.handle('GET', '/api/services', {}, '')).json['maps'] as List;
+    expect(maps.single['from'], 'X3PTZM', reason: 'drawn at once from what was kept');
+    expect(b.borrowedFromLast, 'X3PTZM');
   });
 }

@@ -899,7 +899,9 @@ class MeshService {
         XprsFileIndex.instance
           ..enabled =
               (() => PreferencesService.instanceSync?.xprsAlwaysOn ?? false)
-          ..self = (() => NostrCrypto.bareCallsign(tableCallsign))
+          // Which files this archiver holds is the archive's word: said as
+          // the device's X3, the name a holder is asked by (cmd:file d:X3).
+          ..self = (() => XprsArchive.instance.archiverName)
           ..publish = ((c) => unawaited(XprsPublisher.instance.publishWire(c)))
           ..keep = ((sha, holder) =>
               mediaArchive.addSource(sha, 'callsign', holder))

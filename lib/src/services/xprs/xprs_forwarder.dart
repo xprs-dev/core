@@ -25,6 +25,7 @@
  * doing what they always did for gateways in radio reach.
  */
 
+import '../../profile/device_identity.dart';
 import '../log_service.dart';
 import '../preferences_service.dart';
 import 'xprs_archive.dart';
@@ -134,7 +135,9 @@ class XprsForwarder {
           publish: (w) async =>
               XprsPublisher.instance.publishWire(w, slot: 'ask:$to'),
           alwaysOnArchivers: named,
-          selfBase: self);
+          // Where somebody else's mail goes is this device's question, as
+          // the station carrying it: asked as its X3.
+          selfBase: DeviceIdentity.instance.asker(self));
       for (final sa in named) {
         final g = sa.trim().toUpperCase();
         if (g.isEmpty || g == self || g == to || via.contains(g)) continue;

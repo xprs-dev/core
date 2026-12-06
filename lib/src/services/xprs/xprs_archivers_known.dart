@@ -15,6 +15,8 @@
  */
 library;
 
+import 'package:reticulum/reticulum.dart' show NostrCrypto;
+
 import '../reticulum/rns_service.dart';
 import 'xprs_archive.dart';
 import 'xprs_archive_policy.dart';
@@ -22,6 +24,7 @@ import 'xprs_conditions.dart';
 import 'xprs_directory.dart';
 import 'xprs_monitor.dart';
 import 'xprs_packet.dart';
+import 'xprs_presence.dart' show XprsKind, xprsKindOf;
 import 'xprs_station_policy.dart';
 import 'xprs_vocab.dart';
 
@@ -231,3 +234,20 @@ List<XprsArchiverHeard> xprsArchiversHeard() => [
             uptime: a.uptimeS > 0 ? xprsFmtDuration(a.uptimeS) : null,
           ),
     ];
+
+/// The stations a world map is asked of (WebChatApi.borrowMaps), in order:
+/// the archivers this device chose ([chosen], `xprsArchivers`), then the
+/// ones it knows from their announcements in choosing order ([known],
+/// [xprsKnownArchivers]). docs/archiver.md: what this device did not hear
+/// itself is asked of the archivers, never read off the heard table. An
+/// archiver is a station (XPRS.md 12, "The archiver is a station"): a
+/// person's `X1` that once announced `serve:archive` is not asked.
+List<String> xprsMapSources({required List<String> chosen, required List<String> known}) {
+  final out = <String>[];
+  for (final c in [...chosen, ...known]) {
+    final b = NostrCrypto.bareCallsign(c).trim().toUpperCase();
+    if (b.isEmpty || out.contains(b) || xprsKindOf(b) != XprsKind.station) continue;
+    out.add(b);
+  }
+  return out;
+}

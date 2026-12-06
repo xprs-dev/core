@@ -61,6 +61,12 @@ class DeviceIdentity {
   /// The private scalar the device signs with, or null before [ensure].
   BigInt? get scalar => _scalar;
 
+  /// Who asks the archive's own questions (XPRS.md 12: archive-to-archive
+  /// is f:X3 to d:X3): this device's X3 when it has one, else [self] (a
+  /// headless server's profile is its X3). Never for the person's own mail
+  /// or closed groups: `d:` mail is served only to its addressee (12.1).
+  String asker(String self) => ready ? _callsign : self;
+
   /// Is [call] (any suffix) this device?
   bool isDevice(String call) {
     if (_callsign.isEmpty) return false;

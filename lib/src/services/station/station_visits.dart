@@ -33,8 +33,9 @@ class StationVisits {
   final Map<String, String> _fault = {};
   Timer? _sweep;
 
-  /// Visits opened, refused by a proof that did not hold, and not reached.
-  int opened = 0, refused = 0, unreached = 0;
+  /// Visits opened, refused by a proof that did not hold, not reached, and
+  /// left because their link stopped answering.
+  int opened = 0, refused = 0, unreached = 0, stale = 0;
 
   /// Why the last [to] for [call] gave nothing: `unknown` (never announced
   /// its API), `unreached`, or the proof's fault. Empty when it worked.
@@ -136,8 +137,20 @@ class StationVisits {
     _fault.remove(c);
     LogService.instance.add(
         'visit: $c proven in ${DateTime.now().millisecondsSinceEpoch - t0} ms');
-    final v = StationVisit(c,
-        stationLinkCarrier(link, timeout: const Duration(seconds: 25)), visitor: visitor())
+    // A link the far end lost says nothing: no close comes, it stays
+    // "active", and every call on it waits out its time and gets nothing
+    // (2026-12-06: a borrowed map found, every tile read a 504, for good).
+    // A call that got no answer is the news: this visit is left, and the
+    // next call opens and proves a fresh link.
+    late final StationVisit v;
+    final watched = stationCarrierWatched(
+        stationLinkCarrier(link, timeout: const Duration(seconds: 25)), () {
+      if (!identical(_open[c], v)) return;
+      stale++;
+      LogService.instance.add('visit: $c: no answer on its link; a new one next time');
+      leave(c);
+    });
+    v = StationVisit(c, watched, visitor: visitor())
       ..lastUsedMs = DateTime.now().millisecondsSinceEpoch;
     _open[c] = v;
     _sweep ??= Timer(idle, _closeIdle);

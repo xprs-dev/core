@@ -20,8 +20,10 @@ import 'package:reticulum/reticulum.dart' show NostrCrypto, Tier;
 
 import '../../platform/core_host.dart';
 import '../../platform/key_value_store.dart';
+import '../../profile/device_identity.dart';
 import '../../profile/profile_service.dart';
 import '../log_service.dart';
+import '../preferences_service.dart';
 import '../mesh/mesh_service.dart';
 import '../receive/packet_gateway.dart';
 import '../reticulum/rns_service.dart';
@@ -96,7 +98,14 @@ WebChatApi stationWebChatApi({
       offerMailbox: MeshService.instance.offerMailbox,
       mailFor: MeshService.instance.mailFor,
       mayAir: XprsPublisher.instance.mayAir,
-      selfCallsign: () => MeshService.instance.tableCallsign,
+      // The station is the device (XPRS.md 12, "The archiver is a station"):
+      // a phone or a desktop answers, proves a visit and signs its rooms'
+      // acts as its X3, with the device key; the people on it are its
+      // owners (stationOwners). A headless server's profile already is its X3.
+      selfCallsign: () => XprsArchive.instance.archiverName,
+      stationOwners: () => DeviceIdentity.instance.ready
+          ? DeviceIdentity.instance.localOwners()
+          : const <String>[],
       keyOf: stationKeyFor,
       appPath: appPath,
       // Files by reference (API-HTTP.md): the mesh's own content store.
@@ -109,7 +118,8 @@ WebChatApi stationWebChatApi({
       groups: XprsGroups.instance,
       signAsStation: (canonical) {
         final p = XprsPacket.parse(canonical);
-        final d = xprsProfileScalar();
+        final dev = DeviceIdentity.instance;
+        final d = dev.ready ? dev.scalar : xprsProfileScalar();
         return p == null || d == null ? null : xprsSign(p, d);
       },
       publish: (w) => unawaited(XprsPublisher.instance.publishWire(w)),
@@ -149,7 +159,9 @@ WebChatApi stationWebChatApi({
       airVerbatim: (w) =>
           unawaited(XprsPublisher.instance.publishWire(w, verbatim: true, datagram: true)),
     )
-      ..ownIdentity = XprsPublisher.instance.ownIdentityWire
+      // The station proves a visit with the device's key binding.
+      ..ownIdentity = (() =>
+          XprsPublisher.instance.deviceIdentityWire() ?? XprsPublisher.instance.ownIdentityWire())
       ..groupHolders = XprsGroupRanking.instance.holdersOf
       // Link cards for the web chat page, made here as the phone's Link
       // cards wapp makes them (one maker, xprs_link_cards_io.dart).
@@ -157,16 +169,11 @@ WebChatApi stationWebChatApi({
       // A station that shares no world map reads one through a visit to an
       // archiver that does (WebChatApi.borrowMaps).
       ..mapSources = (() {
-        final seen = <String>{};
-        final all = [
-          for (final h in xprsArchiversHeard()..sort((a, b) => b.lastMs.compareTo(a.lastMs)))
-            if (seen.add(h.callsign)) h.callsign,
-          // Then those it knows from their announcements: just after a
-          // start it has heard few.
-          for (final k in xprsKnownArchivers(limit: 200))
-            if (seen.add(k.callsign.trim().toUpperCase())) k.callsign.trim().toUpperCase(),
-        ];
-        LogService.instance.add('station: no world map of its own; asking ${all.take(6).join(', ')}');
+        final all = xprsMapSources(
+          chosen: PreferencesService.instanceSync?.xprsArchivers ?? const [],
+          known: [for (final k in xprsKnownArchivers(limit: 200)) k.callsign],
+        )..removeWhere(DeviceIdentity.instance.isDevice); // never itself
+        LogService.instance.add('station: no world map of its own; asking ${all.take(8).join(', ')}');
         return all;
       })
       ..visitGet = (station, path, headers) async {
@@ -330,8 +337,9 @@ class StationHost {
     );
   }
 
-  /// Test seams.
-  String Function() selfCall = () => MeshService.instance.tableCallsign;
+  /// Test seams. [selfCall] is this station's name: the device's X3 on a
+  /// phone or a desktop (XprsArchive.archiverName), never the person on it.
+  String Function() selfCall = () => XprsArchive.instance.archiverName;
   StationVisitor? Function() visitor = () => StationVisits.instance.visitor();
 
   /// The owner is the administrator: claimed the first time, before anybody

@@ -55,6 +55,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:reticulum/reticulum.dart' show HostedWriter, MediaArchive, NostrCrypto;
 
 import '../platform/key_value_store.dart';
+import '../util/observable.dart';
 import 'folders/disk_folder.dart' show readFileRange;
 
 import 'xprs/xprs_profiles.dart';
@@ -246,7 +247,15 @@ class WebChatApi {
   final bool Function(XprsPacket p) mayAir;
 
   /// This station's own callsign, which a visitor must never write as `f:`.
+  /// On a phone or a desktop it is the device's `X3`, not the person's `X1`.
   final String Function() selfCallsign;
+
+  /// The people this station belongs to, when it is a device that people
+  /// use (their `X1`s, XPRS.md 11.9): they run it, so they are its staff,
+  /// and a visitor may not write as them either (the publisher would sign
+  /// an unsigned wire in their name). Empty on a station that is its own
+  /// identity (a server).
+  final List<String> Function() stationOwners;
 
   /// The key a callsign is bound to, when this station has heard one.
   final Uint8List? Function(String baseCallsign) keyOf;
@@ -352,8 +361,11 @@ class WebChatApi {
   Future<({int status, Uint8List? bytes, Map<String, String> headers})?> Function(
       String station, String path, Map<String, String> headers)? visitGet;
 
-  /// Stations a world map may be borrowed from (the archivers heard), the
-  /// likeliest first.
+  /// Stations a world map may be borrowed from, in the order they are
+  /// asked: the archivers this device chose, then the ones it knows in
+  /// choosing order (docs/archiver.md, "Anything a person looks for ... is
+  /// asked of the archivers"; never the heard table). The station the map
+  /// came from last time is put first here.
   List<String> Function()? mapSources;
 
   WebChatApi({
@@ -362,6 +374,7 @@ class WebChatApi {
     required this.receive,
     required this.mayAir,
     required this.selfCallsign,
+    this.stationOwners = _noOwners,
     required this.keyOf,
     required this.appPath,
     DateTime Function()? now,
@@ -677,6 +690,55 @@ class WebChatApi {
   final Map<String, String> _borrowedFrom = {};
   int _borrowAt = 0;
   Future<void>? _borrowing;
+  bool _keptRead = false;
+
+  /// Rises each time the borrowed maps change: a map on screen that found
+  /// none is told at once, rather than asking again on a clock.
+  final Observable<int> borrowedRevision = Observable(0);
+
+  /// A search for a station that shares a map is running.
+  bool get borrowing => _borrowing != null;
+
+  /// Where the maps borrowed last are kept between runs: a reference names
+  /// its bytes, so a kept one is never wrong, only perhaps not the newest
+  /// (the page keeps its map the same way, `xprs.in.mapworld`).
+  static const String borrowedKey = 'station.borrowedMaps';
+
+  /// The station the map was borrowed from last, or null.
+  String? get borrowedFromLast {
+    _readKept();
+    for (final m in _borrowed) {
+      final f = '${m['from'] ?? ''}';
+      if (f.isNotEmpty) return f;
+    }
+    return null;
+  }
+
+  void _readKept() {
+    if (_keptRead) return;
+    _keptRead = true;
+    final raw = store?.getString(borrowedKey);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final got = <Map<String, Object>>[
+        for (final m in jsonDecode(raw) as List)
+          if (m is Map && _worldMap.hasMatch('${m['name']}') && _refSha('${m['ref']}') != null &&
+              '${m['from'] ?? ''}'.isNotEmpty)
+            {'ref': '${m['ref']}', 'name': '${m['name']}',
+              'size': m['size'] is int ? m['size'] as int : 0, 'from': '${m['from']}'},
+      ];
+      if (got.isNotEmpty) _setBorrowed(got, keep: false);
+    } catch (_) {}
+  }
+
+  void _setBorrowed(List<Map<String, Object>> got, {bool keep = true}) {
+    _borrowed = got;
+    _borrowedFrom
+      ..clear()
+      ..addEntries(got.map((m) => MapEntry('${m['ref']}', '${m['from']}')));
+    if (keep) unawaited(store?.setString(borrowedKey, jsonEncode(got)));
+    borrowedRevision.value = borrowedRevision.value + 1;
+  }
 
   /// How long a station's map list is trusted, and how long after asking
   /// and finding none before asking again.
@@ -692,11 +754,17 @@ class WebChatApi {
   /// waits ([borrowWait] at most) only while none is known yet.
   Future<void> borrowMaps() async {
     if (visitGet == null || mapSources == null || _ownMaps.isNotEmpty) return;
+    _readKept();
     final at = now().millisecondsSinceEpoch;
     final stale = at - _borrowAt > (_borrowed.isEmpty ? borrowRetryMs : borrowKeepMs);
     if (_borrowing == null && stale) {
       _borrowAt = at;
-      _borrowing = _borrowFind().whenComplete(() => _borrowing = null);
+      // The end of a search is news too: a map that found none says so
+      // only once nobody is left to ask.
+      _borrowing = _borrowFind().whenComplete(() {
+        _borrowing = null;
+        borrowedRevision.value = borrowedRevision.value + 1;
+      });
     }
     final b = _borrowing;
     if (b != null && _borrowed.isEmpty) {
@@ -706,11 +774,21 @@ class WebChatApi {
 
   static final _worldMap = RegExp(r'^world-z\d{1,2}-\d+\.pmtiles$');
 
+  /// How many stations one search asks at once.
+  static const int borrowAsks = 8;
+
   /// Every candidate is asked at once (a board may never answer a visit);
-  /// the first that lists a world map is the one borrowed from.
+  /// the first that lists a world map is the one borrowed from. The station
+  /// it came from last time is asked first.
   Future<void> _borrowFind() {
     final self = _base(selfCallsign());
-    final asks = mapSources!().map(_base).where((c) => c != self).take(8).toList();
+    final asks = <String>[];
+    for (final c in [?borrowedFromLast, ...mapSources!()]) {
+      final b = _base(c);
+      if (b.isEmpty || b == self || asks.contains(b)) continue;
+      asks.add(b);
+      if (asks.length >= borrowAsks) break;
+    }
     final done = Completer<void>();
     var left = asks.length;
     if (left == 0) return Future.value();
@@ -729,10 +807,7 @@ class WebChatApi {
                   'size': m['size'] is int ? m['size'] as int : 0, 'from': '${m['from'] ?? c}'},
           ];
           if (got.isEmpty || done.isCompleted) return;
-          _borrowed = got;
-          _borrowedFrom
-            ..clear()
-            ..addEntries(got.map((m) => MapEntry('${m['ref']}', '${m['from']}')));
+          _setBorrowed(got);
           done.complete();
         } catch (_) {
         } finally {
@@ -1532,11 +1607,8 @@ class WebChatApi {
     }
     // Never as this station: the publisher would sign an unsigned wire that
     // speaks as the phone, and a visitor would be writing in its owner's name.
-    final me = selfCallsign().trim().toUpperCase();
+    if (_isThisStation(from)) return no(403, 'not as this station');
     String base(String c) => c.split('-').first;
-    if (me.isNotEmpty && base(from) == base(me)) {
-      return no(403, 'not as this station');
-    }
     if (!mayAir(p)) return no(403, 'not a member of that group');
     // A message or a post longer than one packet comes as its parts (7.6),
     // signed once over the whole on the last (9.1.1): a part alone is
@@ -1635,6 +1707,19 @@ class WebChatApi {
 
   String get _station => _base(selfCallsign());
 
+  static List<String> _noOwners() => const [];
+
+  /// [call] is this station, or one of the people it belongs to.
+  bool _isThisStation(String call) {
+    final c = _base(call);
+    if (c.isEmpty) return false;
+    if (c == _station) return true;
+    for (final o in stationOwners()) {
+      if (_base(o) == c) return true;
+    }
+    return false;
+  }
+
   /// The removed messages and the people sent away, as they stand now.
   ({Set<String> removed, Set<String> away})? _moderation() {
     final g = groups;
@@ -1679,7 +1764,7 @@ class WebChatApi {
   /// The station's administrator (by key) or one of its moderators.
   bool _isStaff(String call) {
     final c = _base(call);
-    if (c == _base(selfCallsign())) return true;
+    if (_isThisStation(c)) return true;
     final a = _json(_kAdmin);
     final key = keyOf(c);
     if (a['call'] == c && key != null && HEX.encode(key) == a['key']) {
@@ -2837,7 +2922,7 @@ class WebChatApi {
   String? _adminOf(String? session) {
     final call = sessionCall(session);
     // Whoever holds the station's own key is its operator.
-    if (call != null && _base(call) == _base(selfCallsign())) return call;
+    if (call != null && _isThisStation(call)) return call;
     final a = _json(_kAdmin);
     if (call == null || a['call'] != call) return null;
     final key = keyOf(call);

@@ -415,6 +415,17 @@ StationCarrier stationLinkCarrier(RnsRequestClient link,
         {Duration timeout = const Duration(seconds: 60)}) =>
     stationRequestCarrier((data) => link.request('/xprs/api', data, timeout: timeout));
 
+/// [carry], telling [onSilent] each time a call got no answer at all (not
+/// an error status: nothing). A Reticulum link the far end lost stays
+/// "active" with no close ever arriving, so the unanswered call is the only
+/// news that it is gone; the caller drops it and opens a fresh one.
+StationCarrier stationCarrierWatched(StationCarrier carry, void Function() onSilent) =>
+    (method, path, query, body, {headers = const {}}) async {
+      final r = await carry(method, path, query, body, headers: headers);
+      if (r == null) onSilent();
+      return r;
+    };
+
 /// A [StationCarrier] over anything that takes the `/xprs/api` request map
 /// and gives the response map (spec/API-HTTP.md, "The same API over a
 /// Reticulum link").

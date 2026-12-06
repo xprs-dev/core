@@ -23,7 +23,8 @@ void main() {
   late List<String> received;
   const lan = '192.168.178.20', internet = '203.0.113.7';
 
-  WebChatApi make({Map<String, bool> switches = const {}, KeyValueStore? store}) => WebChatApi(
+  WebChatApi make({Map<String, bool> switches = const {}, KeyValueStore? store,
+          List<String> owners = const []}) => WebChatApi(
         publicRows: ({sinceMs, untilMs, required types, from, visitor, room, required limit}) => [
           {'type': 'message', 'from': 'X1AAA', 'to': '', 'own': false,
            'wire': 't:message f:X1AAA ts:2026-10-15_12:00:00 scope:local m:near'},
@@ -34,6 +35,7 @@ void main() {
         receive: received.add,
         mayAir: (_) => true,
         selfCallsign: () => 'X3PTZM',
+        stationOwners: () => owners,
         keyOf: (c) => keys[c],
         appPath: () => null,
         hostSwitches: switches,
@@ -452,6 +454,32 @@ void main() {
       await old.setString(WebChatApi.settingsKey, jsonEncode({'who_may_post': 'everyone'}));
       expect(make(store: old).settings['room_regional_write'], 'asked',
           reason: '"everyone" was the old default, saved by any save');
+    });
+  });
+
+  // A phone's station is its device (X3); the person on it (X1) runs it.
+  group('a device station and the people it belongs to', () {
+    test('its owner administers it without claiming it', () async {
+      final a = make(owners: ['X1ALIC']);
+      final s = await session(a, 'X1ALIC', _alice, lan);
+      final r = await act(a, lan, {'action': 'set', 'session': s,
+          'settings': {'who_may_post': 'everyone'}});
+      expect(r.status, 200, reason: 'the person on the device is its operator');
+      final b = await session(a, 'X1BOBB', _bob, lan);
+      final no = await act(a, lan, {'action': 'set', 'session': b,
+          'settings': {'who_may_post': 'nobody'}});
+      expect(no.status, isNot(200), reason: 'a visitor is not');
+    });
+
+    test('nobody writes through it as its owner or as itself', () async {
+      final a = make(owners: ['X1ALIC']);
+      final s = await session(a, 'X1ALIC', _alice, lan);
+      await act(a, lan, {'action': 'set', 'session': s, 'settings': {'who_may_post': 'everyone'}});
+      for (final f in ['X1ALIC', 'X3PTZM']) {
+        final w = _signed('t:message f:$f ts:2026-10-15_12:00:00 m:hi', _bob);
+        final r = await a.handle('POST', '/api/xprs/send', {}, w, peer: internet);
+        expect(r.status, 403, reason: f);
+      }
     });
   });
 }
