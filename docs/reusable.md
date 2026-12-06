@@ -1307,3 +1307,15 @@ completes when the ask closes: wait on it, never on a clock.
 builds the head exactly as `composeStatus` does (`_statusHead`) and returns
 `250 - bytes`, with a signature of the real length in place of signing. Below zero the
 post would need parts.
+
+## Who is online now and who was active in 24 h: `XprsActivity` (2026-12-06)
+
+`lib/src/services/xprs/xprs_activity.dart`. `XprsActivity.now()` gives
+`online` (presence, `RnsService.xprsPresence`) and `day` (the archive's newest
+packet per author in the last 24 h, `XprsArchive.activeSince`, plus everybody
+online), filtered by `xprsKindOf` (no groups, no other networks) and without
+this station's own callsign, cached for a minute. Every "how many people"
+number reads it: the launcher card and the Mesh wapp
+(`hal_station_read {"get":"active"}`). History older than a day is the
+archivers' (a search asks them), never a count here. Test seams:
+`onlineCalls`, `archiveSince`, `nowMs`, `me`; `reset()`.

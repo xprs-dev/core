@@ -1,0 +1,108 @@
+// Who is on the network, in the two numbers a person asks about, decided once:
+//
+//   online now  - heard in the last few minutes (RnsService.xprsPresence: the
+//                 announce and air rules, replayed hub tables excluded);
+//   last 24 h   - said anything, signed with a time in the last day, as this
+//                 station's archive holds it (`newest`, per author), plus
+//                 everybody online now.
+//
+// Every screen that shows "how many" reads this: the launcher's card and the
+// Mesh wapp (through hal_station_read {"get":"active"}). Before it, the card
+// counted presence, the Mesh map counted its own table of every station it
+// had ever read an announcement of, and the two disagreed by an order of
+// magnitude with nothing saying why. Anything older than a day is history:
+// an archiver keeps it, and a search asks the archivers (12.9.4), but no list
+// or count here is built from it.
+//
+// Groups (X5) are addresses, not anybody, and another network's nodes (MT,
+// MC) are not ours to count: xprsKindOf decides both, as everywhere.
+import '../../profile/device_identity.dart';
+import '../reticulum/rns_service.dart';
+import 'xprs_archive.dart';
+import 'xprs_presence.dart';
+
+class XprsActivity {
+  XprsActivity._();
+
+  /// What "active" means.
+  static const Duration day = Duration(hours: 24);
+
+  /// How long one answer stands: the day's count moves by minutes, and a
+  /// screen asking again within this reads the same answer.
+  static const Duration fresh = Duration(minutes: 1);
+
+  /// The most callsigns one answer carries (a phone's day, bounded).
+  static const int max = 5000;
+
+  /// Test seams: the presence and the archive's answer.
+  static Iterable<String> Function() onlineCalls = () => [
+        for (final d in RnsService.instance.xprsPresence()) d.callsign,
+      ];
+  static List<({String call, int tsMs})> Function(int sinceMs) archiveSince =
+      (since) => XprsArchive.instance.activeSince(since, limit: max);
+  static int Function() nowMs = () => DateTime.now().millisecondsSinceEpoch;
+
+  /// This station's own callsign: its own packets are in its archive, and
+  /// nobody counts themselves among the people they can reach.
+  static String Function() me = () => DeviceIdentity.instance.callsign;
+
+  static XprsActivityNow? _last;
+
+  /// The answer, at most [fresh] old.
+  static XprsActivityNow now() {
+    final t = nowMs();
+    final was = _last;
+    if (was != null && t - was.atMs < fresh.inMilliseconds) return was;
+    return _last = compute(t);
+  }
+
+  /// Forget the cached answer (tests, a profile switch).
+  static void reset() => _last = null;
+
+  static bool _counts(String call) {
+    final k = xprsKindOf(call);
+    return k != null && k != XprsKind.foreign;
+  }
+
+  static String _bare(String c) => c.trim().toUpperCase().split('-').first;
+
+  /// The answer at [t], uncached.
+  static XprsActivityNow compute(int t) {
+    final self = _bare(me());
+    bool counts(String c) => _counts(c) && c != self;
+    final online = <String>{
+      for (final c in onlineCalls())
+        if (counts(_bare(c))) _bare(c),
+    };
+    final dayMap = <String, int>{};
+    for (final r in archiveSince(t - day.inMilliseconds)) {
+      final c = _bare(r.call);
+      if (!counts(c)) continue;
+      final ts = r.tsMs > t ? t : r.tsMs;
+      if ((dayMap[c] ?? -1) < ts) dayMap[c] = ts;
+    }
+    // Online now is active today, heard this minute.
+    for (final c in online) {
+      dayMap[c] = t;
+    }
+    final rows = dayMap.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return XprsActivityNow(
+      atMs: t,
+      online: online,
+      day: [for (final e in rows) (call: e.key, tsMs: e.value)],
+    );
+  }
+}
+
+/// One answer: who is online now, and who was active in the last day
+/// (newest first, online ones included, each with when).
+class XprsActivityNow {
+  final int atMs;
+  final Set<String> online;
+  final List<({String call, int tsMs})> day;
+  const XprsActivityNow({required this.atMs, required this.online, required this.day});
+
+  int get onlineCount => online.length;
+  int get dayCount => day.length;
+}

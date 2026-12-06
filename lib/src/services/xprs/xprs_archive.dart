@@ -417,6 +417,8 @@ class XprsArchive {
           fromc TEXT PRIMARY KEY,
           pts   INTEGER NOT NULL
         )''');
+      // Who said anything since a time ([activeSince]): a range on pts.
+      db.execute('CREATE INDEX IF NOT EXISTS idx_newest_pts ON newest(pts)');
       // Who has a name here: one row per callsign with a VERIFIED t:identity,
       // its newest nick and when it last announced itself. What Search asks
       // (names); kept at flush beside the identities themselves, so finding a
@@ -932,7 +934,12 @@ class XprsArchive {
             _bump(p.type, toWire, tierNow, 1, bytes);
           }
           if (fromc.isNotEmpty) {
-            final t = xprsParseTs(p['ts']) ?? e.nowMs;
+            // Never later than it reached us (a few minutes of clock skew
+            // allowed): a packet dated tomorrow, by a wrong clock or on
+            // purpose, would otherwise keep its author "active" for good,
+            // since this column only ever moves up.
+            var t = xprsParseTs(p['ts']) ?? e.nowMs;
+            if (t > e.nowMs + _futureSkewMs) t = e.nowMs + _futureSkewMs;
             if ((newest[fromc] ?? -1) < t) newest[fromc] = t;
           }
           admitted++;
@@ -2548,6 +2555,24 @@ class XprsArchive {
   /// served visitor with when it was last seen. Bounded by [limit]; one
   /// indexed GROUP BY, run by the announcer every ten minutes on a public
   /// archiver and nowhere else.
+  /// The authors who said anything at or after [sinceMs], each with the
+  /// time of the newest thing they said, newest first, at most [limit]: the
+  /// one answer to "who was active" (xprs_activity.dart). A range read on
+  /// `newest`, never a scan of the spool.
+  List<({String call, int tsMs})> activeSince(int sinceMs, {int limit = 5000}) {
+    final db = _db;
+    if (db == null) return const [];
+    return [
+      for (final r in db.select(
+          'SELECT fromc, pts FROM newest WHERE pts >= ? ORDER BY pts DESC LIMIT ?',
+          [sinceMs, limit]))
+        (call: r['fromc'] as String, tsMs: (r['pts'] as num).toInt()),
+    ];
+  }
+
+  /// How far ahead of its arrival a packet's own time may be (clock skew).
+  static const int _futureSkewMs = 5 * 60 * 1000;
+
   List<XprsDirectoryEntry> directoryEntries({int limit = 10000}) {
     final db = _db;
     if (db == null) return const [];
