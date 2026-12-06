@@ -17,8 +17,10 @@
 // Groups (X5) are addresses, not anybody, and another network's nodes (MT,
 // MC) are not ours to count: xprsKindOf decides both, as everywhere.
 import '../../profile/device_identity.dart';
+import '../../profile/profile_service.dart';
 import '../reticulum/rns_service.dart';
 import 'xprs_archive.dart';
+import 'xprs_callsign.dart';
 import 'xprs_presence.dart';
 
 class XprsActivity {
@@ -43,9 +45,14 @@ class XprsActivity {
           .activeSince(since, limit: max, nowMs: nowMs());
   static int Function() nowMs = () => DateTime.now().millisecondsSinceEpoch;
 
-  /// This station's own callsign: its own packets are in its archive, and
-  /// nobody counts themselves among the people they can reach.
-  static String Function() me = () => DeviceIdentity.instance.callsign;
+  /// Who "me" is here: this device's callsign (X3) and the person using it
+  /// (the profile, X1). Both say things into this archive, and nobody counts
+  /// themselves among the people they can reach. Mesh lists the profile as
+  /// "This phone"; counting it too made All one short of the 24 h pill.
+  static Iterable<String> Function() me = () => [
+        DeviceIdentity.instance.callsign,
+        ProfileService.instance.activeProfile?.callsign ?? '',
+      ];
 
   static XprsActivityNow? _last;
 
@@ -61,6 +68,8 @@ class XprsActivity {
   static void reset() => _last = null;
 
   static bool _counts(String call) {
+    // A string that cannot be a callsign at all is nobody (a garbage f:).
+    if (!xprsIsCallsignShaped(call)) return false;
     final k = xprsKindOf(call);
     return k != null && k != XprsKind.foreign;
   }
@@ -69,8 +78,11 @@ class XprsActivity {
 
   /// The answer at [t], uncached.
   static XprsActivityNow compute(int t) {
-    final self = _bare(me());
-    bool counts(String c) => _counts(c) && c != self;
+    final self = {
+      for (final c in me())
+        if (c.trim().isNotEmpty) _bare(c),
+    };
+    bool counts(String c) => _counts(c) && !self.contains(c);
     final online = <String>{
       for (final c in onlineCalls())
         if (counts(_bare(c))) _bare(c),

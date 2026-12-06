@@ -8,7 +8,7 @@ void main() {
   setUp(() {
     XprsActivity.reset();
     XprsActivity.nowMs = () => t;
-    XprsActivity.me = () => 'X1MINE';
+    XprsActivity.me = () => ['X3MYDEV', 'X1MINE'];
   });
 
   test('online now and the last 24 h are one population, counted once', () {
@@ -21,15 +21,18 @@ void main() {
         (call: 'X5GROUP', tsMs: t - h), // a group is nobody
         (call: 'MT0C39F654', tsMs: t - h), // another network's node
         (call: 'X4DDDD', tsMs: t + 10 * h), // dated tomorrow: now, not later
-        (call: 'X1MINE-1', tsMs: t - h), // this station: not among them
+        (call: 'X1MINE-1', tsMs: t - h), // the person using it: not counted
+        (call: 'X3MYDEV', tsMs: t - h), // nor this device
+        (call: 'NOT A CALL', tsMs: t - h), // garbage: nobody
+        (call: 'CT1ABC', tsMs: t - 3 * h), // a licensed station counts
       ];
     };
     final a = XprsActivity.compute(t);
     expect(a.online, {'X1AAAA', 'X3BBBB'});
     expect(a.onlineCount, 2);
     expect([for (final r in a.day) r.call]..sort(),
-        ['X1AAAA', 'X1CCCC', 'X3BBBB', 'X4DDDD']);
-    expect(a.dayCount, 4);
+        ['CT1ABC', 'X1AAAA', 'X1CCCC', 'X3BBBB', 'X4DDDD']);
+    expect(a.dayCount, 5);
     expect(a.day.firstWhere((r) => r.call == 'X4DDDD').tsMs, t);
     expect(a.day.firstWhere((r) => r.call == 'X1AAAA').tsMs, t,
         reason: 'online now is heard now');
