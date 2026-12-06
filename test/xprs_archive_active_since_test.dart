@@ -1,6 +1,6 @@
 // "Who was active since T" is a range read on the archive's per-author
-// newest time (xprs_activity.dart), and a packet dated in the future counts
-// from when it arrived, not from the date it claims.
+// newest time (xprs_activity.dart), and an author dated in the future is not
+// counted (it would stay "active" for good).
 import 'dart:io';
 
 import 'package:test/test.dart';
@@ -24,7 +24,7 @@ void main() {
     dir.deleteSync(recursive: true);
   });
 
-  test('the authors since a time, newest first; a future date is capped', () {
+  test('the authors since a time, newest first; a future date is left out', () {
     a.init('${dir.path}/a.zx');
     void say(String from, DateTime at, {DateTime? heard}) => a.admit(
         XprsPacket.parse('t:identity f:$from ts:${_ts(at)} nick:x')!,
@@ -36,12 +36,12 @@ void main() {
     say('X1FUT', now.add(const Duration(days: 30)));
     a.flush();
 
-    final day = a.activeSince(nowMs - 24 * 3600 * 1000);
-    expect([for (final r in day) r.call], ['X1FUT', 'X3NOW', 'X1DAY']);
-    final fut = day.first.tsMs;
-    expect(fut, lessThanOrEqualTo(nowMs + 5 * 60 * 1000),
-        reason: 'a month ahead counts as arrival plus the allowed skew');
-    expect(a.activeSince(nowMs + 10 * 60 * 1000), isEmpty,
-        reason: 'so it stops being active like anybody else');
+    final day = a.activeSince(nowMs - 24 * 3600 * 1000, nowMs: nowMs);
+    expect([for (final r in day) r.call], ['X3NOW', 'X1DAY'],
+        reason: 'a month ahead is not active, now or ever');
+    expect(a.activeSince(nowMs - 24 * 3600 * 1000, nowMs: nowMs + 31 * 86400 * 1000)
+            .map((r) => r.call),
+        contains('X1FUT'),
+        reason: 'once its date has come, it counts like anybody');
   });
 }

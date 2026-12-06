@@ -39,7 +39,8 @@ class XprsActivity {
         for (final d in RnsService.instance.xprsPresence()) d.callsign,
       ];
   static List<({String call, int tsMs})> Function(int sinceMs) archiveSince =
-      (since) => XprsArchive.instance.activeSince(since, limit: max);
+      (since) => XprsArchive.instance
+          .activeSince(since, limit: max, nowMs: nowMs());
   static int Function() nowMs = () => DateTime.now().millisecondsSinceEpoch;
 
   /// This station's own callsign: its own packets are in its archive, and

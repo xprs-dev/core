@@ -934,12 +934,7 @@ class XprsArchive {
             _bump(p.type, toWire, tierNow, 1, bytes);
           }
           if (fromc.isNotEmpty) {
-            // Never later than it reached us (a few minutes of clock skew
-            // allowed): a packet dated tomorrow, by a wrong clock or on
-            // purpose, would otherwise keep its author "active" for good,
-            // since this column only ever moves up.
-            var t = xprsParseTs(p['ts']) ?? e.nowMs;
-            if (t > e.nowMs + _futureSkewMs) t = e.nowMs + _futureSkewMs;
+            final t = xprsParseTs(p['ts']) ?? e.nowMs;
             if ((newest[fromc] ?? -1) < t) newest[fromc] = t;
           }
           admitted++;
@@ -2558,14 +2553,20 @@ class XprsArchive {
   /// The authors who said anything at or after [sinceMs], each with the
   /// time of the newest thing they said, newest first, at most [limit]: the
   /// one answer to "who was active" (xprs_activity.dart). A range read on
-  /// `newest`, never a scan of the spool.
-  List<({String call, int tsMs})> activeSince(int sinceMs, {int limit = 5000}) {
+  /// `newest`, never a scan of the spool. An author whose newest time is
+  /// later than [nowMs] plus a few minutes of clock skew is left out: dated
+  /// tomorrow, by a wrong clock or on purpose, it would otherwise count as
+  /// active for good, since that column only ever moves up.
+  List<({String call, int tsMs})> activeSince(int sinceMs,
+      {int limit = 5000, int? nowMs}) {
     final db = _db;
     if (db == null) return const [];
+    final until = (nowMs ?? DateTime.now().millisecondsSinceEpoch) + _futureSkewMs;
     return [
       for (final r in db.select(
-          'SELECT fromc, pts FROM newest WHERE pts >= ? ORDER BY pts DESC LIMIT ?',
-          [sinceMs, limit]))
+          'SELECT fromc, pts FROM newest WHERE pts >= ? AND pts <= ? '
+          'ORDER BY pts DESC LIMIT ?',
+          [sinceMs, until, limit]))
         (call: r['fromc'] as String, tsMs: (r['pts'] as num).toInt()),
     ];
   }
