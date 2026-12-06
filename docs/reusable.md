@@ -1289,3 +1289,14 @@ gives ` relay:` and the command's `via:` stations last first, or '' when it
 came direct (XPRS.md 11.4). Put it in every `t:result` head before `m:` and
 before signing; a bot's results get it in `XprsBots.say` from the command's
 identifier. The firmware's twin is `xauth_back(id)`.
+
+**A published file without the web.** `XprsFileCatalog`
+(`xprs_file_catalog.dart`): `newest(publisher, key, tag:, name:)` reads the
+publisher's verified `t:file` descriptions (asking the archivers
+`kind:file only:` through `XprsFetch.requestFiles` when none matches here),
+`fetch(found)` gets the bytes by digest from the holders in order, and
+`keep(wire, key)` is what a mirror calls so its own archive can answer for
+the files it holds. Use it for anything a publisher releases (firmware and
+its approvals, maps, app updates, wapps) before reaching for a URL;
+`xfwMeshMember` is the firmware's use of it. `XprsFetch.requestFiles`
+completes when the ask closes: wait on it, never on a clock.

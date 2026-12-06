@@ -803,6 +803,14 @@ class XprsHistoryServer {
         (known ? knownPerHour : strangerPerHour) * alwaysOnScale;
   }
 
+  /// Is row [r] a `t:file` description of bytes this station holds?
+  static bool _heldDescription(Map<String, dynamic> r, XprsFileServer files) {
+    final p = XprsPacket.parse('${r['wire'] ?? ''}');
+    if (p == null || p.type != 'file' || p['d'] != null) return false;
+    final sha = xprsFileShaOf(p['file'] ?? '');
+    return sha != null && files.holds(sha);
+  }
+
   /// Does this asker get only our own traffic?
   ///
   /// A private station (Public archiver off) keeps other people's packets for
@@ -980,6 +988,29 @@ class XprsHistoryServer {
           ..sort((a, b) =>
               ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
       }
+    }
+    // A file this station holds the bytes of is served with its author's
+    // signed description, public archiver or not (12.9.2): the bytes are
+    // already offered to whoever asks by digest, and the description is a
+    // public original that says what they are. This is how a phone with no
+    // web learns a publisher's files (firmware, maps, updates) from a
+    // neighbour that mirrors them; nothing else of a stranger's is served.
+    if (ownOnly && kinds.contains('file')) {
+      final have = {for (final r in raw) r['id']};
+      final files = XprsFileServer.instance;
+      raw
+        ..addAll([
+          for (final r in archive.query(
+              sinceMs: sinceMs,
+              untilMs: untilMs,
+              only: p['only'],
+              types: const ['file'],
+              mailFor: from,
+              limit: size + 1))
+            if (_heldDescription(r, files) && have.add(r['id'])) r
+        ])
+        ..sort((a, b) =>
+            ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
     }
     final more = raw.length > size;
     final covered = raw.take(size).toList();

@@ -7,6 +7,32 @@ library;
 
 import 'dart:convert';
 
+/// The project's firmware publisher: the maintainer's identity key, x-only,
+/// the same value the station firmware pins as `fwkey`
+/// (firmware/common/xprs_ota/fw_publisher.h). A description of an image
+/// that does not verify against it is not firmware, whatever site served it.
+const String kXprsFirmwarePublisherKey =
+    '7756ba1e8d04b9eea1bd7e8be8e573b93add4cbfd388abe7bb1bf6673e7b47e9';
+
+/// The callsign that key derives to: whose `t:file` descriptions the
+/// archivers are asked for (`cmd:history kind:file only:`).
+const String kXprsFirmwarePublisher = 'X1WATT';
+
+/// The approvals file of a channel's folder: `<member name> <approval>` per
+/// line, a member like the images (update-carriers.md 4.1).
+String xfwApprovalsName(String channel) => 'approvals-$channel.txt';
+
+/// The approval [text] (an approvals file) gives the member [name], or ''.
+String xfwApprovalIn(String text, String name) {
+  for (final line in const LineSplitter().convert(text)) {
+    final sp = line.indexOf(' ');
+    if (sp > 0 && line.substring(0, sp) == name) {
+      return line.substring(sp + 1).trim();
+    }
+  }
+  return '';
+}
+
 /// One image in the publisher's folder.
 class XfwMember {
   final String board, version, sha256, url, approval, zip, uf2, channel;

@@ -122,8 +122,35 @@ class XprsFetch {
           {String reason = '', List<String> first = const []}) =>
       _request(call, _kIdentity, reason: reason, first: first);
 
+  /// Somebody wants the files [publisher] described: its signed `t:file`
+  /// descriptions (7.7.3), asked of the archivers with
+  /// `cmd:history kind:file only:<publisher>` (12.6, 12.9.2). Kept on the
+  /// followed shelf like every asked-for row, so [XprsArchive.query] reads
+  /// them back; a neighbour that is no public archiver still answers with
+  /// the descriptions of files it holds the bytes of.
+  ///
+  /// Completes when the fetch closes: true when any archiver brought rows.
+  /// A fetch already open is joined; one that ran in the last
+  /// [everyPerStation] is not repeated (false: read what the archive has).
+  /// Not skipped in earshot: a publisher's files are not on the air.
+  Future<bool> requestFiles(String publisher,
+      {String reason = '', List<String> first = const []}) {
+    final key = _keyOf(_kFile, _base(publisher));
+    final open = _open[key];
+    if (open != null) return open.done.future;
+    if (!_request(publisher, _kFile, reason: reason, first: first)) {
+      return Future.value(false);
+    }
+    return _open[key]?.done.future ?? Future.value(false);
+  }
+
+  /// The archiver that last brought rows for [call], if any: the first one
+  /// to ask next time, and a likely holder of the files it described.
+  String? lastAnswered(String call) => _lastGood[_base(call)];
+
   static const String _kMessage = 'message';
   static const String _kIdentity = 'identity';
+  static const String _kFile = 'file';
   static String _keyOf(String kind, String call) =>
       kind == _kMessage ? call : '$kind:$call';
 
@@ -232,6 +259,12 @@ class XprsFetch {
       // A key binding is re-announced, never revised by an older one: ask far
       // back, and the newest-first page brings the one that counts.
       if (f.kind == _kIdentity) return now - identityWindow.inMilliseconds;
+      // A publisher's files: what is newer than the newest description held,
+      // else a year (a release can be months old and still the newest).
+      if (f.kind == _kFile) {
+        return XprsArchive.instance.newestPts(f.call, types: const ['file']) ??
+            now - identityWindow.inMilliseconds;
+      }
       final held = newestHeldMs?.call(f.call) ??
           XprsArchive.instance.newestPts(f.call, types: const ['message']);
       return held ?? now - firstWindow.inMilliseconds;
@@ -361,7 +394,7 @@ class XprsFetch {
 
   _Fetch? _owner(XprsPacket p) {
     final talk = XprsArchive.kXprsTalk.contains(p.type);
-    if (!talk && p.type != _kIdentity) return null;
+    if (!talk && p.type != _kIdentity && p.type != _kFile) return null;
     final now = nowMs();
     final from = _base(p['f'] ?? '');
     final to = _base(p['d'] ?? '');
@@ -369,9 +402,14 @@ class XprsFetch {
       if (f.askId == null || now - f.askedAtMs > askGrace.inMilliseconds) {
         continue;
       }
-      // A key fetch owns the station's own t:identity and nothing else.
+      // A key fetch owns the station's own t:identity and nothing else; a
+      // file fetch the publisher's own t:file (undirected: a description).
       if (f.kind == _kIdentity) {
-        if (!talk && from == f.call) return f;
+        if (p.type == _kIdentity && from == f.call) return f;
+        continue;
+      }
+      if (f.kind == _kFile) {
+        if (p.type == _kFile && from == f.call && to.isEmpty) return f;
         continue;
       }
       if (talk && (from == f.call || to == f.call)) return f;
@@ -382,6 +420,7 @@ class XprsFetch {
   void _close(_Fetch f, String why) {
     _open.remove(_keyOf(f.kind, f.call));
     if (f.askId != null) _pending.remove(f.askId);
+    if (!f.done.isCompleted) f.done.complete(f.rowsTotal > 0);
     LogService.instance.add('XPRS fetch: ${f.call}'
         '${f.kind == _kMessage ? "" : " (${f.kind})"} — $why');
   }
@@ -424,11 +463,14 @@ class XprsFetch {
 class _Fetch {
   _Fetch(this.call, this.candidates, this.self, this.kind);
   final String call;
-  /// The packet type asked for: `message`, or `identity` for a key.
+  /// The packet type asked for: `message`, `identity` for a key, or `file`
+  /// for a publisher's file descriptions.
   final String kind;
   final String self;
   final List<String> candidates;
   final Set<String> viaRedirect = {};
+  /// Completed with "rows arrived" when the fetch closes (requestFiles).
+  final Completer<bool> done = Completer<bool>();
   int tried = 0;
   String? archiver;
   String? askId;

@@ -17,10 +17,12 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:hex/hex.dart';
 import 'package:http/http.dart' as http;
 
 import '../log_service.dart';
@@ -28,6 +30,8 @@ import '../mesh/mesh_custody.dart';
 import '../mesh/xblob_service.dart';
 import '../mesh/mesh_service.dart';
 import '../receive/core_state.dart';
+import '../../platform/fs.dart';
+import 'xprs_file_catalog.dart';
 import 'xprs_fw_carry.dart';
 import 'xprs_fw_folder.dart';
 import 'xprs_fw_sender.dart';
@@ -107,6 +111,9 @@ class XprsFwUpdate {
   /// Test seams.
   Future<String> Function(String url)? fetchText;
   Future<Uint8List> Function(String url)? fetchBytes;
+  /// Tests: the bytes of a file found through the catalog.
+  Future<Uint8List> Function(XprsFileFound f)? fetchFound;
+  XprsFileCatalog? catalog;
 
   final Set<void Function()> listeners = {};
 
@@ -175,6 +182,45 @@ class XprsFwUpdate {
     });
   }
 
+  Future<(XfwMember?, XprsFileFound?)> _meshMember(
+          String board, String ver, String channel) =>
+      xfwMeshMember(catalog ?? XprsFileCatalog.instance, board, ver, channel,
+          needsApproval: _needsApproval(board),
+          fetch: fetchFound ?? _getFound);
+
+  /// The largest image fetched from a station near here: 8 MB, four times
+  /// the biggest board's.
+  static const int _maxImage = 8 * 1024 * 1024;
+
+  /// The bytes of [f], fetched by digest from a station near here.
+  Future<Uint8List> _getFound(XprsFileFound f) async {
+    final dir = await fs.systemTempDirectory.createTemp('xfw');
+    final path = await (catalog ?? XprsFileCatalog.instance)
+        .fetch(f, destDir: dir.path);
+    if (path == null) throw StateError('no station near here gave ${f.name}');
+    // The sender works from the image in memory, as the web path does; it is
+    // read in pieces into a buffer of the size the signed description gives,
+    // and nothing near a firmware's size is taken (performance.md 8.9).
+    if (f.size > _maxImage) throw StateError('${f.name} is ${f.size} bytes');
+    final bytes = Uint8List(f.size);
+    final raf = await fs.file(path).open();
+    try {
+      var at = 0;
+      while (at < bytes.length) {
+        final n = await raf.readInto(bytes, at, math.min(at + 65536, bytes.length));
+        if (n <= 0) break;
+        at += n;
+      }
+      if (at != bytes.length) throw StateError('${f.name} arrived short');
+    } finally {
+      await raf.close();
+    }
+    try {
+      await dir.delete(recursive: true);
+    } catch (_) {}
+    return bytes;
+  }
+
   Future<List<XfwMember>> folder({bool refresh = false}) async {
     if (_folder != null && !refresh) return _folder!;
     final text = await (fetchText ?? _getText)(folderUrl);
@@ -209,13 +255,23 @@ class XprsFwUpdate {
     if (_target.isEmpty || board.isEmpty) return _refuse('need target and board');
     if (owner.isEmpty) return _refuse('this device has no callsign yet');
     _set('fetching', 'Looking up the firmware for $board...');
-    final XfwMember? m;
+    final ver = req['ver'] as String? ?? '';
+    final channel = req['channel'] as String? ?? 'stable';
+    XfwMember? m;
+    // No web: the folder as the archivers keep it (the publisher's signed
+    // descriptions), the bytes from whoever near here holds them.
+    XprsFileFound? found;
     try {
       m = xfwPick(await folder(refresh: true), board,
-          version: req['ver'] as String? ?? '',
-          channel: req['channel'] as String? ?? 'stable');
+          version: ver, channel: channel);
     } catch (e) {
-      return _refuse('the firmware folder could not be read: $e');
+      _set('fetching', 'No web here: asking the stations near here for the firmware for $board...');
+      try {
+        (m, found) = await _meshMember(board, ver, channel);
+      } catch (e2) {
+        return _refuse('the firmware folder could not be read ($e), '
+            'and the stations near here did not give it ($e2)');
+      }
     }
     if (m == null) return _refuse('no published firmware for $board');
 
@@ -255,7 +311,12 @@ class XprsFwUpdate {
     final Uint8List image;
     try {
       _fetchTotal = m.size;
-      image = await (fetchBytes ?? _getBytes)(m.url);
+      if (found != null) {
+        _set('fetching', 'Fetching ${found.name} from a station near here...');
+      }
+      image = found != null
+          ? await (fetchFound ?? _getFound)(found)
+          : await (fetchBytes ?? _getBytes)(m.url);
     } catch (e) {
       return _refuse('the image could not be downloaded: $e');
     }
@@ -417,4 +478,55 @@ class XprsFwUpdate {
     if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
     return r.bodyBytes;
   }
+}
+
+/// The member for [board] from the publisher's signed descriptions the
+/// archivers keep (XprsFileCatalog), and its approval from the folder's
+/// approvals file, fetched by digest like the image. `stable` takes only
+/// stable; `beta` the newest of either, as [xfwPick] does.
+Future<(XfwMember?, XprsFileFound?)> xfwMeshMember(
+  XprsFileCatalog cat, String board, String ver, String channel,
+  {required bool needsApproval,
+  required Future<Uint8List> Function(XprsFileFound f) fetch,
+  String publisher = kXprsFirmwarePublisher,
+  String keyHex = kXprsFirmwarePublisherKey}) async {
+  final key = Uint8List.fromList(HEX.decode(keyHex));
+  bool image(String n) {
+    if (!n.startsWith('$board-') || !n.endsWith('.bin')) return false;
+    final v = n.substring(board.length + 1, n.length - 4);
+    if (v.isEmpty || v.codeUnitAt(0) < 0x30 || v.codeUnitAt(0) > 0x39) {
+      return false; // a longer board name that starts with this one
+    }
+    return ver.isEmpty || v == ver;
+  }
+
+  final f = await cat.newest(publisher, key,
+      tag: channel == 'stable' ? 'stable' : null, name: image);
+  if (f == null) throw StateError('nobody described firmware for $board');
+  final version = f.name.substring(board.length + 1, f.name.length - 4);
+  var approval = '';
+  if (needsApproval) {
+    // The approvals of the same release: the same tag, the same moment.
+    final a = cat
+        .described(publisher, key,
+            tag: f.tag, name: (n) => n == xfwApprovalsName(f.tag))
+        .where((a) => a.tsMs == f.tsMs)
+        .firstOrNull;
+    if (a == null) {
+      throw StateError('no approvals file for ${f.tag} described with ${f.name}');
+    }
+    final text = utf8.decode(await fetch(a), allowMalformed: true);
+    approval = xfwApprovalIn(text, f.name);
+  }
+  return (
+    XfwMember(
+        board: board,
+        version: version,
+        sha256: f.shaHex,
+        size: f.size,
+        url: '',
+        approval: approval,
+        channel: f.tag),
+    f
+  );
 }
