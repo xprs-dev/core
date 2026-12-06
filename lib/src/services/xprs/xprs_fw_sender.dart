@@ -14,6 +14,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:reticulum/reticulum.dart' show XprsCrypto;
 
 import 'xprs_fw_wire.dart';
 import 'xprs_id.dart';
@@ -211,8 +212,33 @@ class XfwSender {
   /// Open the session. With [resume] the image is not sent again: the
   /// station is asked what it is missing (it keeps a session for the same
   /// `ver:` 30 minutes idle) and only that goes.
+  /// What a route adds to every packet by the time it arrives: ` via:` and
+  /// each station on it (XPRS.md 4: 250 bytes on every transport, and the
+  /// sender leaves room for a via: it will never see).
+  int get _viaRoom => routed ? ' via:'.length + relay.length : 0;
+
+  /// The longest packet of the transfer, with its route's via:.
+  int get longestWire => [
+        xfwChunkWire(owner, target, padded, total - 1, relay: relay).length,
+        // A signed cmd:update: its words, then ` sig:` and 60 characters.
+        xfwUpdateWire(owner, target, xfwTs(DateTime.utc(2026)),
+                    version: version,
+                    size: image.length,
+                    shaHex: routed ? XprsCrypto.b85encode(sha) : shaHex,
+                    relay: relay)
+                .length +
+            65,
+        // The biggest chunk: 160 characters whatever the index's digits.
+        't:command f:$owner d:$target relay:$relay cmd:zfw n:${total - 1} m:${'0' * 160}'.length,
+      ].reduce((a, b) => a > b ? a : b) + _viaRoom;
+
   Future<void> start({bool resume = false}) async {
     resuming = resume;
+    if (longestWire > 250) {
+      _fail(0, 'the route $relay is too long: a packet of this transfer would be '
+          '$longestWire bytes with its via:, and 250 is the most any station carries');
+      return;
+    }
     _tries = 0;
     _rounds = 0;
     _sigSent = false;
@@ -255,7 +281,8 @@ class XfwSender {
   Future<void> _open() async {
     _tries++;
     final w = xfwUpdateWire(owner, target, xfwTs(DateTime.fromMillisecondsSinceEpoch(link.nowMs())),
-        version: version, size: image.length, shaHex: shaHex, relay: relay);
+        version: version, size: image.length, shaHex: routed ? XprsCrypto.b85encode(sha) : shaHex,
+        relay: relay);
     final id = await link.sendSigned(w);
     if (id == null) {
       _fail(0, 'this profile cannot sign the update command');

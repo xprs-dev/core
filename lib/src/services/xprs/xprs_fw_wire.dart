@@ -62,7 +62,10 @@ String xfwSigWire(String owner, String target, String approval85, {String relay 
 String xfwQueryWire(String owner, String target, {String relay = '', String ts = ''}) =>
     't:command f:$owner d:$target${ts.isEmpty ? '' : ' ts:$ts'}${_relay(relay)} cmd:zfwq';
 
-/// The command that opens the session, before signing.
+/// The command that opens the session, before signing. [shaHex] is the
+/// digest as 64 hex digits, or as 40 base85 characters where the packet
+/// must leave room for a route's via: (firmware from the route update on
+/// reads both, by length).
 String xfwUpdateWire(String owner, String target, String ts,
         {required String version, required int size, required String shaHex, String relay = ''}) =>
     't:command f:$owner d:$target ts:$ts${_relay(relay)} cmd:update ver:$version size:$size sha:$shaHex';

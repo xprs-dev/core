@@ -52,9 +52,14 @@ class FakeStation implements XfwLink {
     }
     if (p['cmd'] == 'update') {
       opens++;
-      final newSession = p['sha'] != sha;
+      // As update.cpp reads it: 64 hex digits, or 40 base85 characters.
+      final raw = p['sha']!;
+      final hex = raw.length == 40
+          ? XprsCrypto.b85decode(raw)!.map((b) => b.toRadixString(16).padLeft(2, '0')).join()
+          : raw;
+      final newSession = hex != sha;
       size = int.parse(p['size']!);
-      sha = p['sha']!;
+      sha = hex;
       if (newSession) held.clear();
       openedId = id;
       // The answer comes back after the send returns.
@@ -243,6 +248,29 @@ void main() {
     expect(s.phase, XfwPhase.failed);
     expect(st.opens, XfwSender.openTries);
     expect(s.message, contains('Bluetooth reach'));
+  });
+
+  test('down a route: sha: shrinks to base85, and a route too long is refused', () async {
+    final img = image(200000);
+    final st = FakeStation('X1K5W4');
+    XfwSender mk(String relay) => XfwSender(
+          link: st,
+          owner: 'X1K5W4',
+          target: 'X3S7S8',
+          board: 'sensecap-p1-pro',
+          version: '0.7.6',
+          image: img,
+          approval85: 'A' * 60,
+          relay: relay,
+        );
+    final ok = mk('X1X270,X333SM');
+    expect(ok.longestWire, lessThanOrEqualTo(250));
+    final long = mk('X1X270,X333SM,X3ABCD');
+    expect(long.longestWire, greaterThan(250));
+    st.s = long;
+    await long.start();
+    expect(long.phase, XfwPhase.failed);
+    expect(long.message, contains('too long'));
   });
 
   test('down a route: a lost answer to the target\'s lease is not the end', () async {

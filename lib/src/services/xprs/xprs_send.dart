@@ -505,7 +505,7 @@ class XprsSend {
   /// Every room kind goes through here, so a like, a reply, a correction or a
   /// withdrawal is composed ONE way whatever the room: the chat wapp once had
   /// a copy per room kind, and the room kind that had none (an open group)
-  /// aired its likes as the words "+like:<id>", shown as a message by every
+  /// aired its likes as the words `+like:<id>`, shown as a message by every
   /// other reader.
   XprsSendOutcome post({
     String to = '',
