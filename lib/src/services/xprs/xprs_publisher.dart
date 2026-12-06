@@ -1353,8 +1353,11 @@ class XprsPublisher {
   /// feed that keeps a post to one packet counts down from: a picture takes
   /// its real share (`file:` and `size:` as aired), not a guess. Built the
   /// way [composeStatus] builds it, with a signature of the real length in
-  /// place of signing (no crypto per keystroke).
-  int statusRoom(String text, {String? replyTo, String? editOf, String? callsign}) {
+  /// place of signing (no crypto per keystroke). [nostrSigned]: the post is
+  /// signed in the second form (6.1.3) by a NOSTR signer, as a browser
+  /// extension on a web page does; that signature is 20 bytes longer.
+  int statusRoom(String text,
+      {String? replyTo, String? editOf, String? callsign, bool nostrSigned = false}) {
     final call = (callsign ??
             ProfileService.instance.activeProfile?.wireCallsign ??
             'X1AAAA')
@@ -1367,11 +1370,16 @@ class XprsPublisher {
     final words = lift.found ? lift.text : body;
     final p = XprsPacket.parse(words.isEmpty ? head : '$head m:$words');
     if (p == null) return -1;
-    return XprsPacket.maxBytes - p.with_('sig', 'x' * _sigChars).byteLength;
+    final sig = nostrSigned ? _nostrSigChars : _sigChars;
+    return XprsPacket.maxBytes - p.with_('sig', 'x' * sig).byteLength;
   }
 
   /// A signature's length on the wire (what [_compose] reserves too).
   static const int _sigChars = 60;
+
+  /// A 6.1.3 signature (BIP-340, 64 bytes) in base85: what a browser
+  /// extension's NOSTR signer puts in `sig:`.
+  static const int _nostrSigChars = 80;
 
   /// Test seam: the wires [composeStatus] would air for [text] from [call].
   @visibleForTesting
