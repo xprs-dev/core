@@ -258,6 +258,8 @@ in a `t:file` publication and does nothing else. `publishWire` also
 advertises any `file:` a caller-composed wire carries (hash only, never a
 push to `d:`), as the conversation paths always did.
 
+**Waiting for an archiver to be known:** listen to `xprsArchiverNews` (`xprs_archivers_known.dart`). It rises when a `t:service` claiming `serve:archive` is filed for the first time (fed from `XprsArchive.onFiled` in mesh_service). Use it instead of a retry clock for anything that has nobody to ask yet; `WebChatApi.archiversChanged` is the example.
+
 ## Mesh (BLE street mesh, docs/mesh.md in the app)
 
 - `MeshSession` / MSP types — the Mesh Session Protocol v1 (Plane 2).
