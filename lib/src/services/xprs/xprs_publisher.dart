@@ -1378,7 +1378,11 @@ class XprsPublisher {
     final p = XprsPacket.parse(words.isEmpty ? head : '$head m:$words');
     if (p == null) return -1;
     final sig = nostrSigned ? _nostrSigChars : _sigChars;
-    return XprsPacket.maxBytes - p.with_('sig', 'x' * sig).byteLength;
+    // What is left for words: with none yet, the ` m:` the first one brings
+    // is already counted, so the count drops by one per letter from the start.
+    return XprsPacket.maxBytes -
+        p.with_('sig', 'x' * sig).byteLength -
+        (words.isEmpty ? 3 : 0);
   }
 
   /// A signature's length on the wire (what [_compose] reserves too).
