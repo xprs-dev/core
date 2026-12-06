@@ -116,6 +116,8 @@ class XfwSender {
   // minute per relay), so its answers come in minutes, not seconds.
   static const routeWaitMs = 150000;
   int get _openWait => routed ? routeWaitMs : openWaitMs;
+  int get _openTries => routed ? 5 : openTries;
+  bool _unconfirmed = false;
   int get _queryWait => routed ? routeWaitMs : queryWaitMs;
 
   // Timings (ms). Field names, not magic numbers, so the tests can read them.
@@ -395,7 +397,16 @@ class XfwSender {
       switch (phase) {
         case XfwPhase.leasing:
           if (now >= _deadline) {
-            if (_tries >= openTries) {
+            if (lease[_leaseAt].toUpperCase() == target.toUpperCase() && _tries >= _openTries) {
+              // The target moves when it takes the lease, and its answer
+              // leaves on the old channel once, down a road that loses
+              // copies; another copy reaches it only if it has not moved.
+              // So after the last one, go on: the update's own answer, on
+              // the new channel, is the proof, and its silence says the
+              // lease did not take.
+              _unconfirmed = true;
+              await _leased();
+            } else if (_tries >= _openTries) {
               _fail(0, '${lease[_leaseAt]} did not answer the lease down the route');
             } else {
               await _askLease();
@@ -403,8 +414,10 @@ class XfwSender {
           }
         case XfwPhase.opening:
           if (now >= _deadline) {
-            if (_tries >= openTries) {
-              _fail(0, routed
+            if (_tries >= _openTries) {
+              _fail(0, _unconfirmed
+                  ? '$target did not answer on the transfer channel: it may not have taken the lease (its answer to it never came back)'
+                  : routed
                   ? '$target did not answer down the route $relay'
                   : '$target did not answer. Is it in Bluetooth reach, and are you its owner?');
             } else {

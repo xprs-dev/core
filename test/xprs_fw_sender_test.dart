@@ -32,6 +32,7 @@ class FakeStation implements XfwLink {
   int blobEndsAt = 0;
   final List<String> outbox = [];
   final List<String> signed = [];
+  String dropZchanAnswer = '';
   final List<String> datagrams = [];
 
   void answer(String r, int code, String m) {
@@ -46,7 +47,7 @@ class FakeStation implements XfwLink {
     final id = xprsIdentifier(p);
     signed.add(wire);
     if (p['cmd'] == 'zchan') {
-      Future(() => answer(id, 200, 'on xprs for 120 min'));
+      if (p['d'] != dropZchanAnswer) Future(() => answer(id, 200, 'on xprs for 120 min'));
       return id;
     }
     if (p['cmd'] == 'update') {
@@ -242,6 +243,30 @@ void main() {
     expect(s.phase, XfwPhase.failed);
     expect(st.opens, XfwSender.openTries);
     expect(s.message, contains('Bluetooth reach'));
+  });
+
+  test('down a route: a lost answer to the target\'s lease is not the end', () async {
+    final img = image(1000);
+    final st = FakeStation('X1OWNR');
+    st.dropZchanAnswer = 'X3P1PR';
+    st.s = XfwSender(
+      link: st,
+      owner: 'X1OWNR',
+      target: 'X3P1PR',
+      board: 'sensecap-p1-pro',
+      version: '0.7.0',
+      image: img,
+      approval85: 'A' * 60,
+      chunksPerSecond: 50,
+      relay: 'X1PHON,X3HELT',
+      lease: const ['X3P1PR', 'X3HELT'],
+    );
+    await st.s.start();
+    await run(st, maxSteps: 400000);
+    expect(st.installed, isTrue);
+    final cmds = [for (final w in st.signed) '${XprsPacket.parse(w)!['cmd']} ${XprsPacket.parse(w)!['d']}'];
+    expect(cmds.where((c) => c == 'zchan X3P1PR').length, 5);
+    expect(cmds.where((c) => c == 'zchan X3HELT').length, 1);
   });
 
   test('down a route: leases far end first, every packet carries the route', () async {
