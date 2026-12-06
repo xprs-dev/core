@@ -184,12 +184,20 @@ class XprsFileCatalog {
     return out;
   }
 
+  /// How long a holder gets to say it has the file before the next one is
+  /// asked. A holder index names stations heard of, not stations in reach:
+  /// on the bench one out of range held the whole 30-minute transfer timeout
+  /// while the phone beside it had the file. Two of XprsFileFetch's re-airs,
+  /// so one ask lost on Bluetooth does not skip a holder that is here.
+  static const Duration holderAcceptWithin = Duration(seconds: 100);
+
   /// Fetch [f]'s bytes from the first holder that has them; the local path
   /// once they arrived and match the digest, else null.
   Future<String?> fetch(XprsFileFound f,
       {String? destDir,
       List<String> first = const [],
-      Duration timeout = const Duration(minutes: 30)}) async {
+      Duration timeout = const Duration(minutes: 30),
+      Duration acceptWithin = holderAcceptWithin}) async {
     final self = (selfCallsign?.call() ?? XprsArchive.instance.selfCallsign)
         .trim()
         .toUpperCase()
@@ -205,7 +213,8 @@ class XprsFileCatalog {
               ext: f.ext,
               destDir: destDir,
               exactSize: f.size,
-              timeout: timeout));
+              timeout: timeout,
+              acceptWithin: acceptWithin));
       if (path != null) return path;
     }
     LogService.instance.add('XPRS files: nobody gave $f');
