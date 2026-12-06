@@ -6,6 +6,7 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/platform/key_value_store.dart';
 import 'package:xprs_core/src/services/web_chat_api.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archivers_known.dart';
+import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
 /// A station that shares no world map lists, and reads through a visit, the
 /// one an archiver it hears shares: its page draws the same base map.
@@ -156,5 +157,34 @@ void main() {
     final maps = (await b.handle('GET', '/api/services', {}, '')).json['maps'] as List;
     expect(maps.single['from'], 'X3PTZM', reason: 'drawn at once from what was kept');
     expect(b.borrowedFromLast, 'X3PTZM');
+  });
+
+  // A new phone (C61, 2026-12-06): nobody to ask when the map opened, and a
+  // minute and a half of "No map in reach yet" after its first archiver was
+  // known. Knowing one is the news; the search does not wait for a clock.
+  test('an archiver becoming known starts a search at once', () async {
+    sources = [];
+    final a = make();
+    expect((await a.handle('GET', '/api/services', {}, '')).json['maps'], isEmpty);
+    var rises = 0;
+    a.borrowedRevision.addListener(() => rises++);
+    sources = ['X3PTZM'];
+    a.archiversChanged();
+    for (var i = 0; i < 50 && a.borrowedFromLast == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(a.borrowedFromLast, 'X3PTZM');
+    expect(rises, greaterThan(0), reason: 'the map is told');
+    asked.clear();
+    a.archiversChanged();
+    expect(asked, isEmpty, reason: 'one map is enough: no new search');
+  });
+
+  test('a filed archive service is news; other services are not', () {
+    final before = xprsArchiverNews.value;
+    xprsNoteFiledService(XprsPacket.parse('t:service f:X3AAAA serve:relay ts:2026-12-06_12:00:00')!);
+    expect(xprsArchiverNews.value, before);
+    xprsNoteFiledService(XprsPacket.parse('t:service f:X3AAAA serve:relay,archive ts:2026-12-06_12:00:00')!);
+    expect(xprsArchiverNews.value, before + 1);
   });
 }

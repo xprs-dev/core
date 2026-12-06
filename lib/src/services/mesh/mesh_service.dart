@@ -565,7 +565,11 @@ class MeshService {
         XprsGroupIndex.instance.init(
             wappsDataStorage(prefs).getAbsolutePath('xprs_group_index.zx'));
         XprsArchive.instance
-          ..onFiled = XprsGroupIndex.instance.offer
+          ..onFiled = ((p, id, sig) {
+            XprsGroupIndex.instance.offer(p, id, sig);
+            // An archiver newly known: what waits on one is told.
+            xprsNoteFiledService(p);
+          })
           ..onFiledDone = XprsGroupIndex.instance.commit;
         // perf: groups -- what the index counted and what the ranking read,
         // since the last line (performance.md 8.5).

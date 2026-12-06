@@ -247,6 +247,8 @@ class StationHost {
     api = a;
     if (_running) return;
     _running = true;
+    // A station with no world map asks again when an archiver becomes known.
+    xprsArchiverNews.addListener(() => api?.archiversChanged());
     final heard = XprsGroups.instance.keyResolver;
     XprsGroups.instance.keyResolver = (c) => heard?.call(c) ?? stationKeyFor(c);
     applyMesh(a.settings);

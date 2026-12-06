@@ -772,6 +772,16 @@ class WebChatApi {
     }
   }
 
+  /// An archiver became known (xprsArchiverNews): a station with no map and
+  /// no search running asks again now, not when [borrowRetryMs] has passed.
+  void archiversChanged() {
+    if (visitGet == null || mapSources == null || _ownMaps.isNotEmpty) return;
+    _readKept();
+    if (_borrowing != null || _borrowed.isNotEmpty) return;
+    _borrowAt = 0;
+    unawaited(borrowMaps());
+  }
+
   static final _worldMap = RegExp(r'^world-z\d{1,2}-\d+\.pmtiles$');
 
   /// How many stations one search asks at once.

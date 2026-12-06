@@ -27,6 +27,7 @@ import 'xprs_packet.dart';
 import 'xprs_presence.dart' show XprsKind, xprsKindOf;
 import 'xprs_station_policy.dart';
 import 'xprs_vocab.dart';
+import '../../util/observable.dart';
 
 /// An announcement older than this is stale (13.0.5: three missed hourly
 /// announcements).
@@ -250,4 +251,17 @@ List<String> xprsMapSources({required List<String> chosen, required List<String>
     out.add(b);
   }
   return out;
+}
+
+/// Rises when an archiver becomes known: a `t:service` claiming
+/// `serve:archive` filed for the first time ([xprsNoteFiledService]). What
+/// waits on the archivers (a station with no world map, nobody to ask yet)
+/// listens to this rather than to a clock.
+final Observable<int> xprsArchiverNews = Observable(0);
+
+/// Feed one packet the archive filed for the first time.
+void xprsNoteFiledService(XprsPacket p) {
+  if (p.type != 'service') return;
+  if (!(p['serve'] ?? '').split(',').any((s) => s.trim() == 'archive')) return;
+  xprsArchiverNews.value = xprsArchiverNews.value + 1;
 }
