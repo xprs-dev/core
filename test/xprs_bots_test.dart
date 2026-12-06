@@ -121,12 +121,6 @@ void main() {
     expect(rows, isEmpty);
     expect(aired, isEmpty);
 
-    // Carried: not acted on, and not answered (one answer per relay's copy
-    // would be the same refusal many times).
-    bots.offer(signed(owner, cmd(owner, extra: ' via:X3RLY7')), bearer: 'ble');
-    expect(aired, isEmpty);
-    expect(rows, isEmpty);
-
     // Too old.
     bots.offer(signed(owner, cmd(owner, at: now - 301 * 1000)), bearer: 'ble');
     expect(XprsPacket.parse(aired.removeLast())!['code'], '408');
@@ -159,6 +153,30 @@ void main() {
     bots.offer(good, bearer: 'lan');
     expect(rows, hasLength(1));
     expect(aired, [answer, answer]);
+  });
+
+  test('a relayed command is the command; its answer retraces the road',
+      () async {
+    final b = await running();
+    final asked = signed(
+        owner,
+        't:command f:${owner.call} d:${b.callsign} ts:${xprsNowTs(now)} '
+        'relay:X3RLY7,X3RLY8 cmd:forecast arg:lisbon');
+    // What the relays did: each appended itself to via: (13.2).
+    final heard = XprsPacket.parse('${asked.encode()} via:X3RLY7,X3RLY8')!;
+    bots.offer(heard, bearer: 'ble');
+    expect(rows.single['id'], xprsIdentifier(asked));
+    expect(rows.single['sig'], 'verified');
+    expect(bots.say('t:result f:${b.callsign} d:${owner.call} '
+            'r:${xprsIdentifier(asked)} code:200 m:rain'),
+        0);
+    final back = XprsPacket.parse(aired.single)!;
+    expect(back['relay'], 'X3RLY8,X3RLY7');
+    expect(back['m'], 'rain');
+    // Another relay's copy of the same command: answered again, acted on once.
+    bots.offer(XprsPacket.parse('${asked.encode()} via:X3RLY9')!, bearer: 'lan');
+    expect(rows, hasLength(1));
+    expect(aired, hasLength(2));
   });
 
   test('the allow list names who else may command', () async {

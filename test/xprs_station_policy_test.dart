@@ -138,6 +138,14 @@ void main() {
           403);
     });
 
+    test("an owner's relayed change is theirs (11.4, 11.9)", () {
+      final owned = XprsStationPolicy.fromPacket(claim);
+      final f = claim['f']!;
+      final change = _p('t:command f:$f d:X3DEV ts:2026-11-28_12:00:00 '
+          'cmd:set owner:$f,X1FRND via:X3RLY7');
+      expect(xprsClaimCode(change, policy: owned, verified: true), 200);
+    });
+
     test('a claim naming somebody else is refused', () {
       final other = _p(
           't:command f:X1EVIL d:X3RLY7 ts:$_ts cmd:set owner:X1QZ3N');

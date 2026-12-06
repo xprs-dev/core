@@ -179,11 +179,11 @@ class XprsStationApi {
     final dev = DeviceIdentity.instance;
     final from = (cmd['f'] ?? '').trim().toUpperCase();
     if (!dev.ready || from.isEmpty || !handles(cmd)) return const [];
-    if (xprsVia(cmd).isNotEmpty) return const [];
+    // Relayed or not, alike (XPRS.md 11.4); the answer retraces the road.
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final ts = xprsNowTs(now);
     final head = 't:result f:${dev.callsign} d:$from ts:$ts '
-        'r:${xprsIdentifier(cmd)}';
+        'r:${xprsIdentifier(cmd)}${xprsBackRelay(cmd)}';
     String one(int code, [String m = '']) =>
         '$head code:$code${m.isEmpty ? '' : ' m:$m'}';
 

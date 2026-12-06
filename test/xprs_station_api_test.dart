@@ -89,10 +89,15 @@ void main() {
     // Sat in a mailbox overnight: refused, not acted on.
     final late = await ask(cmd('zrestart', at: now - 8 * 3600 * 1000));
     expect(late.single['code'], '400');
-    // Carried by a digipeater: no answer at all (11.4).
-    final carried = XprsPacket.parse(
+    // Relayed: answered like a direct ask (11.4), back the way it came.
+    final relayed = XprsPacket.parse(
         't:command f:X1OWNR d:$dev ts:${xprsNowTs(now)} cmd:znet via:X3RELAY')!;
-    expect(await ask(carried), isEmpty);
+    final back = await ask(relayed);
+    expect(back, isNotEmpty);
+    for (final r in back) {
+      expect(r['relay'], 'X3RELAY');
+    }
+    expect((await ask(cmd('znet'))).first['relay'], isNull);
   });
 
   test('znet: every address, paged when it does not fit one packet', () async {

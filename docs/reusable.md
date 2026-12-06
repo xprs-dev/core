@@ -1266,3 +1266,9 @@ statement (`db.prepare`), and to learn which rows of a batch were new, use
 **A bar whose size is not known yet.** People rows take `progress: -1`
 (a moving bar); the foreground notification takes
 `AndroidForegroundService.moving`.
+
+**The road back for an answer.** `xprsBackRelay(cmd)` (`xprs_vocab.dart`)
+gives ` relay:` and the command's `via:` stations last first, or '' when it
+came direct (XPRS.md 11.4). Put it in every `t:result` head before `m:` and
+before signing; a bot's results get it in `XprsBots.say` from the command's
+identifier. The firmware's twin is `xauth_back(id)`.

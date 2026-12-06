@@ -517,6 +517,11 @@ class XprsBots {
     final f = air;
     final m = _meter.putIfAbsent(from, _Meter.new);
     final r = (p['r'] ?? '').trim().toLowerCase();
+    // The answer to a relayed command goes back the way it came (11.4).
+    final road = m.back[r];
+    if (p.type == 'result' && road != null && !p.has('relay')) {
+      p = p.with_('relay', road);
+    }
     if (p.type == 'result') {
       if (r.isNotEmpty) _remember(from, r, p.encode());
     } else if (p.type == 'message' && m.sealed.contains(r)) {
@@ -575,7 +580,7 @@ class XprsBots {
     final to = _norm(cmd['f'] ?? '');
     if (to.isEmpty) return;
     final w = 't:result f:${b.callsign} d:$to ts:${xprsNowTs(nowMs())} '
-        'r:${xprsIdentifier(cmd)} code:$code m:$why';
+        'r:${xprsIdentifier(cmd)} code:$code${xprsBackRelay(cmd)} m:$why';
     air?.call(w);
   }
 
@@ -622,13 +627,9 @@ class XprsBots {
         refused++;
         return true;
       }
-      // A carried copy is not acted on (11.4) and is not answered either:
-      // on a busy network every relay's copy of one command arrives here,
-      // and a refusal for each is airtime spent saying the same thing.
-      if ((p['via'] ?? '').trim().isNotEmpty) {
-        refused++;
-        return true;
-      }
+      // A relayed copy is the command itself (11.4: relaying is not
+      // carrying). Every relay's copy has the same identifier, so the
+      // repeat rules below answer it once and act on it once.
       // One refusal per command, however many times it is repeated.
       if (m.refusedIds.contains(id)) {
         repeats++;
@@ -675,6 +676,11 @@ class XprsBots {
     m.note(id);
     m.askedAt[id] = xprsParseTs(p['ts']) ?? nowMs();
     if (m.askedAt.length > 128) m.askedAt.remove(m.askedAt.keys.first);
+    final road = xprsVia(p);
+    if (type == 'command' && road.isNotEmpty) {
+      m.back[id] = road.reversed.join(',');
+      if (m.back.length > 64) m.back.remove(m.back.keys.first);
+    }
 
     String? text;
     var sealed = false;
@@ -765,6 +771,10 @@ class _Meter {
 
   /// Commands already refused out loud.
   final List<String> refusedIds = [];
+
+  /// The road back for commands that came relayed (11.4), by identifier:
+  /// what the bot says to one of them retraces it.
+  final Map<String, String> back = {};
 
   void noteRefused(String id) {
     if (refusedIds.length >= 128) refusedIds.removeAt(0);

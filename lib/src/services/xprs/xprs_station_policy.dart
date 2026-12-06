@@ -190,14 +190,16 @@ bool xprsIsPolicyCommand(XprsPacket p) =>
 /// table of answers; the caller drops it).
 ///
 /// Returns the result code: 200 when the command may change `owner:`, 403
-/// otherwise. Uncarried is `via:` absent — the requirement of 25.4 that here
-/// stops a claim being made from across the country.
+/// otherwise. The FIRST claim of an unowned station must come unrelayed
+/// (`via:` absent, XPRS.md 11.9): that stops a claim being made from across
+/// the country. An owner's later changes may come relayed like any other
+/// command of theirs (11.4: relaying is not carrying).
 int xprsClaimCode(XprsPacket cmd,
     {required XprsStationPolicy policy, required bool verified}) {
   if (!verified) return 403;
   final owner = cmd['owner'];
   if (owner == null) return 400;
-  if (xprsVia(cmd).isNotEmpty) return 403;
+  if (!policy.owned && xprsVia(cmd).isNotEmpty) return 403;
   final f = (cmd['f'] ?? '').toUpperCase();
   if (f.isEmpty) return 403;
   if (!policy.owned) {

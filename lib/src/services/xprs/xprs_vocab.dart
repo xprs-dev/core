@@ -54,6 +54,15 @@ List<String> xprsVia(XprsPacket p) {
   return v.split(',').where((c) => c.isNotEmpty).toList();
 }
 
+/// The road back for an answer to [p] (XPRS.md 11.4): ` relay:` and the
+/// stations of its `via:` last first, or '' when it came direct. Goes in the
+/// answer's head, before `m:` and before signing; a relay honours it as the
+/// path its author asked for (9.2.2).
+String xprsBackRelay(XprsPacket p) {
+  final v = xprsVia(p);
+  return v.isEmpty ? '' : ' relay:${v.reversed.join(',')}';
+}
+
 /// Whether [p] may still be relayed, given its type and the hops it has taken.
 bool xprsMayRelay(XprsPacket p) =>
     xprsVia(p).length < xprsRelayLimit(p.type);

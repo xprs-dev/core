@@ -1520,7 +1520,7 @@ class XprsHistoryServer {
       final cmdId = xprsIdentifier(p);
       final key = dev.scalar;
       var r = XprsPacket.parse('t:result f:${dev.callsign} d:$from '
-          'ts:${_ts()} r:$cmdId code:404');
+          'ts:${_ts()} r:$cmdId code:404${xprsBackRelay(p)}');
       if (r == null || key == null) return;
       r = xprsSign(r, key);
       unawaited(_air('xprs-hist:c404', r.encode(),

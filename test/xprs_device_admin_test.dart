@@ -118,7 +118,7 @@ void main() {
     expect(admin.refused, 2);
   });
 
-  test('carried, unsigned and replayed commands do nothing', () {
+  test('unsigned and replayed commands do nothing; relayed ones count', () {
     admin.onCommand(cmd('X1OWNR', 'owner:X1OWNR'),
         verified: true, bearer: 'lan');
     // Not verified: no answer at all (11.4).
@@ -126,14 +126,16 @@ void main() {
         admin.onCommand(cmd('X1OWNR', 'owner:X1EVIL', ts: '2026-11-28_12:00:00'),
             verified: false, bearer: 'lan'),
         isNull);
-    // Carried by somebody: dropped.
-    expect(
-        admin.onCommand(
-            XprsPacket.parse('t:command f:X1OWNR d:$dev '
-                'ts:2026-11-28_12:00:01 cmd:set owner:X1EVIL via:X3RLY7')!,
-            verified: true,
-            bearer: 'lan'),
-        isNull);
+    // Relayed by two stations: the owner's command all the same (11.4),
+    // and the answer names the road back, last relay first.
+    final relayed = XprsPacket.parse(admin.onCommand(
+        XprsPacket.parse('t:command f:X1OWNR d:$dev '
+            'ts:2026-11-28_12:00:01 cmd:set serve:archive via:X3RLY7,X3RLY8')!,
+        verified: true,
+        bearer: 'lan')!)!;
+    expect(relayed['code'], '200');
+    expect(relayed['relay'], 'X3RLY8,X3RLY7');
+    expect(public, isTrue);
     // An old recording of the owner's own command: 408, whatever the clock.
     final r = XprsPacket.parse(admin.onCommand(
         cmd('X1OWNR', 'owner:X1SOLD', ts: '2026-11-28_09:00:00'),

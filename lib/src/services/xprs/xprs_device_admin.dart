@@ -145,7 +145,9 @@ class XprsDeviceAdmin {
     final dev = DeviceIdentity.instance;
     final from = (cmd['f'] ?? '').trim().toUpperCase();
     if (!dev.ready || from.isEmpty || !handles(cmd)) return null;
-    if (xprsVia(cmd).isNotEmpty) return null;
+    // Relayed or not, alike (XPRS.md 11.4: relaying is not carrying): the
+    // signature says who asked, and the answer retraces the road it came.
+    final back = xprsBackRelay(cmd);
     final before = policy();
     final id = xprsIdentifier(cmd);
     if (isStatusAsk(cmd)) {
@@ -160,7 +162,7 @@ class XprsDeviceAdmin {
         refused++;
       }
       final head = 't:result f:${dev.callsign} d:$from '
-          'ts:${nowTs ?? xprsNowTs()} r:$id code:${ok ? 200 : 403}'
+          'ts:${nowTs ?? xprsNowTs()} r:$id code:${ok ? 200 : 403}$back'
           '${said.isEmpty ? '' : ' $said'}';
       // And what IS, to an owner: the policy, so the page that asked shows
       // what the station does for other people without a second ask. A
@@ -192,7 +194,8 @@ class XprsDeviceAdmin {
       refused++;
     }
     final ts = nowTs ?? xprsNowTs();
-    final head = 't:result f:${dev.callsign} d:$from ts:$ts r:$id code:$code';
+    final head =
+        't:result f:${dev.callsign} d:$from ts:$ts r:$id code:$code$back';
     // m: runs to the end of a packet, so it goes last.
     final why = far ? ' m:claim it from its own network or over Bluetooth' : '';
     // A result states what IS: the policy, and the check-in point when the
