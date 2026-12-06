@@ -91,6 +91,25 @@ void main() {
           reason: 'not asked again within ten minutes');
     });
 
+    test('an archiver that stayed silent is asked again; one that said it has '
+        'nothing is not', () async {
+      var now = 1000000;
+      XprsFetch.instance.nowMs = () => now;
+      final done = XprsFetch.instance.requestFiles('X1PUBL');
+      await XprsFetch.instance.tick();
+      expect(sent, hasLength(1));
+      now += XprsFetch.askGrace.inMilliseconds + 1000; // lost on the air
+      await XprsFetch.instance.tick();
+      expect(sent, hasLength(2), reason: 'the silent archiver is asked again');
+      expect(XprsPacket.parse(sent.last)!['d'], 'X3ARC');
+      final ask = XprsPacket.parse(sent.last)!;
+      XprsFetch.instance.noteHeard(
+          XprsPacket.parse(_desc('tdeck-1.0.0.bin', 'beta', '2026-12-01_10:00:00'))!);
+      XprsFetch.instance.onResult(XprsPacket.parse(
+          't:result f:X3ARC d:X1ME r:${xprsIdentifier(ask)} code:200')!);
+      expect(await done, isTrue);
+    });
+
     test('an archiver with nothing hands over to the next; nobody left is '
         'false', () async {
       final done = XprsFetch.instance.requestFiles('X1PUBL');

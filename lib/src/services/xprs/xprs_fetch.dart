@@ -72,6 +72,10 @@ class XprsFetch {
   static const int maxPages = 3;
   static const int maxTries = 4;
 
+  /// Rounds in which an archiver that stayed silent is asked again, inside
+  /// [maxTries].
+  static const int silentRounds = 2;
+
   // ── injected by the core (mesh_service); the defaults are the device ──────
 
   Future<void> Function(String wire)? send;
@@ -223,7 +227,16 @@ class XprsFetch {
       if (f.askId != null && now - f.askedAtMs < askGrace.inMilliseconds) {
         continue; // waiting on an answer
       }
-      if (f.askId != null) _pending.remove(f.askId); // outlived its grace
+      if (f.askId != null) {
+        _pending.remove(f.askId); // outlived its grace
+        // Silence is not an answer: on Bluetooth a single ask is lost some
+        // of the time. Asked again in a later round, unlike one that said
+        // it had nothing.
+        final a = f.archiver;
+        if (a != null && f.rowsThisAsk == 0 && !f.silent.contains(a)) {
+          f.silent.add(a);
+        }
+      }
       f.askId = null;
       await _askNext(f, now);
     }
@@ -246,6 +259,18 @@ class XprsFetch {
         f.tried++;
         archiver = a;
         break;
+      }
+      if (archiver == null &&
+          f.silent.isNotEmpty &&
+          f.rounds < silentRounds &&
+          f.tried < maxTries) {
+        f.rounds++;
+        f.candidates.addAll(f.silent);
+        f.silent.clear();
+        LogService.instance.add('XPRS fetch: ${f.call} — asking the silent '
+            'archiver(s) again (round ${f.rounds + 1})');
+        await _askNext(f, now);
+        return;
       }
       if (archiver == null) {
         _close(f, 'nobody left to ask');
@@ -469,6 +494,9 @@ class _Fetch {
   final String self;
   final List<String> candidates;
   final Set<String> viaRedirect = {};
+  /// Asked, and never answered within the grace: asked again next round.
+  final List<String> silent = [];
+  int rounds = 0;
   /// Completed with "rows arrived" when the fetch closes (requestFiles).
   final Completer<bool> done = Completer<bool>();
   int tried = 0;
