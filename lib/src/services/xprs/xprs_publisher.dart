@@ -1266,12 +1266,16 @@ class XprsPublisher {
   ///
   /// `wires` is empty when there is nothing to publish (no profile callsign,
   /// empty text); `id` is then empty too.
+  ///
+  /// [withdraw]: take one of this station's statuses back (XPRS.md 7.8.2),
+  /// `r:<id> remove:status` with no words.
   ({List<String> wires, String id}) composeStatus(String text,
-      {String? mood, String? scope, String? replyTo, String? editOf}) {
-    final body = text.trim();
+      {String? mood, String? scope, String? replyTo, String? editOf, String? withdraw}) {
+    final gone = (withdraw ?? '').trim().toLowerCase();
+    final body = gone.isEmpty ? text.trim() : '';
     final call =
         (ProfileService.instance.activeProfile?.wireCallsign ?? '').trim();
-    if (body.isEmpty || call.isEmpty) {
+    if ((body.isEmpty && gone.isEmpty) || call.isEmpty) {
       refused++;
       LogService.instance.add(
           'XPRS: status not published — ${body.isEmpty ? "empty" : "no profile callsign yet"}');
@@ -1284,7 +1288,8 @@ class XprsPublisher {
         '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
 
     final built = _statusFor(call.toUpperCase(), ts, body,
-        mood: mood, scope: scope, replyTo: replyTo, editOf: editOf);
+        mood: mood, scope: scope, replyTo: gone.isEmpty ? replyTo : gone,
+        editOf: editOf, withdraw: gone.isNotEmpty);
     if (built.wires.isEmpty) {
       refused++;
       return (wires: const [], id: '');
@@ -1312,10 +1317,12 @@ class XprsPublisher {
       String? scope,
       String? replyTo,
       String? editOf,
+      bool withdraw = false,
       BigInt? signingKey}) {
     final lift = xprsLiftFile(body);
-    final head = _statusHead(call, ts, lift,
+    var head = _statusHead(call, ts, lift,
         mood: mood, scope: scope, replyTo: replyTo, editOf: editOf);
+    if (withdraw) head += ' remove:status';
     final built =
         _compose(head, lift.found ? lift.text : body, signingKey: signingKey);
     if (built.wires.isEmpty || built.whole == null) {
@@ -1387,9 +1394,13 @@ class XprsPublisher {
           {String ts = '2026-10-06_12:00:00',
           BigInt? signingKey,
           String? editOf,
-          String? replyTo}) =>
-      _statusFor(call, ts, text.trim(),
-              signingKey: signingKey, editOf: editOf, replyTo: replyTo)
+          String? replyTo,
+          String? withdraw}) =>
+      _statusFor(call, ts, withdraw == null ? text.trim() : '',
+              signingKey: signingKey,
+              editOf: editOf,
+              replyTo: withdraw ?? replyTo,
+              withdraw: withdraw != null)
           .wires;
 
   /// Publish a `t:status` (section 27). Returns per-bearer outcomes:

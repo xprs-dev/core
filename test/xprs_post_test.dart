@@ -7,6 +7,7 @@
  */
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
 import 'package:xprs_core/src/services/xprs/xprs_send.dart';
 
 const _ts = '2026-11-30_12:00:00';
@@ -60,6 +61,35 @@ void main() {
       expect(s.post(to: 'LISBOA', react: 'like', replyTo: 'not-an-id').code, 0);
       expect(s.post(to: 'LISBOA', react: 'love', replyTo: 'abc123').code, 0);
       expect(s.post(scope: 'local', react: 'like').code, 0);
+    });
+  });
+
+  // Status says everything through this door too (2026-12-06): a post, a
+  // reply, a correction and a withdrawal are `kind: status`; a repost is a
+  // reaction like a like (7.5.1).
+  group('a status through the one door', () {
+    test('malformed ids are refused before anything is composed', () {
+      final s = XprsSend.instance;
+      expect(s.post(kind: 'status', text: 'hi', replyTo: 'nope').code, 0);
+      expect(s.post(kind: 'status', text: 'hi', editOf: 'nope').code, 0);
+      expect(s.post(kind: 'status', withdraw: 'nope').code, 0);
+    });
+
+    test('a repost is a reaction word, and nothing else is', () {
+      final s = XprsSend.instance;
+      expect(s.post(scope: 'global', react: 'repost', replyTo: 'not-an-id').code, 0);
+      expect(s.post(scope: 'global', react: 'reshare', replyTo: 'abc123').code, 0);
+      expect(xprsPlainHead('t:reaction', 'X1WATT', '', 'global', _ts, ' add:repost r:abc123'),
+          't:reaction f:X1WATT ts:$_ts add:repost r:abc123');
+    });
+
+    test('a withdrawal is r: and remove:status, with no words', () {
+      final w = XprsPublisher.instance.debugStatusWires('X1WATT', '', withdraw: 'abc123');
+      final p = XprsPacket.parse(w.single)!;
+      expect(p.type, 'status');
+      expect(p['r'], 'abc123');
+      expect(p['remove'], 'status');
+      expect(p.has('m'), isFalse);
     });
   });
 }

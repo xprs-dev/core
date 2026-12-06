@@ -42,6 +42,7 @@ import '../mesh/mesh_custody.dart';
 import '../reticulum/rns_service.dart';
 import 'xprs_self.dart';
 import 'xprs_airtime.dart';
+import 'xprs_archive.dart';
 import 'xprs_body.dart';
 import 'xprs_file_lift.dart';
 import 'xprs_id.dart';
@@ -410,6 +411,9 @@ class XprsSend {
   }
 
   /// A §5 identifier: six lowercase hex characters.
+  /// The wire a repost re-airs, by its §5 id. Injectable for tests.
+  static String? Function(String id) repostWireOf = XprsArchive.instance.wireById;
+
   static bool _isId(String s) => RegExp(r'^[0-9a-f]{6}$').hasMatch(s);
 
   /// Say [text] to everybody in reach, as an undirected `t:message`.
@@ -518,19 +522,36 @@ class XprsSend {
     bool private = false,
     bool holdForKey = false,
     bool joinRequest = false,
+    String kind = '',
   }) {
+    if (kind == 'status' && react.isEmpty) {
+      return _status(text, replyTo, editOf, withdraw);
+    }
     final dest = to.trim().toUpperCase();
     final reach = scope.trim().toLowerCase();
     final parent = replyTo.trim().toLowerCase();
     final group = dest.startsWith('X5');
     final open = dest.isNotEmpty && !group && xprsIsOpenGroupName(dest);
     if (react.isNotEmpty) {
-      if (!_isId(parent) || (react != 'like' && react != 'unlike')) {
+      // like | unlike | repost | unrepost: `add:` or `remove:` one of the
+      // reaction words (XPRS.md 7.5, 7.5.1).
+      final undo = react.startsWith('un');
+      final what = undo ? react.substring(2) : react;
+      if (!_isId(parent) || (what != 'like' && what != 'repost')) {
         refused++;
         return XprsSendOutcome.malformed;
       }
-      return _plain(
-          't:reaction', dest, reach, ' ${react == 'like' ? 'add' : 'remove'}:like r:$parent', '');
+      final out = _plain(
+          't:reaction', dest, reach, ' ${undo ? 'remove' : 'add'}:$what r:$parent', '');
+      // A repost passes the original on unchanged (7.5.1): its own wire,
+      // f:, ts: and sig: untouched, re-aired like a history replay. Only a
+      // packet that fits as it is; parts are not re-cut under another sig.
+      if (out.ok && what == 'repost' && !undo) {
+        final w = repostWireOf(parent);
+        final p = w == null ? null : XprsPacket.parse(w);
+        if (w != null && p != null && p.fits) unawaited(XprsPublisher.instance.publishWire(w));
+      }
+      return out;
     }
     final gone = withdraw.trim().toLowerCase();
     if (gone.isNotEmpty) {
@@ -569,6 +590,32 @@ class XprsSend {
         replyTo: parent,
         holdForKey: holdForKey,
         joinRequest: joinRequest);
+  }
+
+  /// A status (XPRS.md 16): published to anyone in range, a reply (`r:`),
+  /// a correction (`edit:`, 7.8.1) or a withdrawal (`remove:status`, 7.8.2).
+  /// Composed and named at once, aired by the publisher afterwards, which
+  /// also deposits it with the chosen archivers.
+  XprsSendOutcome _status(String text, String replyTo, String editOf, String withdraw) {
+    final parent = replyTo.trim().toLowerCase();
+    final original = editOf.trim().toLowerCase();
+    final gone = withdraw.trim().toLowerCase();
+    if ((parent.isNotEmpty && !_isId(parent)) ||
+        (original.isNotEmpty && !_isId(original)) ||
+        (gone.isNotEmpty && !_isId(gone))) {
+      refused++;
+      return XprsSendOutcome.malformed;
+    }
+    final built = XprsPublisher.instance.composeStatus(text,
+        replyTo: parent.isEmpty ? null : parent,
+        editOf: original.isEmpty ? null : original,
+        withdraw: gone.isEmpty ? null : gone);
+    if (built.wires.isEmpty) {
+      refused++;
+      return XprsSendOutcome.malformed;
+    }
+    unawaited(XprsPublisher.instance.airStatus(built.wires));
+    return XprsSendOutcome(form: 'm', id: built.id, parts: built.wires.length);
   }
 
   /// A plain packet of type [type] said to [dest] (a group, never sealed) or,
