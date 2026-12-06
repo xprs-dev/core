@@ -10,6 +10,7 @@
 /// hears. It replaces `tools/push_firmware_p1.py`'s loop for the phone.
 library;
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -17,6 +18,14 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'xprs_fw_wire.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
+
+/// Chunks a second down a route with LoRa on it. A chunk with its route is
+/// about 245 bytes: 0.42 s on the `xprs` transfer channel (SF7, 125 kHz),
+/// and the EU 869.4-869.65 MHz band gives each station 360 s of an hour.
+/// One every five seconds keeps the relay inside that with room for the
+/// answers, and keeps its queue from going stale (two minutes) while the
+/// phone before it bridges each copy once; what is lost, zfwq asks again.
+const double xfwRouteChunksPerSecond = 0.2;
 
 /// What the sender needs from the world.
 abstract class XfwLink {
@@ -39,6 +48,7 @@ abstract class XfwLink {
 
 enum XfwPhase {
   idle,
+  leasing, // cmd:zchan to the target, then to each LoRa relay on the route
   opening, // cmd:update sent, waiting for the station's 202
   blob, // the station pulls the image by XBLOB
   text, // zfw chunks going out
@@ -59,6 +69,9 @@ class XfwSender {
     required this.image,
     required this.approval85,
     this.chunksPerSecond = 6,
+    this.relay = '',
+    this.lease = const [],
+    this.leaseMinutes = 120,
     this.onChange,
   })  : sha = Uint8List.fromList(crypto.sha256.convert(image).bytes),
         padded = xfwPadded(image),
@@ -74,6 +87,36 @@ class XfwSender {
   /// erase is what this gives room for.
   final double chunksPerSecond;
   final void Function()? onChange;
+
+  /// The route (XPRS.md 9.2.2), `A,B`: the stations every packet of the
+  /// transfer passes through, in order. They only forward -- they store
+  /// nothing and need no internet; the image goes from this sender to the
+  /// target as ordinary packets (update-carriers.md 4). Empty: in reach.
+  final String relay;
+
+  /// The stations whose LoRa radio moves to the `xprs` transfer channel
+  /// for the transfer (`cmd:zchan`, 2.3): the target first, then the LoRa
+  /// relays from the target's end of the route back, so that each move
+  /// cuts off nobody still to be asked.
+  final List<String> lease;
+  final int leaseMinutes;
+
+  bool get routed => relay.isNotEmpty;
+  List<String> get _route => relay.isEmpty ? const [] : relay.split(',');
+
+  /// The part of the route that reaches [station]: the whole of it for the
+  /// target, the stations before it for a relay on it.
+  String _relayTo(String station) {
+    final i = _route.indexWhere((r) => r.toUpperCase() == station.toUpperCase());
+    return i < 0 ? relay : _route.take(i).join(',');
+  }
+
+  // A route is a phone bridging a LAN to Bluetooth and a station to LoRa:
+  // copies are missed and re-sent a minute apart (one identifier once a
+  // minute per relay), so its answers come in minutes, not seconds.
+  static const routeWaitMs = 150000;
+  int get _openWait => routed ? routeWaitMs : openWaitMs;
+  int get _queryWait => routed ? routeWaitMs : queryWaitMs;
 
   // Timings (ms). Field names, not magic numbers, so the tests can read them.
   static const openWaitMs = 20000;
@@ -98,6 +141,8 @@ class XfwSender {
   int _tries = 0;
   int _rounds = 0;
   String _queryId = '';
+  String _leaseId = '';
+  int _leaseAt = 0;
   bool _sigSent = false;
   bool _blobSeen = false;
   bool _busy = false;
@@ -116,6 +161,7 @@ class XfwSender {
   /// caller arms one timer for it instead of ticking on a period.
   int get wakeAt {
     switch (phase) {
+      case XfwPhase.leasing:
       case XfwPhase.opening:
       case XfwPhase.query:
       case XfwPhase.installing:
@@ -157,6 +203,7 @@ class XfwSender {
         'code': code,
         'message': message,
         'resuming': resuming,
+        if (routed) 'relay': relay,
       };
 
   /// Open the session. With [resume] the image is not sent again: the
@@ -167,14 +214,46 @@ class XfwSender {
     _tries = 0;
     _rounds = 0;
     _sigSent = false;
-    link.serveBlob(image, sha, approval85);
-    await _open();
+    if (!routed) link.serveBlob(image, sha, approval85);
+    _leaseAt = 0;
+    if (lease.isNotEmpty) {
+      await _askLease();
+    } else {
+      await _open();
+    }
+  }
+
+  Future<void> _askLease() async {
+    final who = lease[_leaseAt];
+    final now = DateTime.fromMillisecondsSinceEpoch(link.nowMs());
+    final w = xfwChanWire(owner, who, xfwTs(now),
+        xfwTs(now.add(Duration(minutes: leaseMinutes))), relay: _relayTo(who));
+    final id = await link.sendSigned(w);
+    if (id == null) {
+      _fail(0, 'this profile cannot sign the lease');
+      return;
+    }
+    _leaseId = id;
+    _tries++;
+    _set(XfwPhase.leasing, 'Moving $who to the transfer channel...');
+    _deadline = link.nowMs() + _openWait;
+  }
+
+  Future<void> _leased() async {
+    _leaseId = '';
+    _tries = 0;
+    _leaseAt++;
+    if (_leaseAt < lease.length) {
+      await _askLease();
+    } else {
+      await _open();
+    }
   }
 
   Future<void> _open() async {
     _tries++;
     final w = xfwUpdateWire(owner, target, xfwTs(DateTime.fromMillisecondsSinceEpoch(link.nowMs())),
-        version: version, size: image.length, shaHex: shaHex);
+        version: version, size: image.length, shaHex: shaHex, relay: relay);
     final id = await link.sendSigned(w);
     if (id == null) {
       _fail(0, 'this profile cannot sign the update command');
@@ -182,7 +261,7 @@ class XfwSender {
     }
     updateId = id;
     _set(XfwPhase.opening, 'Asking $target to take $version...');
-    _deadline = link.nowMs() + openWaitMs;
+    _deadline = link.nowMs() + _openWait;
   }
 
   void cancel() {
@@ -196,6 +275,15 @@ class XfwSender {
     final r = xfwResult(p);
     if (r == null || finished) return;
     final from = (p['f'] ?? '').toUpperCase();
+    if (_leaseId.isNotEmpty && r.r == _leaseId && phase == XfwPhase.leasing) {
+      code = r.code;
+      if (r.code == 200) {
+        unawaited(_leased());
+      } else {
+        _fail(r.code, '$from would not move to the transfer channel: ${_explain(r.code, r.m)}');
+      }
+      return;
+    }
     if (!from.startsWith(target.toUpperCase())) return;
     if (r.r == updateId) {
       _onUpdateAnswer(r.code, r.m);
@@ -233,6 +321,15 @@ class XfwSender {
     }
     if (resuming) {
       _askMissing();
+      return;
+    }
+    if (routed) {
+      // XBLOB is a 1:1 link; down a route the image goes as text.
+      _queue
+        ..clear()
+        ..addAll(List<int>.generate(total, (i) => i));
+      _set(XfwPhase.text, 'Sending the image piece by piece down the route...');
+      _nextChunkAt = link.nowMs();
       return;
     }
     // Opened. A station that knows XBLOB starts pulling on its own; give it
@@ -296,10 +393,20 @@ class XfwSender {
     try {
       final now = link.nowMs();
       switch (phase) {
+        case XfwPhase.leasing:
+          if (now >= _deadline) {
+            if (_tries >= openTries) {
+              _fail(0, '${lease[_leaseAt]} did not answer the lease down the route');
+            } else {
+              await _askLease();
+            }
+          }
         case XfwPhase.opening:
           if (now >= _deadline) {
             if (_tries >= openTries) {
-              _fail(0, '$target did not answer. Is it in Bluetooth reach, and are you its owner?');
+              _fail(0, routed
+                  ? '$target did not answer down the route $relay'
+                  : '$target did not answer. Is it in Bluetooth reach, and are you its owner?');
             } else {
               await _open();
             }
@@ -351,7 +458,7 @@ class XfwSender {
     if (now < _nextChunkAt) return;
     if (_queue.isNotEmpty) {
       final n = _queue.removeAt(0);
-      await link.sendDatagram(xfwChunkWire(owner, target, padded, n));
+      await link.sendDatagram(xfwChunkWire(owner, target, padded, n, relay: relay));
       _sent++;
       _missing.remove(n);
       _nextChunkAt = now + (1000 / chunksPerSecond).round();
@@ -359,7 +466,7 @@ class XfwSender {
       return;
     }
     if (!_sigSent) {
-      await link.sendDatagram(xfwSigWire(owner, target, approval85));
+      await link.sendDatagram(xfwSigWire(owner, target, approval85, relay: relay));
       _sigSent = true;
       _nextChunkAt = now + 3000; // zfwq is answered at most once every 3 s
       return;
@@ -369,9 +476,11 @@ class XfwSender {
 
   void _askMissing() {
     _rounds++;
-    final w = xfwQueryWire(owner, target);
+    final w = xfwQueryWire(owner, target,
+        relay: relay,
+        ts: routed ? xfwTs(DateTime.fromMillisecondsSinceEpoch(link.nowMs())) : '');
     _set(XfwPhase.query, 'Asking $target what is still missing...');
-    _deadline = link.nowMs() + queryWaitMs;
+    _deadline = link.nowMs() + _queryWait;
     // A zfwq is unsigned, like a chunk, but its answer is matched by id.
     final p = XprsPacket.parse(w);
     _queryId = p == null ? '' : xprsIdentifier(p);

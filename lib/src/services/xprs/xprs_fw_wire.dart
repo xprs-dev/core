@@ -41,22 +41,31 @@ String xfwChunkText(Uint8List padded, int n) {
   return XprsCrypto.b85encode(Uint8List.sublistView(padded, off, end));
 }
 
+/// ` relay:A,B` for a route (XPRS.md 9.2.2): the stations a packet passes
+/// through, in order, each relaying it when it is the next one named.
+/// Empty for a station in reach.
+String _relay(String relay) => relay.isEmpty ? '' : ' relay:$relay';
+
 /// One chunk wire. Unsigned on purpose: the session the owner's signed
 /// `cmd:update` opened is what admits it, and 60 characters of signature
 /// on each of a thousand packets would be the transfer twice over.
-String xfwChunkWire(String owner, String target, Uint8List padded, int n) =>
-    't:command f:$owner d:$target cmd:zfw n:$n m:${xfwChunkText(padded, n)}';
+String xfwChunkWire(String owner, String target, Uint8List padded, int n,
+        {String relay = ''}) =>
+    't:command f:$owner d:$target${_relay(relay)} cmd:zfw n:$n m:${xfwChunkText(padded, n)}';
 
-String xfwSigWire(String owner, String target, String approval85) =>
-    't:command f:$owner d:$target cmd:zfwsig m:$approval85';
+String xfwSigWire(String owner, String target, String approval85, {String relay = ''}) =>
+    't:command f:$owner d:$target${_relay(relay)} cmd:zfwsig m:$approval85';
 
-String xfwQueryWire(String owner, String target) =>
-    't:command f:$owner d:$target cmd:zfwq';
+/// [ts] makes each round its own identifier: relays pass one identifier
+/// once (a minute on the bearer, half an hour on LoRa), so a second
+/// identical question down a route would never arrive.
+String xfwQueryWire(String owner, String target, {String relay = '', String ts = ''}) =>
+    't:command f:$owner d:$target${ts.isEmpty ? '' : ' ts:$ts'}${_relay(relay)} cmd:zfwq';
 
 /// The command that opens the session, before signing.
 String xfwUpdateWire(String owner, String target, String ts,
-        {required String version, required int size, required String shaHex}) =>
-    't:command f:$owner d:$target ts:$ts cmd:update ver:$version size:$size sha:$shaHex';
+        {required String version, required int size, required String shaHex, String relay = ''}) =>
+    't:command f:$owner d:$target ts:$ts${_relay(relay)} cmd:update ver:$version size:$size sha:$shaHex';
 
 /// What the owner asks a carrier (section 2.2), before signing. [updateId]
 /// is the section 5 identifier of the target's signed `cmd:update` that
@@ -80,8 +89,9 @@ String xfwCarryStopWire(String owner, String carrier, String ts, String target) 
     't:command f:$owner d:$carrier ts:$ts cmd:zcarry to:$target stop:1';
 
 /// The channel lease for a target that knows it (section 2.3), before signing.
-String xfwChanWire(String owner, String target, String ts, String untilTs) =>
-    't:command f:$owner d:$target ts:$ts cmd:zchan lora:xprs until:$untilTs';
+String xfwChanWire(String owner, String target, String ts, String untilTs,
+        {String relay = ''}) =>
+    't:command f:$owner d:$target ts:$ts${_relay(relay)} cmd:zchan lora:xprs until:$untilTs';
 
 /// The line the publisher's approval signs (11.8).
 String xfwApprovalLine(String board, String version, int size, String shaHex) =>

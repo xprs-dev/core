@@ -31,6 +31,8 @@ class FakeStation implements XfwLink {
   bool _blobRunning = false;
   int blobEndsAt = 0;
   final List<String> outbox = [];
+  final List<String> signed = [];
+  final List<String> datagrams = [];
 
   void answer(String r, int code, String m) {
     final w = 't:result f:X3P1PR d:$sender r:$r code:$code m:$m';
@@ -42,6 +44,11 @@ class FakeStation implements XfwLink {
   Future<String?> sendSigned(String wire) async {
     final p = XprsPacket.parse(wire)!;
     final id = xprsIdentifier(p);
+    signed.add(wire);
+    if (p['cmd'] == 'zchan') {
+      Future(() => answer(id, 200, 'on xprs for 120 min'));
+      return id;
+    }
     if (p['cmd'] == 'update') {
       opens++;
       final newSession = p['sha'] != sha;
@@ -63,6 +70,7 @@ class FakeStation implements XfwLink {
 
   @override
   Future<void> sendDatagram(String wire) async {
+    datagrams.add(wire);
     final p = XprsPacket.parse(wire)!;
     switch (p['cmd']) {
       case 'zfw':
@@ -234,6 +242,43 @@ void main() {
     expect(s.phase, XfwPhase.failed);
     expect(st.opens, XfwSender.openTries);
     expect(s.message, contains('Bluetooth reach'));
+  });
+
+  test('down a route: leases far end first, every packet carries the route', () async {
+    final img = image(3000);
+    final st = FakeStation('X1OWNR', loseEvery: 5);
+    st.s = XfwSender(
+      link: st,
+      owner: 'X1OWNR',
+      target: 'X3P1PR',
+      board: 'sensecap-p1-pro',
+      version: '0.7.0',
+      image: img,
+      approval85: 'A' * 60,
+      chunksPerSecond: 50,
+      relay: 'X1PHON,X3HELT',
+      lease: const ['X3P1PR', 'X3HELT'],
+    );
+    await st.s.start();
+    await run(st);
+    expect(st.installed, isTrue);
+    // The leases, target first, each down its own part of the route; then
+    // the update down the whole of it.
+    final cmds = [for (final w in st.signed) XprsPacket.parse(w)!];
+    expect([for (final p in cmds) '${p['cmd']} ${p['d']} ${p['relay']}'], [
+      'zchan X3P1PR X1PHON,X3HELT',
+      'zchan X3HELT X1PHON',
+      'update X3P1PR X1PHON,X3HELT',
+    ]);
+    // No XBLOB down a route; every chunk, the approval and every query
+    // carry it, and no two queries are the same identifier.
+    expect(st.served, isNull);
+    final dg = [for (final w in st.datagrams) XprsPacket.parse(w)!];
+    expect(dg.every((p) => p['relay'] == 'X1PHON,X3HELT'), isTrue);
+    expect(st.datagrams.every((w) => w.length <= 250 - ' via:X1PHON,X3HELT'.length), isTrue);
+    final q = [for (final p in dg) if (p['cmd'] == 'zfwq') xprsIdentifier(p)];
+    expect(q.length, greaterThan(1));
+    expect(q.toSet().length, q.length);
   });
 }
 

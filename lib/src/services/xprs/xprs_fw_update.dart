@@ -186,8 +186,12 @@ class XprsFwUpdate {
   ///   board    its board id (as the catalogue names it)
   ///   ver      a version, or empty for the newest on [channel]
   ///   channel  "stable" | "beta"
-  ///   via      "ble" | "carrier"
+  ///   via      "ble" | "carrier" | "route"
   ///   carrier  the owner's station that carries it (via:"carrier")
+  ///   relay    via:"route": the stations between, in order ("X1AB,X3CD"); they
+  ///            only forward, the image goes from here (update-carriers.md 4)
+  ///   leaseVia via:"route": the LoRa relays on it that move to the transfer
+  ///            channel with the target (the target moves when lease is true)
   ///   bearer   "lora" | "ble" (the carrier's bearer to the target)
   ///   lease    true: also send the cmd:zchan lease (target knows it)
   ///   resume   true: ask what is missing instead of sending everything
@@ -243,7 +247,8 @@ class XprsFwUpdate {
       return ok;
     }
 
-    // From this phone: the bytes and the approval must be in hand.
+    // From this device: the bytes and the approval must be in hand, whether
+    // it reaches the station itself or down a route.
     if (m.approval.length != 60 && _needsApproval(board)) {
       return _refuse('the folder carries no approval for $board ${m.version} yet');
     }
@@ -260,6 +265,37 @@ class XprsFwUpdate {
     }
     _fetchDone = image.length;
     _pending = {...req, 'version': m.version};
+    if (_via == 'route') {
+      final relay = (req['relay'] as String? ?? '').trim().toUpperCase().replaceAll(' ', '');
+      if (relay.isEmpty) return _refuse('which stations are on the route?');
+      final leaseVia = (req['leaseVia'] as String? ?? '')
+          .toUpperCase()
+          .split(',')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty);
+      _sender = XfwSender(
+        link: _CoreLink(),
+        owner: owner,
+        target: _target,
+        board: board,
+        version: m.version,
+        image: image,
+        approval85: m.approval,
+        relay: relay,
+        lease: [
+          if (req['lease'] == true) _target,
+          // From the target's end of the route back: moving a relay cuts off
+          // whoever is beyond it, so they are asked first.
+          ...relay.split(',').reversed.where(leaseVia.contains),
+        ],
+        chunksPerSecond: xfwRouteChunksPerSecond,
+        onChange: _changed,
+      );
+      _phase = 'send';
+      await _sender!.start(resume: req['resume'] == true);
+      _schedule();
+      return true;
+    }
     _sender = XfwSender(
       link: _CoreLink(),
       owner: owner,
