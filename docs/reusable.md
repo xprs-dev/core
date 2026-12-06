@@ -1302,3 +1302,8 @@ the files it holds. Use it for anything a publisher releases (firmware and
 its approvals, maps, app updates, wapps) before reaching for a URL;
 `xfwMeshMember` is the firmware's use of it. `XprsFetch.requestFiles`
 completes when the ask closes: wait on it, never on a clock.
+
+**Room left in one status packet:** `XprsPublisher.statusRoom(text, replyTo:, editOf:)`
+builds the head exactly as `composeStatus` does (`_statusHead`) and returns
+`250 - bytes`, with a signature of the real length in place of signing. Below zero the
+post would need parts.

@@ -1314,6 +1314,19 @@ class XprsPublisher {
       String? editOf,
       BigInt? signingKey}) {
     final lift = xprsLiftFile(body);
+    final head = _statusHead(call, ts, lift,
+        mood: mood, scope: scope, replyTo: replyTo, editOf: editOf);
+    final built =
+        _compose(head, lift.found ? lift.text : body, signingKey: signingKey);
+    if (built.wires.isEmpty || built.whole == null) {
+      return (wires: const [], id: '', lift: lift);
+    }
+    return (wires: built.wires, id: xprsIdentifier(built.whole!), lift: lift);
+  }
+
+  /// The fields of a status before its words, the file lifted out of them.
+  String _statusHead(String call, String ts, XprsFileLift lift,
+      {String? mood, String? scope, String? replyTo, String? editOf}) {
     var head = 't:status f:$call ts:$ts';
     if (lift.found) {
       head += ' file:${lift.file}';
@@ -1325,30 +1338,50 @@ class XprsPublisher {
     if (scope != null && scope.trim().isNotEmpty) {
       head += ' scope:${scope.trim()}';
     }
-    // A reply names its parent (section 27, the same `r:` a reaction uses).
+    // A reply names its parent (section 16, the same `r:` a reaction uses).
     final parent = (replyTo ?? '').trim().toLowerCase();
     if (parent.isNotEmpty) head += ' r:$parent';
     // A correction names the ORIGINAL it corrects, never an earlier edit
     // (XPRS.md 7.8.1); its twelve bytes count against the limit like any field.
     final original = (editOf ?? '').trim().toLowerCase();
     if (RegExp(r'^[0-9a-f]{6}$').hasMatch(original)) head += ' edit:$original';
-
-    final built =
-        _compose(head, lift.found ? lift.text : body, signingKey: signingKey);
-    if (built.wires.isEmpty || built.whole == null) {
-      return (wires: const [], id: '', lift: lift);
-    }
-    return (wires: built.wires, id: xprsIdentifier(built.whole!), lift: lift);
+    return head;
   }
+
+  /// Bytes left in ONE packet for a status of [text] (its `file:` token
+  /// included) from this profile; below zero it would need parts. What a
+  /// feed that keeps a post to one packet counts down from: a picture takes
+  /// its real share (`file:` and `size:` as aired), not a guess. Built the
+  /// way [composeStatus] builds it, with a signature of the real length in
+  /// place of signing (no crypto per keystroke).
+  int statusRoom(String text, {String? replyTo, String? editOf, String? callsign}) {
+    final call = (callsign ??
+            ProfileService.instance.activeProfile?.wireCallsign ??
+            'X1AAAA')
+        .trim()
+        .toUpperCase();
+    final body = text.trim();
+    final lift = xprsLiftFile(body);
+    final head = _statusHead(call.isEmpty ? 'X1AAAA' : call, '2026-01-01_00:00:00', lift,
+        replyTo: replyTo, editOf: editOf);
+    final words = lift.found ? lift.text : body;
+    final p = XprsPacket.parse(words.isEmpty ? head : '$head m:$words');
+    if (p == null) return -1;
+    return XprsPacket.maxBytes - p.with_('sig', 'x' * _sigChars).byteLength;
+  }
+
+  /// A signature's length on the wire (what [_compose] reserves too).
+  static const int _sigChars = 60;
 
   /// Test seam: the wires [composeStatus] would air for [text] from [call].
   @visibleForTesting
   List<String> debugStatusWires(String call, String text,
           {String ts = '2026-10-06_12:00:00',
           BigInt? signingKey,
-          String? editOf}) =>
+          String? editOf,
+          String? replyTo}) =>
       _statusFor(call, ts, text.trim(),
-              signingKey: signingKey, editOf: editOf)
+              signingKey: signingKey, editOf: editOf, replyTo: replyTo)
           .wires;
 
   /// Publish a `t:status` (section 27). Returns per-bearer outcomes:
@@ -2460,7 +2493,7 @@ class XprsPublisher {
     // Split at spaces only (6.6). Every part reserves room for `n:i/9` AND
     // the signature, so whichever part ends up last still fits after the
     // sig is attached — a uniform budget beats a two-pass fit.
-    final probe = make('')!.with_('n', '9/9').with_('sig', 'x' * 60);
+    final probe = make('')!.with_('n', '9/9').with_('sig', 'x' * _sigChars);
     final capacity = XprsPacket.maxBytes - probe.byteLength;
     if (capacity <= 0) return (wires: const [], whole: null);
 
