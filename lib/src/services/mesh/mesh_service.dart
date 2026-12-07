@@ -2892,15 +2892,35 @@ class MeshService {
         if (c.trim().toUpperCase() != _adoptedArchiver) c,
     ];
     final before = prefs.xprsArchivers;
+    // When the adopted archiver was last heard, kept across starts: the
+    // offers above are only this run's, and an archiver not heard YET must
+    // not be replaced by the first other one heard (XprsArchiverChoice.pick).
+    // An adoption from before this was remembered starts its window now.
+    final cur = _adoptedArchiver;
+    if (cur != null) {
+      var heard = prefs.xprsArchiverAdoptedHeardMs;
+      for (final o in offers) {
+        if (o.callsign.toUpperCase() == cur && o.lastHeardMs > heard) {
+          heard = o.lastHeardMs;
+        }
+      }
+      if (heard == 0) heard = now;
+      if (heard != prefs.xprsArchiverAdoptedHeardMs) {
+        prefs.xprsArchiverAdoptedHeardMs = heard;
+      }
+    }
     XprsArchiverChoice.instance.reconsider(
       offers: [for (final o in offers) ranked(o)],
       selfBase: self,
       autoEnabled: prefs.xprsArchiverAuto,
       configured: configured,
       adoptedNow: _adoptedArchiver,
+      adoptedHeardMs: prefs.xprsArchiverAdoptedHeardMs,
       nowMs: now,
       adopt: (call) {
         _adoptedArchiver = call;
+        // Adopted because it was just heard.
+        prefs.xprsArchiverAdoptedHeardMs = call == null ? 0 : now;
         // Persisted, or a restart turns an ADOPTED archiver into what looks
         // like the operator's own choice: it would then never be reconsidered,
         // and a volunteer that went away for good would be leaned on for ever.

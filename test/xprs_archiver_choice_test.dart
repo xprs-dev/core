@@ -31,6 +31,46 @@ void main() {
     expect(pick, 'X3LAN1');
   });
 
+  // Right after a start the heard table is empty and fills as stations are
+  // heard: the adopted archiver not heard YET is not gone. It was replaced by
+  // the first other archiver heard, one the station could not reach, and its
+  // mail went nowhere (2026-12-07, X1YQ0M: X3N5K5 -> X32Z4T).
+  test('an adopted archiver not heard yet since the start is kept', () {
+    final pick = XprsArchiverChoice.pick(
+        [o('X32Z4T', 'rns', up: 99999)],
+        selfBase: 'X1ME', nowMs: now, current: 'X3N5K5',
+        currentHeardMs: now - 20 * 60 * 1000);
+    expect(pick, 'X3N5K5');
+  });
+
+  test('an adopted archiver unheard past the forget window is replaced', () {
+    final pick = XprsArchiverChoice.pick(
+        [o('X32Z4T', 'rns')],
+        selfBase: 'X1ME', nowMs: now, current: 'X3N5K5',
+        currentHeardMs: now - 13 * 3600 * 1000);
+    expect(pick, 'X32Z4T');
+  });
+
+  test('the forget window survives a start: reconsider keeps the adopted one',
+      () {
+    String? adopted = 'X3N5K5';
+    var changes = 0;
+    final kept = XprsArchiverChoice.instance.reconsider(
+        offers: [o('X32Z4T', 'rns')],
+        selfBase: 'X1ME',
+        autoEnabled: true,
+        configured: const [],
+        adoptedNow: adopted,
+        adoptedHeardMs: now - 60 * 1000,
+        nowMs: now,
+        adopt: (c) {
+          adopted = c;
+          changes++;
+        });
+    expect(kept, 'X3N5K5');
+    expect(changes, 0);
+  });
+
   test('a radio-only archiver is kept while nothing better is heard', () {
     final pick = XprsArchiverChoice.pick(
         [o('X3BLE1', 'ble'), o('X3BLE2', 'ble', up: 99999)],

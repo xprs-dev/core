@@ -85,11 +85,21 @@ class XprsArchiverChoice {
   ///
   /// [current] is what we adopted last time: it wins against a newcomer unless
   /// it has gone silent, because switching archivers loses the thread.
+  ///
+  /// [currentHeardMs] is when [current] was last heard, remembered across
+  /// starts. [offers] is only what this run has heard, and it starts empty:
+  /// right after a start the adopted archiver is usually not in it yet, and
+  /// another one heard first used to replace it. Measured on the desktop
+  /// (2026-12-07): X1YQ0M declared X3N5K5 at every start, adopted X32Z4T a
+  /// minute after one, could not reach it, and its private messages to a web
+  /// visitor were left with nobody. Not heard yet is not silence: kept until
+  /// [currentHeardMs] is older than [kForgetAfter].
   static String? pick(
     List<ArchiverOffer> offers, {
     required String selfBase,
     required int nowMs,
     String? current,
+    int? currentHeardMs,
   }) {
     final self = selfBase.trim().toUpperCase();
     final fresh = [
@@ -112,6 +122,12 @@ class XprsArchiverChoice {
       // rule 3 wanted all along. Kept, a C61 deposited its mail with a board
       // it can only reach within a few metres, and sent it every "where is"
       // question about LAN stations that board had never heard.
+      if (seen.isEmpty &&
+          currentHeardMs != null &&
+          currentHeardMs > 0 &&
+          nowMs - currentHeardMs <= kForgetAfter.inMilliseconds) {
+        return cur;
+      }
       final curOffGrid =
           seen.isNotEmpty && seen.every((o) => o.offGrid);
       final better = curOffGrid && fresh.any((o) => !o.offGrid);
@@ -162,6 +178,7 @@ class XprsArchiverChoice {
     required String? adoptedNow,
     required void Function(String? callsign) adopt,
     int? nowMs,
+    int? adoptedHeardMs,
   }) {
     final explicit = configured
         .map((c) => c.trim().toUpperCase())
@@ -177,7 +194,11 @@ class XprsArchiverChoice {
     }
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final choice =
-        pick(offers, selfBase: selfBase, nowMs: now, current: adoptedNow);
+        pick(offers,
+            selfBase: selfBase,
+            nowMs: now,
+            current: adoptedNow,
+            currentHeardMs: adoptedHeardMs);
     if (choice == adoptedNow) {
       if (choice != null) kept++;
       return choice;

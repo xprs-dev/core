@@ -511,6 +511,15 @@ class PreferencesService {
   String get xprsArchiverAdopted => _prefs.getString('xprs.archiverAdopted') ?? '';
   set xprsArchiverAdopted(String v) => _prefs.setString('xprs.archiverAdopted', v);
 
+  /// When the adopted archiver was last heard (ms since epoch; 0 = not
+  /// known). The heard table starts empty at every start, so "not heard yet"
+  /// must not read as "gone": this is what tells the two apart across a
+  /// restart (XprsArchiverChoice.pick, currentHeardMs).
+  int get xprsArchiverAdoptedHeardMs =>
+      _prefs.getInt('xprs.archiverAdoptedHeard') ?? 0;
+  set xprsArchiverAdoptedHeardMs(int v) =>
+      _prefs.setInt('xprs.archiverAdoptedHeard', v);
+
   bool get xprsArchiverAuto => _prefs.getBool('xprs.archiverAuto') ?? true;
   set xprsArchiverAuto(bool v) => _prefs.setBool('xprs.archiverAuto', v);
 
