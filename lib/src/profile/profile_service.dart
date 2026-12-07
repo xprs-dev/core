@@ -26,6 +26,7 @@ import 'identity_backup.dart';
 import '../storage/pre_zx_cleanup.dart';
 import '../storage/store_db.dart' show openStoreDb, openMemoryStoreDb;
 import 'profile_keyring.dart' show ProfileKeyring;
+import 'device_key_store.dart' show DeviceKeyStore;
 import 'profile_encryption.dart';
 import 'profile_storage.dart';
 import 'profile_storage_encrypted.dart';
@@ -39,6 +40,11 @@ class ProfileService {
 
   static const String _profilesFile = 'profiles.json';
   static const String _activeKey = 'active';
+
+  /// Profiles deleted while in use: their folders go at the next start,
+  /// before any service opens a file in them ([deleteForever]).
+  static const String _purgeKey = 'purge';
+  List<String> _purge = const [];
 
   /// All profiles currently known to the launcher, ordered by
   /// creation time (oldest first). Cached after the first [load].
@@ -149,6 +155,19 @@ class ProfileService {
       if (active is String && active.isNotEmpty) {
         _activeId = active;
       }
+      final purge = existing[_purgeKey];
+      if (purge is List) _purge = purge.whereType<String>().toList();
+    }
+    // Folders of profiles deleted while in use: nothing has opened them yet
+    // in this run, so they can go now.
+    if (_purge.isNotEmpty) {
+      final gone = _purge;
+      _purge = const [];
+      for (final id in gone) {
+        if (_profiles.any((p) => p.id == id)) continue; // brought back
+        await _removeFolder(id);
+      }
+      await root.writeJson(_profilesFile, _json());
     }
     // If we loaded profiles but no active id is set (first time on
     // this machine after a manual copy, say), default to the oldest.
@@ -334,12 +353,53 @@ class ProfileService {
     _notifyWireCallsign();
   }
 
+  /// Delete profile [id] from this device for good: its entry, its keys in
+  /// the keychain, its folder (chats, messages, files) and its line in the
+  /// backup that survives a reinstall (rewritten from those that remain).
+  ///
+  /// Never the last profile: the caller creates the one that replaces it
+  /// first. The one in use is switched away from, and since the services
+  /// still have its files open until the next start, its folder goes then.
+  /// Nothing is said on the network: what was already said stays said.
+  Future<void> deleteForever(String id) async {
+    if (_profiles.every((p) => p.id != id)) {
+      throw StateError('Unknown profile id: $id');
+    }
+    if (_profiles.length < 2) {
+      throw StateError('The last profile is replaced, not deleted');
+    }
+    final inUse = _activeId == id;
+    if (inUse) _purge = [..._purge, id];
+    await delete(id); // falls back to the oldest remaining, persists
+    ProfileKeyring.instance.lock(id);
+    try {
+      await DeviceKeyStore.instance.clearAll(id);
+    } catch (e) {
+      LogService.instance.add('profile: keychain not cleared for $id: $e');
+    }
+    if (!inUse) await _removeFolder(id);
+    LogService.instance.add(inUse
+        ? 'profile: deleted $id; its folder goes at the next start'
+        : 'profile: deleted $id');
+  }
+
+  Future<void> _removeFolder(String id) async {
+    try {
+      await xprsRootStorage().deleteDirectory('devices/$id', recursive: true);
+    } catch (e) {
+      LogService.instance.add('profile: folder of $id not removed: $e');
+    }
+  }
+
+  Map<String, dynamic> _json() => {
+        'profiles': _profiles.map((p) => p.toJson()).toList(),
+        _activeKey: _activeId,
+        if (_purge.isNotEmpty) _purgeKey: _purge,
+      };
+
   Future<void> _persist() async {
     final root = xprsRootStorage();
-    await root.writeJson(_profilesFile, {
-      'profiles': _profiles.map((p) => p.toJson()).toList(),
-      _activeKey: _activeId,
-    });
+    await root.writeJson(_profilesFile, _json());
     // Mirror the identity (nsec) to survives-uninstall storage so a reinstall /
     // data wipe can restore it. Best-effort and fire-and-forget — a missing
     // storage permission must never break a profile save.
