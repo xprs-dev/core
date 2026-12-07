@@ -283,9 +283,14 @@ collection's files (§2, §2b.5 "stations keep copies", §5's pinning).
 
 ### 2d.1 What an archiver keeps
 
-- **Which device holds which file**: rows of (file SHA-256, holder
-  callsign, when it was last confirmed), in a zx store of its own. Nothing
-  else about the file: no bytes, no path, no catalog kept for browsing.
+- **Which device holds which file**: rows of (file SHA-256, its exact
+  size in bytes, its type, whether it carries metadata (§2d.8), the holder's
+  callsign, whether the holder has it whole or in part, when it was last
+  confirmed), in a zx store of its own. No bytes of the file, no path.
+- **The size is in every row** (owner, 2026-12-07), so without downloading
+  anything an archiver and a reader know how big a file is, how much a
+  device offers (the sum of its rows), how big a collection is, and how
+  much of it each holder has.
 - Stored compactly from the start (binary hashes, callsigns as small ids,
   one row per hash and holder, duplicates collapsed); zx compresses and
   dedups the rest.
@@ -310,8 +315,12 @@ collection's files (§2, §2b.5 "stations keep copies", §5's pinning).
   aired: a card of millions is one announcement.
 - **The archiver reads the hashes.** On a new announcement or a newer
   version it reads the collection's list of files from the holder (the
-  catalog's hashes, by range, only the versions it has not indexed yet) and
-  notes that holder against each hash. It keeps the rows, not the catalog.
+  catalog's hashes with their sizes, types and metadata flags, by range,
+  only the versions it has not indexed yet) and notes that holder against
+  each hash. It keeps the rows, not the catalog.
+- **Partial holders count.** A device that is downloading a file holds the
+  pieces it verified and says so (XPRS.md 7.7.2: "nobody has to finish
+  before being useful"); the archiver notes it as a partial holder.
 - Loose files keep the record they have: one `t:file f:<holder> file:<ref>`
   per file (12.9.2).
 - **One system.** These rows are the only answer to "who holds X". The
@@ -322,12 +331,66 @@ collection's files (§2, §2b.5 "stations keep copies", §5's pinning).
 - `q:have file:<ref>` to an archiver it uses: the archiver answers from the
   index, `code:404 m:try <holders>` (8.1, 12.9.2). Existing words only.
 - `MediaFetch.want` (the one door) asks the archivers when it knows no
-  holder, then takes pieces from every holder that answers `202`, resumable
-  and verified by hash (performance.md §8.6). The holder the follow names is
-  one source among them, not the only one.
+  holder, then fetches as §2d.7 says. The holder the follow names is one
+  source among them, not the only one.
 - Search for collections goes to the archivers (the rule that discovery goes
   through archivers): they answer from the collection announcements they
-  keep (name, size, count), never from a heard table.
+  keep (name, size, count), never from a heard table; and for what is inside
+  files, from the archivers that offer search (§2d.8).
+
+### 2d.7 Moving the bytes over Reticulum, like a torrent (owner, 2026-12-07)
+
+Reticulum is the equivalent of the internet without its limits, so a file's
+bytes between two Reticulum nodes do not travel in XPRS packets. XPRS asks
+and answers (who holds it, `q:have`, `cmd:file`); the bytes move on a
+Reticulum link with a piece protocol of their own, as BitTorrent's do:
+
+- **Pieces from many holders at once.** A file is fetched by its pieces
+  (the `.xpl` piece list, XPRS.md 7.7.2) from every holder at the same time,
+  each piece verified on arrival, the whole file by its hash at the end.
+- **Each holder says which pieces it has** (a bitfield on the link), and a
+  partial holder serves what it has while it downloads the rest: every
+  downloader is also a seeder.
+- **Nearest and fastest first.** Holders are ranked by what Reticulum knows:
+  hops on the path, the interface it goes out on (a LAN or a fast uplink
+  before a slow hub), and the throughput measured on each link as pieces
+  arrive. More pieces are asked of the faster holders; a slow or stalled one
+  is dropped and its pieces asked elsewhere; near the end, the last pieces
+  are asked of two holders at once.
+- **Resumable, bounded.** The verified pieces and the have-set survive a
+  break (performance.md §8.6); a link per holder, a bounded number of links,
+  closed when idle.
+- **One engine.** reticulum-dart's file transfer (`file_transfer.dart`,
+  `partial_store.dart`, `composite_file_source.dart`) is where it is built
+  or extended; the ntorrent piece engine and the I2P swarm are folded into
+  it or removed (§6). BitTorrent itself stays an optional bridge (§0).
+- Other lanes keep theirs: Bluetooth (GATT/MSP) and the packet lane for
+  small files stay as they are; the radio is not a torrent.
+
+### 2d.8 Metadata and search across the network (owner, 2026-12-07)
+
+A file often carries text worth searching: a film's subtitles, a song's
+tags, a photo's caption and place, a document's title and text.
+
+- **The holder extracts it.** While a collection is listed (the job's
+  worker, §2c), what a file carries as text is read out, bounded per file,
+  and kept in the catalog as the file's metadata (zxdb tables and the
+  full-text index the catalog already has). Separate files beside it
+  (subtitles, covers) are companions as §2a says.
+- **The index says it exists.** Each holder row carries whether the file has
+  metadata (§2d.1), so an archiver knows what there is to fetch.
+- **Large archivers may offer search.** An archiver with storage to spare
+  may choose to download the metadata (text, never the files) of what its
+  index points at, and answer searches about what is found anywhere across
+  the Reticulum nodes: the answer names files (hash, size, name, the
+  matching words) and the reader fetches them from their holders (§2d.7).
+  It announces that it offers this, and readers ask it. Small archivers do
+  not.
+- Bounded like everything else: metadata per file capped, per holder
+  capped, and the archiver's search store has its own budget.
+- Which existing words carry the metadata and the search question is
+  settled in step 7, without new ones (the companion `t:file r:` of §2a and
+  `cmd:history` with `q:` are the candidates).
 
 ### 2d.4 Followers hold the catalog
 
@@ -494,25 +557,34 @@ Steps 1 to 5 are built (2026-12-07). What §2d asks, in order:
    app/docs/archiver.md follows.
 8. **Holder announcements:** a device holding a collection, owner or keeper,
    announces it signed as itself, once per version (§2d.2).
-9. **The archiver's holder index:** its own zx store (hash, holder, last
-   confirmed), filled by reading a holder's catalog hashes on a new
-   announcement or version, bounded per holder, aged out; `q:have` answered
-   from it with `m:try`; passed between archivers. Measured on the Pi.
-10. **Fetching from every holder:** `MediaFetch.want` asks the archivers
-    when it knows no holder and takes pieces from every holder that answers.
+9. **The archiver's holder index:** its own zx store (hash, size, type,
+   metadata flag, holder, whole or partial, last confirmed), filled by
+   reading a holder's catalog on a new announcement or version, bounded per
+   holder, aged out; `q:have` answered from it with `m:try`; totals per
+   holder and per collection; passed between archivers. Measured on the Pi.
+10. **The Reticulum piece engine** (§2d.7): pieces from every holder at
+    once, bitfields, partial holders seeding, holders ranked by hops,
+    interface and measured throughput, resumable; behind `MediaFetch.want`,
+    which asks the archivers when it knows no holder.
 11. **Followers hold the catalog** (§2d.4): browse, describe, search and
     open work on a followed collection.
 12. **Keep is a real copy** (§2d.5): catalog and files into a chosen folder,
     served by reference, announced.
-13. **Server parity** (§2d.6): one host-neutral piece for making, listing and
+13. **Metadata** (§2d.8): the listing job extracts the text a file carries
+    (subtitles, tags, titles), bounded, into the catalog; the index flags it.
+14. **Search on large archivers** (§2d.8): an archiver that offers it
+    downloads metadata (never files), indexes it and answers searches
+    across the network.
+15. **Server parity** (§2d.6): one host-neutral piece for making, listing and
     serving by reference; `collection add` stops copying.
-14. **One holder system** (§6): the DHT provider records, the torrent tier,
+16. **One holder system** (§6): the DHT provider records, the torrent tier,
     folder swarms and I2P leave the file path; the retired Files and
     Torrents wapps go.
-15. **Validation over Reticulum on real devices:** the C61 shares a folder;
+17. **Validation over Reticulum on real devices:** the C61 shares a folder;
     the Pi's server, as archiver, indexes it; the n5 or a desktop finds it
-    through the archiver and opens a file the C61 serves; with the C61 off,
-    the same file comes from a device that kept a copy.
+    through the archiver (by name and by words inside a file) and downloads
+    a file from the C61 and a second holder at once; with the C61 off, the
+    same file comes from a device that kept a copy.
 
 ## 8a. Layers and events (architecture.md §3)
 
@@ -523,7 +595,8 @@ Steps 1 to 5 are built (2026-12-07). What §2d asks, in order:
 | Ask "what changed", tail fetch (follower) | core (`services/collections`) | the collection's holder coming into reach (`uplinkUps`, `relayPeerFound`, heard on Bluetooth), the person opening the collection, and a slow pass at the follower's own cadence (hours, never under a minute) on `CoreHost.keepAlive` |
 | Keep a copy (a person's) | core (`services/collections`) | the follow's news; downloads through `MediaFetch.events` |
 | Holder index (archiver, §2d) | core (`services/xprs`, beside `XprsFileIndex`) | a holder's announcement arriving; a `q:have` arriving |
-| Search across archivers | core API, answered by each archiver | a request; no index is pushed |
+| Search across archivers | core API, answered by each archiver that offers it | a request; metadata fetched when the index learns of a file that has some |
+| Piece engine (§2d.7) | reticulum-dart file transfer, driven by core `MediaFetch` | link events and piece arrivals; a one-shot stall deadline per link |
 | Collections page | screen (app), or a wapp through HALs | the core's change notifier for followed collections |
 
 The holder does nothing on its own. A follower asks when it has a reason to
