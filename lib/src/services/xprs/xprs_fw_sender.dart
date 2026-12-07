@@ -70,6 +70,7 @@ class XfwSender {
     required this.image,
     required this.approval85,
     this.chunksPerSecond = 6,
+    this.window = 64,
     this.relay = '',
     this.lease = const [],
     this.leaseMinutes = 120,
@@ -135,8 +136,21 @@ class XfwSender {
   String updateId = '';
   bool resuming = false;
 
-  /// Chunks known not to be held by the station (empty before a 206).
+  /// Chunks to send again, ahead of any new one: the holes the station
+  /// named in its last 206, below [_next].
   final List<int> _queue = [];
+
+  /// The first chunk never sent. Chunks go in windows of [window]: after
+  /// each, the station is asked what it is missing and the holes go again
+  /// before the next window starts. Sending the whole image first and
+  /// asking afterwards let the holes pile up until the station's answer
+  /// listing them no longer fitted one packet, and the transfer stalled
+  /// with three quarters of the image there (bench 2026-12-07, P1-Pro).
+  int _next = 0;
+  int _windowSent = 0;
+
+  /// New chunks sent between two asks.
+  final int window;
   final Set<int> _missing = {};
   int _sent = 0;
   int _deadline = 0;
@@ -156,9 +170,7 @@ class XfwSender {
   int get held =>
       phase == XfwPhase.installing || phase == XfwPhase.done
           ? total
-          : _missing.isNotEmpty
-              ? total - _missing.length
-              : _sent.clamp(0, total);
+          : (_next - _missing.where((n) => n < _next).length).clamp(0, total);
 
   /// When [tick] next has something to do (ms since epoch), or -1: the
   /// caller arms one timer for it instead of ticking on a period.
@@ -349,14 +361,15 @@ class XfwSender {
       return;
     }
     if (resuming) {
+      // What it holds is unknown here: everything counts as sent once, and
+      // its answer names the holes, which go a window at a time.
+      _next = total;
       _askMissing();
       return;
     }
     if (routed) {
       // XBLOB is a 1:1 link; down a route the image goes as text.
-      _queue
-        ..clear()
-        ..addAll(List<int>.generate(total, (i) => i));
+      _startText(from: 0);
       _set(XfwPhase.text, 'Sending the image piece by piece down the route...');
       _nextChunkAt = link.nowMs();
       return;
@@ -369,6 +382,7 @@ class XfwSender {
 
   void _onQueryAnswer(int c, String m) {
     _queryId = '';
+    _rounds = 0; // it answers: only asks in a row with no answer count
     code = c;
     if (c == 202) {
       _installing(m);
@@ -379,27 +393,33 @@ class XfwSender {
       _sigSent = false;
       _missing.clear();
       _queue.clear();
+      _next = total;
       _set(XfwPhase.text, 'All of it arrived; sending the approval...');
       return;
     }
     if (c == 206) {
+      // The station names everything it lacks, the part never sent too;
+      // only the holes below the first unsent chunk go again, and they go
+      // before anything new.
       final miss = xfwParseMissing(m, count: total);
+      final holes = miss.where((n) => n < _next).toList();
       _missing
         ..clear()
-        ..addAll(miss);
+        ..addAll(holes);
       _queue
         ..clear()
-        ..addAll(miss);
-      _sigSent = false;
-      _set(XfwPhase.text, 'Sending ${miss.length} pieces again...');
+        ..addAll(holes);
+      if (holes.isNotEmpty) _sigSent = false;
+      _set(
+          XfwPhase.text,
+          holes.isEmpty
+              ? 'Sending the image piece by piece ($held/$total)...'
+              : 'Sending ${holes.length} pieces again first ($held/$total)...');
       return;
     }
     if (c == 500) {
       // The image did not hash: the station reset the session's blocks.
-      _missing.clear();
-      _queue
-        ..clear()
-        ..addAll(List<int>.generate(total, (i) => i));
+      _startText(from: 0);
       _sigSent = false;
       _set(XfwPhase.text, 'It did not add up at the station; sending it again...');
       return;
@@ -459,15 +479,14 @@ class XfwSender {
             // The pull ended: the station says "installing", or what is
             // still missing, which then goes as text.
             _blobSeen = false;
+            // What the pull brought is the station's to say: ask, and send
+            // only its holes.
+            _next = total;
             _askMissing();
           } else if (now >= _deadline) {
             // Not started, or finished: ask what it holds. A blob that
             // completed ends in the station's "installing" answer anyway.
-            _queue
-              ..clear()
-              ..addAll(_sent == 0 && _missing.isEmpty
-                  ? List<int>.generate(total, (i) => i)
-                  : const []);
+            if (_sent == 0 && _missing.isEmpty) _startText(from: 0);
             _set(XfwPhase.text, 'Sending the image piece by piece...');
           }
         case XfwPhase.text:
@@ -494,15 +513,31 @@ class XfwSender {
     }
   }
 
+  void _startText({required int from}) {
+    _queue.clear();
+    _missing.clear();
+    _next = from;
+    _windowSent = 0;
+    _nextChunkAt = link.nowMs();
+  }
+
   Future<void> _pump(int now) async {
     if (now < _nextChunkAt) return;
-    if (_queue.isNotEmpty) {
-      final n = _queue.removeAt(0);
+    final more = _queue.isNotEmpty || _next < total;
+    if (more && _windowSent < window) {
+      // Holes first, then the next new chunk.
+      final n = _queue.isNotEmpty ? _queue.removeAt(0) : _next++;
       await link.sendDatagram(xfwChunkWire(owner, target, padded, n, relay: relay));
       _sent++;
+      _windowSent++;
       _missing.remove(n);
       _nextChunkAt = now + (1000 / chunksPerSecond).round();
       if (_sent % 50 == 0) onChange?.call();
+      return;
+    }
+    if (more) {
+      // A window went: what is missing before going on.
+      _askMissing();
       return;
     }
     if (!_sigSent) {
@@ -516,6 +551,7 @@ class XfwSender {
 
   void _askMissing() {
     _rounds++;
+    _windowSent = 0;
     final w = xfwQueryWire(owner, target,
         relay: relay,
         ts: routed ? xfwTs(DateTime.fromMillisecondsSinceEpoch(link.nowMs())) : '');

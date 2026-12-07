@@ -13,11 +13,17 @@ import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
 class FakeStation implements XfwLink {
-  FakeStation(this.sender, {this.loseEvery = 0, this.blob = false});
+  FakeStation(this.sender,
+      {this.loseEvery = 0, this.blob = false, this.answerFits = 0});
   late XfwSender s;
   final String sender;
   final int loseEvery; // drop every n-th chunk on the first pass
   final bool blob; // the station pulls by XBLOB instead
+  /// As the P1-Pro: a 206 whose list is longer than this is never heard
+  /// (its advert refuses it, NRF_ERROR_INVALID_LENGTH). 0: no limit.
+  final int answerFits;
+  int longestMissing = 0;
+  int answersLost = 0;
   int now = 1000000;
   int _chunksSeen = 0;
   int get chunksSeen => _chunksSeen;
@@ -91,7 +97,13 @@ class FakeStation implements XfwLink {
         final missing = [for (var i = 0; i < total; i++) if (!held.containsKey(i)) i];
         Future(() {
           if (missing.isNotEmpty) {
-            answer(id, 206, missing.join(','));
+            final m = ranges(missing);
+            if (answerFits > 0 && m.length > answerFits) {
+              answersLost++;
+              return;
+            }
+            if (m.length > longestMissing) longestMissing = m.length;
+            answer(id, 206, m);
           } else if (approval.isEmpty) {
             answer(id, 200, 'complete, send zfwsig');
           } else {
@@ -132,6 +144,20 @@ class FakeStation implements XfwLink {
 
   @override
   int nowMs() => now;
+}
+
+/// `3,7,20-23`, as update.cpp writes it.
+String ranges(List<int> ns) {
+  final out = <String>[];
+  for (var i = 0; i < ns.length;) {
+    var j = i;
+    while (j + 1 < ns.length && ns[j + 1] == ns[j] + 1) {
+      j++;
+    }
+    out.add(i == j ? '${ns[i]}' : '${ns[i]}-${ns[j]}');
+    i = j + 1;
+  }
+  return out.join(',');
 }
 
 Uint8List image(int n) => Uint8List.fromList(List<int>.generate(n, (i) => (i * 31 + 7) & 0xFF));
@@ -187,6 +213,24 @@ void main() {
     // The station's final answer from the new firmware closes it.
     st.answer(st.openedId, 200, 'running 0.7.0');
     expect(st.s.phase, XfwPhase.done);
+  });
+
+  test('a P1-Pro image with losses: the holes go first, so the answer naming '
+      'them always fits and it installs', () async {
+    // The bench, 2026-12-07: 201074 bytes, 1571 chunks, a chunk lost now
+    // and then. Sent whole and asked afterwards, the 206 listed hundreds of
+    // holes, did not fit the P1's advert, was never heard, and the transfer
+    // stopped at 1126/1571.
+    final img = image(201074);
+    final st = FakeStation('X1OWNR', loseEvery: 7, answerFits: 120);
+    st.s = sender(st, img);
+    await st.s.start();
+    await run(st, maxSteps: 400000);
+    expect(st.answersLost, 0, reason: 'no answer too long to be heard');
+    expect(st.installed, isTrue);
+    expect(st.longestMissing, lessThanOrEqualTo(120));
+    expect(st.chunksSeen, lessThan(st.s.total * 13 ~/ 10),
+        reason: 'holes go again once, not the whole image');
   });
 
   test('a station that pulls by XBLOB gets no text chunks', () async {
