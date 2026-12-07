@@ -1330,3 +1330,19 @@ hand-over (`MeshStore.mayMule`) both read and write it, so a packet is never
 handed to the same station twice whichever lane got there first. Reuse it for
 any new lane that hands our packets to other stations, instead of a second
 "already sent to" set.
+
+## "The app came to the foreground": `PowerState.addForegroundListener` (2026-12-07)
+
+`lib/src/services/power_state.dart`. Called each time the app comes to the
+front, which is when the owner is looking and a station may ask the system
+for something it should not ask for in the background (a GPS fix: see
+`XprsSharedPosition.refresh`, wired in `MeshService`). Use it instead of a
+timer that checks `PowerState.foreground`.
+
+## A last value kept across restarts with an age limit: `XprsSharedPosition` kept fix
+
+The last GPS fix is saved with its time (`position.lastFix`,
+`position.lastFixMs`), loaded once on the first `refresh`/`current`, and
+ignored past `lastFixMaxAge`. The seams `loadFix`/`saveFix`/`nowMs` let a
+test run it without preferences or a clock. The same shape fits any "say
+what was last known until something newer arrives" value.

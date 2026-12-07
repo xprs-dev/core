@@ -1098,6 +1098,17 @@ class MeshService {
         };
         CoreHost.keepAlive.addTickListener(
             () => XprsInlineAsm.instance.sweepStalled(DateTime.now()));
+        // Where this station says it is: every ten minutes (a fix is asked
+        // for only when the app is on screen; the place kept from the last
+        // fix is said without one), when the app comes to the foreground,
+        // and now, so a restart goes on saying where the station last was.
+        // It used to ride on the LAN beacon alone, which a phone on mobile
+        // data never sends.
+        CoreHost.keepAlive.addTickListener(
+            () => unawaited(XprsSharedPosition.instance.refreshIfDue()));
+        PowerState.instance.addForegroundListener(
+            () => unawaited(XprsSharedPosition.instance.refresh()));
+        unawaited(XprsSharedPosition.instance.refresh());
         // What we adopted last time we ran. Restored BEFORE the first
         // reconsider, or that reconsider reads our own adoption as the
         // operator's choice and stands itself down.
@@ -2167,7 +2178,7 @@ class MeshService {
     if (!XprsLan.instance.up) return;
     final self = (_table?.selfCallsign ?? '').trim();
     if (self.isEmpty) return;
-    await XprsSharedPosition.instance.refresh();
+    await XprsSharedPosition.instance.refreshIfDue();
 
     // The one composer (xprs_observation.dart): the same packet the deposit
     // to our archivers carries, built against the format's own 250 here.

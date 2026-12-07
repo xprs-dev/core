@@ -216,7 +216,19 @@ class PowerState {
     LogService.instance.add('PowerState: ${foreground ? 'foreground' : 'background'}');
     _foreground = foreground;
     _recompute();
+    if (foreground) {
+      for (final l in List.of(_onForeground)) {
+        l();
+      }
+    }
   }
+
+  final List<void Function()> _onForeground = [];
+
+  /// Called each time the app comes to the foreground: the owner is looking
+  /// at it, which is when a station may ask the system for a fix.
+  void addForegroundListener(void Function() listener) =>
+      _onForeground.add(listener);
 
   /// Treat the device as `active` while [reason] holds — delivery in flight.
   void holdActive(String reason) {

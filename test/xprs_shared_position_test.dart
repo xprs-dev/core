@@ -97,8 +97,15 @@ void main() {
     var asked = 0;
     var hidden = 0;
     var said = <String>[];
+    var kept = (latLon: '', ms: 0);
+    var now = 1800000000000;
     setUp(() {
       said = [];
+      kept = (latLon: '', ms: 0);
+      now = 1800000000000;
+      sp.nowMs = () => now;
+      sp.loadFix = () => kept;
+      sp.saveFix = (l, m) => kept = (latLon: l, ms: m);
       sp.announce = (pos, acc) => said.add('$pos $acc');
       sp.debugReset();
       on = false;
@@ -171,6 +178,71 @@ void main() {
       await sp.refresh();
       expect(asked, 1);
       expect(sp.current()!.pos, startsWith('38'), reason: 'the fix wins');
+    });
+
+    // 2026-12-07: 30 of 179 people had a place. The fix was kept in memory
+    // only and taken only beside the LAN beacon, so a phone restarted by an
+    // update, in the background, said nothing until opened on WiFi.
+    test('a fix is kept on the device and said again after a restart',
+        () async {
+      on = true;
+      await sp.refresh();
+      expect(kept.latLon, '38.70770,-9.13650');
+      expect(kept.ms, now);
+
+      sp.debugReset(); // the process ends: a restart, in the background
+      front = false;
+      now += const Duration(hours: 5).inMilliseconds;
+      said.clear();
+      await sp.refresh();
+      expect(asked, 1, reason: 'no fix asked for in the background');
+      expect(sp.current()!.pos, '38█████,-9█████');
+      expect(said, ['38█████,-9█████ 100000'],
+          reason: 'the identity says where the station last was');
+      final st = sp.status();
+      expect(st.source, 'gps');
+      expect(st.fixMs, now - const Duration(hours: 5).inMilliseconds);
+      expect(st.aired, '38█████,-9█████');
+    });
+
+    test('a kept fix older than a week says nothing; the fixed place wins',
+        () async {
+      on = true;
+      kept = (
+        latLon: '38.70770,-9.13650',
+        ms: now - const Duration(days: 8).inMilliseconds
+      );
+      front = false;
+      await sp.refresh();
+      expect(sp.current(), isNull);
+      expect(sp.status().source, 'none');
+      fixed = '40.1,-8.2';
+      expect(sp.current()!.pos, '40█████,-8█████');
+      expect(sp.status().source, 'fixed');
+    });
+
+    test('the fix in use ages out too, with no restart', () async {
+      on = true;
+      await sp.refresh();
+      front = false;
+      now += const Duration(days: 7, minutes: 1).inMilliseconds;
+      expect(sp.current(), isNull);
+    });
+
+    test('the heartbeat refreshes at most every ten minutes', () async {
+      on = true;
+      await sp.refreshIfDue();
+      expect(asked, 1);
+      now += const Duration(minutes: 9).inMilliseconds;
+      await sp.refreshIfDue();
+      expect(asked, 1, reason: 'nine minutes: nothing done');
+      now += const Duration(minutes: 1).inMilliseconds;
+      await sp.refreshIfDue();
+      expect(asked, 2);
+    });
+
+    test('status: off says off', () {
+      expect(sp.status().source, 'off');
     });
 
     test('the identity is told the square, and only when it changes', () async {

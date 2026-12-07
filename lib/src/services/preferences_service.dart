@@ -826,6 +826,17 @@ class PreferencesService {
   String get positionFixed => _prefs.getString('position.fixed') ?? '';
   set positionFixed(String v) => _prefs.setString('position.fixed', v);
 
+  /// The last GPS fix, "lat,lon", and when it was taken (ms since epoch):
+  /// kept so a restart (an update, a reboot, Android ending the process)
+  /// still says where the station is before the next fix. On this device
+  /// only; what is aired is the owner's range of it (xprs_shared_position).
+  String get positionLastFix => _prefs.getString('position.lastFix') ?? '';
+  int get positionLastFixMs => _prefs.getInt('position.lastFixMs') ?? 0;
+  void setPositionLastFix(String latLon, int ms) {
+    _prefs.setString('position.lastFix', latLon);
+    _prefs.setInt('position.lastFixMs', ms);
+  }
+
   // One entry per antenna: link, range in km, the frequency it LISTENS on, the
   // mode, and when (the schedule grammar). A machine with a LoRa hat and a VHF
   // rig has two very different footprints, and one number would lie about both.

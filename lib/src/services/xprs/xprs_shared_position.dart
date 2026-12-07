@@ -31,9 +31,20 @@
  * once per blob and only for a station whose code this reader was given.
  *
  * Where the position comes from: a GPS fix when the host has one, asked for
- * only while the app is in the FOREGROUND and at most every five minutes,
+ * only while the app is in the FOREGROUND and at most every ten minutes,
  * never prompting (CoreHost.locationFix); else the fixed position the owner
  * set for a station with no GPS. No source, no `pos:`.
+ *
+ * WHEN (2026-12-07). The fix used to be asked for only by the LAN beacon,
+ * which does not run on mobile data, and was kept only in memory: a phone
+ * on the road, or one restarted by an update, said nothing for days, and
+ * the station counted 30 of 179 people with a place. Now [refreshIfDue]
+ * runs every ten minutes, and [refresh] when the app comes to the foreground
+ * (a fix is asked for only then, at most every ten minutes: people mostly
+ * stay where they are, and a fix costs battery), and
+ * the last fix is kept on the device for [lastFixMaxAge]: after a restart
+ * the station goes on saying where it last was, at its owner's range. The
+ * place is an idea of where somebody is, not a track.
  *
  * Pure parts ([xprsPosAuthored], [xprsPosCell], [xprsPosStrip]) are tested
  * without a clock or a radio.
@@ -191,6 +202,19 @@ class XprsSharedPosition {
       () => PreferencesService.instanceSync?.positionCode ?? '';
   bool Function() foreground = () => PowerState.instance.foreground;
   int Function() nowMs = () => DateTime.now().millisecondsSinceEpoch;
+
+  /// The last fix kept on the device, and where to keep the next one.
+  ({String latLon, int ms}) Function() loadFix = () {
+    final p = PreferencesService.instanceSync;
+    return (latLon: p?.positionLastFix ?? '', ms: p?.positionLastFixMs ?? 0);
+  };
+  void Function(String latLon, int ms) saveFix = (latLon, ms) =>
+      PreferencesService.instanceSync?.setPositionLastFix(latLon, ms);
+
+  /// How long a kept fix still says where the station is. At the default
+  /// range of 100 km a week-old fix is still right; somebody who travelled
+  /// opens the app and a new fix replaces it.
+  static const Duration lastFixMaxAge = Duration(days: 7);
   Future<String> Function(Map<String, String> job) redact =
       (job) => offThread(xprsPosRedactCompute, job);
 
@@ -222,13 +246,26 @@ class XprsSharedPosition {
 
   /// How often the host is asked for a fix. A station that moves is
   /// described by its owner's range, not by a fresh fix every beacon.
-  static const Duration refreshEvery = Duration(minutes: 5);
+  static const Duration refreshEvery = Duration(minutes: 10);
+
+  int _refreshedMs = 0;
+
+  /// [refresh], at most every [refreshEvery]: what the heartbeat calls.
+  Future<void> refreshIfDue() async {
+    final now = nowMs();
+    if (_refreshedMs != 0 && now - _refreshedMs < refreshEvery.inMilliseconds) {
+      return;
+    }
+    await refresh();
+  }
 
   /// Derivations paid to hide a position, for the `perf:` line: one per
   /// move of 11 m or change of code, never one per beacon.
   static int redactions = 0;
 
   ({double lat, double lon})? _gps;
+  int _gpsMs = 0;
+  bool _loaded = false;
   int _askedMs = 0;
   bool _asking = false;
 
@@ -249,6 +286,8 @@ class XprsSharedPosition {
       return;
     }
     final now = nowMs();
+    _refreshedMs = now;
+    _loadKept(now);
     final due = _askedMs == 0 || now - _askedMs >= refreshEvery.inMilliseconds;
     if (due && !_asking && foreground()) {
       _askedMs = now;
@@ -256,7 +295,12 @@ class XprsSharedPosition {
       try {
         final f = await CoreHost.locationFix(
             maxAge: refreshEvery, timeLimit: const Duration(seconds: 20));
-        if (f != null) _gps = (lat: f.lat, lon: f.lon);
+        if (f != null) {
+          _gps = (lat: f.lat, lon: f.lon);
+          _gpsMs = now;
+          saveFix('${f.lat.toStringAsFixed(5)},${f.lon.toStringAsFixed(5)}',
+              now);
+        }
       } catch (_) {
         // No fix is not an error: the fixed position, or nothing.
       } finally {
@@ -278,8 +322,46 @@ class XprsSharedPosition {
     announce(pos, acc);
   }
 
+  /// The fix kept from before this start, once, while it is young enough.
+  void _loadKept(int now) {
+    if (_loaded) return;
+    _loaded = true;
+    if (_gps != null) return;
+    final k = loadFix();
+    final at = xprsParseLatLon(k.latLon);
+    if (at == null || k.ms <= 0) return;
+    if (now - k.ms > lastFixMaxAge.inMilliseconds) return;
+    _gps = at;
+    _gpsMs = k.ms;
+  }
+
+  /// The fix in use, or null once it is older than [lastFixMaxAge].
+  ({double lat, double lon})? get _fix {
+    if (_gps == null) return null;
+    if (nowMs() - _gpsMs > lastFixMaxAge.inMilliseconds) return null;
+    return _gps;
+  }
+
+  /// What the Location page shows its owner: where the place comes from,
+  /// when the fix was taken, and exactly what everyone reads.
+  ({String source, int fixMs, String aired, int acc}) status() {
+    if (!enabled()) return (source: 'off', fixMs: 0, aired: '', acc: 0);
+    _loadKept(nowMs());
+    final gps = _fix;
+    final source = gps != null
+        ? 'gps'
+        : (xprsParseLatLon(fixed()) != null ? 'fixed' : 'none');
+    final a = _authored();
+    return (
+      source: source,
+      fixMs: gps != null ? _gpsMs : 0,
+      aired: a == null ? '' : a.barred,
+      acc: a?.acc ?? 0,
+    );
+  }
+
   ({String authored, String barred, String public, int acc})? _authored() {
-    final at = _gps ?? xprsParseLatLon(fixed());
+    final at = _fix ?? xprsParseLatLon(fixed());
     return at == null ? null : xprsPosAuthored(at.lat, at.lon, radiusM());
   }
 
@@ -314,6 +396,7 @@ class XprsSharedPosition {
   /// follows).
   ({String pos, int acc, String? xr})? current() {
     if (!enabled()) return null;
+    _loadKept(nowMs());
     final a = _authored();
     if (a == null) return null;
     if ('${a.authored}|${code()}' == _hidKey) {
@@ -325,10 +408,13 @@ class XprsSharedPosition {
   /// Where this station is as its owner knows it, for the owner's own
   /// screen: the fix behind what is aired. Never sent anywhere.
   ({double lat, double lon})? own() =>
-      enabled() ? (_gps ?? xprsParseLatLon(fixed())) : null;
+      enabled() ? (_fix ?? xprsParseLatLon(fixed())) : null;
 
   void debugReset() {
     _gps = null;
+    _gpsMs = 0;
+    _loaded = false;
+    _refreshedMs = 0;
     _askedMs = 0;
     _asking = false;
     _hidKey = _hidPos = _hidXr = _hiding = '';
@@ -336,7 +422,11 @@ class XprsSharedPosition {
   }
 
   /// Test seam: a fix as if the host had answered.
-  void debugSetFix(double lat, double lon) => _gps = (lat: lat, lon: lon);
+  void debugSetFix(double lat, double lon) {
+    _gps = (lat: lat, lon: lon);
+    _gpsMs = nowMs();
+    _loaded = true;
+  }
 }
 
 /// A friend's position, opened with the code they gave.
