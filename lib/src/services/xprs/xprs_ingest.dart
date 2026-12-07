@@ -466,12 +466,13 @@ class XprsIngest {
     bool? localLink,
     String peer = '',
   }) {
-    XprsMonitor.instance.offer(
+    final firstHand = XprsMonitor.instance.offer(
       p,
       bearer: bearer,
       selfCallsign: selfCallsign,
       rssi: rssi,
       viaApi: viaApi,
+      localLink: localLink,
       peer: peer,
     );
 
@@ -529,10 +530,13 @@ class XprsIngest {
     // hears: list actually being present AND the signer's key being known.
     final gb = _archiveBearer(bearer);
     // Our own radio is its own witness, and only a packet that reached us
-    // unrelayed is evidence of that. A copy that came through somebody else
-    // says nothing about whether WE can hear its author, so noteDirect and
-    // the 12.8.1 release trigger stay behind the `via:` gate.
-    if (!p.has('via')) {
+    // first-hand is evidence of that. A copy that came through somebody else
+    // -- relayed, or replayed from an archive, marked or (older builds) not
+    // -- says nothing about whether WE can hear its author, so noteDirect
+    // and the 12.8.1 release trigger stay behind the monitor's first-hand
+    // verdict: no `via:`, a fresh `ts:`, and on the LAN the author's own
+    // address.
+    if (firstHand) {
       XprsGossip.instance.noteDirect(from, self,
           bearer: gb, shortRange: viaApi ? localLink : null);
       try {

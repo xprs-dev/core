@@ -1529,8 +1529,12 @@ class RnsService {
       final d = classifyXprs(XprsCandidate(
         announcedCallsign: call,
         heardOnAir: true,
-        airBearers: st.bearersFresh(now, window),
-        reachableOnAir: st.bearersFresh(now, window).isNotEmpty,
+        // First-hand only: a copy somebody re-aired (a history replay, a
+        // web visitor's post) says what its author said, not that its
+        // author is on our LAN or radio. Those stations stay listed, with
+        // no air bearer, so the station list files them as Global.
+        airBearers: st.bearersFirstHand(now, window),
+        reachableOnAir: st.bearersFirstHand(now, window).isNotEmpty,
         rnsPathHeld: reachableByCallsign(call),
         services: st.services.toSet(),
         identityHex: out[call]?.identityHex ?? '',

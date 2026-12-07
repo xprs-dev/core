@@ -156,8 +156,14 @@ WebChatApi stationWebChatApi({
             limit: limit,
           ),
       groupRank: (by) => xprsGroupRankRows(by),
-      airVerbatim: (w) =>
-          unawaited(XprsPublisher.instance.publishWire(w, verbatim: true, datagram: true)),
+      // A visitor's packet is not this station's: it leaves on the radios
+      // and the LAN with this station in `via:` (XPRS.md, "What a station
+      // passes on for somebody else says so"), or every listener reads the
+      // visitor, wherever their browser is, as standing in the room.
+      airVerbatim: (w) => unawaited(XprsPublisher.instance.publishWire(
+          XprsPublisher.instance.relayedBy(w),
+          verbatim: true,
+          datagram: true)),
     )
       // The station proves a visit with the device's key binding.
       ..ownIdentity = (() =>

@@ -2362,7 +2362,7 @@ class MeshService {
     final self = NostrCrypto.bareCallsign(tableCallsign).trim().toUpperCase();
     if (c.isEmpty || self.isEmpty || c == self) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    XprsMonitor.instance.noteVisitor(c, nowMs: now);
+    XprsMonitor.instance.noteVisitor(c, nowMs: now, local: local);
     XprsGossip.instance
         .noteDirect(c, self, bearer: 'lan', nowMs: now, shortRange: local);
     XprsArchive.instance.touchServed(c, nowMs: now);

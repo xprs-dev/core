@@ -1,0 +1,107 @@
+// Far-away people listed as Nearby (2026-12-07).
+//
+// A phone on a home LAN showed people on other continents under "Nearby".
+// Their identities, a few minutes old, arrived on the LAN broadcast with no
+// `via:`: the home server re-aired them, from a history answer and from its
+// web page's visitors. The monitor stamped "heard on the LAN" for every copy,
+// and presence, the station list and the reachable count read that stamp.
+//
+// XPRS.md, "Being told about a packet is not hearing its author": only a
+// packet heard first-hand -- no `via:`, composed in the last ten minutes, and
+// on a LAN from the author's own address -- places its author on a bearer.
+import 'package:test/test.dart';
+import 'package:xprs_core/src/services/xprs/xprs_monitor.dart';
+import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+
+void main() {
+  final mon = XprsMonitor.instance;
+  const t0 = 1700000000000;
+  setUp(mon.clear);
+
+  String ts(int ms) {
+    final d = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${d.year}-${two(d.month)}-${two(d.day)}_'
+        '${two(d.hour)}:${two(d.minute)}:${two(d.second)}';
+  }
+
+  bool hear(String wire, String bearer, int at, {String peer = ''}) =>
+      mon.offer(XprsPacket.parse(wire)!,
+          bearer: bearer, selfCallsign: 'X1SELF', nowMs: at, peer: peer);
+
+  List<String> firstHand(String call, int now) =>
+      mon.stations[call]!.bearersFirstHand(now, 15 * 60 * 1000);
+
+  test('a replay marked with via: places nobody on the LAN', () {
+    final got = hear(
+        't:identity f:X1FAR1 ts:${ts(t0 - 11000)} via:X3HOME k:npub1x',
+        'lan', t0,
+        peer: '192.168.1.10');
+    expect(got, isFalse);
+    expect(firstHand('X1FAR1', t0 + 1000), isEmpty);
+    expect(mon.stations['X1FAR1']!.bearersFresh(t0 + 1000, 900000), ['lan'],
+        reason: 'still recorded as how the copy reached us');
+    expect(mon.directlyHeardOn('lan', nowMs: t0 + 1000), isNot(contains('X1FAR1')));
+    expect(mon.reachableCount(nowMs: t0 + 1000), 0);
+  });
+
+  test('an unmarked replay of an old packet places nobody either', () {
+    // An older build replays without via:; the age gives it away.
+    final got = hear('t:message f:X1FAR2 ts:${ts(t0 - 3 * 86400000)} m:old', 'lan', t0,
+        peer: '192.168.1.10');
+    expect(got, isFalse);
+    expect(firstHand('X1FAR2', t0 + 1000), isEmpty);
+  });
+
+  test('a phone beaconing from its own address is first-hand on the LAN', () {
+    expect(hear('t:observation f:X1NEAR ts:${ts(t0)}', 'lan', t0, peer: '192.168.1.20'),
+        isTrue);
+    expect(hear('t:message f:X1NEAR ts:${ts(t0 + 5000)} m:hi', 'lan', t0 + 5000,
+            peer: '192.168.1.20'),
+        isTrue);
+    expect(firstHand('X1NEAR', t0 + 6000), ['lan']);
+    expect(mon.reachableCount(nowMs: t0 + 6000), 1);
+  });
+
+  test('a fresh unmarked copy from a server address does not place its author', () {
+    // The server's own beacon makes its address the server's.
+    hear('t:observation f:X3HOME ts:${ts(t0)}', 'lan', t0, peer: '192.168.1.10');
+    final got = hear('t:identity f:X1FAR3 ts:${ts(t0 - 20000)} k:npub1y', 'lan', t0 + 100,
+        peer: '192.168.1.10');
+    expect(got, isFalse, reason: 'the address is X3HOME\'s, not X1FAR3\'s');
+    expect(firstHand('X1FAR3', t0 + 1000), isEmpty);
+  });
+
+  test('an address airing many people\'s beacons is an archiver, not their machine', () {
+    const relay = '192.168.1.10';
+    hear('t:observation f:X3HOME ts:${ts(t0)}', 'lan', t0, peer: relay);
+    for (final c in ['X1AAAA', 'X1BBBB', 'X1CCCC', 'X1DDDD', 'X1EEEE']) {
+      hear('t:observation f:$c ts:${ts(t0)}', 'lan', t0 + 10, peer: relay);
+    }
+    expect(mon.lanRelays, contains(relay));
+    expect(hear('t:observation f:X1FFFF ts:${ts(t0)}', 'lan', t0 + 20, peer: relay),
+        isFalse);
+    expect(firstHand('X1AAAA', t0 + 30), ['lan'],
+        reason: 'heard before the address gave itself away; it ages out');
+    expect(firstHand('X1FFFF', t0 + 30), isEmpty);
+    expect(hear('t:observation f:X3HOME ts:${ts(t0 + 40)}', 'lan', t0 + 40, peer: relay),
+        isTrue,
+        reason: 'the server still speaks for itself');
+  });
+
+  test('a visitor across the internet is heard, but not on the LAN', () {
+    mon.noteVisitor('X1WEB1', nowMs: t0, local: false);
+    expect(mon.directlyHeardOn('lan', nowMs: t0 + 1000), contains('X1WEB1'),
+        reason: 'hears: names a visitor this station serves (12.8.1)');
+    expect(firstHand('X1WEB1', t0 + 1000), isEmpty);
+    expect(mon.heardLocally('X1WEB1', nowMs: t0 + 1000), isFalse);
+
+    mon.noteVisitor('X1WEB2', nowMs: t0, local: true);
+    expect(firstHand('X1WEB2', t0 + 1000), ['lan']);
+  });
+
+  test('a Bluetooth beacon heard first-hand stays first-hand', () {
+    expect(hear('t:observation f:X1BLE1 ts:${ts(t0)}', 'ble', t0), isTrue);
+    expect(firstHand('X1BLE1', t0 + 1000), ['ble']);
+  });
+}

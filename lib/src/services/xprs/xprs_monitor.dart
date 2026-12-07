@@ -120,6 +120,17 @@ class XprsStation {
     return [for (final e in live) e.key];
   }
 
+  /// The bearers it was heard on FIRST-HAND within [window], newest first:
+  /// [direct], not [bearers]. What presence, the station list's
+  /// Nearby/Regional/Global and the reachable count read (XPRS.md, "Being
+  /// told about a packet is not hearing its author"): a replay or a relayed
+  /// copy says what its author said, not where its author is.
+  List<String> bearersFirstHand(int nowMs, int windowMs) {
+    final live = direct.entries.where((e) => nowMs - e.value <= windowMs).toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return [for (final e in live) e.key];
+  }
+
   /// Bearers this station SAYS IT IS ON, from the `link:` of its own beacon.
   ///
   /// Section 10.6.1: "a station reports once per bearer", and `link:` names
@@ -400,12 +411,20 @@ class XprsMonitor {
     _stations.clear();
   }
 
-  void offer(
+  /// Returns whether [p] was heard FIRST-HAND: from its author's own
+  /// transmitter, now (no `via:`, composed in the last ten minutes, and on
+  /// the LAN from the author's own address). Everything that concludes an
+  /// author is in front of us reads this answer and nothing else.
+  bool offer(
     XprsPacket p, {
     required String bearer,
     required String selfCallsign,
     int rssi = 0,
     int? nowMs,
+    /// For [viaApi]: the browser is on this station's own network. A visitor
+    /// from across the internet is heard (it is in `hears:`, 12.8.1) but is
+    /// not on the LAN, so it is never placed on that bearer.
+    bool? localLink,
     /// The packet came through the station's HTTP API (the web chat page),
     /// delivered on bearer `lan` by the page rather than heard on a radio.
     /// Recorded on the entry; see [XprsStation.viaApi].
@@ -414,14 +433,14 @@ class XprsMonitor {
     /// BLE address, a TCP peer label. Empty when the bearer has none.
     String peer = '',
   }) {
-    if (!kBearers.contains(bearer)) return;
+    if (!kBearers.contains(bearer)) return false;
     final from = (p['f'] ?? '').trim().toUpperCase();
-    if (from.isEmpty) return;
+    if (from.isEmpty) return false;
     final self = selfCallsign.trim().toUpperCase();
-    if (from == self) return; // our own packet, heard back
+    if (from == self) return false; // our own packet, heard back
     // The device's own X3 (DeviceIdentity) is this station too: hearing it
     // back is not hearing a neighbour, and it is never asked for history.
-    if (DeviceIdentity.instance.isDevice(from)) return;
+    if (DeviceIdentity.instance.isDevice(from)) return false;
 
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final to = (p['d'] ?? '').trim().toUpperCase();
@@ -533,17 +552,21 @@ class XprsMonitor {
       final n = (p['nick'] ?? '').trim();
       if (n.isNotEmpty) st.foreignNick = n;
     }
-    // No `via:` means this arrived from the sender's own transmitter.
+    // First-hand: no `via:` (nobody passed it on), composed in the last ten
+    // minutes or by a station with no clock (10.7) -- a replay from an older
+    // build carries no `via:` either, and its age is what still gives it
+    // away -- and on the LAN from the author's own address (a server on an
+    // older build re-airs others' packets from its address unmarked).
+    // A visitor's packet handed in through the web page is first-hand for
+    // `hears:` (12.8.1), and is ON the LAN only when the browser is.
+    var firstHand = false;
     if (!p.has('via')) {
-      st.lastDirectMs = now;
-      // [XprsStation.direct] is "in front of us now": a packet a station
-      // replays from its store (cmd:history) carries no `via:` either, but
-      // its `ts:` is old. Same rule as XprsIngest's firstHand: composed in
-      // the last ten minutes, or no clock at all (10.7).
       final sent = xprsParseTs(p['ts']);
       final fresh = sent == null || (now - sent).abs() <= 10 * 60 * 1000;
-      if (fresh && (bearer != 'lan' || _lanOwn(peer, from, p.type))) {
-        st.direct[bearer] = now;
+      if (fresh && (viaApi || bearer != 'lan' || _lanOwn(peer, from, p.type))) {
+        firstHand = true;
+        st.lastDirectMs = now;
+        if (!viaApi || localLink == true) st.direct[bearer] = now;
       }
     }
     final carried = xprsVia(p);
@@ -551,6 +574,7 @@ class XprsMonitor {
     st.lastVia = carried.isEmpty ? '' : carried.last;
 
     _bump();
+    return firstHand;
   }
 
   /// A visitor proved their key on the station's web page (WebChatApi
@@ -558,7 +582,7 @@ class XprsMonitor {
   /// `lan`, through the API, so the visitor is at this station's ear —
   /// listed by [directlyHeardOn] (`'lan'`) and named in `hears:` — without
   /// a packet having been heard. No ring entry: nothing was on the air.
-  void noteVisitor(String callsign, {required int nowMs}) {
+  void noteVisitor(String callsign, {required int nowMs, bool local = true}) {
     final c = callsign.trim().toUpperCase();
     if (c.isEmpty) return;
     final st = _stations.putIfAbsent(c, () => XprsStation(c, 'lan', nowMs));
@@ -567,7 +591,10 @@ class XprsMonitor {
     st.bearers['lan'] = nowMs;
     st.lastMs = nowMs;
     st.lastDirectMs = nowMs;
-    st.direct['lan'] = nowMs;
+    // In `hears:` either way (12.8.1); on the LAN only when the browser is
+    // on this station's network. A browser across the internet is not in
+    // the room, and presence must not list it as Nearby.
+    if (local) st.direct['lan'] = nowMs;
     st.viaApi = true;
     _bump();
   }
@@ -626,8 +653,12 @@ class XprsMonitor {
     final fresh = <XprsStation>[];
     for (final s in _stations.values) {
       if (s.lastDirectMs <= 0 || now - s.lastDirectMs > w) continue;
-      final onIt = s.bearers.entries
-          .any((e) => _lane(e.key) == want && now - e.value <= w);
+      // First-hand on this lane ([XprsStation.direct]); a copy re-aired on
+      // it by somebody else is not. A visitor of the web page is heard on
+      // the LAN for `hears:` wherever the browser is (12.8.1).
+      final onIt = s.direct.entries
+              .any((e) => _lane(e.key) == want && now - e.value <= w) ||
+          (s.viaApi && want == 'lan');
       if (onIt) fresh.add(s);
     }
     fresh.sort((a, b) => b.lastDirectMs.compareTo(a.lastDirectMs));
@@ -637,14 +668,16 @@ class XprsMonitor {
   /// How many stations can be reached without the internet right now: heard
   /// within [within] on a bearer whose class (section 9.11) is local -- BLE,
   /// LAN, WiFi, ESP-NOW -- or regional -- LoRa and the other radios. What the
-  /// Android status notification counts ("3 reachable"). Relayed packets
-  /// count too: a station a digipeater repeats to us is reachable the same
-  /// way back. Reticulum and the internet never reach [_stations] at all.
+  /// Android status notification counts ("3 reachable"). First-hand only
+  /// ([XprsStation.bearersFirstHand]): a copy somebody re-aired, a history
+  /// replay above all, puts nobody in reach (XPRS.md, "Being told about a
+  /// packet is not hearing its author"). Reticulum and the internet never
+  /// reach [_stations] at all.
   int reachableCount({Duration within = staleAfter, int? nowMs}) {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     var n = 0;
     for (final s in _stations.values) {
-      if (s.bearersFresh(now, within.inMilliseconds)
+      if (s.bearersFirstHand(now, within.inMilliseconds)
           .any((b) => xprsBearerReach(b) != XprsReach.global)) {
         n++;
       }
@@ -665,7 +698,7 @@ class XprsMonitor {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final w = within.inMilliseconds;
     if (s.lastDirectMs <= 0 || now - s.lastDirectMs > w) return false;
-    return s.bearers.entries.any(
+    return s.direct.entries.any(
         (e) => xprsBearerReach(e.key) == XprsReach.local && now - e.value <= w);
   }
 
@@ -841,19 +874,39 @@ class XprsMonitor {
   /// A fresh, unrelayed LAN packet from [from] at [peer]: the station's own
   /// when it is its beacon or its ask (which also make [peer] its address)
   /// or comes from an address it sent one of those from. See [lanOwners].
+  ///
+  /// An address that sends the beacons of more than [lanOwnCallsMax] people
+  /// is an archiver replaying them unmarked (an older build), not their
+  /// machine: from then on it speaks first-hand only for stations (`X3`),
+  /// what a server is. A phone sends for its person, the phone's own `X3`
+  /// and a profile or two.
   bool _lanOwn(String peer, String from, String type) {
     if (type == 'observation' || type == 'command') {
       if (peer.isEmpty) return true;
+      final station = from.startsWith('X3');
+      if (lanRelays.contains(peer)) {
+        if (!station) return lanOwners[peer]?.contains(from) ?? false;
+      }
       final owners = lanOwners.remove(peer) ?? <String>{};
       owners.add(from);
+      if (owners.map((c) => c.split('-').first).toSet().length >
+          lanOwnCallsMax) {
+        owners.removeWhere((c) => !c.startsWith('X3'));
+        lanRelays.add(peer);
+        if (lanRelays.length > lanOwnersMax) lanRelays.remove(lanRelays.first);
+      }
       lanOwners[peer] = owners; // most recent last
       if (lanOwners.length > lanOwnersMax) {
         lanOwners.remove(lanOwners.keys.first);
       }
-      return true;
+      return owners.contains(from);
     }
     return peer.isNotEmpty && (lanOwners[peer]?.contains(from) ?? false);
   }
+
+  /// LAN addresses seen airing the beacons of many people: see [_lanOwn].
+  final Set<String> lanRelays = <String>{};
+  static const int lanOwnCallsMax = 4;
 
   void clear() {
     _ring.clear();
@@ -861,6 +914,7 @@ class XprsMonitor {
     _recent.clear();
     _remote.clear();
     lanOwners.clear();
+    lanRelays.clear();
     _bump();
   }
 

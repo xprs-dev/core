@@ -1254,6 +1254,13 @@ class XprsHistoryServer {
   /// core: a service decides WHAT to say, never which radio carries it.
   /// [verbatim] because a replayed record is the author's packet, not ours.
   Future<bool> _air(String key, String wire, Duration ttl, {String? to}) {
+    // A replayed record is somebody else's packet: it leaves with this
+    // station in `via:` (11.2.1), outside the signature and the identifier,
+    // so a listener does not read its author as standing here. Unmarked,
+    // a person's identity a few minutes old went out on the LAN broadcast
+    // and every phone in the building listed them as Nearby. Our own
+    // packets (the 202, a result) leave as they are.
+    wire = XprsPublisher.instance.relayedBy(wire);
     final tx = txOverride;
     if (tx != null) {
       return tx(key, Uint8List.fromList(utf8.encode(wire)), ttl);

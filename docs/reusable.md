@@ -92,6 +92,24 @@ wants the same shape.
 
 ## Relaying and delivery
 
+### Passing on somebody else's packet — `XprsPublisher.relayedBy(wire)`
+
+Anything a station airs that it did not write (a replay, a web visitor's
+post, a deposit, a hand-on) goes through `relayedBy` first: it appends this
+station to `via:` (outside the signature and the identifier), leaves our own
+packets and already-marked ones alone. Unmarked, a history replay put people
+on other continents in every phone's Nearby list (2026-12-07). Firmware twin:
+`xprs_carry` in `common/xprs_codec`.
+
+### Did we hear its author, or a copy? — `XprsMonitor.offer` returns it
+
+`offer` returns whether the packet was heard first-hand: no `via:`, composed
+in the last ten minutes, and on the LAN from the author's own address
+(`_lanOwn`; an address airing many people's beacons is an archiver). Read
+that answer, or `XprsStation.bearersFirstHand` / `direct`, for anything that
+concludes an author is here (presence, Nearby, `hears:`, gossip, mail
+release); `bearers` / `bearersFresh` are only "how a copy reached us".
+
 ### Injected sends — `XprsMailbox` (and the app's `XprsForwarder`)
 
 A routine that decides WHERE a packet goes takes its sends and its evidence as
