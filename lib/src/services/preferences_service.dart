@@ -986,50 +986,17 @@ class PreferencesService {
   // Per-wapp autostart: when on, the wapp runs as a background service
   // (started at boot) and keeps its engine ticking even while its UI page is
   // closed — e.g. Chat staying connected to BLE/APRS-IS to receive messages.
-  // The Chat wapp (folder 'chat', formerly 'aprs') hosts the messaging (groups,
-  // direct messages, Activity feed, beacons), so it autostarts BY DEFAULT — it
-  // must keep receiving + notifying in the background even when its page (or the
-  // whole app) is closed. Other wapps default off. The user can still turn it
-  // off explicitly.
-  // A messaging wapp is useless if it only receives while you are looking at it:
-  // a direct message must land (and notify) with the page — or the whole app —
-  // closed. So both comms wapps default ON.
-  //
-  // Torrents is on for the same structural reason, one layer down: a seeder that
-  // only serves while its page is open is not a seeder. A pinned folder is a
-  // promise to the swarm that this device holds a copy, and the promise has to
-  // survive the screen going off (docs/torrents.md §5). Its tick is near-free —
-  // it polls the host on long periods and diffs every render — so the background
-  // cost is the seeding itself, which is the point of pinning.
-  static const Set<String> _defaultAutostartWappIds = {
-    'chat',
-    'mail',
-    // Social is a comms wapp too: a reply in a conversation you are part of,
-    // or a like of your post, is somebody talking to you, and the wapp is
-    // where "is this mine" is known (the follow list and the thread ring live
-    // there, never in the core). With no engine running there is nobody to
-    // decide it, so the notification a person actually wants — the one that
-    // arrives while the page is closed — could never be raised. Costs a
-    // headless engine with no clock: `module_tick_interval_ms()` is 0 and it
-    // wakes only on `xprs.status` / `xprs.reaction`.
-    'social',
-    // Devices (Firmwares and Things, merged): a freshly flashed station asks,
-    // over Bluetooth, to be claimed while the person who flashed it stands
-    // there with the phone in a pocket, and a doorbell rings while it is in a
-    // pocket too. Headless and clockless (`module_tick_interval_ms()` is 0
-    // with no page): it wakes on `xprs.request`, on answers only while it has
-    // asked something, and on `xprs.observation` only while a thing is
-    // watched.
-    'devices',
-    // A warning about the place you just walked into (XPRS.md 25.3) is given
-    // once, by the station there, while the phone is in a pocket. Clockless
-    // (`module_tick_interval_ms()` is 0) and it wakes only on `xprs.warning`
-    // and `xprs.info`, which carry safety traffic and notices, not chatter.
-    'alerts',
-  };
+  /// Wapps that run in the background unless the person turned them off:
+  /// those whose `manifest.json` says `"background": true` (a messenger that
+  /// must receive with its page closed, a seeder, Check-in counting the time
+  /// near stations). The host fills it from the installed manifests
+  /// (BackgroundWappManager.refreshDeclared); the core names no wapp
+  /// (architecture.md: a wapp declares, the host never compares its name).
+  /// Keyed by folder name, as `wapp.autostart.<folder>` is.
+  final Set<String> declaredBackground = {};
   bool getWappAutostart(String wappId) =>
       _prefs.getBool('wapp.autostart.$wappId') ??
-      _defaultAutostartWappIds.contains(wappId);
+      declaredBackground.contains(wappId);
   Future<void> setWappAutostart(String wappId, bool v) =>
       _prefs.setBool('wapp.autostart.$wappId', v);
 
@@ -1044,7 +1011,8 @@ class PreferencesService {
   }
 
   /// Ids of all wapps that should autostart (explicitly enabled, plus the ones
-  /// that default on — comms and seeding — unless the user turned them off).
+  /// whose manifest declares `"background": true`, unless the user turned
+  /// them off).
   List<String> autostartWappIds() {
     const prefix = 'wapp.autostart.';
     final ids = _prefs
@@ -1052,7 +1020,7 @@ class PreferencesService {
         .where((k) => k.startsWith(prefix) && (_prefs.getBool(k) ?? false))
         .map((k) => k.substring(prefix.length))
         .toSet();
-    for (final id in _defaultAutostartWappIds) {
+    for (final id in declaredBackground) {
       if (_prefs.getBool('$prefix$id') ?? true) {
         ids.add(id);
       } else {
