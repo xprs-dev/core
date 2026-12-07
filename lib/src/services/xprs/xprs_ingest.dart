@@ -532,13 +532,19 @@ class XprsIngest {
     // Our own radio is its own witness, and only a packet that reached us
     // first-hand is evidence of that. A copy that came through somebody else
     // -- relayed, or replayed from an archive, marked or (older builds) not
-    // -- says nothing about whether WE can hear its author, so noteDirect
-    // and the 12.8.1 release trigger stay behind the monitor's first-hand
-    // verdict: no `via:`, a fresh `ts:`, and on the LAN the author's own
-    // address.
+    // -- says nothing about whether WE can hear its author, so the gossip's
+    // direct sighting takes the monitor's first-hand verdict: no `via:`, a
+    // fresh `ts:`, and on the LAN the author's own address.
     if (firstHand) {
       XprsGossip.instance.noteDirect(from, self,
           bearer: gb, shortRange: viaApi ? localLink : null);
+    }
+    // The 12.8.1 release trigger keeps its own gate, `via:` alone: a
+    // recipient whose clock is off by more than ten minutes, or whose LAN
+    // address has not beaconed yet, must still get the mail held for it
+    // (docs/store-and-forward.md 5.5). A stale replay that sets it off only
+    // costs a throttled re-air.
+    if (!p.has('via')) {
       try {
         onDirectHeard?.call(from, gb, viaApi: viaApi);
       } catch (e) {

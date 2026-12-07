@@ -561,11 +561,14 @@ class XprsMonitor {
     // `hears:` (12.8.1), and is ON the LAN only when the browser is.
     var firstHand = false;
     if (!p.has('via')) {
+      // [XprsStation.lastDirectMs] keeps its older, looser meaning (no
+      // `via:`): catch-up asks and the bridge's lane choice read it, and a
+      // recipient with a skewed clock must still be served.
+      st.lastDirectMs = now;
       final sent = xprsParseTs(p['ts']);
       final fresh = sent == null || (now - sent).abs() <= 10 * 60 * 1000;
       if (fresh && (viaApi || bearer != 'lan' || _lanOwn(peer, from, p.type))) {
         firstHand = true;
-        st.lastDirectMs = now;
         if (!viaApi || localLink == true) st.direct[bearer] = now;
       }
     }
