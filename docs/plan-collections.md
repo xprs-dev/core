@@ -269,6 +269,92 @@ has no room for a second copy, and nobody should wait for one.
     files, first progress after 0.28 s, about 2,000 files a second, the
     main isolate never paused 50 ms, memory 70 to 120 MiB throughout.
 
+## 2d. Archivers are the index, people are the holders (owner, 2026-12-07)
+
+**The priority above every other line of this plan.** Archivers index
+content: they know which devices hold which files. They are not responsible
+for holding the content of collections, and they never become storage for
+other people's files. People share files between people and host their own.
+It is the split between a BitTorrent tracker and its seeders: the tracker
+holds no torrent, it points at where the pieces can be collected.
+
+This replaces §5 and every line above that has an archiver keep a
+collection's files (§2, §2b.5 "stations keep copies", §5's pinning).
+
+### 2d.1 What an archiver keeps
+
+- **Which device holds which file**: rows of (file SHA-256, holder
+  callsign, when it was last confirmed), in a zx store of its own. Nothing
+  else about the file: no bytes, no path, no catalog kept for browsing.
+- Stored compactly from the start (binary hashes, callsigns as small ids,
+  one row per hash and holder, duplicates collapsed); zx compresses and
+  dedups the rest.
+- **Shared between archivers.** Each archiver passes on what it learned
+  about holders, the way the callsign directory and the `t:file` holder
+  records already cross (XPRS.md 12.9.2, 12.9.8), so a hash learned at one
+  archiver resolves at the others. Never on another archiver's authority:
+  a holder's claim is signed by the holder.
+- **Soft state.** A holder that is no longer confirmed ages out; a holder
+  that refuses a file it was said to hold is dropped by the asker. Spam is
+  bounded per holder (rows per holder, claims per hour), as every other
+  stranger budget is (§30).
+- What it costs is measured, not assumed: the index for the 200,000-file test
+  collection and for a million rows, on the Pi.
+
+### 2d.2 How an archiver learns who holds what
+
+- **The holder says so.** A device that holds a collection (its owner, or a
+  person who kept a copy, §2d.5) announces it, signed as the holder: the
+  existing `t:file f:<holder> file:<collection ref> tag:collection`
+  (00d6e8f does this for the owner already). No record per member file is
+  aired: a card of millions is one announcement.
+- **The archiver reads the hashes.** On a new announcement or a newer
+  version it reads the collection's list of files from the holder (the
+  catalog's hashes, by range, only the versions it has not indexed yet) and
+  notes that holder against each hash. It keeps the rows, not the catalog.
+- Loose files keep the record they have: one `t:file f:<holder> file:<ref>`
+  per file (12.9.2).
+- **One system.** These rows are the only answer to "who holds X". The
+  Reticulum DHT provider records leave the file path (§6).
+
+### 2d.3 How a reader finds and fetches
+
+- `q:have file:<ref>` to an archiver it uses: the archiver answers from the
+  index, `code:404 m:try <holders>` (8.1, 12.9.2). Existing words only.
+- `MediaFetch.want` (the one door) asks the archivers when it knows no
+  holder, then takes pieces from every holder that answers `202`, resumable
+  and verified by hash (performance.md §8.6). The holder the follow names is
+  one source among them, not the only one.
+- Search for collections goes to the archivers (the rule that discovery goes
+  through archivers): they answer from the collection announcements they
+  keep (name, size, count), never from a heard table.
+
+### 2d.4 Followers hold the catalog
+
+- A follower downloads the collection's catalog, not only the news (today
+  at most 500 lines), so browse, describe and search work on the follower's
+  device, and open fetches the file by hash as in §2d.3.
+
+### 2d.5 Keeping is a person's copy
+
+- "Keep" makes a real copy: the catalog and every file, downloaded into a
+  folder the person chooses (on Wi-Fi by default, resumable, within a
+  budget), then served by reference like the owner's (§2c) and announced as
+  a holder (§2d.2). Each copy makes the network stronger. Today "keep"
+  copies only the archive, which for a collection by reference is the
+  catalog: a keeper that holds no files.
+- A file a reader opened is in their media store and served from there, as
+  any fetched file is.
+
+### 2d.6 The server is the same core
+
+- Making a collection by reference, the job that lists it and serving its
+  files from disk move into a piece every host runs (architecture.md, "A
+  server and a phone are the same archiver"). The server's `collection add`
+  lists files where they are instead of copying them into the archive.
+- A server archiver keeps the holder index like any archiver; the phone's
+  is the same code.
+
 ## 3. On the wire: existing XPRS words only
 
 No new word and no new value is needed (owner, 2026-11-30). Each need below
@@ -341,16 +427,11 @@ version, refused with `hide:message`.
 - **XFL1 stays as an export.** Writing a flat XFL1 listing from a catalog keeps
   §7.7.3 readers working. The listing is no longer the thing that syncs.
 
-## 5. Archivers keep collections
+## 5. Archivers index collections; people hold them
 
-- **Store classes.** An archiver's file store already has three classes:
-  cached, deposited and declared/pinned (§12.11.1). "Keep this collection"
-  pins the collection file, within the budget the owner set. That matches Arca's "keeper".
-- **Partial holders seed as they fill** (§7.7.2, and plan-file-sharing step 2
-  asks `q:have`).
-- **Phones keep catalogs and the files they open.** A phone keeps whole
-  collections only if its owner chose to. This is the same rule as Arca's
-  light clients.
+Replaced by §2d (owner, 2026-12-07). An archiver never pins, caches or
+keeps a collection's files. "Keep" is a person's choice on their own device
+(§2d.5).
 
 ## 6. Clean-up this plan implies
 
@@ -404,6 +485,35 @@ version, refused with `hide:message`.
    point.
 6. **Clean-up** (§6).
 
+Steps 1 to 5 are built (2026-12-07). What §2d asks, in order:
+
+7. **Spec** (XPRS.md, no new words): §12.9.2 becomes "the archiver is the
+   index" (holders hold, archivers point at them); §12.11.1's file classes
+   stay for mail attachments and deposits, never for collections; §10.11 says
+   a holder announces the collection and archivers index its hashes;
+   app/docs/archiver.md follows.
+8. **Holder announcements:** a device holding a collection, owner or keeper,
+   announces it signed as itself, once per version (§2d.2).
+9. **The archiver's holder index:** its own zx store (hash, holder, last
+   confirmed), filled by reading a holder's catalog hashes on a new
+   announcement or version, bounded per holder, aged out; `q:have` answered
+   from it with `m:try`; passed between archivers. Measured on the Pi.
+10. **Fetching from every holder:** `MediaFetch.want` asks the archivers
+    when it knows no holder and takes pieces from every holder that answers.
+11. **Followers hold the catalog** (§2d.4): browse, describe, search and
+    open work on a followed collection.
+12. **Keep is a real copy** (§2d.5): catalog and files into a chosen folder,
+    served by reference, announced.
+13. **Server parity** (§2d.6): one host-neutral piece for making, listing and
+    serving by reference; `collection add` stops copying.
+14. **One holder system** (§6): the DHT provider records, the torrent tier,
+    folder swarms and I2P leave the file path; the retired Files and
+    Torrents wapps go.
+15. **Validation over Reticulum on real devices:** the C61 shares a folder;
+    the Pi's server, as archiver, indexes it; the n5 or a desktop finds it
+    through the archiver and opens a file the C61 serves; with the C61 off,
+    the same file comes from a device that kept a copy.
+
 ## 8a. Layers and events (architecture.md §3)
 
 | Piece | Layer | Learns of change by |
@@ -411,7 +521,8 @@ version, refused with `hide:message`.
 | `XprsCollection` (catalog read/write over zx) | core | the store's own write (no watcher) |
 | Answer "what changed" (holder) | core (`services/collections`) | a question arriving. It never acts on its own |
 | Ask "what changed", tail fetch (follower) | core (`services/collections`) | the collection's holder coming into reach (`uplinkUps`, `relayPeerFound`, heard on Bluetooth), the person opening the collection, and a slow pass at the follower's own cadence (hours, never under a minute) on `CoreHost.keepAlive` |
-| Keep / budget / eviction | core (archiver file store) | `fileKept` / eviction events that already exist (`station_host.dart`) |
+| Keep a copy (a person's) | core (`services/collections`) | the follow's news; downloads through `MediaFetch.events` |
+| Holder index (archiver, §2d) | core (`services/xprs`, beside `XprsFileIndex`) | a holder's announcement arriving; a `q:have` arriving |
 | Search across archivers | core API, answered by each archiver | a request; no index is pushed |
 | Collections page | screen (app), or a wapp through HALs | the core's change notifier for followed collections |
 
