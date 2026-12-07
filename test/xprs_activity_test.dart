@@ -9,6 +9,7 @@ void main() {
     XprsActivity.reset();
     XprsActivity.nowMs = () => t;
     XprsActivity.me = () => ['X3MYDEV', 'X1MINE'];
+    XprsActivity.archiveReady = () => true;
   });
 
   test('online now and the last 24 h are one population, counted once', () {
@@ -55,5 +56,17 @@ void main() {
     now += 31 * 1000;
     XprsActivity.now();
     expect(asked, 2);
+  });
+
+  test('an answer from before the archive opened is not kept', () {
+    var open = false;
+    XprsActivity.onlineCalls = () => ['X1AAAA'];
+    XprsActivity.archiveReady = () => open;
+    XprsActivity.archiveSince =
+        (_) => open ? [(call: 'X1CCCC', tsMs: t - h)] : const [];
+    expect(XprsActivity.now().dayCount, 1, reason: 'only who is online');
+    open = true;
+    expect(XprsActivity.now().dayCount, 2,
+        reason: 'the day as soon as the archive opens, not a minute later');
   });
 }

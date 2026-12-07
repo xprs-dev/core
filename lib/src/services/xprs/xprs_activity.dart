@@ -45,6 +45,11 @@ class XprsActivity {
           .activeSince(since, limit: max, nowMs: nowMs());
   static int Function() nowMs = () => DateTime.now().millisecondsSinceEpoch;
 
+  /// Whether the archive is open yet. Until it is, the day holds only who is
+  /// online now, and that answer is not kept: a screen asking a few seconds
+  /// later gets the day as soon as the archive opens, not a minute later.
+  static bool Function() archiveReady = () => XprsArchive.instance.ready;
+
   /// Who "me" is here: this device's callsign (X3) and the person using it
   /// (the profile, X1). Both say things into this archive, and nobody counts
   /// themselves among the people they can reach. Mesh lists the profile as
@@ -61,7 +66,9 @@ class XprsActivity {
     final t = nowMs();
     final was = _last;
     if (was != null && t - was.atMs < fresh.inMilliseconds) return was;
-    return _last = compute(t);
+    final ans = compute(t);
+    _last = archiveReady() ? ans : null;
+    return ans;
   }
 
   /// Forget the cached answer (tests, a profile switch).
