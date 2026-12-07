@@ -1,0 +1,143 @@
+// Where a copy of unanswered mail is left (XPRS.md 12.8.3 step 1, 9.12).
+//
+// Every archiver the operator chose gets one, never fewer: one out of reach
+// waits for it and is not dropped. One more copy goes to a station in reach,
+// the recipient's own mailbox first. Nobody gets the same message twice.
+import 'package:test/test.dart';
+import 'package:xprs_core/src/services/xprs/xprs_copy_ledger.dart';
+import 'package:xprs_core/src/services/xprs/xprs_mailbox.dart';
+
+void main() {
+  const wire = 't:message f:X1ME d:X1YOU ts:2026-12-07_09:00:00 m:hello';
+  late List<String> gave;
+  late Set<String> inReach;
+  late List<String> preferred;
+  late List<String> recipientHolds;
+  late List<String> nearby;
+  late int now;
+  String? state;
+
+  setUp(() {
+    XprsMailbox.instance.debugReset();
+    XprsMailboxCounters.debugReset();
+    XprsCopyLedger.instance.debugReset();
+    gave = [];
+    inReach = {};
+    preferred = ['X3HOME'];
+    recipientHolds = [];
+    nearby = [];
+    now = 1000000;
+    state = null;
+    XprsMailbox.instance
+      ..selfCallsign = (() => 'X1ME')
+      ..archivers = (() => preferred)
+      ..holdersOf = ((_) => recipientHolds)
+      ..nearbyArchivers = (() => nearby)
+      ..canHand = ((c) => inReach.contains(c))
+      ..outboxState = ((_) => state)
+      ..receiptSeen = ((_) => false)
+      ..onDeposited = ((_, __) {})
+      ..nowMs = (() => now)
+      ..sendTo = ((c, w) async {
+        gave.add(c);
+        return true;
+      });
+  });
+
+  test('at home: the chosen archiver and one more in reach', () async {
+    inReach = {'X3HOME', 'X3CAFE', 'X3PARK'};
+    nearby = ['X3CAFE', 'X3PARK'];
+    expect(await XprsMailbox.instance.depositIfUnanswered(wire), 2);
+    expect(gave, ['X3HOME', 'X3CAFE']);
+  });
+
+  test('the recipient\'s own mailbox is the one more copy', () async {
+    inReach = {'X3HOME', 'X3CAFE', 'X3THEIRS'};
+    nearby = ['X3CAFE'];
+    recipientHolds = ['X3THEIRS'];
+    await XprsMailbox.instance.depositIfUnanswered(wire);
+    expect(gave, ['X3HOME', 'X3THEIRS']);
+  });
+
+  test('travelling: the copy goes to a station in reach, the chosen archiver '
+      'gets its own when it is back', () async {
+    inReach = {'X3HOTEL'};
+    nearby = ['X3HOTEL', 'X3TRAIN'];
+    expect(await XprsMailbox.instance.depositIfUnanswered(wire), 1);
+    expect(gave, ['X3HOTEL'], reason: 'nothing tried into the void');
+    expect(XprsMailbox.instance.waitingCount, 1);
+
+    expect(await XprsMailbox.instance.flushWaiting(), 0,
+        reason: 'still away');
+    inReach.add('X3HOME');
+    expect(await XprsMailbox.instance.flushWaiting(), 1);
+    expect(gave, ['X3HOTEL', 'X3HOME']);
+    expect(XprsMailbox.instance.waitingCount, 0);
+    expect(await XprsMailbox.instance.flushWaiting(), 0);
+  });
+
+  test('a chosen archiver is never dropped, only waited for', () async {
+    preferred = ['X3HOME', 'X3WORK'];
+    inReach = {'X3WORK'};
+    await XprsMailbox.instance.depositIfUnanswered(wire);
+    expect(gave, ['X3WORK']);
+    expect(XprsMailbox.instance.waitingCount, 1);
+  });
+
+  test('a receipt before the archiver is back: nothing is sent', () async {
+    await XprsMailbox.instance.depositIfUnanswered(wire);
+    state = 'delivered';
+    inReach.add('X3HOME');
+    expect(await XprsMailbox.instance.flushWaiting(), 0);
+    expect(gave, isEmpty);
+  });
+
+  test('a copy waiting longer than three days is not sent', () async {
+    await XprsMailbox.instance.depositIfUnanswered(wire);
+    now += const Duration(days: 3, minutes: 1).inMilliseconds;
+    inReach.add('X3HOME');
+    expect(await XprsMailbox.instance.flushWaiting(), 0);
+    expect(gave, isEmpty);
+  });
+
+  test('a station that has it already (Bluetooth, LAN) is not given it again',
+      () async {
+    inReach = {'X3HOME', 'X3CAFE'};
+    nearby = ['X3CAFE'];
+    XprsCopyLedger.instance.note('a1b2c3', 'X3HOME');
+    XprsCopyLedger.instance.note('a1b2c3', 'X3CAFE');
+    await XprsMailbox.instance.depositIfUnanswered(wire, id: 'a1b2c3');
+    expect(gave, isEmpty);
+  });
+
+  test('no archiver chosen and none in reach: counted, nothing sent',
+      () async {
+    preferred = [];
+    expect(await XprsMailbox.instance.depositIfUnanswered(wire), 0);
+    expect(XprsMailboxCounters.depositNoArchiver, 1);
+  });
+
+  group('XprsCopyLedger', () {
+    test('remembers who has what, bounded', () {
+      final l = XprsCopyLedger.instance;
+      l.note('m1', 'x3a');
+      expect(l.has('m1', 'X3A'), isTrue);
+      expect(l.has('m1', 'X3B'), isFalse);
+      for (var i = 0; i < XprsCopyLedger.maxIds + 5; i++) {
+        l.note('n$i', 'X3A');
+      }
+      expect(l.has('m1', 'X3A'), isFalse, reason: 'oldest forgotten');
+    });
+
+    test('a station\'s hourly share of Bluetooth copies', () {
+      final l = XprsCopyLedger.instance;
+      for (var i = 0; i < XprsCopyLedger.bluetoothPerHour; i++) {
+        expect(l.bluetoothRoom('X1NEAR', 0), isTrue);
+        l.countBluetooth('X1NEAR', 0);
+      }
+      expect(l.bluetoothRoom('X1NEAR', 1000), isFalse);
+      expect(l.bluetoothRoom('X1OTHER', 1000), isTrue);
+      expect(l.bluetoothRoom('X1NEAR', 3600001), isTrue, reason: 'next hour');
+    });
+  });
+}

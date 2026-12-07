@@ -71,6 +71,7 @@ import '../xprs/xprs_public_moderators.dart';
 import '../xprs/xprs_public_moderators_sync.dart';
 import '../xprs/xprs_station_policy.dart';
 import '../xprs/xprs_archiver_choice.dart';
+import '../xprs/xprs_copy_ledger.dart';
 import '../xprs/xprs_mailbox.dart';
 import '../xprs/xprs_outbox.dart';
 import '../receive/wapp_delivery.dart';
@@ -1214,6 +1215,10 @@ class MeshService {
           ..onDeposited = ((id, a) => XprsOutbox.instance
               .noteKept(id, a, XprsOutbox.keptHanded))
           ..holdersOf = ((call) => XprsArchive.instance.holdersFor(call))
+          ..canHand = XprsPublisher.instance.canHandTo
+          ..nearbyArchivers = _nearbyArchivers;
+        MeshStore.instance.mayMule = _mayMule;
+        XprsMailbox.instance
           // REACHABLE MEANS THIS station, not "some station".
           //
           // The first version read "a Reticulum path, OR any LAN peer at all",
@@ -1317,7 +1322,11 @@ class MeshService {
         RnsService.instance.fileServeSource ??= MediaFileSource(mediaArchive);
         _wireDirectory(mediaArchive);
         XprsLineLane.instance.onClientUp = _onLineUp;
-        RnsService.instance.onUplinkUp = XprsLineLane.instance.nudge;
+        RnsService.instance.onUplinkUp = () {
+          XprsLineLane.instance.nudge();
+          // A chosen archiver reached over the internet may be back.
+          unawaited(XprsMailbox.instance.flushWaiting());
+        };
         // 12.9.8: an always-on public archiver hands what it takes
         // first-hand to the other archivers it knows.
         XprsArchiverPush.instance
@@ -2838,6 +2847,7 @@ class MeshService {
     unawaited(XprsCatchup.instance.tick(self));
     // What was composed with nowhere to put it goes now.
     pub.flushDeferredDeposits();
+    unawaited(XprsMailbox.instance.flushWaiting());
   }
 
   /// The cache of archivers' announcements (13.0.5), by callsign, re-read
@@ -2853,37 +2863,74 @@ class MeshService {
     return _known;
   }
 
+  /// Every archiver heard, as offers carrying what the cache of
+  /// announcements knows of each (13.0.5): heard on a bearer, or announced
+  /// on Reticulum by a station that has claimed serve:archive itself
+  /// (xprsArchiversHeard). A desktop with no radio hears no serve:archive at
+  /// all, and a relay announcement alone once had a fresh station lean on a
+  /// gone archiver for hours.
+  List<ArchiverOffer> _archiverOffers(int now) {
+    final known = _knownArchivers(now);
+    return [
+      for (final h in xprsArchiversHeard())
+        () {
+          final k = known[NostrCrypto.bareCallsign(h.callsign)
+              .trim()
+              .toUpperCase()];
+          return ArchiverOffer(
+            callsign: NostrCrypto.bareCallsign(h.callsign),
+            lastHeardMs: h.lastMs,
+            bearer: h.bearer,
+            uptimeS: h.uptimeS,
+            room: k?.room ?? true,
+            rank: k?.rank ?? 0,
+          );
+        }(),
+    ];
+  }
+
+  /// May our own mail [key] go to [peer], a station met over Bluetooth that
+  /// is not its recipient? Bluetooth is how people in a street carry each
+  /// other's messages, so every station met gets a copy; it is also the one
+  /// bearer everybody there shares, so a copy goes once per station, within
+  /// an hourly share, never to a station that has it on the LAN already, and
+  /// only for what is worth carrying: no live negotiation, no command that
+  /// acts on a station, nothing `scope:local` (XprsMailbox.worthKeeping).
+  bool _mayMule(String key, Uint8List wire, String peer) {
+    final ledger = XprsCopyLedger.instance;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (ledger.has(key, peer) || !ledger.bluetoothRoom(peer, now)) {
+      return false;
+    }
+    final st = XprsMonitor.instance.stations[peer.toUpperCase()];
+    final onLan = XprsLinePeers.instance.isConnected(peer) ||
+        XprsLineLane.instance.connectedTo(peer) ||
+        (st != null && st.bearer == 'lan' && now - st.lastMs <= 600000);
+    if (onLan) return false;
+    final text = utf8.decode(wire, allowMalformed: true);
+    if (!text.startsWith('t:')) return true; // a compact frame: mail
+    final p = XprsPacket.parse(text);
+    return p != null && XprsMailbox.worthKeeping(p) && xprsMayCarry(p);
+  }
+
+  /// Archivers in reach past the room, best first: where XprsMailbox leaves
+  /// its one extra copy. Radio-only ones are left to the Bluetooth hand-over,
+  /// which reaches every station met (MeshStore.pendingFor).
+  List<String> _nearbyArchivers() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return [
+      for (final o in XprsArchiverChoice.ranked(_archiverOffers(now),
+          selfBase: NostrCrypto.bareCallsign(tableCallsign), nowMs: now))
+        if (!o.offGrid) o.callsign.trim().toUpperCase(),
+    ];
+  }
+
   void _reconsiderArchiver() {
     final prefs = PreferencesService.instanceSync;
     if (prefs == null) return;
     final self = NostrCrypto.bareCallsign(tableCallsign);
     final now = DateTime.now().millisecondsSinceEpoch;
-    final known = _knownArchivers(now);
-    ArchiverOffer ranked(ArchiverOffer o) {
-      final k = known[o.callsign.trim().toUpperCase()];
-      if (k == null) return o;
-      return ArchiverOffer(
-          callsign: o.callsign,
-          lastHeardMs: o.lastHeardMs,
-          bearer: o.bearer,
-          uptimeS: o.uptimeS,
-          room: k.room,
-          rank: k.rank);
-    }
-
-    // Heard on a bearer, or announced on Reticulum by a station that has
-    // claimed serve:archive itself (xprsArchiversHeard): a desktop with no
-    // radio hears no serve:archive at all, and a relay announcement alone
-    // once had a fresh station lean on a gone archiver for hours.
-    final offers = [
-      for (final h in xprsArchiversHeard())
-        ArchiverOffer(
-          callsign: NostrCrypto.bareCallsign(h.callsign),
-          lastHeardMs: h.lastMs,
-          bearer: h.bearer,
-          uptimeS: h.uptimeS,
-        ),
-    ];
+    final offers = _archiverOffers(now);
     // What the operator configured, minus whatever WE adopted last time — an
     // adopted archiver is written to the same list so every reader (the
     // deposit, the mailbox declaration, the gossip ask) sees one list.
@@ -2892,35 +2939,15 @@ class MeshService {
         if (c.trim().toUpperCase() != _adoptedArchiver) c,
     ];
     final before = prefs.xprsArchivers;
-    // When the adopted archiver was last heard, kept across starts: the
-    // offers above are only this run's, and an archiver not heard YET must
-    // not be replaced by the first other one heard (XprsArchiverChoice.pick).
-    // An adoption from before this was remembered starts its window now.
-    final cur = _adoptedArchiver;
-    if (cur != null) {
-      var heard = prefs.xprsArchiverAdoptedHeardMs;
-      for (final o in offers) {
-        if (o.callsign.toUpperCase() == cur && o.lastHeardMs > heard) {
-          heard = o.lastHeardMs;
-        }
-      }
-      if (heard == 0) heard = now;
-      if (heard != prefs.xprsArchiverAdoptedHeardMs) {
-        prefs.xprsArchiverAdoptedHeardMs = heard;
-      }
-    }
     XprsArchiverChoice.instance.reconsider(
-      offers: [for (final o in offers) ranked(o)],
+      offers: offers,
       selfBase: self,
       autoEnabled: prefs.xprsArchiverAuto,
       configured: configured,
       adoptedNow: _adoptedArchiver,
-      adoptedHeardMs: prefs.xprsArchiverAdoptedHeardMs,
       nowMs: now,
       adopt: (call) {
         _adoptedArchiver = call;
-        // Adopted because it was just heard.
-        prefs.xprsArchiverAdoptedHeardMs = call == null ? 0 : now;
         // Persisted, or a restart turns an ADOPTED archiver into what looks
         // like the operator's own choice: it would then never be reconsidered,
         // and a volunteer that went away for good would be leaned on for ever.

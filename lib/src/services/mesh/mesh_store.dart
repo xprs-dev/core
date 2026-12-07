@@ -78,6 +78,13 @@ class MeshStore {
   ZxSqlDb? _db;
   int quotaBytes = 100 * 1024 * 1024;
 
+  /// May our own mail [key] be handed to [peer], a station met over
+  /// Bluetooth that is not its recipient? Set by the core (mesh_service):
+  /// not twice to the same station, not past its hourly share of the
+  /// bearer, not to one that has it on the LAN, and only what is worth
+  /// carrying (XprsCopyLedger). Null hands it over, as before.
+  bool Function(String key, Uint8List wire, String peer)? mayMule;
+
   /// Whether this device carries other people's mail at all.
   ///
   /// On by default: a mesh where nobody carries is a mesh that only works
@@ -679,7 +686,13 @@ class MeshStore {
       } else if (self.isNotEmpty &&
           (r['sender'] as String) == self &&
           !targetIsNeighbour) {
-        give = true; // own mail, unreachable target: mule it
+        // Own mail, unreachable target: every station met carries it, once
+        // each (store-and-forward.md 5.5). The row stays in transit after a
+        // carrier takes it (MeshCustodyDelegate.custodyTransferred), so the
+        // next station met gets it too.
+        give = mayMule?.call(r['am'] as String,
+                Uint8List.fromList(r['wire'] as List<int>), p) ??
+            true;
       }
       if (!give) continue;
       take(r);

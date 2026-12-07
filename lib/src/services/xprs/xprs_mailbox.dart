@@ -42,6 +42,7 @@ library;
 import 'dart:async';
 
 import '../log_service.dart';
+import 'xprs_copy_ledger.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
 import 'xprs_vocab.dart';
@@ -61,6 +62,9 @@ class XprsMailboxCounters {
   static int asksHandedOver = 0;
   static int asksSuperseded = 0;
   static int receiptsExpired = 0;
+  static int depositExtra = 0;
+  static int depositWaiting = 0;
+  static int depositLate = 0;
 
   static Map<String, int> get json => {
         'deposited': deposited,
@@ -74,12 +78,16 @@ class XprsMailboxCounters {
         'asksHandedOver': asksHandedOver,
         'asksSuperseded': asksSuperseded,
         'receiptsExpired': receiptsExpired,
+        'depositExtra': depositExtra,
+        'depositWaiting': depositWaiting,
+        'depositLate': depositLate,
       };
 
   static void debugReset() {
     deposited = depositFailed = depositSkipped = depositNoArchiver = 0;
     declared = receiptsToHolders = sweepDelivered = sweepSkipped = 0;
     asksHandedOver = asksSuperseded = receiptsExpired = 0;
+    depositExtra = depositWaiting = depositLate = 0;
   }
 }
 
@@ -127,6 +135,19 @@ class XprsMailbox {
 
   /// The stations a callsign declared as its mailboxes (12.8.1 step 1).
   List<String> Function(String callsign)? holdersOf;
+
+  /// Is there a directed lane to [call] right now: a socket, the LAN, a
+  /// Reticulum path? Table lookups only (XprsPublisher.canHandTo). Null
+  /// answers yes, which is what a test without lanes wants.
+  bool Function(String call)? canHand;
+
+  /// Archivers heard now on a lane that reaches past the room (Reticulum,
+  /// LAN), best first: the ones a travelling station can leave one more
+  /// copy with when its own are out of reach.
+  List<String> Function()? nearbyArchivers;
+
+  /// The clock, for the age of a copy still waiting for its archiver.
+  int Function() nowMs = () => DateTime.now().millisecondsSinceEpoch;
 
   /// What we are holding for other people, and how to drop it.
   List<HeldMail> Function()? held;
@@ -254,50 +275,172 @@ class XprsMailbox {
       XprsMailboxCounters.depositSkipped++;
       return 0;
     }
-    final list = (archivers?.call() ?? const <String>[])
-        .map((c) => c.trim().toUpperCase())
-        .where((c) => c.isNotEmpty)
-        .toList();
     final self = (selfCallsign?.call() ?? '').trim().toUpperCase();
     final dest = (p['d'] ?? '').trim().toUpperCase();
-    if (list.isEmpty) {
+    bool fit(String c) => c.isNotEmpty && c != self && c != dest;
+    final preferred = [
+      for (final c in archivers?.call() ?? const <String>[])
+        if (fit(c.trim().toUpperCase())) c.trim().toUpperCase(),
+    ];
+    final ledger = XprsCopyLedger.instance;
+    var sent = 0, waiting = 0, extra = 0;
+
+    // 1. EVERY archiver the operator chose, never fewer. One out of reach is
+    // not dropped and not tried into the void: its copy waits for it
+    // ([flushWaiting]), because the point of naming an archiver is that it
+    // ends up holding the whole conversation.
+    for (final a in preferred) {
+      if (ledger.has(ident, a)) continue;
+      if (!(canHand?.call(a) ?? true)) {
+        _wait(a, ident, wire);
+        waiting++;
+        continue;
+      }
+      if (await _give(a, ident, wire, p.type, dest)) {
+        sent++;
+      } else {
+        _wait(a, ident, wire);
+        waiting++;
+      }
+    }
+
+    // 2. ONE more copy, with a station in reach now: the recipient's own
+    // mailbox first (9.12: it is where they look), then the best archiver
+    // heard. On the road the chosen archivers are often out of reach and
+    // these are what keeps the message; at home they are a spare. One, and
+    // only one, because every copy is somebody else's bandwidth.
+    final seen = {...preferred};
+    for (final c in [
+      ...?holdersOf?.call(dest),
+      ...?nearbyArchivers?.call(),
+    ]) {
+      final e = c.trim().toUpperCase();
+      if (!fit(e) || !seen.add(e) || !xprsAddressesStation(e)) continue;
+      if (ledger.has(ident, e)) {
+        extra = 1; // given already
+        break;
+      }
+      if (!(canHand?.call(e) ?? true)) continue;
+      if (await _give(e, ident, wire, p.type, dest)) {
+        sent++;
+        extra = 1;
+        XprsMailboxCounters.depositExtra++;
+        break;
+      }
+    }
+
+    if (preferred.isEmpty && extra == 0 && sent == 0) {
       XprsMailboxCounters.depositNoArchiver++;
       return 0;
     }
+    if (sent > 0 || waiting > 0) _remember(ident);
+    if (sent > 0) {
+      XprsMailboxCounters.deposited += sent;
+      LogService.instance.add(
+          'Mailbox: ${p.type} for $dest left with $sent station(s)'
+          '${waiting > 0 ? ", $waiting chosen archiver(s) out of reach for now" : ""}'
+          ' — no receipt after ${depositAfter.inSeconds}s (12.7)');
+    }
+    return sent;
+  }
+
+  /// One copy to one station; true when it took it.
+  Future<bool> _give(
+      String a, String ident, String wire, String type, String dest) async {
+    // VERBATIM, and with no `via:` of our own: this is not a relay, it is
+    // the author handing a copy to a station that keeps mail (12.3). The
+    // archiver stores exactly what the recipient must verify, signature
+    // included, and the hop budget (13.1) is untouched.
+    final ok = await (sendTo?.call(a, wire) ?? Future.value(false));
+    if (ok) {
+      XprsCopyLedger.instance.note(ident, a);
+      // Where this message now is, for whoever wrote it (the Info page).
+      onDeposited?.call(ident, a);
+    } else {
+      // Counted, never silent: "no archiver" and "the archiver did not take
+      // it" otherwise look identical on the bench — nothing happened.
+      XprsMailboxCounters.depositFailed++;
+    }
+    return ok;
+  }
+
+  void _remember(String ident) {
+    _deposited.add(ident);
+    if (_deposited.length > _rememberMax) {
+      _deposited.remove(_deposited.first);
+    }
+  }
+
+  // ── copies waiting for a chosen archiver to come back in reach ───────────
+
+  /// Copies owed to a chosen archiver that was out of reach, by archiver.
+  /// Bounded: past [waitingMax] the oldest goes, and a copy older than
+  /// [waitingMaxAge] or already answered by a receipt is not sent.
+  final Map<String, List<(String, String, int)>> _waiting = {};
+  static const int waitingMax = 64;
+  static const Duration waitingMaxAge = Duration(days: 3);
+  int _waitingCount = 0;
+
+  int get waitingCount => _waitingCount;
+
+  void _wait(String a, String ident, String wire) {
+    final list = _waiting.putIfAbsent(a, () => []);
+    if (list.any((e) => e.$1 == ident)) return;
+    list.add((ident, wire, nowMs()));
+    _waitingCount++;
+    XprsMailboxCounters.depositWaiting++;
+    while (_waitingCount > waitingMax) {
+      final oldest = _waiting.entries
+          .where((e) => e.value.isNotEmpty)
+          .reduce((x, y) => x.value.first.$3 <= y.value.first.$3 ? x : y);
+      oldest.value.removeAt(0);
+      _waitingCount--;
+    }
+  }
+
+  bool _answered(String ident) {
+    final state = outboxState?.call(ident);
+    if (state != null) return state != 'sent';
+    return receiptSeen?.call(ident) ?? false;
+  }
+
+  /// A chosen archiver may be back in reach: hand it what waits for it.
+  ///
+  /// Called on the events that bring one back (a socket up, an uplink up)
+  /// and by the minute sweep; nothing is checked when nothing waits.
+  Future<int> flushWaiting() async {
+    if (_waitingCount == 0) return 0;
+    final now = nowMs();
     var sent = 0;
-    for (final a in list) {
-      if (a == self || a == dest) continue;
-      // VERBATIM, and with no `via:` of our own: this is not a relay, it is
-      // the author handing a copy to the station it chose to keep its mail
-      // (12.3). The archiver stores exactly what the recipient must verify,
-      // signature included, and the hop budget (13.1) is untouched — the
-      // deposit spent none of it.
-      final ok = await (sendTo?.call(a, wire) ?? Future.value(false));
-      if (ok) {
-        sent++;
-        // Where this message now is, for whoever wrote it (the Info page).
-        onDeposited?.call(ident, a);
-      } else {
-        // A deposit that did not go out is the failure this whole file exists
-        // to prevent, and it must never be silent: without a counter here the
-        // difference between "no archiver" and "the archiver was unreachable"
-        // is invisible, and on the bench they look identical — nothing
-        // happened.
-        XprsMailboxCounters.depositFailed++;
-        LogService.instance
-            .add('Mailbox: could not reach $a to leave a copy of ${p.type} '
-                'for $dest');
+    for (final a in _waiting.keys.toList()) {
+      final list = _waiting[a]!;
+      if (!(canHand?.call(a) ?? true)) {
+        // Still away: only age out what is too old to be worth it.
+        final before = list.length;
+        list.removeWhere((e) =>
+            now - e.$3 > waitingMaxAge.inMilliseconds || _answered(e.$1));
+        _waitingCount -= before - list.length;
+        if (list.isEmpty) _waiting.remove(a);
+        continue;
+      }
+      _waiting.remove(a);
+      _waitingCount -= list.length;
+      for (final (ident, wire, at) in list) {
+        if (now - at > waitingMaxAge.inMilliseconds) continue;
+        if (_answered(ident) || XprsCopyLedger.instance.has(ident, a)) continue;
+        final p = XprsPacket.parse(wire);
+        if (p == null) continue;
+        final dest = (p['d'] ?? '').trim().toUpperCase();
+        if (await _give(a, ident, wire, p.type, dest)) {
+          sent++;
+          XprsMailboxCounters.deposited++;
+          XprsMailboxCounters.depositLate++;
+        }
       }
     }
     if (sent > 0) {
-      _deposited.add(ident);
-      if (_deposited.length > _rememberMax) {
-        _deposited.remove(_deposited.first);
-      }
-      XprsMailboxCounters.deposited += sent;
       LogService.instance.add(
-          'Mailbox: ${p.type} for $dest deposited with $sent archiver(s) — '
-          'no receipt after ${depositAfter.inSeconds}s (12.7)');
+          'Mailbox: $sent copy(ies) left with a chosen archiver back in reach');
     }
     return sent;
   }
@@ -383,6 +526,9 @@ class XprsMailbox {
     if (_sweeping) return 0;
     _sweeping = true;
     try {
+      // The minute's other half: copies waiting for a chosen archiver that
+      // was out of reach. Nothing is looked at when nothing waits.
+      if (_waitingCount > 0) await flushWaiting();
       return await _sweepHeld(max: max);
     } finally {
       _sweeping = false;
@@ -506,6 +652,11 @@ class XprsMailbox {
     }
     _armed.clear();
     _deposited.clear();
+    _waiting.clear();
+    _waitingCount = 0;
     _sweeping = false;
+    canHand = null;
+    nearbyArchivers = null;
+    nowMs = () => DateTime.now().millisecondsSinceEpoch;
   }
 }

@@ -27,12 +27,16 @@
  *   6. longest uptime where it is stated (10.6), then freshest.
  *
  * Keeping the choice is as important as making it: a station that re-picks
- * every hour spreads its mail over every volunteer it ever heard, and none of
- * them holds the whole conversation. So an adopted archiver is kept until it
- * goes silent for [kForgetAfter], and the operator naming one at any time
- * overrides all of this (12.3: "the depositor chooses too"). The one
- * exception is rule 3 itself: a radio-only archiver, adopted because it was
- * all there was, gives way to an internet or LAN volunteer once one is heard.
+ * spreads its mail over every volunteer it ever heard, and none of them holds
+ * the whole conversation. So an adopted archiver is NEVER replaced
+ * automatically: not after a silence, not for a better one heard later. Only
+ * the operator naming their own stands it down (12.3: "the depositor chooses
+ * too"). A chosen archiver out of reach is not a reason to drop it: on the
+ * road the copies go to the stations in reach as well (XprsMailbox, one more
+ * archiver; every station met over Bluetooth), and the chosen one gets its
+ * copy when it is back in reach. Replacing it on a silence once cost real
+ * mail: the heard table starts empty at every start, and a desktop swapped
+ * the archiver it had declared for one it could not reach (2026-12-07).
  */
 library;
 
@@ -73,33 +77,19 @@ class XprsArchiverChoice {
   XprsArchiverChoice._();
   static final XprsArchiverChoice instance = XprsArchiverChoice._();
 
-  /// A volunteer unheard for this long is no longer a volunteer.
-  static const Duration kForgetAfter = Duration(hours: 12);
-
   /// How stale a claim may be and still count as an offer.
   static const Duration kFreshFor = Duration(hours: 6);
 
   int adopted = 0, dropped = 0, kept = 0;
 
-  /// Pick one volunteer, or null when none qualifies.
+  /// The volunteers worth a copy now, best first (rules 1 to 6 above).
   ///
-  /// [current] is what we adopted last time: it wins against a newcomer unless
-  /// it has gone silent, because switching archivers loses the thread.
-  ///
-  /// [currentHeardMs] is when [current] was last heard, remembered across
-  /// starts. [offers] is only what this run has heard, and it starts empty:
-  /// right after a start the adopted archiver is usually not in it yet, and
-  /// another one heard first used to replace it. Measured on the desktop
-  /// (2026-12-07): X1YQ0M declared X3N5K5 at every start, adopted X32Z4T a
-  /// minute after one, could not reach it, and its private messages to a web
-  /// visitor were left with nobody. Not heard yet is not silence: kept until
-  /// [currentHeardMs] is older than [kForgetAfter].
-  static String? pick(
+  /// Shared by the choice of the one archiver this station leans on and by
+  /// the one extra copy XprsMailbox leaves with a station in reach.
+  static List<ArchiverOffer> ranked(
     List<ArchiverOffer> offers, {
     required String selfBase,
     required int nowMs,
-    String? current,
-    int? currentHeardMs,
   }) {
     final self = selfBase.trim().toUpperCase();
     final fresh = [
@@ -109,51 +99,6 @@ class XprsArchiverChoice {
             nowMs - o.lastHeardMs <= kFreshFor.inMilliseconds)
           o,
     ];
-    if (current != null && current.trim().isNotEmpty) {
-      final cur = current.trim().toUpperCase();
-      final still = fresh.where((o) => o.callsign.toUpperCase() == cur);
-      // Kept unless it has been silent past the forget window — and "not in
-      // the fresh list" is not silence, it is only "not heard lately".
-      final seen = offers.where((o) => o.callsign.toUpperCase() == cur);
-      // ...except that rule 3 outranks loyalty. A radio-only archiver was
-      // adopted because it was the only volunteer in earshot (a fresh phone
-      // beside an ESP32 station hears it over BLE first); it is a fallback,
-      // and an internet or LAN volunteer that turns up later is the archiver
-      // rule 3 wanted all along. Kept, a C61 deposited its mail with a board
-      // it can only reach within a few metres, and sent it every "where is"
-      // question about LAN stations that board had never heard.
-      if (seen.isEmpty &&
-          currentHeardMs != null &&
-          currentHeardMs > 0 &&
-          nowMs - currentHeardMs <= kForgetAfter.inMilliseconds) {
-        return cur;
-      }
-      final curOffGrid =
-          seen.isNotEmpty && seen.every((o) => o.offGrid);
-      final better = curOffGrid && fresh.any((o) => !o.offGrid);
-      if (!better &&
-          (still.isNotEmpty ||
-              (seen.isNotEmpty &&
-                  nowMs - seen.first.lastHeardMs <=
-                      kForgetAfter.inMilliseconds))) {
-        return cur;
-      }
-      // NOTHING BETTER TO MOVE TO: keep the one we have.
-      //
-      // An archiver is replaced when a live volunteer is there to replace it
-      // with — not because the offers list is empty. On a station with no
-      // local neighbours the list is empty BY CONSTRUCTION: offers are built
-      // from stations heard on the air, and a phone on mobile data hears
-      // nobody, so its archiver aged out of the table and was dropped while it
-      // was still perfectly reachable over the internet. Measured on the bench
-      // (X1WATT, 5G, 2026-09-10): adopted X1ARKL, dropped it minutes later,
-      // and its next post was deposited nowhere — which is the one thing the
-      // deposit exists to prevent (XPRS.md 12: a station hands a COPY to the
-      // archivers its operator chose). Keeping a stale name costs a failed
-      // send that `depositNoDest` counts; dropping it costs the publication.
-      if (fresh.isEmpty) return cur;
-    }
-    if (fresh.isEmpty) return null;
     fresh.sort((a, b) {
       if (a.offGrid != b.offGrid) return a.offGrid ? 1 : -1;
       if (a.room != b.room) return a.room ? -1 : 1;
@@ -161,7 +106,24 @@ class XprsArchiverChoice {
       if (a.uptimeS != b.uptimeS) return b.uptimeS.compareTo(a.uptimeS);
       return b.lastHeardMs.compareTo(a.lastHeardMs);
     });
-    return fresh.first.callsign.trim().toUpperCase();
+    return fresh;
+  }
+
+  /// Pick one volunteer, or null when none qualifies.
+  ///
+  /// [current] is what we adopted earlier, and it is kept: whatever was heard
+  /// since, and however long it has been silent.
+  static String? pick(
+    List<ArchiverOffer> offers, {
+    required String selfBase,
+    required int nowMs,
+    String? current,
+  }) {
+    if (current != null && current.trim().isNotEmpty) {
+      return current.trim().toUpperCase();
+    }
+    final r = ranked(offers, selfBase: selfBase, nowMs: nowMs);
+    return r.isEmpty ? null : r.first.callsign.trim().toUpperCase();
   }
 
   /// Apply [pick] to this station's configuration.
@@ -178,7 +140,6 @@ class XprsArchiverChoice {
     required String? adoptedNow,
     required void Function(String? callsign) adopt,
     int? nowMs,
-    int? adoptedHeardMs,
   }) {
     final explicit = configured
         .map((c) => c.trim().toUpperCase())
@@ -194,11 +155,7 @@ class XprsArchiverChoice {
     }
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final choice =
-        pick(offers,
-            selfBase: selfBase,
-            nowMs: now,
-            current: adoptedNow,
-            currentHeardMs: adoptedHeardMs);
+        pick(offers, selfBase: selfBase, nowMs: now, current: adoptedNow);
     if (choice == adoptedNow) {
       if (choice != null) kept++;
       return choice;

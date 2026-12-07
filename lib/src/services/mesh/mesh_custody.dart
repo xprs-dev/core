@@ -22,6 +22,7 @@ import '../../profile/device_identity.dart';
 import '../log_service.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_airtime.dart';
+import '../xprs/xprs_copy_ledger.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_parts.dart';
 import '../xprs/xprs_mailbox.dart';
@@ -299,6 +300,9 @@ class MeshCustodyCounters {
   /// up as this number climbing while custody counters stay flat.
   static int sessionsPreHello = 0;
 
+  /// Copies of our own mail handed to carriers met over Bluetooth.
+  static int carriedCopies = 0;
+
   static Map<String, dynamic> toJson() => {
         'custodyIn': custodyIn,
         'custodyOut': custodyOut,
@@ -314,6 +318,7 @@ class MeshCustodyCounters {
         'sessionsClean': sessionsClean,
         'sessionsAbrupt': sessionsAbrupt,
         'sessionsPreHello': sessionsPreHello,
+        'carriedCopies': carriedCopies,
       };
 }
 
@@ -330,14 +335,35 @@ class MeshCustodyDelegate implements MeshSessionDelegate {
 
   @override
   void custodyTransferred(String peer, MeshPendingMsg m) {
+    // OUR OWN mail handed to a carrier, not to its recipient: kept in transit,
+    // so every station met carries a copy and not only the first one
+    // (store-and-forward.md 5.5). Remembered per station, so nobody is handed
+    // it twice; it ends on the receipt, on reaching the recipient, or when
+    // the store ages it out.
+    final f = MeshFrame.parse(m.wire);
+    final to = (f?.to ?? '').toUpperCase();
+    final from = (f?.from ?? '').toUpperCase();
+    final ms = MeshService.instance;
+    final ours = from.isNotEmpty &&
+        (from == ms.tableCallsign.toUpperCase() ||
+            ms.tableAliases.any((a) => a.toUpperCase() == from));
+    if (ours && to.isNotEmpty && to != peer.toUpperCase()) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      XprsCopyLedger.instance
+        ..note(m.key, peer)
+        ..countBluetooth(peer, now);
+      MeshCustodyCounters.custodyOut++;
+      MeshCustodyCounters.carriedCopies++;
+      _log('a copy of ${m.key} -> $peer to carry (kept for the next one)');
+      return;
+    }
     MeshStore.instance.markArchived(m.key);
     MeshCustodyCounters.custodyOut++;
     _log('custody of ${m.key} -> $peer (archived)');
     // Handed to the TARGET ITSELF, not to a carrier: that is delivery, and the
     // internet no longer needs to keep trying. Handing a message to a relay
     // proves nothing about arrival, so only the direct case retires anything.
-    final to = MeshFrame.parse(m.wire)?.to ?? '';
-    if (to.isNotEmpty && to.toUpperCase() == peer.toUpperCase()) {
+    if (to.isNotEmpty && to == peer.toUpperCase()) {
       RnsService.instance.retireLxmfRetriesFor(peer);
     }
   }

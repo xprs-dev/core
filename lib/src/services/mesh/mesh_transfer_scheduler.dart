@@ -320,6 +320,13 @@ class MeshTransferScheduler {
           if (custodian == null) continue;
           final peer = custodian.toUpperCase();
           if (!dialable.containsKey(peer) || blocked(peer)) continue;
+          // Our mail stays in transit after a carrier takes it, so the
+          // best custodian may already hold all of it: nothing to dial for.
+          if (store.pendingFor(peer, table, max: 1,
+                  selfCallsign: MeshService.instance.tableCallsign)
+              .isEmpty) {
+            continue;
+          }
           _dialTo(peer, dial, 'custodian for unreachable $own');
           return;
         }

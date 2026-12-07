@@ -24,51 +24,48 @@ void main() {
     expect(pick, 'X3LAN1');
   });
 
-  test('an adopted radio-only archiver gives way to a LAN volunteer', () {
+  // The adopted archiver is never replaced automatically: copies go to the
+  // stations in reach as well, so there is nothing to gain by switching, and
+  // a switch once left a desktop's mail with an archiver it could not reach
+  // (2026-12-07, X1YQ0M: X3N5K5 -> X32Z4T).
+  test('an adopted radio-only archiver is kept when a LAN one turns up', () {
     final pick = XprsArchiverChoice.pick(
         [o('X3BLE1', 'ble'), o('X3LAN1', 'lan')],
         selfBase: 'X1ME', nowMs: now, current: 'X3BLE1');
-    expect(pick, 'X3LAN1');
+    expect(pick, 'X3BLE1');
   });
 
-  // Right after a start the heard table is empty and fills as stations are
-  // heard: the adopted archiver not heard YET is not gone. It was replaced by
-  // the first other archiver heard, one the station could not reach, and its
-  // mail went nowhere (2026-12-07, X1YQ0M: X3N5K5 -> X32Z4T).
-  test('an adopted archiver not heard yet since the start is kept', () {
-    final pick = XprsArchiverChoice.pick(
-        [o('X32Z4T', 'rns', up: 99999)],
-        selfBase: 'X1ME', nowMs: now, current: 'X3N5K5',
-        currentHeardMs: now - 20 * 60 * 1000);
-    expect(pick, 'X3N5K5');
+  test('an adopted archiver not heard at all is kept', () {
+    expect(
+        XprsArchiverChoice.pick([o('X32Z4T', 'rns', up: 99999)],
+            selfBase: 'X1ME', nowMs: now, current: 'X3N5K5'),
+        'X3N5K5');
+    expect(
+        XprsArchiverChoice.pick(const [],
+            selfBase: 'X1ME', nowMs: now, current: 'X3N5K5'),
+        'X3N5K5');
   });
 
-  test('an adopted archiver unheard past the forget window is replaced', () {
-    final pick = XprsArchiverChoice.pick(
-        [o('X32Z4T', 'rns')],
-        selfBase: 'X1ME', nowMs: now, current: 'X3N5K5',
-        currentHeardMs: now - 13 * 3600 * 1000);
-    expect(pick, 'X32Z4T');
-  });
-
-  test('the forget window survives a start: reconsider keeps the adopted one',
-      () {
-    String? adopted = 'X3N5K5';
+  test('reconsider never changes an adopted archiver', () {
     var changes = 0;
     final kept = XprsArchiverChoice.instance.reconsider(
-        offers: [o('X32Z4T', 'rns')],
+        offers: [o('X32Z4T', 'rns', up: 99999)],
         selfBase: 'X1ME',
         autoEnabled: true,
         configured: const [],
-        adoptedNow: adopted,
-        adoptedHeardMs: now - 60 * 1000,
+        adoptedNow: 'X3N5K5',
         nowMs: now,
-        adopt: (c) {
-          adopted = c;
-          changes++;
-        });
+        adopt: (_) => changes++);
     expect(kept, 'X3N5K5');
     expect(changes, 0);
+  });
+
+  test('ranked: internet and LAN first, a stale claim left out', () {
+    final r = XprsArchiverChoice.ranked(
+        [o('X3BLE1', 'ble', up: 9999), o('X3OLD', 'rns', agoS: 7 * 3600),
+         o('X3RNS1', 'rns')],
+        selfBase: 'X1ME', nowMs: now);
+    expect(r.map((e) => e.callsign), ['X3RNS1', 'X3BLE1']);
   });
 
   test('a radio-only archiver is kept while nothing better is heard', () {

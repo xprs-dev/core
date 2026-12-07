@@ -1319,3 +1319,14 @@ number reads it: the launcher card and the Mesh wapp
 (`hal_station_read {"get":"active"}`). History older than a day is the
 archivers' (a search asks them), never a count here. Test seams:
 `onlineCalls`, `archiveSince`, `nowMs`, `me`; `reset()`.
+
+## Who already has a copy: `XprsCopyLedger` (2026-12-07)
+
+`lib/src/services/xprs/xprs_copy_ledger.dart`. One bounded, in-memory record
+of which stations took a copy of one of our packets (`note`, `has`, `count`),
+and each station's hourly share of Bluetooth copies (`bluetoothRoom`,
+`countBluetooth`). The archiver deposit (`XprsMailbox`) and the Bluetooth
+hand-over (`MeshStore.mayMule`) both read and write it, so a packet is never
+handed to the same station twice whichever lane got there first. Reuse it for
+any new lane that hands our packets to other stations, instead of a second
+"already sent to" set.
