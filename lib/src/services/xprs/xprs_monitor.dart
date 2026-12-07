@@ -102,6 +102,15 @@ class XprsStation {
   /// its own: BLE5 going quiet does not mean the LAN did.
   final Map<String, int> bearers = {};
 
+  /// When it was last heard on each bearer FROM ITS OWN TRANSMITTER: a
+  /// packet with no `via:`, composed in the last ten minutes, and on the LAN
+  /// from an address that sent its own beacon ([XprsMonitor.lanOwners]).
+  /// [bearers] counts relayed copies too, so a LoRa board's beacon re-aired
+  /// onto the LAN by a neighbour reads as "heard on the LAN" there; a wapp
+  /// asking who is in front of it (Check-in: in person over Bluetooth or the
+  /// LAN) reads this instead.
+  final Map<String, int> direct = {};
+
   /// The bearers heard within [window], newest first -- INCLUDING packets that
   /// reached us relayed. Good for "how did I hear this station"; not evidence
   /// of a path TO it. See [bearersDirect].
@@ -314,6 +323,18 @@ class XprsMonitor {
   /// what. Read by [stationsJson] only.
   final Map<String, ({int lastMs, String bearer})> _recent = {};
 
+  /// LAN addresses and the stations whose OWN packets (a beacon,
+  /// `t:observation`, or an ask, `t:command`; no `via:`, a fresh `ts:`) came
+  /// from each. Stations on older builds, and servers answering for others,
+  /// put other people's identities, services, events and Reticulum results
+  /// on the LAN without `via:` (seen 2026-12-07: a server across the
+  /// internet listed as on the LAN), so "no via" alone would put a far
+  /// station in the room. Its beacons and its asks are what a station sends
+  /// for itself only; their address is then that station's, and only that
+  /// address's packets are direct ones. Bounded like XprsLan's peers.
+  final Map<String, Set<String>> lanOwners = {};
+  static const int lanOwnersMax = 64;
+
   /// XPRS stations whose packets reached us over Reticulum -- the internet
   /// lane -- within [rememberedFor]. NOT the air: [offer] refuses that
   /// bearer and always will. Kept apart, under its own name, so a list that
@@ -389,6 +410,9 @@ class XprsMonitor {
     /// delivered on bearer `lan` by the page rather than heard on a radio.
     /// Recorded on the entry; see [XprsStation.viaApi].
     bool viaApi = false,
+    /// Where the bearer got it from: the LAN source address (XprsLan), a
+    /// BLE address, a TCP peer label. Empty when the bearer has none.
+    String peer = '',
   }) {
     if (!kBearers.contains(bearer)) return;
     final from = (p['f'] ?? '').trim().toUpperCase();
@@ -510,7 +534,18 @@ class XprsMonitor {
       if (n.isNotEmpty) st.foreignNick = n;
     }
     // No `via:` means this arrived from the sender's own transmitter.
-    if (!p.has('via')) st.lastDirectMs = now;
+    if (!p.has('via')) {
+      st.lastDirectMs = now;
+      // [XprsStation.direct] is "in front of us now": a packet a station
+      // replays from its store (cmd:history) carries no `via:` either, but
+      // its `ts:` is old. Same rule as XprsIngest's firstHand: composed in
+      // the last ten minutes, or no clock at all (10.7).
+      final sent = xprsParseTs(p['ts']);
+      final fresh = sent == null || (now - sent).abs() <= 10 * 60 * 1000;
+      if (fresh && (bearer != 'lan' || _lanOwn(peer, from, p.type))) {
+        st.direct[bearer] = now;
+      }
+    }
     final carried = xprsVia(p);
     st.lastHops = carried.length;
     st.lastVia = carried.isEmpty ? '' : carried.last;
@@ -532,6 +567,7 @@ class XprsMonitor {
     st.bearers['lan'] = nowMs;
     st.lastMs = nowMs;
     st.lastDirectMs = nowMs;
+    st.direct['lan'] = nowMs;
     st.viaApi = true;
     _bump();
   }
@@ -802,11 +838,29 @@ class XprsMonitor {
     return {'pos': s.pos, if (s.acc > 0) 'acc': s.acc};
   }
 
+  /// A fresh, unrelayed LAN packet from [from] at [peer]: the station's own
+  /// when it is its beacon or its ask (which also make [peer] its address)
+  /// or comes from an address it sent one of those from. See [lanOwners].
+  bool _lanOwn(String peer, String from, String type) {
+    if (type == 'observation' || type == 'command') {
+      if (peer.isEmpty) return true;
+      final owners = lanOwners.remove(peer) ?? <String>{};
+      owners.add(from);
+      lanOwners[peer] = owners; // most recent last
+      if (lanOwners.length > lanOwnersMax) {
+        lanOwners.remove(lanOwners.keys.first);
+      }
+      return true;
+    }
+    return peer.isNotEmpty && (lanOwners[peer]?.contains(from) ?? false);
+  }
+
   void clear() {
     _ring.clear();
     _stations.clear();
     _recent.clear();
     _remote.clear();
+    lanOwners.clear();
     _bump();
   }
 
@@ -856,6 +910,11 @@ class XprsMonitor {
         // not the newest bearer, which a LAN packet a moment ago overwrites.
         'heard': {
           for (final b in s.bearers.entries) b.key: (now - b.value) ~/ 1000,
+        },
+        // The same, counting only packets from its own transmitter (no
+        // `via:`): who is really in front of us on each bearer.
+        'direct': {
+          for (final b in s.direct.entries) b.key: (now - b.value) ~/ 1000,
         },
         if (s.rssi != 0) 'rssi': s.rssi,
         ..._posJson(s, forOwner),

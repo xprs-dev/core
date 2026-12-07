@@ -202,6 +202,7 @@ class PacketGateway {
         rssi: rssi,
         viaApi: viaApi,
         localLink: localLink,
+        peer: peer,
       );
       try {
         onXprsPacket?.call(p, bearer, peer, rssi, text);

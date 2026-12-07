@@ -464,6 +464,7 @@ class XprsIngest {
     int rssi = 0,
     bool viaApi = false,
     bool? localLink,
+    String peer = '',
   }) {
     XprsMonitor.instance.offer(
       p,
@@ -471,6 +472,7 @@ class XprsIngest {
       selfCallsign: selfCallsign,
       rssi: rssi,
       viaApi: viaApi,
+      peer: peer,
     );
 
     // Exact-callsign skip, NOT base: our own echo is noise, but another of
