@@ -875,11 +875,11 @@ class XprsMonitor {
   /// when it is its beacon or its ask (which also make [peer] its address)
   /// or comes from an address it sent one of those from. See [lanOwners].
   ///
-  /// An address that sends the beacons of more than [lanOwnCallsMax] people
-  /// is an archiver replaying them unmarked (an older build), not their
-  /// machine: from then on it speaks first-hand only for stations (`X3`),
-  /// what a server is. A phone sends for its person, the phone's own `X3`
-  /// and a profile or two.
+  /// An address that sends the beacons of two people (`X1`), or of more than
+  /// [lanOwnCallsMax] callsigns, is an archiver replaying them unmarked (an
+  /// older build), not their machine: from then on it speaks first-hand only
+  /// for stations (`X3`), what a server is. A phone sends for its person,
+  /// the phone's own `X3` and perhaps a bot.
   bool _lanOwn(String peer, String from, String type) {
     if (type == 'observation' || type == 'command') {
       if (peer.isEmpty) return true;
@@ -889,8 +889,14 @@ class XprsMonitor {
       }
       final owners = lanOwners.remove(peer) ?? <String>{};
       owners.add(from);
-      if (owners.map((c) => c.split('-').first).toSet().length >
-          lanOwnCallsMax) {
+      final bases = owners.map((c) => c.split('-').first).toSet();
+      // One machine, one person: a phone airs its person's `X1`, its own
+      // `X3` and perhaps a bot. A second person's beacon from the same
+      // address is an archiver replaying (measured on TANK2: the first few
+      // replayed beacons of far-away people were taken as the address's own
+      // while the count threshold alone was still being reached).
+      if (bases.where((c) => c.startsWith('X1')).length > 1 ||
+          bases.length > lanOwnCallsMax) {
         owners.removeWhere((c) => !c.startsWith('X3'));
         lanRelays.add(peer);
         if (lanRelays.length > lanOwnersMax) lanRelays.remove(lanRelays.first);

@@ -53,6 +53,14 @@ void main() {
     expect(firstHand('X1FAR2', t0 + 1000), isEmpty);
   });
 
+  test('a phone airing its person, its device and a bot stays theirs', () {
+    const phone = '192.168.1.30';
+    for (final c in ['X1MINE', 'X3MINE', 'X2MINE']) {
+      expect(hear('t:observation f:$c ts:${ts(t0)}', 'lan', t0, peer: phone), isTrue);
+    }
+    expect(mon.lanRelays, isNot(contains(phone)));
+  });
+
   test('a phone beaconing from its own address is first-hand on the LAN', () {
     expect(hear('t:observation f:X1NEAR ts:${ts(t0)}', 'lan', t0, peer: '192.168.1.20'),
         isTrue);
@@ -83,6 +91,9 @@ void main() {
         isFalse);
     expect(firstHand('X1AAAA', t0 + 30), ['lan'],
         reason: 'heard before the address gave itself away; it ages out');
+    expect(hear('t:observation f:X1BBBB ts:${ts(t0 + 25)}', 'lan', t0 + 25, peer: relay),
+        isFalse,
+        reason: 'from the second person on, the address speaks for nobody');
     expect(firstHand('X1FFFF', t0 + 30), isEmpty);
     expect(hear('t:observation f:X3HOME ts:${ts(t0 + 40)}', 'lan', t0 + 40, peer: relay),
         isTrue,
