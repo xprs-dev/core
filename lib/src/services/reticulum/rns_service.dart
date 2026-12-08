@@ -6282,6 +6282,10 @@ class RnsService {
       // IS the policy: a peer that reached us over the LAN, Bluetooth or LoRa
       // has no route to anywhere else, and its data dies if we refuse it.
       _noteLinkVia(p.destHash, via);
+      // A Reticulum initiator's keepalive on a link we answer: 0xFE back, or
+      // a Python peer closes the idle link as stale. Still handed on below.
+      final ka = RnsLink.keepaliveAnswer(p);
+      if (ka != null) _transport?.sendLinkAware(ka.pack());
     }
     // Connectionless NOSTR-encrypted probe (NPD). Handled FIRST and returned
     // immediately: the whole point is that a "do you have this?" query never
