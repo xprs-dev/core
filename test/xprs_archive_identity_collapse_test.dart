@@ -1,0 +1,45 @@
+// The archive keeps the newest identity row per field of a station. A stated
+// other identity (6.3.3: `idtype:` + `data:`) carries none of the classic
+// fields, and an empty set counted as "all covered": every stated Reticulum
+// identity was deleted as it was filed, so no reader could reach a holder by
+// it (bench 2026-12-08). One row per idtype, the newest, is kept.
+import 'dart:io';
+
+import 'package:test/test.dart';
+import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
+import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+
+void main() {
+  late Directory dir;
+  final a = XprsArchive.instance;
+  final now = DateTime.utc(2026, 12, 8, 12).millisecondsSinceEpoch;
+
+  setUp(() => dir = Directory.systemTemp.createTempSync('xprs-idcollapse'));
+  tearDown(() {
+    a.close();
+    dir.deleteSync(recursive: true);
+  });
+
+  test('a stated identity is kept, the newest per idtype', () {
+    a.init('${dir.path}/a.zx');
+    void say(String w) =>
+        a.admit(XprsPacket.parse(w)!, bearer: 'lan', nowMs: now);
+    say('t:identity f:X3HOLD ts:2026-12-08_11:00:00 k:npub1aaaa');
+    say('t:identity f:X3HOLD ts:2026-12-08_11:00:01 idtype:reticulum data:00112233445566778899aabbccddeeff');
+    say('t:identity f:X3HOLD ts:2026-12-08_11:00:02 idtype:reticulum data:ffeeddccbbaa99887766554433221100');
+    say('t:identity f:X3HOLD ts:2026-12-08_11:00:03 idtype:lxmf data:0123456789abcdef0123456789abcdef');
+    say('t:identity f:X3HOLD ts:2026-12-08_11:00:04 nick:holder');
+    a.flush();
+
+    final wires = [
+      for (final r in a.query(only: 'X3HOLD', types: const ['identity']))
+        '${r['wire']}'
+    ];
+    final ret = wires.where((w) => w.contains('idtype:reticulum')).toList();
+    expect(ret, hasLength(1), reason: 'one per idtype: ${wires.join(' | ')}');
+    expect(ret.single, contains('data:ffeeddcc'), reason: 'the newest');
+    expect(wires.where((w) => w.contains('idtype:lxmf')), hasLength(1));
+    expect(wires.where((w) => w.contains(' k:')), hasLength(1));
+    expect(wires.where((w) => w.contains('nick:')), hasLength(1));
+  });
+}

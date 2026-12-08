@@ -137,6 +137,21 @@ class XprsFetch {
   /// A fetch already open is joined; one that ran in the last
   /// [everyPerStation] is not repeated (false: read what the archive has).
   /// Not skipped in earshot: a publisher's files are not on the air.
+  /// [requestKey], completing when the fetch closes: true when any
+  /// archiver brought rows. For a caller that waits on the identity it asked
+  /// for (a file's holder an archiver named, XprsFileFetch.holderNamed) and
+  /// should act the moment it lands, not on a timer.
+  Future<bool> requestKeys(String call,
+      {String reason = '', List<String> first = const []}) {
+    final key = _keyOf(_kIdentity, _base(call));
+    final open = _open[key];
+    if (open != null) return open.done.future;
+    if (!_request(call, _kIdentity, reason: reason, first: first)) {
+      return Future.value(false);
+    }
+    return _open[key]?.done.future ?? Future.value(false);
+  }
+
   Future<bool> requestFiles(String publisher,
       {String reason = '', List<String> first = const []}) {
     final key = _keyOf(_kFile, _base(publisher));

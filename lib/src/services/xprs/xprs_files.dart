@@ -616,7 +616,7 @@ class XprsFileFetch {
   /// alone, with no message address under it here: its stated Reticulum
   /// identity (6.3.3) is what reaches it, and the archiver that named it
   /// keeps that. mesh_service wires it to XprsFetch.requestKey.
-  void Function(String holder, String namedBy)? holderNamed;
+  Future<bool> Function(String holder, String namedBy)? holderNamed;
 
   /// How long to wait for the bytes once a peer said `202`.
   ///
@@ -804,18 +804,44 @@ class XprsFileFetch {
     // for the fetch (RnsSession) and lets it go when the bytes are in.
     unawaited(CoreHost.requestHub(
         'fetch:${sha.substring(0, 8)}', const Duration(minutes: 15)));
+    want.netRunning.add(h);
+    void failed() {
+      want.netRunning.remove(h);
+      if (want.netAgain.remove(h) && identical(_wants[sha], want)) {
+        want.netStarted.remove(h);
+        _runInternet(sha, h);
+        return;
+      }
+      _retryInternet(sha, h, want);
+    }
+
     unawaited(net(sha, want.ext, h, _destDir[sha]).then((path) {
+      want.netRunning.remove(h);
       if (path != null) {
         _completeFromInternet(sha, path);
       } else {
-        _retryInternet(sha, h, want);
+        failed();
       }
     }).catchError((Object e) {
       LogService.instance.add('XPRS: internet lane for '
           '${sha.substring(0, 8)} from $h failed: $e');
-      _retryInternet(sha, h, want);
+      failed();
       return null;
     }));
+  }
+
+  /// Something that was missing for [h] arrived (its identity): run the
+  /// internet lane for [sha] again now, or as soon as the run in flight
+  /// ends, instead of on the retry timer.
+  void _againNow(String sha, String h) {
+    final want = _wants[sha];
+    if (want == null) return;
+    if (want.netRunning.contains(h)) {
+      want.netAgain.add(h);
+      return;
+    }
+    want.netStarted.remove(h);
+    _runInternet(sha, h);
   }
 
   /// The first wait before the internet lane is tried again for a holder; it
@@ -921,9 +947,16 @@ class XprsFileFetch {
             // The bytes move on a Reticulum link with the holder (plan
             // §2d.7), which needs no message address: only its identity,
             // asked of the archiver that named it. Started now; a first run
-            // that finds no identity yet is tried again (_retryInternet).
-            holderNamed?.call(c, ask.station);
-            _runInternet(ask.sha, NostrCrypto.bareCallsign(c));
+            // that finds no identity yet goes again the moment the identity
+            // lands (_againNow), and on the retry timer otherwise.
+            final h = NostrCrypto.bareCallsign(c);
+            _runInternet(ask.sha, h);
+            final named = holderNamed?.call(c, ask.station);
+            if (named != null) {
+              unawaited(named.then((got) {
+                if (got) _againNow(ask.sha, h);
+              }));
+            }
           }
         }
         // Over only when nobody asked is still to answer.
@@ -1013,6 +1046,11 @@ class _Want {
 
   /// Holders the internet lane was started for.
   final Set<String> netStarted = {};
+
+  /// Holders whose internet run is in flight, and those to run again the
+  /// moment it ends (something it lacked arrived meanwhile).
+  final Set<String> netRunning = {};
+  final Set<String> netAgain = {};
 
   /// How many times it was tried again, per holder.
   final Map<String, int> netTries = {};

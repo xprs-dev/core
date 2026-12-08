@@ -5927,12 +5927,10 @@ class RnsService {
   }
 
   void _noteWappStation(RnsIdentity id, List<int> wire) {
-    final call = _wireFrom(wire);
-    // A person's phone announces xprs/wapp too, and a phone is reached by
-    // LXMF (custody, receipts); binding it here sent its mail down a lane
-    // with neither. A beacon's `lx:` ([noteStationAddress]) proves itself and
-    // binds any callsign; a bare announce binds only a station's.
+    final p = XprsPacket.parse(utf8.decode(wire, allowMalformed: true));
+    final call = _bareUpper(p?['f'] ?? '');
     if (call.isEmpty || xprsKindOf(call) != XprsKind.station) return;
+    if (!_wireIsSenders(p!, call, id)) return;
     // Where its visitor API answers, whatever else it runs: a server-edition
     // station announces LXMF too and is still browsed here, which is a
     // different question from which lane its mail takes.
@@ -5978,20 +5976,22 @@ class RnsService {
     }
   }
 
-  /// The `f:` of a wire, upper case, without parsing the rest: this runs for
-  /// every xprs/wapp announce the hubs carry.
-  static String _wireFrom(List<int> w) {
-    final n = w.length < 160 ? w.length : 160;
-    for (var i = 0; i + 2 < n; i++) {
-      if (w[i] != 0x66 || w[i + 1] != 0x3a) continue; // "f:"
-      if (i > 0 && w[i - 1] != 0x20) continue;
-      var j = i + 2;
-      while (j < w.length && j - i < 22 && w[j] != 0x20) {
-        j++;
-      }
-      return _bareUpper(String.fromCharCodes(w.sublist(i + 2, j)));
-    }
-    return '';
+  /// Whether [p], carried by [id]'s xprs/wapp announce, is the station
+  /// [call]'s own wire and not one it passes on. A station carries other
+  /// stations' wires on that lane: a relay (`via:`), and an archiver's
+  /// answer to a history ask, which replays the stored wires as they were
+  /// signed. Taking every `f:` as the carrier's bound each author to the
+  /// archiver that answered, and a reader then linked to the archiver for a
+  /// file only the author held (bench 2026-12-08). So: no `via:`, no other
+  /// callsign announced by this identity, no signed statement of another
+  /// Reticulum identity (6.3.3) for [call].
+  bool _wireIsSenders(XprsPacket p, String call, RnsIdentity id) {
+    if (p.has('via')) return false;
+    final own = _observed[id.hexHash]?.callsign;
+    if (own != null && own.isNotEmpty && _bareUpper(own) != call) return false;
+    final stated = XprsPeople.instance
+        .reachCall(call, XprsIdType.reticulum, min: XprsIdEvidence.signed);
+    return stated.isEmpty || stated.contains(id.hexHash);
   }
 
   /// True when [callsign] is a station reached on the station lane.
@@ -6715,7 +6715,25 @@ class RnsService {
   RnsIdentity? identityForCallsign(String callsign) {
     final c = _bareUpper(callsign);
     if (c.isEmpty) return null;
-    return _apiStation[c] ?? _wappStation[c] ?? _identityOfCall(c) ?? _identityOfLxmf(c);
+    // What the station signed (6.3.3) outranks what was worked out from
+    // the traffic it was seen in, and a guess that contradicts it is no
+    // answer: with its key not heard yet, [reachIdentity] asks for a path
+    // to the stated identity instead.
+    final stated = XprsPeople.instance
+        .reachCall(c, XprsIdType.reticulum, min: XprsIdEvidence.signed);
+    if (stated.isNotEmpty) {
+      for (final h in stated) {
+        if (_notStation.contains('$c|$h')) continue;
+        final id = _identityByHash(h);
+        if (id != null) return id;
+      }
+      final guess = _apiStation[c] ?? _wappStation[c];
+      return guess != null && stated.contains(guess.hexHash) ? guess : null;
+    }
+    return _apiStation[c] ??
+        _wappStation[c] ??
+        _identityOfCall(c) ??
+        _identityOfLxmf(c);
   }
 
   /// The identity behind [c]'s LXMF destination, from the path to it: every
@@ -6730,9 +6748,10 @@ class RnsService {
 
   /// The identity of one of [c]'s devices, through the people record: the
   /// best-attested Reticulum identity whose key is held.
-  RnsIdentity? _identityOfCall(String c) {
+  RnsIdentity? _identityOfCall(String c,
+      {XprsIdEvidence min = XprsIdEvidence.relayed}) {
     for (final hash
-        in XprsPeople.instance.reachCall(c, XprsIdType.reticulum)) {
+        in XprsPeople.instance.reachCall(c, XprsIdType.reticulum, min: min)) {
       if (_notStation.isNotEmpty && _notStation.contains('$c|$hash')) continue;
       final id = _identityByHash(hash);
       if (id != null) return id;

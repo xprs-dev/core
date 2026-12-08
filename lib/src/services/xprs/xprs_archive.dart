@@ -1878,7 +1878,16 @@ class XprsArchive {
       final fields = <String>{
         for (final f in _identityFields)
           if (p != null && p.has(f)) f,
+        // Another identity of the person (6.3.3): one row per kind, the
+        // newest. It carries none of the fields above, and an empty set is
+        // "all covered": every stated Reticulum identity was deleted as it
+        // was filed, so no reader could ever reach a holder by it (bench
+        // 2026-12-08).
+        if (p != null && (p['idtype'] ?? '').isNotEmpty)
+          'idtype:${p['idtype']!.trim().toLowerCase()}',
       };
+      // A row this rule does not understand is kept, never collapsed away.
+      if (fields.isEmpty) continue;
       final verified = (r['sig'] as int? ?? 0) == XprsSigState.verified.index;
       final covered = verified ? coveredVerified : coveredAny;
       if (fields.every(covered.contains)) {

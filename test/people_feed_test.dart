@@ -191,4 +191,64 @@ void main() {
         people.reachCall('X3ARCH', XprsIdType.reticulum), [got.hexHash]);
     expect(people.reachCall('X3ARCH', XprsIdType.lxmf), hasLength(1));
   });
+
+  group('a station is bound only to its own wires on the xprs/wapp lane', () {
+    // An archiver answers a history ask by replaying stored wires as they
+    // were signed, and a relay passes wires on: taking each `f:` as the
+    // carrier's tied every author to the archiver, and a reader linked to
+    // the archiver for a file only the author held (bench 2026-12-08).
+    Future<RnsIdentity> chat(String call) async {
+      final id = await RnsIdentity.generate();
+      final pkt = await RnsAnnounceBuilder.build(id, 'xprs', const ['chat'],
+          appData: Uint8List.fromList(call.codeUnits));
+      await RnsService.instance
+          .debugObserveAnnounce((await validateAnnounce(RnsPacket.parse(pkt.pack())!))!);
+      return id;
+    }
+
+    Future<void> wapp(RnsIdentity id, String wire) async {
+      final tag = 'xprs'.codeUnits;
+      final pkt = await RnsAnnounceBuilder.build(id, 'xprs', const ['wapp'],
+          appData: Uint8List.fromList([tag.length, ...tag, ...utf8.encode(wire)]));
+      await RnsService.instance
+          .debugObserveAnnounce((await validateAnnounce(RnsPacket.parse(pkt.pack())!))!);
+    }
+
+    String hexOf(RnsIdentity id) =>
+        RnsIdentity.fromPublicKey(id.getPublicKey()).hexHash;
+
+    test('its own wire binds it; another station\'s does not', () async {
+      final rns = RnsService.instance;
+      final arch = await chat('X3ARCV');
+      await wapp(arch, 't:result f:X3ARCV d:X1READ ts:2026-12-08_12:00:00 code:200');
+      expect(rns.identityForCallsign('X3ARCV')?.hexHash, hexOf(arch));
+      // A replayed holder's wire, no via:
+      await wapp(arch, 't:file f:X3HOLD ts:2026-12-08_12:00:01 file:abc.zx size:5');
+      expect(rns.identityForCallsign('X3HOLD'), isNull,
+          reason: 'the archiver carried it; it is not the holder');
+      // A relayed one.
+      await wapp(arch, 't:identity f:X3HLD2 ts:2026-12-08_12:00:02 nick:x via:X3ARCV');
+      expect(rns.identityForCallsign('X3HLD2'), isNull);
+    });
+
+    test('a signed statement outranks a guess, and a contradicting guess is '
+        'no answer', () async {
+      final rns = RnsService.instance;
+      // An identity that never announced a chat callsign carries the wire.
+      final carrier = await RnsIdentity.generate();
+      await wapp(carrier, 't:post f:X3SAID ts:2026-12-08_12:00:03 m:hi');
+      expect(rns.identityForCallsign('X3SAID')?.hexHash, hexOf(carrier),
+          reason: 'with nothing better known, the carrier is the guess');
+      // The station states its own Reticulum identity, signed (6.3.3).
+      final own = await RnsIdentity.generate();
+      people.noteForCall('X3SAID', XprsIdType.reticulum, hexOf(own),
+          evidence: XprsIdEvidence.signed, via: XprsPeople.said);
+      expect(rns.identityForCallsign('X3SAID'), isNull,
+          reason: 'its key is not heard yet: reachIdentity asks for a path');
+      await rns.debugObserveAnnounce((await validateAnnounce(RnsPacket.parse(
+          (await RnsAnnounceBuilder.build(own, 'xprs', const ['files']))
+              .pack())!))!);
+      expect(rns.identityForCallsign('X3SAID')?.hexHash, hexOf(own));
+    });
+  });
 }
