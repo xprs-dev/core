@@ -342,12 +342,6 @@ class WappDelivery {
       'from': p['f'] ?? '',
       'to': p['d'] ?? '',
       'ts': p['ts'] ?? '',
-      // The packet, parsed by the core, in its JSON form (XPRS.md 4.10):
-      // every field by key, `m` the words alone (sig: and via: are their own
-      // keys). A wapp reads `t:poll`'s options or `f:` here and never touches
-      // the wire text: one codec, in the core (2026-12-08), so a change of
-      // the format is one change.
-      'packet': p.toJson(),
       'forUs': forUs,
       if (request) 'request': true,
       'sealed': p.has('x'),
@@ -380,6 +374,15 @@ class WappDelivery {
       'via': p['via'] ?? '',
       'link': p['link'] ?? '',
       'sig': sig,
+      // The packet, parsed by the core, in its JSON form (XPRS.md 4.10):
+      // every field by key, `m` the words alone (sig: and via: are their own
+      // keys). A wapp reads `t:poll`'s options or `f:` here and never touches
+      // the wire text: one codec, in the core (2026-12-08), so a change of
+      // the format is one change.
+      // LAST, after the row's own keys: its fields share names with them
+      // (`sig` the packet's signature vs the row's verdict, `ts`, `via`,
+      // `scope`), and a wapp reading the row's keys must meet those first.
+      'packet': p.toJson(),
     };
     return _publish(topic, row);
   }
