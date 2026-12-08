@@ -1221,6 +1221,21 @@ class RnsService {
     return dest.isNotEmpty && hasPathTo(dest);
   }
 
+  /// Whether a file can be read from [callsign] over Reticulum now or after
+  /// one path request: its identity is known (heard, or stated and signed,
+  /// 6.3.3) though it may have no message address. A phone's device
+  /// callsign is a holder of this kind: no LXMF, its files destination
+  /// reached by the identity ([readRangeFromCallsign], [reachIdentity]).
+  /// [reachableByCallsign] said no for it, so a tap on a file it holds never
+  /// asked it (bench 2026-12-08).
+  bool filesReachable(String callsign) {
+    if (reachableByCallsign(callsign)) return true;
+    final c = _bareUpper(callsign);
+    if (c.isEmpty) return false;
+    return identityForCallsign(c) != null ||
+        XprsPeople.instance.reachCall(c, XprsIdType.reticulum).isNotEmpty;
+  }
+
   /// The presence verdict a screen draws as a dot, decided here once: in reach
   /// when heard on the air lately (XprsMonitor) OR reachable over the
   /// internet (a peer behind the hubs is no air sighting, but a message to it

@@ -276,7 +276,7 @@ class MediaFetch {
     if (station != null) from = station;
     final link = station != null ||
         (from != null && from.isNotEmpty &&
-            RnsService.instance.reachableByCallsign(from)) ||
+            RnsService.instance.filesReachable(from)) ||
         XprsLan.instance.peerCount > 0 ||
         _archiverReachable(from);
     final lanes = (from == null || from.isEmpty)
@@ -325,7 +325,7 @@ class MediaFetch {
         decide(
             size: size ?? MediaRefIndex.instance.describe(ref.sha256)?.size,
             link: (from != null && from.isNotEmpty &&
-                    RnsService.instance.reachableByCallsign(from)) ||
+                    RnsService.instance.filesReachable(from)) ||
                 XprsLan.instance.peerCount > 0 ||
                 _archiverReachable(from),
             bleOnly: false,
@@ -388,7 +388,7 @@ class MediaFetch {
   bool _archiverReachable(String? from) {
     if ((from ?? '').trim().isNotEmpty) return false;
     for (final c in (archivers?.call() ?? const <String>[]).take(askArchivers)) {
-      if (RnsService.instance.reachableByCallsign(c)) return true;
+      if (RnsService.instance.filesReachable(c)) return true;
     }
     return false;
   }

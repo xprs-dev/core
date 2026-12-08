@@ -250,5 +250,17 @@ void main() {
               .pack())!))!);
       expect(rns.identityForCallsign('X3SAID')?.hexHash, hexOf(own));
     });
+
+    test('a holder known only by its identity can be read from', () async {
+      // A phone's device callsign has no LXMF: reachableByCallsign said no,
+      // and a tap on a file it held never asked it (bench 2026-12-08).
+      final rns = RnsService.instance;
+      expect(rns.filesReachable('X3DEVC'), isFalse);
+      final dev = await RnsIdentity.generate();
+      people.noteForCall('X3DEVC', XprsIdType.reticulum, hexOf(dev),
+          evidence: XprsIdEvidence.signed, via: XprsPeople.said);
+      expect(rns.reachableByCallsign('X3DEVC'), isFalse);
+      expect(rns.filesReachable('X3DEVC'), isTrue);
+    });
   });
 }

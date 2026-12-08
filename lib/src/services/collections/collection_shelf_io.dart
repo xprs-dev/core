@@ -44,6 +44,8 @@ import '../media/media_fetch.dart';
 import '../../platform/core_host.dart' show CoreHost;
 import 'package:reticulum/reticulum.dart' show MediaRef;
 import 'collection.dart';
+import 'package:crypto/crypto.dart' show sha256;
+
 import 'collection_book_io.dart';
 import 'collection_follow_io.dart';
 import 'collection_pool_io.dart';
@@ -121,6 +123,10 @@ class XprsCollectionShelf {
   XprsCollectionShelf._();
   static final XprsCollectionShelf instance = XprsCollectionShelf._();
 
+  /// A shelf with every hook as the host has it, for a test of a default
+  /// (the shared [instance]'s hooks are replaced by other tests).
+  static XprsCollectionShelf debugFresh() => XprsCollectionShelf._();
+
   /// What a wapp subscribes to: `{"list":n}` and `{"ready":"<req>"}`.
   static const String changedTopic = 'core.collections';
 
@@ -155,7 +161,9 @@ class XprsCollectionShelf {
     final r = MediaRef.parse(ref.startsWith('file:') ? ref : 'file:$ref');
     if (r == null) return null;
     if (!await MediaFetch.instance.want(r, from: from, size: size, userTapped: true)) return null;
-    return CoreHost.mediaArchive()?.get(ref);
+    // By the parsed reference: the archive reads a token or a bare hash, and
+    // `<b64u>.<ext>` is neither, so this answered null for every file it held.
+    return CoreHost.mediaArchive()?.get(r.token);
   };
 
   /// This profile's callsign, the `f:` of what it submits (a test replaces it).
@@ -851,9 +859,17 @@ class XprsCollectionShelf {
   void open(String req, String id, String filePath) => unawaited(() async {
         try {
           final zx = _localPath(id);
-          final out = await CollectionBookPool.instance.use(zx, (b) async {
+          final own = _own.any((p) => File(p).absolute.path == File(zx).absolute.path);
+          CollectionEntry? elsewhere;
+          var out = await CollectionBookPool.instance.use(zx, (b) async {
             final e = (await b.describe(filePath))?.file;
             if (e == null) throw StateError('$filePath is not in the collection');
+            if (e.byRef && !own) {
+              // Someone else's, listed where it lies on their device: the
+              // bytes are theirs to send (below, with the book let go).
+              elsewhere = e;
+              return '';
+            }
             if (e.byRef) {
               // Where it is on this device: nothing to copy.
               final disk = diskOf(zx, filePath);
@@ -885,11 +901,44 @@ class XprsCollectionShelf {
             }
             return to;
           });
+          final e = elsewhere;
+          if (e != null) out = await _fetchToOpen(id, filePath, e);
           _answer(req, {'opened': await CoreHost.openFile(out)});
         } catch (e) {
           _fail(req, e);
         }
       }());
+
+  static String _sha256Hex(List<int> b) => sha256.convert(b).toString();
+
+  /// A file of a kept collection that its holder lists by reference (where
+  /// it lies on their device, plan-collections §2c): fetched from the
+  /// holder ([fetchFile], which reads it by ranges when the holder serves
+  /// no whole file), checked, and put where [open] hands files on. Opening
+  /// it used to look for the holder's path on this device and fail.
+  Future<String> _fetchToOpen(String id, String filePath, CollectionEntry e) async {
+    String? holder;
+    for (final f in XprsCollectionFollows.instance.follows) {
+      if (f.id == id && f.holder.isNotEmpty) holder = f.holder;
+    }
+    if (holder == null) throw StateError('$filePath: nobody to fetch it from');
+    await _pruneOpened();
+    final d = await Directory('$dir/.opened/${e.shaHex.substring(0, 16)}')
+        .create(recursive: true);
+    final to = '${d.path}/${filePath.split('/').last}';
+    if (await File(to).exists() && await File(to).length() == e.size) return to;
+    final bytes = await fetchFile(xprsFileRefOf(e.shaHex, e.ext), holder, e.size);
+    if (bytes == null) throw StateError('$filePath could not be fetched from $holder');
+    final sum = bytes.length > 1 << 20
+        ? await offThread(_sha256Hex, bytes)
+        : _sha256Hex(bytes);
+    if (sum != e.shaHex) {
+      throw StateError('$filePath from $holder is not the file listed');
+    }
+    await File('$to.part').writeAsBytes(bytes, flush: true);
+    await File('$to.part').rename(to);
+    return to;
+  }
 
   // ── Submissions (plan-collections §2b.3) ──
 

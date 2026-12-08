@@ -7,6 +7,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/xprs/xprs_folder.dart' show xprsFileRefOf;
+import 'package:xprs_core/src/services/media/media_fetch.dart';
+import 'package:reticulum/reticulum.dart' show MediaArchive;
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart' show collectionCallsignOf;
 import 'package:xprs_core/src/services/collections/collection_shelf_io.dart';
@@ -335,6 +339,75 @@ void main() {
 
     expect(shelf.list().single.files, 70);
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('a kept collection\'s file listed by reference is fetched from its '
+      'holder when opened, and checked', () async {
+    // Bench 2026-12-08: a desktop kept a phone's collection, whose files the
+    // phone lists where they lie; Open looked for the phone's path on the
+    // desktop and failed without a word.
+    final src = Directory('${dir.path}/big')..createSync();
+    for (var i = 0; i < 30; i++) {
+      File('${src.path}/clip$i.mp4').writeAsBytesSync(List.filled(200 << 10, i));
+    }
+    shelf.create('c1', 'Big', src.path);
+    final id = (await result('c1'))['id'] as String;
+    await settled();
+    final own = shelf.list().single.path!;
+
+    // Another device keeps a copy: same catalog, nothing of it on its disk.
+    await shelf.stopForTest();
+    final kept = '${dir.path}/kept/copy.zx';
+    Directory('${dir.path}/kept').createSync();
+    File(own).copySync(kept);
+    final fol = XprsCollectionFollows.instance;
+    fol.sendOverride = (_) async {};
+    fol.rangeOverride = (h, ref, off, len) async => null;
+    await fol.keep(id, 'X3HOLD', kept);
+    await shelf.start(dir: '${dir.path}/elsewhere');
+    expect(shelf.list().single.role, 'kept');
+
+    final asked = <String>[];
+    var send = List<int>.filled(200 << 10, 7);
+    shelf.fetchFile = (ref, from, size) async {
+      asked.add(from);
+      return send;
+    };
+    final opened = <String>[];
+    final was = CoreHost.openFile;
+    CoreHost.openFile = (p) async {
+      opened.add(p);
+      return true;
+    };
+    addTearDown(() => CoreHost.openFile = was);
+    shelf.open('o1', id, 'clip7.mp4');
+    expect((await result('o1'))['opened'], isTrue);
+    expect(asked, ['X3HOLD']);
+    expect(File(opened.single).readAsBytesSync(), List.filled(200 << 10, 7));
+
+    // Bytes that are not the file listed are refused.
+    send = List<int>.filled(200 << 10, 9);
+    shelf.open('o2', id, 'clip8.mp4');
+    expect('${(await result('o2'))['error']}', contains('not the file listed'));
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('the default fetch gives the bytes the archive holds', () async {
+    // Bench 2026-12-08: it read the archive with `<b64u>.<ext>`, which the
+    // archive does not take, and answered nothing for a file it held.
+    final store = MediaArchive.forDirectory('${dir.path}/media');
+    final bytes = Uint8List.fromList(List.generate(5000, (i) => i & 0xff));
+    store.putBytes(bytes, 'bin');
+    final sum = sha256.convert(bytes).toString();
+    final wasA = CoreHost.mediaArchive, wasF = MediaFetch.instance.archive;
+    CoreHost.mediaArchive = () => store;
+    MediaFetch.instance.archive = () => store;
+    addTearDown(() {
+      CoreHost.mediaArchive = wasA;
+      MediaFetch.instance.archive = wasF;
+    });
+    final fresh = XprsCollectionShelf.debugFresh();
+    expect(await fresh.fetchFile(xprsFileRefOf(sum, 'bin'), 'X3HOLD', bytes.length),
+        bytes);
+  });
 
   test('an archive nothing names (an interrupted copy) is removed at start', () async {
     await shelf.stopForTest();
