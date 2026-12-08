@@ -111,4 +111,30 @@ void main() {
     expect(lines.join(' | '), contains('callback from '));
     expect(lines.join(' | '), contains('stall_watch_test.dart'));
   });
+
+  test('the minute says how busy it was and the biggest place', () async {
+    final lines = <String>[];
+    final w = StallWatch(report: lines.add, thresholdMs: 1000);
+    await runZoned(() async {
+      final c = StreamController<int>();
+      var n = 0;
+      final got = Completer<void>();
+      c.stream.listen((_) {
+        _busy(5);
+        if (++n == 4) got.complete();
+      });
+      for (var i = 0; i < 4; i++) {
+        c.add(i);
+      }
+      await got.future;
+      await c.close();
+    }, zoneSpecification: w.spec);
+    w.flushBusy();
+    final busy = lines.where((l) => l.startsWith('perf: main isolate busy ')).toList();
+    expect(busy, hasLength(1));
+    expect(busy.single, contains('callback from main.<anonymous closure>'));
+    expect(busy.single, matches(RegExp(r'busy \d+% \(\d+\.\ds/min, \d+ callbacks\)')));
+    expect(lines.where((l) => l.contains(' held ')), isEmpty,
+        reason: 'nothing crossed the threshold');
+  });
 }

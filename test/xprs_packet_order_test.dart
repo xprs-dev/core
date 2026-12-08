@@ -36,7 +36,7 @@ void main() {
     expect(back.encode(), w2, reason: 'the new order round-trips');
   });
 
-  test('the old order still reads, and is written in the new one', () {
+  test('the old order still reads, with the same id and signature', () {
     final signed = xprsSign(XprsPacket.parse('$head m:old style')!, _d);
     final sig = signed['sig']!;
     final old = XprsPacket.parse('$head sig:$sig via:X3AAAA m:old style')!;
@@ -44,7 +44,33 @@ void main() {
     expect(old['sig'], sig);
     expect(xprsVerify(old, pub), XprsSigState.verified);
     expect(xprsIdentifier(old), xprsIdentifier(signed));
-    expect(old.encode(), '$head m:old style sig:$sig via:X3AAAA');
+    expect(old.encode(), '$head sig:$sig via:X3AAAA m:old style',
+        reason: 'written back as it came, for stable readers');
+  });
+
+  test('a stable packet relayed or served again keeps its order', () {
+    // What a 1.16 stable release writes: sig: (and a relay's via:) ahead of
+    // m:, m: last. Its readers take m: to the end of the packet, so a copy
+    // written in the new order would show them the signature as words and
+    // fail its check (2026-12-08).
+    final signed = xprsSign(XprsPacket.parse('$head m:from stable')!, _d);
+    final sig = signed['sig']!;
+    final stable = '$head sig:$sig m:from stable';
+    final p = XprsPacket.parse(stable)!;
+    expect(p.oldOrder, isTrue);
+    expect(p.encode(), stable, reason: 'byte for byte');
+    final relayed = xprsAppendVia(p, 'X3AAAA').encode();
+    expect(relayed, '$head sig:$sig via:X3AAAA m:from stable',
+        reason: 'via: where a stable relay puts it');
+    final again = xprsAppendVia(XprsPacket.parse(relayed)!, 'X3BBBB');
+    expect(again.encode(), '$head sig:$sig via:X3AAAA,X3BBBB m:from stable');
+    expect(xprsVerify(again, pub), XprsSigState.verified);
+    expect(xprsIdentifier(again), xprsIdentifier(signed));
+    expect(xprsSignedText(again), xprsSignedText(signed));
+    // A new packet, and one read in the new order, stay in the new order.
+    expect(signed.oldOrder, isFalse);
+    expect(XprsPacket.parse(signed.encode())!.oldOrder, isFalse);
+    expect(XprsPacket.parse('$head m:plain')!.oldOrder, isFalse);
   });
 
   test('a message that only mentions sig: or via: stays whole', () {

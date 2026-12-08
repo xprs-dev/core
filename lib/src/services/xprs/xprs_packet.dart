@@ -26,7 +26,16 @@ class XprsPacket {
   /// forbid them and dropping one silently would change the identifier.
   final List<MapEntry<String, String>> fields;
 
-  const XprsPacket(this.fields);
+  /// Read from a packet in the order the stable releases up to 1.16 write
+  /// (`sig:` and `via:` ahead of `m:`, `m:` last). It is written back in
+  /// that order, so a packet relayed, archived or served again reaches a
+  /// stable reader as it was said: the old parser reads `m:` to the end, and
+  /// in the new order it would take the signature for words. What is signed
+  /// and the identifier are the same in both orders (`sig:` and `via:` left
+  /// out, `m:` last). New packets are always written in the new order.
+  final bool oldOrder;
+
+  const XprsPacket(this.fields, {this.oldOrder = false});
 
   /// The largest a packet may be on any bearer (`docs/XPRS.md` section 2).
   static const int maxBytes = 250;
@@ -85,6 +94,7 @@ class XprsPacket {
     if (!wire.startsWith('t:')) return null;
 
     final out = <MapEntry<String, String>>[];
+    var old = false;
     var i = 0;
     while (i < wire.length) {
       // `m:` is the message, spaces and colons included (section 4). It is
@@ -94,6 +104,7 @@ class XprsPacket {
       // the message. A packet from before this order (`sig:` and `via:`
       // ahead of `m:`) reads as it always did.
       if (wire.startsWith('m:', i)) {
+        old = out.any((f) => f.key == 'sig' || f.key == 'via');
         final (text, tail) = _trailer(wire.substring(i + 2));
         out.add(MapEntry('m', text));
         out.addAll(tail);
@@ -113,7 +124,7 @@ class XprsPacket {
     }
 
     if (out.isEmpty || out.first.key != 't') return null;
-    return XprsPacket(out);
+    return XprsPacket(out, oldOrder: old);
   }
 
   /// The fields that follow `m:` (section 4): `sig:` then `via:`, read from
@@ -163,6 +174,19 @@ class XprsPacket {
   /// the old order (`sig:`/`via:` ahead of `m:`) comes out in the new one,
   /// with the same identifier and the same signature, which cover neither.
   String encode() {
+    if (oldOrder) {
+      // As it came: every field in order, `m:` last (see [oldOrder]).
+      final rest = <String>[];
+      String? m;
+      for (final f in fields) {
+        if (f.key == 'm') {
+          m ??= 'm:${f.value}';
+        } else {
+          rest.add('${f.key}:${f.value}');
+        }
+      }
+      return [...rest, ?m].join(' ');
+    }
     final head = <String>[];
     final tail = <String>[];
     String? m;
@@ -186,8 +210,9 @@ class XprsPacket {
   ///
   /// Used to derive an identifier (`sig:` and `via:` come out first) and to
   /// build the bytes a signature covers.
-  XprsPacket without(Set<String> keys) =>
-      XprsPacket(fields.where((f) => !keys.contains(f.key)).toList());
+  XprsPacket without(Set<String> keys) => XprsPacket(
+      fields.where((f) => !keys.contains(f.key)).toList(),
+      oldOrder: oldOrder);
 
   /// This packet with [key] set to [value], replacing the first occurrence or
   /// adding it when the key is new. Where it lands on the wire is
@@ -208,7 +233,7 @@ class XprsPacket {
       final at = out.indexWhere((f) => f.key == 'm');
       out.insert(at < 0 ? out.length : at, MapEntry(key, value));
     }
-    return XprsPacket(out);
+    return XprsPacket(out, oldOrder: oldOrder);
   }
 
   /// How many bytes this packet occupies on the wire.

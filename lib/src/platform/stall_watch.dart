@@ -30,6 +30,17 @@
  * once per [deepEvery], and the next slow one is named by the place that
  * registered it: `callback from XprsFoo._onReply (xprs_foo.dart:88)`.
  *
+ * Where the time goes, not only the long holds (2026-12-08): the Hotwav's
+ * main thread was busy more than half of the time with no single hold over
+ * 250 ms to explain it, and Android runs Dart on its main thread, so that
+ * busyness is what ends in "not responding". Every outermost callback's
+ * time is therefore summed, and once a minute one line says how busy the
+ * isolate was and which places took most of it (those of [busyMinMs] or
+ * more, named like the slow ones):
+ *
+ *   perf: main isolate busy 34% (20.4s/min, 8812 callbacks) — callback
+ *         from XprsLan.start (xprs_lan.dart:180) 9.1s/3110, ...
+ *
  * Cost: two clock reads per callback, and a line only for a slow one, at
  * most [maxPerMinute] a minute. A callback inside another (a synchronous
  * stream event) is timed too and marked "inside": the innermost slow one is
@@ -81,6 +92,14 @@ class StallWatch {
   /// Callbacks timed, and how many crossed the threshold (status).
   int timed = 0;
   int slow = 0;
+
+  /// The minute's outermost time, all of it and by place (see above).
+  static const int busyMinMs = 2;
+  int _busyUs = 0;
+  int _busyCalls = 0;
+  int _busyMinute = -1;
+  final Map<String, List<int>> _busyBy = {};
+  final Expando<String> _siteNames = Expando<String>('stall-watch-name');
 
   ZoneSpecification get spec => ZoneSpecification(
         createTimer: (Zone self, ZoneDelegate parent, Zone zone, Duration d,
@@ -176,6 +195,7 @@ class StallWatch {
     _depth--;
     timed++;
     final us = _clock.elapsedMicroseconds - t0;
+    if (_depth == 0) _busy(us, f, site);
     if (us < thresholdMs * 1000) {
       if (_depth == 0) _namedInside = false;
       return;
@@ -214,6 +234,55 @@ class StallWatch {
     } catch (_) {
       // A report that throws must not take the callback's result with it.
     }
+  }
+
+  /// Add one outermost callback to the minute; at a new minute, say the
+  /// last one's share and its biggest places.
+  void _busy(int us, Function f, StackTrace? site) {
+    final minute = _clock.elapsedMilliseconds ~/ 60000;
+    if (minute != _busyMinute) {
+      if (_busyMinute >= 0 && _busyCalls > 0) _sayBusy();
+      _busyMinute = minute;
+      _busyUs = 0;
+      _busyCalls = 0;
+      _busyBy.clear();
+    }
+    _busyUs += us;
+    _busyCalls++;
+    if (us < busyMinMs * 1000) return;
+    String name;
+    if (site != null) {
+      name = _siteNames[site] ??= (_isTimerSite(site)
+          ? 'timer from ${_siteOf(site)}'
+          : 'callback from ${_siteOf(site)}');
+    } else {
+      name = '${f.runtimeType}';
+    }
+    final e = _busyBy.putIfAbsent(name, () => [0, 0]);
+    e[0] += us;
+    e[1]++;
+  }
+
+  /// Say the minute so far now and start a new one (tests; a status page).
+  void flushBusy() {
+    if (_busyCalls > 0) _sayBusy();
+    _busyUs = 0;
+    _busyCalls = 0;
+    _busyBy.clear();
+  }
+
+  void _sayBusy() {
+    final top = _busyBy.entries.toList()
+      ..sort((a, b) => b.value[0].compareTo(a.value[0]));
+    final parts = [
+      for (final e in top.take(6))
+        '${e.key} ${(e.value[0] / 1e6).toStringAsFixed(1)}s/${e.value[1]}',
+    ];
+    try {
+      report('perf: $label busy ${_busyUs ~/ 600000}% '
+          '(${(_busyUs / 1e6).toStringAsFixed(1)}s/min, $_busyCalls callbacks)'
+          '${parts.isEmpty ? '' : ' — ${parts.join(', ')}'}');
+    } catch (_) {}
   }
 
   /// A site taken at a timer's creation, not at a callback's registration.

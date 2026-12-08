@@ -2096,7 +2096,7 @@ class MeshService {
     final fit = xprsNeighbourFit(fresh, envelope, budget);
     var p = envelope.with_('peers', '${fit.peers}');
     p = fit.hears.isEmpty
-        ? XprsPacket(p.fields.where((f) => f.key != 'hears').toList())
+        ? p.without(const {'hears'})
         : p.with_('hears', fit.hears.join(','));
     if (d != null) p = xprsSign(p, d);
 
