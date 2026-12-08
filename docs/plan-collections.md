@@ -633,9 +633,12 @@ follower's choice. A follower's switch decides what happens to the news:
 - How fast `readRange` serves pieces from a large collection on the C61 and
   the Pi, given that each call opens the archive in a worker. If it is too
   slow, keep the archive open in one worker per collection.
-- Whether a collection's catalog can be encrypted for private collections
-  (zx §7 encryption plus the §11.2 audience rule) in the first version, or
-  later.
+- Whether a collection's catalog can be encrypted for collections shared
+  with a few people (zx §7 encryption plus the §11.2 audience rule). Since
+  2026-12-09 a collection is **private** until its owner shares it
+  (`XprsCollectionShelf.create(public:)`, `share`): never announced, not
+  served, its files given to nobody who asks by hash. Only "private" and
+  "everyone" exist; "these people" is this question.
 - How a follower narrows `cmd:history only:X6…` to one folder of the
   collection without a new word (a second `only:` value, or `m:`).
 - Where a submission waits when no moderator is in reach: the holders keep
