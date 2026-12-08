@@ -386,8 +386,8 @@ class XprsRedaction {
   /// `#LOCAL`, `#REGIONAL` and `#GLOBAL` are the undirected rooms: each becomes
   /// a broadcast with no `d:` and its scope (XPRS.md 9.11; global is the
   /// absent field), not an addressed packet. Anything else is a
-  /// station's callsign, or `#` + a group's X5 callsign. `m:` is last by
-  /// grammar and `xr:` precedes it, as in the §6.2.1 worked packet.
+  /// station's callsign, or `#` + a group's X5 callsign. `xr:` precedes
+  /// `m:`, which only `sig:` and `via:` follow, as in the §6.2.1 worked packet.
   @visibleForTesting
   static String redactedWire({
     required String self,

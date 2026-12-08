@@ -526,12 +526,12 @@ void main() {
       final sig = xprsSign(whole, _bob)['sig']!;
       expect((await send(a, '$head n:1/2 m:We set up on the hill.')).status, 202);
       expect(received.where((w) => w.contains('field-day')), isEmpty, reason: 'held');
-      final last = await send(a, '$head n:2/2 sig:$sig m:The wind took the mast twice.');
+      final last = await send(a, '$head n:2/2 m:The wind took the mast twice. sig:$sig');
       expect(last.status, 200);
       expect(last.json['id'], xprsIdentifier(whole));
       expect(received.where((w) => w.contains('field-day')).toList(), [
         '$head n:1/2 m:We set up on the hill.',
-        '$head n:2/2 sig:$sig m:The wind took the mast twice.',
+        '$head n:2/2 m:The wind took the mast twice. sig:$sig',
       ]);
       expect(kept.where((w) => w.contains('field-day')), isEmpty, reason: 'not a room: nothing filed here');
       // An unsigned post that is not a part is still refused, as every wire is.
@@ -548,12 +548,12 @@ void main() {
       final whole = XprsPacket.parse('$head m:look at this\u2028\u2028Antenna survives the storm')!;
       final sig = xprsSign(whole, _bob)['sig']!;
       expect((await send(a, '$head n:1/2 m:look at this\u2028\u2028Antenna')).status, 202);
-      final r = await send(a, '$head n:2/2 sig:$sig m:survives the storm');
+      final r = await send(a, '$head n:2/2 m:survives the storm sig:$sig');
       expect(r.status, 200);
       expect(r.json['id'], xprsIdentifier(whole));
       expect(received.where((w) => w.contains('d:TESTERS')).toList(), [
         '$head n:1/2 m:look at this\u2028\u2028Antenna',
-        '$head n:2/2 sig:$sig m:survives the storm',
+        '$head n:2/2 m:survives the storm sig:$sig',
       ], reason: 'the parts pass on as they came, after the whole was judged');
       // A whole whose signature is somebody else's is refused, and nothing
       // of it passes on.

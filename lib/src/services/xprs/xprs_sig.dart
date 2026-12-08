@@ -53,8 +53,8 @@ Uint8List xprsSignedDigest(XprsPacket p) =>
 
 /// Sign [p] with the private scalar [d], returning the packet with `sig:` set.
 ///
-/// `sig:` is inserted before `m:` when the packet has one, because `m:` must
-/// stay last (section 4) — [XprsPacket.with_] already does that.
+/// `sig:` is written after the message and before any `via:` (section 4:
+/// a packet ends `m:`, `sig:`, `via:`) — [XprsPacket.encode] does that.
 XprsPacket xprsSign(XprsPacket p, BigInt d) =>
     p.with_('sig', XprsCrypto.b85encode(XprsCrypto.sign(xprsSignedDigest(p), d)));
 
