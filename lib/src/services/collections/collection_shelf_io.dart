@@ -30,6 +30,7 @@ import '../../profile/storage_paths.dart';
 import '../../storage/store_db.dart';
 import '../events/wapp_event_broker.dart';
 import '../log_service.dart';
+import '../power_state.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_files.dart';
@@ -197,9 +198,22 @@ class XprsCollectionShelf {
   /// Files listed by reference per version: a version per batch of at most
   /// this many files or [batchMs] of work, so an interrupted job keeps what
   /// it did and a follower sees the collection grow without a version per
-  /// handful of files (a version is a generation of the archive).
-  static int batchMax = 5000;
-  static int batchMs = 30000;
+  /// handful of files (a version is a generation of the archive). Each
+  /// version is signed, counted, served again and may be announced: one
+  /// every 30 s was 100 an hour on a phone (Hotwav, 2026-12-08).
+  static int batchMax = 20000;
+  static int batchMs = 600000;
+
+  /// What a job reads on battery between two charges; past it the job
+  /// waits for the charger and goes on from there when one is plugged in.
+  /// A folder of documents is done at once; one of films waits (a phone
+  /// burned 12% an hour reading one, Hotwav, 2026-12-08).
+  static int batteryBytes = 256 << 20;
+
+  /// Bytes read on battery since the last charge, and the job's count when
+  /// it was last told (-1: not yet).
+  int _batteryRead = 0;
+  int _lastBytes = -1;
 
   /// The worker of the job running now (one at a time: a card is read by
   /// one reader, and each job's progress is honest).
@@ -298,6 +312,7 @@ class XprsCollectionShelf {
     for (final p in [..._own, ...kept]) {
       await _look(p);
     }
+    PowerState.instance.powered.addListener(_onPower);
     _subs
       ..add(follows.changes.listen((_) => _listChanged()))
       ..add(XprsCollectionBook.versions.listen((v) async {
@@ -344,7 +359,15 @@ class XprsCollectionShelf {
   /// Jobs not finished, as saved: `{path, from, at, kind}`.
   final List<Map<String, String>> _pending = [];
 
+  /// Plugged in: what waited for the charger goes on.
+  void _onPower() {
+    if (!PowerState.instance.isPowered) return;
+    _batteryRead = 0;
+    _next();
+  }
+
   Future<void> stopForTest() async {
+    PowerState.instance.powered.removeListener(_onPower);
     _worker?.send('stop');
     _workerIso?.kill(priority: Isolate.immediate);
     _worker = null;
@@ -535,7 +558,13 @@ class XprsCollectionShelf {
     final j = zx == null ? null : _jobs[zx];
     if (j == null) return false;
     j.cancelled = true;
-    if (j.state == 'queued') {
+    if (j.state == 'queued' && j.waits.isNotEmpty) {
+      // Paused half way: its worker runs once to forget what is left.
+      j.waits = '';
+      _pending.firstWhere((x) => x['path'] == zx, orElse: () => {}).remove('waits');
+      _saveShelf();
+      _next();
+    } else if (j.state == 'queued') {
       _jobs.remove(zx);
       _pending.removeWhere((x) => x['path'] == zx);
       _saveShelf();
@@ -566,6 +595,7 @@ class XprsCollectionShelf {
     final job = CollectionJob(
         id: _seen[zx]?.id ?? '', kind: j['kind'] ?? 'add', name: _seen[zx]?.name ?? '')
       ..state = 'queued'
+      ..waits = j['waits'] ?? ''
       .._spec = j;
     _jobs[zx] = job;
     _told(zx, job, force: true);
@@ -575,7 +605,10 @@ class XprsCollectionShelf {
   /// Starts the first job waiting when none runs.
   void _next() {
     if (_worker != null || _starting) return;
-    final first = _jobs.entries.where((e) => e.value.state == 'queued').firstOrNull;
+    final powered = PowerState.instance.isPowered;
+    final first = _jobs.entries
+        .where((e) => e.value.state == 'queued' && (powered || e.value.waits.isEmpty))
+        .firstOrNull;
     if (first == null) return;
     _starting = true;
     unawaited(_runJob(first.key, first.value).whenComplete(() => _starting = false));
@@ -597,6 +630,9 @@ class XprsCollectionShelf {
     }
     job.state = 'running';
     job.phase = 'looking';
+    job.waits = '';
+    job.pausing = false;
+    _lastBytes = -1;
     _told(zxPath, job, force: true);
     if (_jobs.values.where((j) => j.state == 'running').length == 1) {
       await CoreHost.keepAlive.hold('collections');
@@ -610,6 +646,7 @@ class XprsCollectionShelf {
           spec: CollectionJobSpec(zxPath, [(spec['from'] ?? '', spec['at'] ?? '')]),
           batchMax: batchMax,
           batchMs: batchMs,
+          hostHash: CoreHost.hashFiles != null,
           onMessage: (m) => _fromWorker(zxPath, job, key, m));
       _worker = w.to;
       _workerIso = w.iso;
@@ -638,7 +675,27 @@ class XprsCollectionShelf {
         job.bytesDone = m[3] as int;
         job.bytes = m[4] as int;
         job.current = m[5] as String;
+        // Hashed here by the worker: paused as soon as the share is read.
+        // Hashed by the host: paused when the next group is asked for.
+        if (_onBattery(job) && CoreHost.hashFiles == null) _pause(job);
         _told(zxPath, job);
+      case 'hash':
+        final id = m[1];
+        final paths = [for (final p in m[2] as List) p as String];
+        final host = CoreHost.hashFiles;
+        if (_onBattery(job)) {
+          _pause(job);
+          return;
+        }
+        unawaited(() async {
+          List<String?>? out;
+          try {
+            if (host != null) out = await host(paths);
+          } catch (_) {
+            out = null; // the worker hashes them itself
+          }
+          _worker?.send(['hashed', id, out]);
+        }());
       case 'batch':
         final id = m[1];
         final refs = [
@@ -666,6 +723,7 @@ class XprsCollectionShelf {
               '(the first: ${m[3]})');
         }
         _finished = (m[1] as String, m[1] == 'failed' ? m[3] as String? : job.error);
+        if (m[1] == 'paused') _finished = ('paused', null);
       case 'exit':
         final (state, error) = _finished ?? ('failed', job.error ?? 'the work stopped');
         _finished = null;
@@ -676,6 +734,25 @@ class XprsCollectionShelf {
   }
 
   (String, String?)? _finished;
+
+  /// Counts what [job] read on battery since it last told; true when its
+  /// share ([batteryBytes]) is read and it should wait for a charger
+  /// ([_onPower]).
+  bool _onBattery(CollectionJob job) {
+    final last = _lastBytes;
+    _lastBytes = job.bytesDone;
+    if (PowerState.instance.isPowered) return false;
+    if (last >= 0 && job.bytesDone > last) _batteryRead += job.bytesDone - last;
+    return _batteryRead >= batteryBytes && !job.cancelled;
+  }
+
+  void _pause(CollectionJob job) {
+    if (job.pausing) return;
+    job.pausing = true;
+    LogService.instance.add('collections: ${job.name} waits for the charger '
+        '(${job.done} of ${job.files} files read)');
+    _worker?.send('pause');
+  }
 
   /// What the jobs cost since the last `perf:` line (performance.md §8.5),
   /// and the main isolate's share: writing each batch into the collection.
@@ -697,6 +774,25 @@ class XprsCollectionShelf {
   Map<String, int> _lastPerf = {};
 
   void _end(String zxPath, CollectionJob job, String state, String? error) => unawaited(() async {
+        if (state == 'paused') {
+          // Waits for the charger, on the shelf: saved so a restart waits
+          // too, and listed as it is so far.
+          job
+            ..state = 'queued'
+            ..waits = 'charger'
+            ..phase = ''
+            ..pausing = false;
+          _pending.firstWhere((p) => p['path'] == zxPath, orElse: () => {})['waits'] = 'charger';
+          await _saveShelf();
+          await _look(zxPath);
+          _told(zxPath, job, force: true);
+          _listChanged();
+          if (!_jobs.values.any((j) => j.state == 'running')) {
+            await CoreHost.keepAlive.release('collections');
+          }
+          _next();
+          return;
+        }
         job.state = state;
         job.error = state == 'done' ? null : error;
         if (state != 'failed') _pending.removeWhere((p) => p['path'] == zxPath);
@@ -1346,6 +1442,13 @@ class CollectionJob {
   String state = 'running';
   String? error;
   bool cancelled = false;
+
+  /// What a queued job waits for: '' its turn, `charger` a charger (it
+  /// read its share on battery, CollectionShelf.batteryBytes).
+  String waits = '';
+
+  /// Asked to pause, not ended yet.
+  bool pausing = false;
   Map<String, String>? _spec;
 
   /// How far, 0 to 1; 0 while it is still looking (how much there is is
@@ -1363,6 +1466,7 @@ class CollectionJob {
   Map<String, Object?> toJson() => {
         'kind': kind,
         'state': state,
+        if (waits.isNotEmpty) 'waits': waits,
         if (phase.isNotEmpty) 'phase': phase,
         'files': files,
         'done': done,

@@ -23,6 +23,7 @@ import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 import 'dart:typed_data';
+import 'package:xprs_core/src/services/power_state.dart';
 import 'package:xprs_core/src/services/xprs/xprs_files.dart';
 
 void main() {
@@ -431,7 +432,7 @@ void main() {
       }
     }
     XprsCollectionShelf.batchMax = 1500;
-    addTearDown(() => XprsCollectionShelf.batchMax = 5000);
+    addTearDown(() => XprsCollectionShelf.batchMax = 20000);
     final versions = <int>[];
     final sub = XprsCollectionBook.versions.listen((v) => versions.add(v.generation));
     addTearDown(sub.cancel);
@@ -461,5 +462,47 @@ void main() {
     expect((top['folders'] as List).first, {'name': 'd0', 'files': 100});
     shelf.browse('b2', id, 'd3/');
     expect(((await result('b2'))['files'] as List).length, 100);
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('on battery a job reads its share, waits for the charger and goes on; '
+      'the host hashes', () async {
+    final src = Directory('${dir.path}/films')..createSync();
+    // 100 files of 20 KiB: the host gets 64 a group, and the share on
+    // battery (1 MiB) is read by the first.
+    for (var i = 0; i < 100; i++) {
+      File('${src.path}/film$i.mp4').writeAsBytesSync(List.filled(20 << 10, i));
+    }
+    final groups = <int>[];
+    CoreHost.hashFiles = (paths) async {
+      groups.add(paths.length);
+      return [
+        for (final p in paths) sha256.convert(File(p).readAsBytesSync()).toString(),
+      ];
+    };
+    XprsCollectionShelf.batteryBytes = 1 << 20;
+    PowerState.instance.debugPowered(false);
+    addTearDown(() {
+      CoreHost.hashFiles = null;
+      XprsCollectionShelf.batteryBytes = 256 << 20;
+      PowerState.instance.debugPowered(true);
+    });
+
+    final waiting = shelf.jobChanges.firstWhere((j) => j.waits == 'charger');
+    shelf.create('c1', 'Films', src.path);
+    final id = (await result('c1'))['id'] as String;
+    final j = await waiting.timeout(const Duration(minutes: 1));
+    expect(j.state, 'queued');
+    expect(j.toJson()['waits'], 'charger');
+    final part = shelf.list().single.files;
+    expect(part, 64, reason: 'what was read on battery is listed');
+    expect(groups, isNotEmpty, reason: 'hashed by the host, a group at a time');
+
+    // Plugged in: it goes on from there, and reads nothing twice.
+    final read = groups.fold(0, (a, b) => a + b);
+    PowerState.instance.debugPowered(true);
+    await settled();
+    expect(shelf.list().single.files, 100);
+    expect(groups.fold(0, (a, b) => a + b) - read, 100 - part, reason: 'nothing read twice');
+    expect([for (final e in events) if (e['progress'] == id) e].last['state'], 'done');
   }, timeout: const Timeout(Duration(minutes: 3)));
 }

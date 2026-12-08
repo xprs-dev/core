@@ -1454,3 +1454,12 @@ first: [namedBy])`) fetches its identity records from the archiver that named
 it, and the internet lane is started for the holder at once; its one-shot
 retries pick the identity up when it lands. Reuse for any reference that
 names a callsign the reader has never heard.
+
+## Hashing files by the platform: `CoreHost.hashFiles` (2026-12-08)
+
+SHA-256 of many files on disk, in the device's crypto instructions:
+`CoreHost.hashFiles(paths)` answers hex (null for one not read), a group
+per call, off the UI thread (Android: `FileHashBridge.kt`). Null where the
+platform has nothing better; then hash in a worker with `package:crypto`.
+The collection job (`collection_job_io.dart`, `['hash', id, paths]`) is the
+reference for asking it from a worker isolate.

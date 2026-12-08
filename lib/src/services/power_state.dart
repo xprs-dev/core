@@ -98,6 +98,12 @@ class PowerState {
   /// [isPowered] as a notifier, for consumers that act on the change.
   final Observable<bool> powered = Observable(true);
 
+  /// A test's charger: plugged in or not, told as a reading would tell it.
+  void debugPowered(bool on) {
+    _powered = on;
+    powered.value = on;
+  }
+
   /// Last battery percentage read (two-minute poll plus every charge event).
   int get batteryLevel => _level;
 

@@ -18,7 +18,9 @@
  *   looking  walk the folder, compare each file with the index; files known
  *            by their path, size and time go to the catalog at once, the rest
  *            to `todo`
- *   reading  hash what `todo` holds, a MiB at a time
+ *   reading  hash what `todo` holds: by the host (Android's own SHA-256,
+ *            in the phone's crypto instructions) a group of files at a
+ *            time when it can, here a MiB at a time when it cannot
  * The catalog grows a batch at a time (at most [batchMax] files or
  * [batchMs] of work): the main isolate writes the batch into the collection,
  * signed, and acknowledges it; only then are its rows written here, so an
@@ -54,14 +56,19 @@ void collectionFilesSchema(dynamic db) {
 }
 
 /// Starts a job's worker. [onMessage] gets what it says (see [_work]);
-/// the returned port takes `['ack', id]` and `'stop'`.
+/// the returned port takes `['ack', id]`, `['hashed', id, hashes]`,
+/// `'stop'` (cancel: what is left is forgotten) and `'pause'` (what was
+/// read is listed, and the next job on this collection goes on from there).
+/// [hostHash]: the host hashes files (`['hash', id, paths]`), not this
+/// worker.
 Future<({Isolate iso, SendPort to})> collectionJobSpawn(
     {required String store,
     required String? secret,
     required CollectionJobSpec spec,
     required void Function(List msg) onMessage,
-    int batchMax = 5000,
-    int batchMs = 30000}) async {
+    int batchMax = 20000,
+    int batchMs = 600000,
+    bool hostHash = false}) async {
   final port = ReceivePort();
   final ready = Completer<SendPort>();
   port.listen((m) {
@@ -85,6 +92,7 @@ Future<({Isolate iso, SendPort to})> collectionJobSpawn(
         [for (final (f, a) in spec.sources) [f, a]],
         batchMax,
         batchMs,
+        hostHash,
       ],
       debugName: 'collection-job',
       onExit: port.sendPort);
@@ -96,17 +104,22 @@ Future<({Isolate iso, SendPort to})> collectionJobSpawn(
 ///   and their bytes; those already listed, nothing to read)
 /// - `['reading', done, total, bytesDone, bytesTotal, current]` while it reads
 /// - `['batch', id, [[path, size, shaHex], ...]]`, answered with `['ack', id]`
-/// - `['end', state, failed, firstError, perf]`: done, cancelled or failed,
-///   and what it cost (counts and milliseconds)
+/// - `['hash', id, [disk, ...]]` (with [hostHash]), answered with
+///   `['hashed', id, [shaHex or null, ...]]`, or `['hashed', id, null]`
+///   when the host cannot (this worker hashes from then on)
+/// - `['end', state, failed, firstError, perf]`: done, paused, cancelled or
+///   failed, and what it cost (counts and milliseconds)
 Future<void> _work(List a) async {
   final to = a[0] as SendPort;
   final zx = a[3] as String;
   final sources = [for (final s in a[4] as List) ((s as List)[0] as String, s[1] as String)];
   final batchMax = a[5] as int, batchMs = a[6] as int;
+  var hostHash = a[7] as bool;
   final inbox = ReceivePort();
   to.send(['hello', inbox.sendPort]);
-  var stop = false;
+  var stop = false, pause = false;
   final acks = <int, Completer<void>>{};
+  final hashed = <int, Completer<List?>>{};
   inbox.listen((m) {
     if (m == 'stop') {
       stop = true;
@@ -115,9 +128,25 @@ Future<void> _work(List a) async {
         c.completeError(StateError('stopped'));
       }
       acks.clear();
+      for (final c in hashed.values) {
+        c.complete(null);
+      }
+      hashed.clear();
+    }
+    // Paused: the loops end where they are, and what was read is still
+    // written into the collection (the acks are awaited) and kept here; a
+    // group the host has not hashed yet is read first next time.
+    if (m == 'pause') {
+      stop = pause = true;
+      for (final c in hashed.values) {
+        c.complete(null);
+      }
+      hashed.clear();
     }
     if (m is List && m[0] == 'ack') acks.remove(m[1])?.complete();
+    if (m is List && m[0] == 'hashed') hashed.remove(m[1])?.complete(m[2] as List?);
   });
+  var hashId = 0;
   var failed = 0;
   String? firstError;
   // What it cost, for the `perf: collection-job` line (performance.md §8.5).
@@ -290,22 +319,16 @@ Future<void> _work(List a) async {
             'SELECT seq, disk, path, size, mtime FROM todo WHERE zx = ? AND seq > ? ORDER BY seq LIMIT 200',
             [zx, after]);
         if (page.isEmpty) break;
-        for (final r in page) {
-          if (stop) break;
+        // One file read: listed with the next batch when it has a hash.
+        Future<void> read(Map<String, Object?> r, String? sha, {int bytesRead = 0}) async {
           after = r['seq'] as int;
-          final disk = r['disk'] as String, path = r['path'] as String;
-          current = path;
-          final h0 = ms();
-          final sha = await _hash(disk, (n) {
-            bytesDone += n;
-            if (time()) to.send(['reading', done, found, bytesDone, bytes, current]);
-          }, fail);
-          perf['hashMs'] = perf['hashMs']! + ms() - h0;
+          current = r['path'] as String;
+          bytesDone += bytesRead;
           perf['read'] = perf['read']! + 1;
           perf['readBytes'] = perf['readBytes']! + (r['size'] as int);
           done++;
           if (sha != null) {
-            pending.add((path, disk, r['size'] as int, r['mtime'] as int, sha, after));
+            pending.add((current, r['disk'] as String, r['size'] as int, r['mtime'] as int, sha, after));
           }
           if (batchFull()) await flush();
           if (time()) {
@@ -314,10 +337,64 @@ Future<void> _work(List a) async {
             await Future<void>.delayed(Duration.zero);
           }
         }
+
+        var i = 0;
+        while (i < page.length && !stop) {
+          if (hostHash) {
+            // A group for the host: at most 64 files or 256 MiB (one file
+            // of gigabytes alone), so a stop is heard within a second or so.
+            final group = <Map<String, Object?>>[];
+            var groupBytes = 0;
+            while (i + group.length < page.length && group.length < 64) {
+              final r = page[i + group.length];
+              final size = r['size'] as int;
+              if (group.isNotEmpty && groupBytes + size > 256 << 20) break;
+              group.add({for (final k in ['seq', 'disk', 'path', 'size', 'mtime']) k: r[k]});
+              groupBytes += size;
+            }
+            final id = ++hashId;
+            final answer = hashed[id] = Completer<List?>();
+            final h0 = ms();
+            to.send(['hash', id, [for (final r in group) r['disk']]]);
+            final shas = await answer.future;
+            if (shas == null) {
+              // Cancelled, or the host cannot: this worker hashes from here.
+              if (!stop) hostHash = false;
+              continue;
+            }
+            perf['hashMs'] = perf['hashMs']! + ms() - h0;
+            for (var k = 0; k < group.length; k++) {
+              final sha = k < shas.length ? shas[k] as String? : null;
+              if (sha == null) fail('${group[k]['disk']}: not read');
+              await read(group[k], sha, bytesRead: group[k]['size'] as int);
+            }
+            i += group.length;
+            // Told after each group, before the next is asked: what the
+            // owner counts (a battery's share) is never a group behind.
+            to.send(['reading', done, found, bytesDone, bytes, current]);
+            continue;
+          }
+          final row = page[i++];
+          final r = {for (final k in ['seq', 'disk', 'path', 'size', 'mtime']) k: row[k]};
+          current = r['path'] as String;
+          final h0 = ms();
+          final sha = await _hash(r['disk'] as String, (n) {
+            bytesDone += n;
+            if (time()) to.send(['reading', done, found, bytesDone, bytes, current]);
+          }, fail);
+          perf['hashMs'] = perf['hashMs']! + ms() - h0;
+          await read(r, sha);
+        }
       }
       to.send(['reading', done, found, bytesDone, bytes, current]);
     }
     await flush();
+    if (pause) {
+      // Paused (waiting for a charger): what was read is listed, and what
+      // is left stays in `todo` for the next job to read on from.
+      to.send(['end', 'paused', failed, firstError, perf]);
+      return;
+    }
     // Done, or stopped by its owner: nothing to go on with. (A job cut short
     // by the app stopping never gets here, and goes on where it was.)
     db.execute('DELETE FROM walks WHERE zx = ?', [zx]);

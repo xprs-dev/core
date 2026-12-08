@@ -147,6 +147,13 @@ class CoreHost {
   static Future<bool> Function(String path) openFile = (_) async => false;
   static Future<bool> Function(String path) openFolder = (_) async => false;
 
+  /// SHA-256 (hex) of each file at [paths], null for one that cannot be
+  /// read, done by the platform in its own crypto instructions: a phone
+  /// hashes a folder of gigabytes for a collection at a fraction of the
+  /// energy Dart's SHA-256 costs. The answer comes off the UI thread; one
+  /// call is a group of files. Default: none (the core hashes them itself).
+  static Future<List<String?>> Function(List<String> paths)? hashFiles;
+
   /// A position fix to answer a peer who asked where this station is
   /// (XPRS.md 15.1), or null with no location (the default, and the web).
   static Future<({double lat, double lon, double acc})?> Function(

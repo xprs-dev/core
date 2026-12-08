@@ -681,11 +681,20 @@ class MeshStore {
       final hex = meshHashHex(meshHash(target));
       final route = table.routes[hex];
       var give = false;
+      final own = self.isNotEmpty && (r['sender'] as String) == self;
       if (route != null) {
         give = !targetIsNeighbour && route.viaCallsign.toUpperCase() == p;
-      } else if (self.isNotEmpty &&
-          (r['sender'] as String) == self &&
-          !targetIsNeighbour) {
+        // Our own mail stays in transit after a carrier takes it
+        // (custodyTransferred), so the next hop on the route is asked the
+        // ledger like any carrier: once per station. Without it the same
+        // copies went to the one neighbour at every session, ~100 times
+        // each in five minutes (Hotwav, 2026-12-08).
+        if (give && own) {
+          give = mayMule?.call(r['am'] as String,
+                  Uint8List.fromList(r['wire'] as List<int>), p) ??
+              true;
+        }
+      } else if (own && !targetIsNeighbour) {
         // Own mail, unreachable target: every station met carries it, once
         // each (store-and-forward.md 5.5). The row stays in transit after a
         // carrier takes it (MeshCustodyDelegate.custodyTransferred), so the
