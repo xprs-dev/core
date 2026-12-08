@@ -1067,6 +1067,9 @@ class MeshService {
         // source, or the index above has nothing to say.
         XprsFileFetch.instance.onHolder = (shaHex, holder) =>
             mediaArchive.addSource(shaHex, 'callsign', holder.toUpperCase());
+        XprsFileFetch.instance.holderNamed = (holder, namedBy) =>
+            XprsFetch.instance.requestKey(holder,
+                reason: 'holder of a wanted file', first: [namedBy]);
         // `cmd:put` deposits are gated by the operator's archiver policy
         // (§34.3): off until a quota is set, then a direct-link neighbour or a
         // followed author gets in, under the quota ceiling. The bytes land on

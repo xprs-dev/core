@@ -494,7 +494,9 @@ class XprsFileServer {
     if (!directed) return; // silent on a broadcast miss (§8.1)
     final holders = holderIndex?.call(shaHex) ?? const <String>[];
     final tries = triesFor(shaHex, asker: from, self: selfBase);
-    final known = holders.isEmpty ? null : holderSize?.call(shaHex);
+    // The size the index holds for it, whoever it names: a collection's
+    // files are in the holder index, not among the loose holders.
+    final known = holders.isEmpty && tries.isEmpty ? null : holderSize?.call(shaHex);
     unawaited(XprsPublisher.instance.publishWire(XprsPacket.of({
       't': 'result',
       'f': selfBase,
@@ -608,6 +610,13 @@ class XprsFileFetch {
   /// `m:try` (spec 8.1, 12.9.2) and what a later fetch asks first. Nothing
   /// recorded a holder before, so that index was always empty.
   void Function(String shaHex, String holder)? onHolder;
+
+  /// An archiver ([namedBy]) answered a miss naming [holder] in `m:try`
+  /// (12.9.2). A holder is often a device known by its device callsign
+  /// alone, with no message address under it here: its stated Reticulum
+  /// identity (6.3.3) is what reaches it, and the archiver that named it
+  /// keeps that. mesh_service wires it to XprsFetch.requestKey.
+  void Function(String holder, String namedBy)? holderNamed;
 
   /// How long to wait for the bytes once a peer said `202`.
   ///
@@ -896,6 +905,11 @@ class XprsFileFetch {
         LogService.instance.add(
             'XPRS: ${ask.station} refused ${ask.sha.substring(0, 8)} ($code)'
             '${p.has('m') ? ' — ${p['m']}' : ''}');
+        // An archiver's miss states the size its index holds (12.9.2), as a
+        // holder's 202 does: the length the pieces are cut by.
+        final said = int.tryParse(p['size'] ?? '') ?? 0;
+        final w = _wants[ask.sha];
+        if (w != null && said > 0 && w.exactSize == 0) w.exactSize = said;
         // It may have said who does hold it (`m:try`, spec 8.1, 12.9, 30.2).
         // One hop: a holder we were sent to is not asked where to go next.
         if (!ask.redirected) {
@@ -903,7 +917,13 @@ class XprsFileFetch {
               NostrCrypto.bareCallsign(_wants[ask.sha]?.self ?? '');
           for (final c in xprsTryCallsigns(p['m'])) {
             if (NostrCrypto.bareCallsign(c) == self) continue;
-            _askHolder(ask.sha, c, redirected: true);
+            if (!_askHolder(ask.sha, c, redirected: true)) continue;
+            // The bytes move on a Reticulum link with the holder (plan
+            // §2d.7), which needs no message address: only its identity,
+            // asked of the archiver that named it. Started now; a first run
+            // that finds no identity yet is tried again (_retryInternet).
+            holderNamed?.call(c, ask.station);
+            _runInternet(ask.sha, NostrCrypto.bareCallsign(c));
           }
         }
         // Over only when nobody asked is still to answer.

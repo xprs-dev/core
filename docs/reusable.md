@@ -1436,3 +1436,21 @@ A claim the other side forgets unless renewed: said on change, again after
 event that means the other side never heard it (`MeshService.archiversChanged`).
 The decision is a pure function, tested without a profile. Fits any record a
 holder keeps alive at the archivers.
+
+### Read a whole file from one holder by ranges — `RnsService.fetchByRangesFrom`
+
+`fetchByRangesFrom(fileHash, callsign)` reads a file in 1 MB ranges over one
+kept link (`readRangeFromCallsign`), learns the size from the first range,
+and verifies the SHA-256 off the UI isolate (`offThread`). For a holder that
+serves ranges and pieces only (a collection's files served where they lie)
+and has published no piece list. Capped by `rangeFetchMaxBytes`; past it, the
+piece engine. `fetchFileFromCallsign` falls back to it on both of its paths.
+
+### Ask an archiver about a holder it named — `XprsFileFetch.holderNamed`
+
+A `404 m:try <holder>` names a device the reader may have no address for.
+`holderNamed(holder, namedBy)` (wired to `XprsFetch.requestKey(holder,
+first: [namedBy])`) fetches its identity records from the archiver that named
+it, and the internet lane is started for the holder at once; its one-shot
+retries pick the identity up when it lands. Reuse for any reference that
+names a callsign the reader has never heard.

@@ -6558,7 +6558,9 @@ class RnsService {
     final dest = _chatDestFor(callsign);
     if (dest != null &&
         _transport?.pathFor(_bytesFromHex(dest) ?? Uint8List(0)) != null) {
-      return fetchFileFrom(fileHash, dest, timeout: timeout);
+      // A holder serving a collection where it lies answers ranges only.
+      return await fetchFileFrom(fileHash, dest, timeout: timeout) ??
+          await fetchByRangesFrom(fileHash, callsign);
     }
     // No chat announce heard from it, but the station is known another way
     // (XprsPeople): every destination of a node hangs off one identity, so
@@ -6567,7 +6569,59 @@ class RnsService {
     if (!_up || f == null) return null;
     final id = await reachIdentity(callsign, aspects: _aspectsFiles);
     if (id == null) return null;
-    return f.fetch(fileHash, id, timeout: timeout);
+    return await f.fetch(fileHash, id, timeout: timeout) ??
+        await fetchByRangesFrom(fileHash, callsign);
+  }
+
+  static List<int> _sha256Of(Uint8List b) => crypto.sha256.convert(b).bytes;
+
+  /// The most [fetchByRangesFrom] takes in memory; past it a file is the
+  /// piece engine's (plan-collections §2d.7).
+  static int rangeFetchMaxBytes = 64 << 20;
+
+  /// [fileHash] from [callsign] read by byte ranges and verified by its
+  /// hash. A holder serving a collection's files where they lie (plan
+  /// -collections §2c) answers ranges and pieces, never the whole file at
+  /// once, and has published no piece list: this is how such a holder,
+  /// named by an archiver (`404 m:try`, 12.9.2), is read. The first range
+  /// says the size; one link carries every range (FileTransferNode
+  /// .readRange). Null when not reached, too large, or the bytes are wrong.
+  Future<Uint8List?> fetchByRangesFrom(
+      Uint8List fileHash, String callsign) async {
+    const step = 1 << 20;
+    final tag = _hex(fileHash).substring(0, 8);
+    final first = await readRangeFromCallsign(callsign, fileHash, 0, step);
+    if (first == null) return null;
+    final size = first.size;
+    if (size <= 0 || size > rangeFetchMaxBytes) {
+      LogService.instance.add('RNS/files: $tag from $callsign: $size bytes, '
+          'not read by ranges');
+      return null;
+    }
+    final out = BytesBuilder(copy: false)..add(first.bytes);
+    while (out.length < size) {
+      final at = out.length;
+      final r = await readRangeFromCallsign(
+          callsign, fileHash, at, size - at < step ? size - at : step);
+      if (r == null || r.bytes.isEmpty) {
+        LogService.instance.add(
+            'RNS/files: $tag from $callsign: stopped at $at of $size bytes');
+        return null;
+      }
+      out.add(r.bytes);
+    }
+    final bytes = out.takeBytes();
+    // Off the UI isolate: up to [rangeFetchMaxBytes] of hashing.
+    final got = bytes.length > step
+        ? await offThread(_sha256Of, bytes)
+        : crypto.sha256.convert(bytes).bytes;
+    if (bytes.length != size || _hex(Uint8List.fromList(got)) != _hex(fileHash)) {
+      LogService.instance.add('RNS/files: $tag from $callsign: bytes do not '
+          'match the hash, dropped');
+      return null;
+    }
+    LogService.instance.add('RNS/files: $tag from $callsign: $size bytes by ranges');
+    return bytes;
   }
 
   /// The ([app], [aspects]) destination (hex) of the identity whose hash is
