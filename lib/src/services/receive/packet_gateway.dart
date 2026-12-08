@@ -121,9 +121,22 @@ class PacketGateway {
   /// enough to stop answering (the Hotwav, 2026-12-08: 7709 datagrams in four
   /// minutes, 497 different). Short, so a command said again because its
   /// answer was lost is still heard and answered again.
+  ///
+  /// A signed packet is known again by its signature, whatever its `via:`
+  /// says (the owner, 2026-12-08): every relayed copy carries the author's
+  /// signature unchanged, and differs only in the one field nobody signs.
+  /// Those copies are kept off the funnel for [repeatMs] on the same bearer,
+  /// but are still shown to [onRepeat]: hearing somebody else relay it is
+  /// what makes a waiting repeater stand down (13.2.1), and without it
+  /// every phone would relay what it no longer hears relayed.
   static int echoes = 0;
   static const int echoMs = 2000;
+  static const int repeatMs = 10000;
   static final Map<int, int> _echo = {};
+
+  /// A signed packet heard again on [bearer] within [repeatMs], kept off the
+  /// funnel (see [echoes]). MeshService hands it to the digipeater.
+  static void Function(XprsPacket p, String bearer, String wire)? onRepeat;
 
   /// Set by tests to observe every arrival without standing up a radio.
   /// One slot, like the funnel's own hooks.
@@ -144,6 +157,7 @@ class PacketGateway {
     translatedTwice = 0;
     echoes = 0;
     _echo.clear();
+    onRepeat = null;
     XprsGatewayDedup.instance.debugReset();
     onFrame = null;
     onXprsPacket = null;
@@ -162,14 +176,14 @@ class PacketGateway {
   /// internal flag, never a word on the wire. [localLink] says whether that
   /// visitor is on the station's own network, which is what decides whether
   /// the hearing is radio truth for the gossip's durable layer (12.9.4).
-  /// FNV-1a over the bytes, the bearer and the sender: microseconds, where
-  /// the copy it saves costs a parse, a signature check and the funnel.
-  static bool _isEcho(Uint8List bytes, String bearer, String peer) {
+  /// FNV-1a over [bytes] and [salt]: microseconds, where the copy it saves
+  /// costs a signature check and the whole funnel.
+  static bool _seenAgain(List<int> bytes, String salt, int windowMs) {
     var h = 0x811c9dc5;
     for (final b in bytes) {
       h = ((h ^ b) * 0x01000193) & 0xffffffff;
     }
-    for (final c in '$bearer|$peer'.codeUnits) {
+    for (final c in salt.codeUnits) {
       h = ((h ^ c) * 0x01000193) & 0xffffffff;
     }
     h = (h << 8) ^ bytes.length;
@@ -177,12 +191,12 @@ class PacketGateway {
     final had = _echo[h];
     _echo[h] = now;
     if (_echo.length > 512) {
-      _echo.removeWhere((_, ms) => now - ms > echoMs);
+      _echo.removeWhere((_, ms) => now - ms > repeatMs);
       while (_echo.length > 512) {
         _echo.remove(_echo.keys.first);
       }
     }
-    return had != null && now - had <= echoMs;
+    return had != null && now - had <= windowMs;
   }
 
   RxVerdict receive(
@@ -213,16 +227,30 @@ class PacketGateway {
       return _done(bearer, lane, RxVerdict.session);
     }
 
-    if (peer.isNotEmpty && _isEcho(bytes, bearer, peer)) {
-      echoes++;
-      return _done(bearer, lane, RxVerdict.ignored);
-    }
-
     // Text from here down. `allowMalformed` because a frame off the air is
     // not a promise of valid UTF-8, and a decode throw would take the whole
     // receive path down with it.
     final text = utf8.decode(bytes, allowMalformed: true);
     final p = XprsPacket.parse(text);
+    if (p != null && peer.isNotEmpty) {
+      final sig = p['sig'];
+      final again = sig != null && sig.isNotEmpty
+          // Direct and relayed counted apart: the author's own copy says it
+          // is in range, which a relay's copy heard first must not hide.
+          ? _seenAgain(utf8.encode('$bearer|$sig|${p.has('via')}'), '', repeatMs)
+          : _seenAgain(bytes, '$bearer|$peer', echoMs);
+      if (again) {
+        echoes++;
+        if (sig != null && sig.isNotEmpty) {
+          try {
+            onRepeat?.call(p, bearer, text);
+          } catch (e) {
+            LogService.instance.add('Gateway: repeat handler threw: $e');
+          }
+        }
+        return _done(bearer, lane, RxVerdict.ignored);
+      }
+    }
     if (p != null && XprsGatewayDedup.instance.duplicate(p)) {
       translatedTwice++;
       return _done(bearer, lane, RxVerdict.ignored);

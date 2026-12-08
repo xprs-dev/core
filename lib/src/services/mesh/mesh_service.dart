@@ -1455,6 +1455,16 @@ class MeshService {
     // What to do with a packet once the funnel has seen it -- repeating and
     // beacon reading -- for every bearer, not just this radio.
     PacketGateway.onXprsPacket = _onXprsHeard;
+    // A signed packet heard again (another relay's copy) skips the funnel
+    // but still reaches the repeater: it is what cancels ours (13.2.1).
+    PacketGateway.onRepeat = (p, bearer, wire) {
+      final from = (p['f'] ?? '').trim().toUpperCase();
+      final t = _table;
+      if (t == null || from.isEmpty || from == t.selfCallsign.toUpperCase()) {
+        return;
+      }
+      digipeater.heard(p, wire, bearer);
+    };
     // Leaves listen too: extended SCANNING is a separate controller capability
     // from extended advertising, so a phone that can't beacon (e.g. C61) may
     // still hear the street. Idempotent; harmless where unsupported.
