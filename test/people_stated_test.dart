@@ -98,6 +98,20 @@ void main() {
       expect(profiles.identitiesStated, greaterThan(0));
     });
 
+    test('a device\'s stated Reticulum identity reaches its X3', () {
+      // T never heard X3ADKF's announce (it is a client of another hub), but
+      // the device's own signed word names its identity: enough to ask a
+      // path for it (RnsService.reachIdentity).
+      final w = XprsPublisher.composeIdentityStatement(
+          call: 'X3ADKF',
+          idtype: 'reticulum',
+          values: ['AB' * 16],
+          ts: '2026-12-08_10:00:00',
+          signingKey: _d)!;
+      profiles.offer('X3ADKF', XprsPacket.parse(w)!);
+      expect(people.reachCall('X3ADKF', XprsIdType.reticulum), ['ab' * 16]);
+    });
+
     test('the newest packet of a kind replaces the kind', () {
       profiles.offer('X1QZ3N',
           _say('ble', ['A4:CF:12:0B:7E:31'], ts: '2026-11-21_10:00:00'));

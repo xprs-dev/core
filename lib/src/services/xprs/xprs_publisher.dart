@@ -1555,12 +1555,47 @@ class XprsPublisher {
     final active = NostrCrypto.bareCallsign(
             ProfileService.instance.activeProfile?.wireCallsign ?? '')
         .toUpperCase();
-    if (!dev.ready || dev.callsign == active) return const {};
-    final wire = deviceIdentityWire();
-    if (wire == null) return const {};
-    final air = await _fanOut([wire], slot: 'identity:device');
-    XprsIngest.own(wire, bearer: air.carriedBy ?? 'none');
-    return air.report;
+    if (!dev.ready) return const {};
+    final report = <String, String>{};
+    final wire = dev.callsign == active ? null : deviceIdentityWire();
+    if (wire != null) {
+      final air = await _fanOut([wire], slot: 'identity:device');
+      XprsIngest.own(wire, bearer: air.carriedBy ?? 'none');
+      report.addAll(air.report);
+    }
+    // Which Reticulum identity this device answers on, said by its X3. Rare
+    // like the other statements: when it changed, else once a day.
+    final ret = deviceReticulumWire();
+    final h = RnsService.instance.identityHex ?? '';
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (ret != null &&
+        (h != _retStated || nowMs - _retStatedAt > 24 * 3600 * 1000)) {
+      _retStated = h;
+      _retStatedAt = nowMs;
+      final air = await _fanOut([ret], slot: 'identity:reticulum');
+      XprsIngest.own(ret, bearer: air.carriedBy ?? 'none');
+      report.addAll(air.report);
+    }
+    return report;
+  }
+
+  String _retStated = '';
+  int _retStatedAt = 0;
+
+  /// This device's Reticulum identity, stated and signed by its X3 (6.3.3,
+  /// `idtype:reticulum`): how a station that never heard the device's
+  /// announce (a client of another hub) learns which identity to ask a path
+  /// for (RnsService.reachIdentity). Null before both are up.
+  String? deviceReticulumWire({String? ts}) {
+    final dev = DeviceIdentity.instance;
+    final h = RnsService.instance.identityHex;
+    if (!dev.ready || h == null || h.isEmpty) return null;
+    return composeIdentityStatement(
+        call: dev.callsign,
+        idtype: XprsIdType.reticulum,
+        values: [h],
+        ts: ts ?? xprsNowTs(),
+        signingKey: dev.scalar);
   }
 
   /// [publishDeviceIdentity]'s wire without airing it, for a deposit.
@@ -1583,9 +1618,11 @@ class XprsPublisher {
   Future<void> depositIdentity() async {
     final wire = ownIdentityWire();
     final dev = deviceIdentityWire();
+    final ret = deviceReticulumWire();
     final wires = [
       if (wire != null) wire,
       if (dev != null && dev != wire) dev,
+      if (ret != null) ret,
     ];
     if (wires.isNotEmpty) depositArchivers(wires, what: 'identity');
   }

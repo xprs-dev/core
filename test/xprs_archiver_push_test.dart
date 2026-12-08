@@ -151,6 +151,19 @@ void main() {
           2);
     });
 
+    test('a stated identity goes beside the binding, once an hour per kind',
+        () {
+      expect(offer('t:identity f:X3ADKF ts:${at(9)} k:npub1adkf'), 2);
+      final ret = 't:identity f:X3ADKF ts:${at(8)} idtype:reticulum '
+          'data:${'ab' * 16}';
+      expect(offer(ret), 2, reason: 'another kind than the binding');
+      expect(
+          offer('t:identity f:X3ADKF ts:${at(5)} idtype:reticulum '
+              'data:${'cd' * 16}'),
+          0,
+          reason: 'the same kind, minutes later');
+    });
+
     test('a record whose author has no key here waits for the key', () {
       final known = <String>{};
       final asked = <(String, String)>[];

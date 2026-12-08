@@ -457,6 +457,18 @@ The presence dot's verdict (heard on the air OR reachable over the internet)
 is computed here once; screens read it. A second place that combines the same
 sources is the bug "Who is on the mesh, decided once" (architecture.md) names.
 
+### Reach a station known only by its identity hash — `RnsService.reachIdentity`
+
+A callsign whose announce never reached us (a client of another hub, which
+does not pass its clients' announces on) is still reachable when its device
+stated its Reticulum identity (`t:identity f:<X3> idtype:reticulum
+data:<hash>`, aired and deposited by `XprsPublisher.publishDeviceIdentity`,
+filed by `XprsPeople`). `reachIdentity(call, aspects:)` returns the identity
+at once when its key is held, else computes the destination from the hash
+(`RnsService.destOfIdentityHash`, pure) and waits on `pathTo` (the path
+answer carries the key), 15 s at most. Use it wherever a callsign must
+become an identity to open a link; `fetchFileFromCallsign` does.
+
 ### A fetch the core times, a screen merges — `FeedBackfill` (`services/social/feed_backfill.dart`)
 
 The pattern for "keep pulling X from peers while a page is open": the core

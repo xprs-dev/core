@@ -46,7 +46,9 @@ class XprsArchiverPush {
 
   /// A key binding (`t:identity`) is what lets the next archiver check
   /// everything else its author says, so it goes too; but a station airs
-  /// one every few minutes, so one per author per this long.
+  /// one every few minutes, so one per author and kind per this long: the
+  /// binding is one kind, and each `idtype:` statement (6.3.3, such as the
+  /// device's Reticulum identity) is another, so one never starves the next.
   static const int identityEveryMs = 60 * 60 * 1000;
 
   /// At most this many peers per packet.
@@ -143,7 +145,8 @@ class XprsArchiverPush {
       return 0;
     }
     if (p.type == 'identity') {
-      final who = (p['f'] ?? '').split('-').first.trim().toUpperCase();
+      final who = '${(p['f'] ?? '').split('-').first.trim().toUpperCase()}'
+          '|${(p['idtype'] ?? '').trim().toLowerCase()}';
       final last = _identityAt[who];
       if (last != null && now - last < identityEveryMs) return 0;
       if (_identityAt.length >= _remembered) {

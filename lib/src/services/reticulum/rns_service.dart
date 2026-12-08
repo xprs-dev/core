@@ -6552,12 +6552,70 @@ class RnsService {
     // (XprsPeople): every destination of a node hangs off one identity, so
     // its file destination follows from any of them.
     final f = _files;
-    final id = identityForCallsign(callsign);
-    if (!_up || f == null || id == null) {
-      LogService.instance.add('RNS/files: no route to callsign "$callsign"');
+    if (!_up || f == null) return null;
+    final id = await reachIdentity(callsign, aspects: _aspectsFiles);
+    if (id == null) return null;
+    return f.fetch(fileHash, id, timeout: timeout);
+  }
+
+  /// The ([app], [aspects]) destination (hex) of the identity whose hash is
+  /// [identityHex], without its key: a destination hash is the name hash
+  /// and the identity hash, nothing else (RnsDestination.hash). Null when
+  /// [identityHex] is not 32 hex characters.
+  static String? destOfIdentityHash(
+      String identityHex, String app, List<String> aspects) {
+    final h = identityHex.trim().toLowerCase();
+    if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(h)) return null;
+    final nh = RnsDestination.nameHash(app, aspects);
+    final b = Uint8List(nh.length + 16)..setRange(0, nh.length, nh);
+    for (var i = 0; i < 16; i++) {
+      b[nh.length + i] = int.parse(h.substring(i * 2, i * 2 + 2), radix: 16);
+    }
+    final d = RnsCrypto.truncatedHash(b);
+    return d.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  /// [callsign]'s Reticulum identity, reached when only its hash is known.
+  ///
+  /// A station that never heard the device's announce (a client of another
+  /// hub, which does not pass its clients' announces on) may still know the
+  /// identity's hash: the device states it, signed by its X3 (XPRS.md
+  /// 6.3.3, `idtype:reticulum`), and archivers pass that on. Every
+  /// destination of a node follows from the hash alone, so the path to its
+  /// ([app], [aspects]) destination is asked for; a transport node that
+  /// holds it answers with the announce, which carries the key. Waits on
+  /// that announce ([pathTo]), at most [within]. Null, logged as "no path"
+  /// or "unknown", when neither works.
+  Future<RnsIdentity?> reachIdentity(String callsign,
+      {String? app,
+      List<String>? aspects,
+      Duration within = const Duration(seconds: 15)}) async {
+    final known = identityForCallsign(callsign);
+    if (known != null) return known;
+    final c = _bareUpper(callsign);
+    if (c.isEmpty) return null;
+    final hashes = [
+      for (final h
+          in XprsPeople.instance.reachCall(c, XprsIdType.reticulum))
+        if (!_notStation.contains('$c|$h')) h,
+    ].take(3).toList();
+    if (hashes.isEmpty || _transport == null) {
+      LogService.instance.add('RNS: no Reticulum identity known for "$c"');
       return null;
     }
-    return f.fetch(fileHash, id, timeout: timeout);
+    await Future.wait([
+      for (final h in hashes)
+        if (destOfIdentityHash(h, app ?? _app, aspects ?? _aspects)
+            case final dest?)
+          pathTo(dest, within: within),
+    ]);
+    for (final h in hashes) {
+      final id = _identityByHash(h);
+      if (id != null) return id;
+    }
+    LogService.instance.add('RNS: no path to "$c" (${hashes.length} '
+        'stated identit${hashes.length == 1 ? 'y' : 'ies'} asked for)');
+    return null;
   }
 
   /// The Reticulum identity of [callsign], from whatever taught it: its chat
