@@ -86,7 +86,7 @@ void main() {
     File('${src.path}/Old/first.mp4').writeAsStringSync('old talk');
     File('${src.path}/.hidden').writeAsStringSync('not shared');
 
-    shelf.create('c1', 'Field talks', src.path);
+    shelf.create('c1', 'Field talks', src.path, public: true);
     final made = await result('c1');
     final id = made['id'] as String;
     // Its id is its own X6, whose key signs it (plan-collections §2b.1).
@@ -160,7 +160,7 @@ void main() {
   test('somebody submits a file; a moderator accepts one and refuses another', () async {
     final src = Directory('${dir.path}/days')..createSync();
     File('${src.path}/a.txt').writeAsStringSync('a');
-    shelf.create('c1', 'Field days', src.path);
+    shelf.create('c1', 'Field days', src.path, public: true);
     final x6 = (await result('c1'))['id'] as String;
     await settled();
     final sent = <String>[];
@@ -200,7 +200,7 @@ void main() {
   test('a moderator decides a submission; the device with the key adds it', () async {
     final src = Directory('${dir.path}/days')..createSync();
     File('${src.path}/a.txt').writeAsStringSync('a');
-    shelf.create('c1', 'Field days', src.path);
+    shelf.create('c1', 'Field days', src.path, public: true);
     final x6 = (await result('c1'))['id'] as String;
     await settled();
     final sent = <String>[];
@@ -302,7 +302,7 @@ void main() {
     for (var i = 0; i < 30; i++) {
       File('${src.path}/clip$i.mp4').writeAsBytesSync(List.filled(200 << 10, i));
     }
-    shelf.create('c1', 'Big', src.path);
+    shelf.create('c1', 'Big', src.path, public: true);
     final id = (await result('c1'))['id'] as String;
     await settled();
 
@@ -350,7 +350,7 @@ void main() {
     for (var i = 0; i < 30; i++) {
       File('${src.path}/clip$i.mp4').writeAsBytesSync(List.filled(200 << 10, i));
     }
-    shelf.create('c1', 'Big', src.path);
+    shelf.create('c1', 'Big', src.path, public: true);
     final id = (await result('c1'))['id'] as String;
     await settled();
     final own = shelf.list().single.path!;
@@ -438,7 +438,7 @@ void main() {
     addTearDown(sub.cancel);
     final t = Stopwatch()..start();
     final firstWord = shelf.jobChanges.first;
-    shelf.create('c1', 'Card', src.path);
+    shelf.create('c1', 'Card', src.path, public: true);
     final id = (await result('c1'))['id'] as String;
     // Told before a single file is read: it is looking at the folder.
     final j = await firstWord;
@@ -447,7 +447,7 @@ void main() {
     // A second collection waits for the first.
     final other = Directory('${dir.path}/other')..createSync();
     File('${other.path}/a.txt').writeAsStringSync('a');
-    shelf.create('c2', 'Other', other.path);
+    shelf.create('c2', 'Other', other.path, public: true);
     await result('c2');
     expect([for (final x in shelf.jobs) x.state], ['running', 'queued']);
     await settled();
@@ -505,4 +505,33 @@ void main() {
     expect(groups.fold(0, (a, b) => a + b) - read, 100 - part, reason: 'nothing read twice');
     expect([for (final e in events) if (e['progress'] == id) e].last['state'], 'done');
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('a collection is private unless made public: nothing served, until shared', () async {
+    final src = Directory('${dir.path}/mine')..createSync();
+    File('${src.path}/letter.txt').writeAsStringSync('private words');
+    final sum = sha256.convert(File('${src.path}/letter.txt').readAsBytesSync()).toString();
+    shelf.create('c1', 'Mine', src.path);
+    final id = (await result('c1'))['id'] as String;
+    await settled();
+    final row = shelf.list().single;
+    expect(row.files, 1);
+    expect(row.toJson()['private'], true);
+    expect(XprsFileServer.instance.heldFile(sum), isNull,
+        reason: 'a private collection gives its files to nobody who asks by hash');
+
+    // The owner opens it on this device all the same.
+    shelf.browse('b1', id, '');
+    expect(((await result('b1'))['files'] as List).length, 1);
+
+    // A restart keeps it private.
+    await shelf.stopForTest();
+    await shelf.start(dir: '${dir.path}/collections');
+    expect(shelf.list().single.toJson()['private'], true);
+    expect(XprsFileServer.instance.heldFile(sum), isNull);
+
+    shelf.share('s1', id);
+    expect((await result('s1'))['shared'], true);
+    expect(shelf.list().single.toJson().containsKey('private'), isFalse);
+    expect(XprsFileServer.instance.heldFile(sum), isNotNull, reason: 'shared: served by hash');
+  });
 }
