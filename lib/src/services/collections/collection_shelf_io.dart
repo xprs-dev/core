@@ -71,13 +71,8 @@ class ShelfRow {
     this.moderating = false,
     this.asked = false,
     this.keeping = false,
-    this.private = false,
     this.job,
   });
-
-  /// An own collection nobody else knows of: never announced, its catalog
-  /// and files served to nobody (made so unless its owner said otherwise).
-  final bool private;
 
   /// The work on this collection now (making it, adding to it): what
   /// [CollectionJob.toJson] says, or null.
@@ -121,7 +116,6 @@ class ShelfRow {
         if (moderating) 'moderating': true,
         if (asked) 'asked': true,
         if (keeping) 'keeping': true,
-        if (private) 'private': true,
         if (job != null) 'job': job,
       };
 }
@@ -193,11 +187,6 @@ class XprsCollectionShelf {
 
   /// The work running now, by archive (absolute path).
   final Map<String, CollectionJob> _jobs = {};
-
-  /// Own collections kept private (absolute paths): not served, not
-  /// announced, their files given to nobody who asks by hash. A folder of
-  /// somebody's own files is private until they share it ([share]).
-  final Set<String> _private = {};
 
   /// Each change of a job, for the host's notification (its text and bar).
   final StreamController<CollectionJob> _jobChanges = StreamController.broadcast();
@@ -276,9 +265,6 @@ class XprsCollectionShelf {
         if (p is String && await File(p).exists()) _own.add(p);
       }
       if (j is Map) {
-        for (final p in (j['private'] as List? ?? const [])) {
-          if (p is String) _private.add(p);
-        }
         for (final e in (j['roots'] as Map? ?? const {}).entries) {
           _roots['${e.key}'] = Map<String, String>.from(e.value as Map);
         }
@@ -322,11 +308,7 @@ class XprsCollectionShelf {
     XprsIngest.heardListeners.add(_onHeard);
     XprsServedCollection.stateDir ??= this.dir;
     XprsServedCollection.diskOf = diskOf;
-    await XprsServedCollection.startAll([
-      for (final p in _own)
-        if (!_private.contains(File(p).absolute.path)) p,
-      ...kept,
-    ]);
+    await XprsServedCollection.startAll([..._own, ...kept]);
     for (final p in [..._own, ...kept]) {
       await _look(p);
     }
@@ -456,7 +438,6 @@ class XprsCollectionShelf {
           name: s?.name ?? p.split('/').last,
           news: _submissions[s?.id ?? '']?.length ?? 0,
           job: _jobs[File(p).absolute.path]?.toJson(),
-          private: _private.contains(File(p).absolute.path),
           path: p,
           version: s?.version ?? 0,
           files: s?.files ?? 0));
@@ -516,11 +497,7 @@ class XprsCollectionShelf {
   /// §2c): the archive holds the catalog and each file stays where it is.
   /// The collection is made at once, empty, and filled by a job whose
   /// progress the list shows; answered as soon as it exists.
-  ///
-  /// Private unless [public]: then it is served and announced (its name,
-  /// size and count) for anybody to find and follow.
-  void create(String req, String name, String folder, {bool public = false}) =>
-      unawaited(() async {
+  void create(String req, String name, String folder) => unawaited(() async {
         try {
           if (!await FileSystemEntity.isDirectory(folder) && !await File(folder).exists()) {
             throw StateError('$folder is not on this device');
@@ -537,7 +514,6 @@ class XprsCollectionShelf {
           await b.close();
           path = File(path).absolute.path;
           _own.add(path);
-          if (!public) _private.add(path);
           _roots[path] = {'': File(folder).absolute.path};
           await _look(path);
           // On the shelf, with its job, before the answer and before it is
@@ -545,32 +521,11 @@ class XprsCollectionShelf {
           // a single file is touched.
           _start(path, {'from': folder, 'at': '', 'kind': 'create'});
           _answer(req, {'id': _seen[path]?.id ?? '', 'path': path});
-          if (public) await XprsServedCollection.startAll([path]);
+          await XprsServedCollection.startAll([path]);
         } catch (e) {
           _fail(req, e);
         }
       }());
-
-  /// Shares private own collection [id] with everybody: from now on it is
-  /// served and announced like one made public. Answers `{"shared":bool}`.
-  /// (Back to private is not offered: what was announced stays known.)
-  void share(String req, String id) => unawaited(() async {
-        try {
-          final path = File(_ownPath(id)).absolute.path;
-          final was = _private.remove(path);
-          if (was) {
-            await _saveShelf();
-            await XprsServedCollection.startAll([path]);
-            _listChanged();
-          }
-          _answer(req, {'shared': was});
-        } catch (e) {
-          _fail(req, e);
-        }
-      }());
-
-  /// Is own collection [zxPath] private?
-  bool isPrivate(String zxPath) => _private.contains(File(zxPath).absolute.path);
 
   /// Adds every file under [from] (a file or a folder) at [at] in own
   /// collection [id]. Answers `{"queued":bool}` at once; the job tells the
@@ -878,8 +833,7 @@ class XprsCollectionShelf {
       final rows = db.select(
           'SELECT zx, path, disk, size, mtime FROM files WHERE sha = ? LIMIT 4', [_hexBytes(shaHex)]);
       for (final r in rows) {
-        // A private collection's files are given to nobody.
-        if (!_own.contains(r['zx']) || _private.contains(r['zx'])) continue;
+        if (!_own.contains(r['zx'])) continue;
         return (
           path: r['path'] as String,
           disk: r['disk'] as String,
@@ -1391,7 +1345,6 @@ class XprsCollectionShelf {
     final p = pathOf(id);
     if (p == null || !_own.contains(p)) return;
     _own.remove(p);
-    _private.remove(File(p).absolute.path);
     await _saveShelf();
     _listChanged();
   }
@@ -1407,12 +1360,7 @@ class XprsCollectionShelf {
 
   Future<void> _saveShelf() async {
     await CollectionState.at(dir).open();
-    CollectionState.at(dir).put('shelf', {
-      'own': _own,
-      'roots': _roots,
-      'jobs': _pending,
-      'private': _private.toList(),
-    });
+    CollectionState.at(dir).put('shelf', {'own': _own, 'roots': _roots, 'jobs': _pending});
   }
 
   static Map<String, Object?> _entryJson(CollectionEntry e) => {
