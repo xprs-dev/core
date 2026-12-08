@@ -1338,7 +1338,15 @@ class PreferencesService {
   // dead address before it ever reached a live one. The old
   // *.connect.reticulum.network testnet is decommissioned (NXDOMAIN) and
   // betweentheborders is a web server; both remain excluded.
+  //
+  // hub1.xprs.dev comes first (2026-12-08): XPRS's own hub (station X3N5K5,
+  // CNAME to x3n5k5.xprs.dev), with more hubN in other regions to follow.
+  // It holds uplinks to the community hubs below, so a node on it and one on
+  // them (older versions start there) still reach each other one hop apart;
+  // when it is down, nodes fall back to the community hubs. A hub's own
+  // server sets `hubs:` in its config, or it would dial itself.
   static const List<String> _defaultRnsServers = [
+    'hub1.xprs.dev:4242',
     'rns.wisco.network:4242',    // 113 ms
     'sydney.reticulum.au:4242',  // 287 ms
     // Re-checked 2026-10-15 with two fresh reference clients (Python RNS
