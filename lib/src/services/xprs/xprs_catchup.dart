@@ -1233,11 +1233,17 @@ class XprsCatchup {
     final kinds = (PreferencesService.instanceSync?.xprsPublicArchiver ?? false)
         ? 'message,moderate,mailbox,file'
         : 'message,moderate';
-    final wire = StringBuffer('t:command f:$self d:$archiver ts:${_ts(now)} '
-        'cmd:history kind:$kinds since:${_ts(w.sinceMs)}');
-    if (untilMs != null) wire.write(' until:${_ts(untilMs)}');
-    final p = XprsPacket.parse(wire.toString());
-    if (p == null || !p.fits) return;
+    final p = XprsPacket.of({
+      't': 'command',
+      'f': self,
+      'd': archiver,
+      'ts': _ts(now),
+      'cmd': 'history',
+      'kind': kinds,
+      'since': _ts(w.sinceMs),
+      'until': untilMs == null ? null : _ts(untilMs),
+    });
+    if (!p.fits) return;
 
     // Remember the ask so its result can be judged. The id is computed BEFORE
     // signing (section 5 removes sig: anyway, so it is the same id the
@@ -1252,7 +1258,7 @@ class XprsCatchup {
     _lastAskMs[archiver] = now;
 
     final send = sendOverride ?? XprsPublisher.instance.publishWire;
-    await send(wire.toString());
+    await send(p.encode());
   }
 
   /// Fed every heard t:result (XprsIngest.onResult). Judges the page the
@@ -1554,18 +1560,22 @@ class XprsCatchup {
       directoryAsks++;
       // The archive's own question, about another archive: asked as the
       // device (XPRS.md 12, archive-to-archive is f:X3 to d:X3).
-      final wire = 't:command f:${DeviceIdentity.instance.asker(self)} d:$a ts:${_ts(now)} '
-          'cmd:history kind:service only:$a '
-          'since:${_ts(now - directoryWindow.inMilliseconds)}';
-      final asked = XprsPacket.parse(wire);
-      if (asked != null) {
-        if (_directoryPending.length >= 32) {
-          _directoryPending.remove(_directoryPending.keys.first);
-        }
-        _directoryPending[xprsIdentifier(asked)] = a;
+      final asked = XprsPacket.of({
+        't': 'command',
+        'f': DeviceIdentity.instance.asker(self),
+        'd': a,
+        'ts': _ts(now),
+        'cmd': 'history',
+        'kind': 'service',
+        'only': a,
+        'since': _ts(now - directoryWindow.inMilliseconds),
+      });
+      if (_directoryPending.length >= 32) {
+        _directoryPending.remove(_directoryPending.keys.first);
       }
+      _directoryPending[xprsIdentifier(asked)] = a;
       final send = sendOverride ?? XprsPublisher.instance.publishWire;
-      await send(wire);
+      await send(asked.encode());
       LogService.instance.add('XPRS: asked $a for its directory (12.9)');
       // One ask per sweep: the archivers are few and the period is long.
       return;
@@ -1717,12 +1727,18 @@ class XprsCatchup {
     // (the X1); stations, names and kinds are public archive work, asked as
     // the device (XPRS.md 12).
     final asker = group ? self : DeviceIdentity.instance.asker(self);
-    final wire = StringBuffer('t:command f:$asker d:$archiver ts:${_ts(now)} '
-        '${kind != null ? 'cmd:history kind:$kind' : group ? 'cmd:history kind:$_groupKinds only:$station' : 'cmd:history kind:identity,observation only:$station'} '
-        'since:${_ts(sinceMs)}');
-    if (untilMs != null) wire.write(' until:${_ts(untilMs)}');
-    final p = XprsPacket.parse(wire.toString());
-    if (p == null || !p.fits) return false;
+    final p = XprsPacket.of({
+      't': 'command',
+      'f': asker,
+      'd': archiver,
+      'ts': _ts(now),
+      'cmd': 'history',
+      'kind': kind ?? (group ? _groupKinds : 'identity,observation'),
+      'only': kind != null ? null : station,
+      'since': _ts(sinceMs),
+      'until': untilMs == null ? null : _ts(untilMs),
+    });
+    if (!p.fits) return false;
     final id = xprsIdentifier(p);
     if (_followPending.length >= _pendingMax) {
       _followPending.remove(_followPending.keys.first);
@@ -1736,7 +1752,7 @@ class XprsCatchup {
     _followOldest.remove(k);
     followAsks++;
     final send = sendOverride ?? XprsPublisher.instance.publishWire;
-    await send(wire.toString());
+    await send(p.encode());
     return true;
   }
 

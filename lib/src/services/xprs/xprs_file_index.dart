@@ -92,8 +92,13 @@ class XprsFileIndex {
     if (_saidOf.length >= _remembered) _saidOf.remove(_saidOf.first);
     _saidOf.add(sha);
     said++;
-    pub('t:file f:$me ts:${xprsNowTs(now)} '
-        'file:${xprsFileRefOf(sha, ext.isEmpty ? 'bin' : ext)} size:$size');
+    pub(XprsPacket.of({
+      't': 'file',
+      'f': me,
+      'ts': xprsNowTs(now),
+      'file': xprsFileRefOf(sha, ext.isEmpty ? 'bin' : ext),
+      'size': '$size',
+    }).encode());
   }
 
   /// The hash [p] says its author holds, when [p] is such a record: a

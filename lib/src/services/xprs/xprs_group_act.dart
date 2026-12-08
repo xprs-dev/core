@@ -39,10 +39,10 @@ class XprsGroupAct {
     if (g.isEmpty || !npub.startsWith('npub1')) return null;
     final n = _nick(nick);
     final lx = (ownLx?.call() ?? '').trim().toLowerCase();
-    final p = XprsPacket.parse('t:identity f:$g ts:${xprsNowTs(nowMs)} '
-        'k:$npub${n.isEmpty ? '' : ' nick:$n'}'
-        '${lx.length == 32 ? ' lx:$lx' : ''}');
-    if (p == null) return null;
+    final p = XprsPacket.of({
+      't': 'identity', 'f': g, 'ts': xprsNowTs(nowMs), 'k': npub,
+      'nick': n, 'lx': lx.length == 32 ? lx : null,
+    });
     return xprsSign(p, scalar);
   }
 
@@ -119,9 +119,10 @@ class XprsGroupAct {
     final r = grantId.trim();
     if (g.isEmpty || m.isEmpty || r.isEmpty) return null;
     final word = role.trim().toLowerCase() == 'mod' ? 'mod' : 'member';
-    final p = XprsPacket.parse(
-        't:moderate f:$m d:$g ts:${xprsNowTs(nowMs)} r:$r accept:$word');
-    if (p == null) return null;
+    final p = XprsPacket.of({
+      't': 'moderate', 'f': m, 'd': g, 'ts': xprsNowTs(nowMs), 'r': r,
+      'accept': word,
+    });
     return xprsSign(p, scalar);
   }
 
@@ -138,9 +139,10 @@ class XprsGroupAct {
     final g = group.trim().toUpperCase();
     final m = member.trim().toUpperCase();
     if (g.isEmpty || m.isEmpty) return null;
-    final p = XprsPacket.parse(
-        't:moderate f:$m d:$g ts:${xprsNowTs(nowMs)} leave:group');
-    if (p == null) return null;
+    final p = XprsPacket.of({
+      't': 'moderate', 'f': m, 'd': g, 'ts': xprsNowTs(nowMs),
+      'leave': 'group',
+    });
     return xprsSign(p, scalar);
   }
 
@@ -157,9 +159,7 @@ class XprsGroupAct {
     final g = group.trim().toUpperCase();
     final id = messageId.trim();
     if (g.isEmpty || id.isEmpty) return null;
-    final p = XprsPacket.parse('t:moderate f:${(signer ?? g).trim().toUpperCase()} '
-        'd:$g ts:${xprsNowTs(nowMs)} r:$id hide:message');
-    if (p == null) return null;
+    final p = _moderate(signer ?? g, g, nowMs, {'r': id, 'hide': 'message'});
     return xprsSign(p, scalar);
   }
 
@@ -175,9 +175,8 @@ class XprsGroupAct {
   }) {
     final g = group.trim().toUpperCase();
     if (g.isEmpty) return null;
-    final p = XprsPacket.parse('t:moderate f:${(signer ?? g).trim().toUpperCase()} '
-        'd:$g ts:${xprsNowTs(nowMs)} state:${closed ? 'closed' : 'open'}');
-    if (p == null) return null;
+    final p = _moderate(
+        signer ?? g, g, nowMs, {'state': closed ? 'closed' : 'open'});
     return xprsSign(p, scalar);
   }
 
@@ -197,10 +196,8 @@ class XprsGroupAct {
     final g = group.trim().toUpperCase();
     final id = messageId.trim().toLowerCase();
     if (g.isEmpty || id.isEmpty || text.trim().isEmpty) return null;
-    final p = XprsPacket.parse('t:moderate f:${(signer ?? g).trim().toUpperCase()} '
-        'd:$g ts:${xprsNowTs(nowMs)} edit:$id');
-    if (p == null) return null;
-    final signed = xprsSign(p.with_('m', text), scalar);
+    final p = _moderate(signer ?? g, g, nowMs, {'edit': id, 'm': text});
+    final signed = xprsSign(p, scalar);
     return signed.fits ? signed : null;
   }
 
@@ -216,9 +213,7 @@ class XprsGroupAct {
     final g = group.trim().toUpperCase();
     final id = messageId.trim().toLowerCase();
     if (g.isEmpty || id.isEmpty) return null;
-    final p = XprsPacket.parse('t:moderate f:${(signer ?? g).trim().toUpperCase()} '
-        'd:$g ts:${xprsNowTs(nowMs)} r:$id remove:message');
-    if (p == null) return null;
+    final p = _moderate(signer ?? g, g, nowMs, {'r': id, 'remove': 'message'});
     return xprsSign(p, scalar);
   }
 
@@ -241,18 +236,28 @@ class XprsGroupAct {
         .toList();
     if (g.isEmpty || calls.isEmpty) return null;
 
-    final b = StringBuffer('t:moderate f:${signer.trim().toUpperCase()} '
-        'd:$g ts:${xprsNowTs(nowMs)} $verb:${calls.join(',')}');
-    if (role.isNotEmpty) b.write(' role:$role');
-    if (until != null && until.isNotEmpty) b.write(' until:$until');
-    if (since != null && since.isNotEmpty) b.write(' since:$since');
-
-    final p = XprsPacket.parse(b.toString());
+    final p = _moderate(signer, g, nowMs, {
+      verb: calls.join(','),
+      'role': role,
+      'until': until,
+      'since': since,
+    });
     // A roster act that does not fit is not sent short: the callsign list is
     // the payload, and a truncated list is a different act. The caller splits.
-    if (p == null || !p.fits) return null;
+    if (!p.fits) return null;
     return xprsSign(p, scalar);
   }
+
+  /// `t:moderate f:<signer> d:<group> ts:` and then [rest], in its order.
+  static XprsPacket _moderate(
+          String signer, String g, int? nowMs, Map<String, String?> rest) =>
+      XprsPacket.of({
+        't': 'moderate',
+        'f': signer.trim().toUpperCase(),
+        'd': g,
+        'ts': xprsNowTs(nowMs),
+        ...rest,
+      });
 
   /// `nick:` is a `nick` (section 4.3): no spaces, and short enough to leave
   /// room for the signature. A group's name is typed as words ("Book club"),

@@ -298,9 +298,11 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   /// The lines of a `cmd:history file:<id> only:<folder> since:` answer:
   /// one per file added or changed under the folder after that time, its
-  /// newest content, oldest first. Null when the collection is not served
-  /// here. Removals are read from the collection's catalog.
-  static Future<List<String>?> historyAnswer(
+  /// newest content, oldest first, as packets the history server addresses
+  /// and signs (a `t:file` without `f:`/`d:`) or airs as they are (one that
+  /// carries its own `sig:`). Null when the collection is not served here.
+  /// Removals are read from the collection's catalog.
+  static Future<List<XprsPacket>?> historyAnswer(
       String fileRef, String only, int? sinceMs) async {
     final byX6 = fileRef.startsWith('X6');
     var c = byX6 ? _byX6[fileRef] : _byId[fileRef];
@@ -337,8 +339,14 @@ class XprsServedCollection implements AsyncRangedFileSource {
       final lines = [
         for (final ch in last.values)
           if (ch.shaHex != null)
-            'ts:${_tsOf(ch.time)} file:${xprsFileRefOf(ch.shaHex!, _ext(ch.path))} '
-                'size:${ch.size ?? 0} name:${_name(ch.path)} m:${ch.path}',
+            XprsPacket.of({
+              't': 'file',
+              'ts': _tsOf(ch.time),
+              'file': xprsFileRefOf(ch.shaHex!, _ext(ch.path)),
+              'size': '${ch.size ?? 0}',
+              'name': _name(ch.path),
+              'm': ch.path,
+            }),
       ];
       if (lines.isEmpty) return lines;
       // First what the collection is: the X6's own signed identity (its key,
@@ -352,9 +360,15 @@ class XprsServedCollection implements AsyncRangedFileSource {
           ? null
           : (collectionIdentity(x6, name, keyFile: collectionKeyFileOf(served.path)) ??
               identityOf?.call(x6));
+      final signed = who == null ? null : XprsPacket.parse(who);
       return [
-        if (who != null) who,
-        'file:${served.id ?? fileRef} tag:collection m:${name.isEmpty ? 'collection' : name}',
+        if (signed != null) signed,
+        XprsPacket.of({
+          't': 'file',
+          'file': served.id ?? fileRef,
+          'tag': 'collection',
+          'm': name.isEmpty ? 'collection' : name,
+        }),
         ...lines,
       ];
     });
@@ -368,7 +382,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// `file:` is the one asked is the file; the others are its companions.
   /// Null when no served collection lists it: a file in a bare folder gets
   /// the plain answer elsewhere.
-  static Future<List<String>?> _aboutFile(String fileRef) async {
+  static Future<List<XprsPacket>?> _aboutFile(String fileRef) async {
     final sha = xprsFileShaOf(fileRef);
     if (sha == null) return null;
     for (final c in _byId.values) {
@@ -384,11 +398,24 @@ class XprsServedCollection implements AsyncRangedFileSource {
           if ((f.description ?? '').trim().isNotEmpty) f.description!.trim(),
         ].join(': ');
         return [
-          'file:${xprsFileRefOf(f.shaHex, f.ext)} size:${f.size} name:${_name(f.path)}'
-              '${tags.isEmpty ? '' : ' tag:${tags.join(',')}'}'
-              ' m:${about.isEmpty ? f.path : about.replaceAll(RegExp(r'\s+'), ' ')}',
+          XprsPacket.of({
+            't': 'file',
+            'file': xprsFileRefOf(f.shaHex, f.ext),
+            'size': '${f.size}',
+            'name': _name(f.path),
+            'tag': tags.join(','),
+            'm': about.isEmpty
+                ? f.path
+                : about.replaceAll(RegExp(r'\s+'), ' '),
+          }),
           for (final e in d.companions)
-            'file:${xprsFileRefOf(e.shaHex, e.ext)} size:${e.size} name:${_name(e.path)} m:${e.path}',
+            XprsPacket.of({
+              't': 'file',
+              'file': xprsFileRefOf(e.shaHex, e.ext),
+              'size': '${e.size}',
+              'name': _name(e.path),
+              'm': e.path,
+            }),
         ];
       });
       if (lines != null) return lines;
@@ -547,9 +574,7 @@ String? collectionIdentity(String x6, String name, {String? keyFile}) {
   }
   if (d == null || npub == null || npub.isEmpty) return null;
   final nick = name.trim().replaceAll(RegExp(r'\s+'), '_').replaceAll(':', '');
-  final p = XprsPacket.parse(
-      't:identity f:$x6 ts:${xprsNowTs()} k:$npub${nick.isEmpty ? '' : ' nick:$nick'}');
-  if (p == null) return null;
+  final p = XprsPacket.of({'t': 'identity', 'f': x6, 'ts': xprsNowTs(), 'k': npub, 'nick': nick});
   final w = xprsSign(p, d);
   return w.fits ? w.encode() : null;
 }
@@ -569,9 +594,10 @@ String? collectionAnnouncement({
   required String ts,
   required BigInt key,
 }) {
-  final base = XprsPacket.parse('t:file f:$self ts:$ts file:$id size:$size '
-      'count:$count tag:collection');
-  if (base == null) return null;
+  final base = XprsPacket.of({
+    't': 'file', 'f': self, 'ts': ts, 'file': id, 'size': '$size',
+    'count': '$count', 'tag': 'collection',
+  });
   final named = base.with_(
       'name', xprsNameValue('${name.trim().isEmpty ? 'collection' : name.trim()}.zx'));
   final words = [name.trim(), description.trim()].where((w) => w.isNotEmpty).join(': ');

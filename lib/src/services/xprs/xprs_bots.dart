@@ -403,8 +403,7 @@ class XprsBots {
       };
 
   /// ` scope:<reach>` for a bot that is not global (absent means global).
-  static String _scopeField(XprsBot b) =>
-      b.reach == 'global' ? '' : ' scope:${b.reach}';
+  static String? _scopeOf(XprsBot b) => b.reach == 'global' ? null : b.reach;
 
   static String _cleanAllow(String v, {String otherwise = 'owner'}) {
     final w = v.trim().toLowerCase();
@@ -427,12 +426,16 @@ class XprsBots {
     final b = _bots[_norm(call)];
     final d = _scalar[_norm(call)];
     if (b == null || d == null) return null;
-    final nick = b.nick.isEmpty ? '' : ' nick:${b.nick}';
     final at = (lx?.call() ?? '').trim();
-    final where = at.isEmpty ? '' : ' lx:$at';
-    var p = XprsPacket.parse('t:identity f:${b.callsign} '
-        'ts:${xprsNowTs(nowMs())} k:${b.npub}$nick$where${_scopeField(b)}');
-    if (p == null) return null;
+    var p = XprsPacket.of({
+      't': 'identity',
+      'f': b.callsign,
+      'ts': xprsNowTs(nowMs()),
+      'k': b.npub,
+      'nick': b.nick,
+      'lx': at,
+      'scope': _scopeOf(b),
+    });
     p = xprsSign(p, d);
     return p.fits ? p.encode() : null;
   }
@@ -448,9 +451,13 @@ class XprsBots {
     ];
     if (d == null || list.isEmpty) return null;
     final b = _bots[c];
-    final p = XprsPacket.parse('t:mailbox f:$c ts:${xprsNowTs(nowMs())} '
-        'hold:${list.join(",")}${b == null ? '' : _scopeField(b)}');
-    if (p == null) return null;
+    final p = XprsPacket.of({
+      't': 'mailbox',
+      'f': c,
+      'ts': xprsNowTs(nowMs()),
+      'hold': list.join(','),
+      'scope': b == null ? null : _scopeOf(b),
+    });
     final signed = xprsSign(p, d);
     return signed.fits ? signed.encode() : null;
   }
@@ -579,9 +586,16 @@ class XprsBots {
     refused++;
     final to = _norm(cmd['f'] ?? '');
     if (to.isEmpty) return;
-    final w = 't:result f:${b.callsign} d:$to ts:${xprsNowTs(nowMs())} '
-        'r:${xprsIdentifier(cmd)} code:$code${xprsBackRelay(cmd)} m:$why';
-    air?.call(w);
+    air?.call(XprsPacket.of({
+      't': 'result',
+      'f': b.callsign,
+      'd': to,
+      'ts': xprsNowTs(nowMs()),
+      'r': xprsIdentifier(cmd),
+      'code': '$code',
+      'relay': xprsVia(cmd).reversed.join(','),
+      'm': why,
+    }).encode());
   }
 
   /// A packet off any lane. True when its `d:` is a bot of ours: it is then
@@ -734,9 +748,15 @@ class XprsBots {
 
   void _acknowledge(String bot, String from, String id, XprsPacket source) {
     final d = _scalar[bot];
-    final r = XprsPacket.parse(
-        't:receipt f:$bot d:$from r:$id ts:${xprsNowTs(nowMs())} s:read');
-    if (d == null || r == null) return;
+    if (d == null) return;
+    final r = XprsPacket.of({
+      't': 'receipt',
+      'f': bot,
+      'd': from,
+      'r': id,
+      'ts': xprsNowTs(nowMs()),
+      's': 'read',
+    });
     final wire = xprsSign(r, d).encode();
     air?.call(wire);
     for (final h in receiptHolders?.call(source, bot) ?? const <String>[]) {

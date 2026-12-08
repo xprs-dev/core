@@ -82,11 +82,13 @@ class XprsStationPolicy {
   /// The four keys in a fixed order, `owner: use: first: serve:`, as a result
   /// or observation carries them. Every key is present because a result states
   /// what IS, all of it (section 25.9); an empty list is `none`.
-  String toKeys() => 'owner:${owners.isEmpty ? 'none' : owners.join(',')} '
-      'use:$use '
-      'first:${first.isEmpty ? 'none' : first.join(',')} '
-      'serve:${serve.isEmpty ? 'none' : serve.join(',')}'
-      '${room != null && serve.contains('archive') ? ' room:$room' : ''}';
+  Map<String, String?> toKeys() => {
+        'owner': _list(owners),
+        'use': use,
+        'first': _list(first),
+        'serve': _list(serve),
+        'room': serve.contains('archive') ? room : null,
+      };
 
   /// This policy with the keys [cmd] carries applied over it.
   XprsStationPolicy merge(XprsPacket cmd) =>
@@ -124,8 +126,13 @@ class XprsStationPolicy {
 // travel, and the transports are the core's.
 
 /// What an unowned station airs: `t:request q:owner scope:local`.
-String? xprsClaimAskWire(String station, {String? ts}) =>
-    _fit('t:request f:$station q:owner scope:local ts:${ts ?? xprsNowTs()}');
+String? xprsClaimAskWire(String station, {String? ts}) => _fit({
+      't': 'request',
+      'f': station,
+      'q': 'owner',
+      'scope': 'local',
+      'ts': ts ?? xprsNowTs(),
+    });
 
 /// The claim: `cmd:set owner:<self>`, the signer naming itself.
 String? xprsClaimWire(String self, String station, {String? ts}) =>
@@ -141,38 +148,55 @@ String? xprsPolicySetWire(
   List<String>? serve,
   String? room,
   String? ts,
-}) {
-  final b = StringBuffer(
-      't:command f:$self d:$station ts:${ts ?? xprsNowTs()} cmd:set');
-  if (owners != null) b.write(' owner:${_list(owners)}');
-  if (use != null) b.write(' use:$use');
-  if (first != null) b.write(' first:${_list(first)}');
-  if (serve != null) b.write(' serve:${_list(serve)}');
-  if (room != null) b.write(' room:$room');
-  return _fit(b.toString());
-}
+}) =>
+    _fit({
+      't': 'command',
+      'f': self,
+      'd': station,
+      'ts': ts ?? xprsNowTs(),
+      'cmd': 'set',
+      'owner': owners == null ? null : _list(owners),
+      'use': use,
+      'first': first == null ? null : _list(first),
+      'serve': serve == null ? null : _list(serve),
+      'room': room,
+    });
 
 /// `t:request q:policy`: anyone may ask.
-String? xprsPolicyAskWire(String self, String station, {String? ts}) =>
-    _fit('t:request f:$self d:$station ts:${ts ?? xprsNowTs()} q:policy');
+String? xprsPolicyAskWire(String self, String station, {String? ts}) => _fit({
+      't': 'request',
+      'f': self,
+      'd': station,
+      'ts': ts ?? xprsNowTs(),
+      'q': 'policy',
+    });
 
 /// The answer to [xprsPolicyAskWire]: `t:observation s:policy` with all four,
 /// `room:` on an archiver, and [point] (the check-in point's `tag:`, 11.9.1)
 /// when one is open and it fits.
 String? xprsPolicyReportWire(
     String station, String to, XprsStationPolicy p,
-    {String? ts, String point = ''}) {
-  final head = 't:observation f:$station d:$to s:policy ${p.toKeys()}';
-  final tail = ' ts:${ts ?? xprsNowTs()}';
-  return (point.isEmpty ? null : _fit('$head $point$tail')) ??
-      _fit('$head$tail');
+    {String? ts, Map<String, String?> point = const {}}) {
+  Map<String, String?> report(Map<String, String?> extra) => {
+        't': 'observation',
+        'f': station,
+        'd': to,
+        's': 'policy',
+        ...p.toKeys(),
+        ...extra,
+        'ts': ts ?? xprsNowTs(),
+      };
+  return (point.values.every((v) => v == null || v.isEmpty)
+          ? null
+          : _fit(report(point))) ??
+      _fit(report(const {}));
 }
 
 String _list(List<String> l) => l.isEmpty ? 'none' : l.join(',');
 
-String? _fit(String wire) {
-  final p = XprsPacket.parse(wire);
-  return (p == null || !p.fits) ? null : wire;
+String? _fit(Map<String, String?> keys) {
+  final p = XprsPacket.of(keys);
+  return p.fits ? p.encode() : null;
 }
 
 // ── Decisions ──────────────────────────────────────────────────────────────

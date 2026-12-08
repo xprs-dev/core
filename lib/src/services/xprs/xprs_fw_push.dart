@@ -51,10 +51,16 @@ class XprsFwPush {
     final shaHex =
         sha.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     final ts = _ts(DateTime.now().toUtc());
-    final wire = 't:command f:$self d:$toCallsign ts:$ts '
-        'cmd:update ver:$version size:${image.length} sha:$shaHex';
-    final p = XprsPacket.parse(wire);
-    if (p == null) return null;
+    final p = XprsPacket.of({
+      't': 'command',
+      'f': self,
+      'd': toCallsign,
+      'ts': ts,
+      'cmd': 'update',
+      'ver': version,
+      'size': '${image.length}',
+      'sha': shaHex,
+    });
     final signed = xprsSign(p, d).encode();
 
     // The bytes first, so the station's START (which follows its 202 within

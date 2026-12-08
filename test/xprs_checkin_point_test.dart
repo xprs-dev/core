@@ -192,7 +192,7 @@ void main() {
       expect(point.settings.welcome, 'Welcome');
       expect(changed, 1, reason: 'announced at once');
       expect(keptPoint!['settings']['open'], isTrue, reason: 'kept on disk');
-      expect(admin.pointKeys(), 'tag:checkin,park');
+      expect(admin.pointKeys(), {'tag': 'checkin,park'});
     });
 
     test('nobody else may, and an old command is not replayed', () {
@@ -211,7 +211,7 @@ void main() {
     });
 
     test('room:no closes the archiver to newcomers, room:yes reopens it', () {
-      expect(admin.policy().toKeys(), contains('room:yes'));
+      expect(admin.policy().toKeys(), containsPair('room', 'yes'));
       var r = XprsPacket.parse(admin.onCommand(
           cmd('X1OWNR', 'room:no', '2026-11-28_11:00:00'),
           verified: true,

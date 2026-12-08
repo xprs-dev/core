@@ -16,6 +16,15 @@ here. Add it to this list when you move it.
 holds the vocabulary (types, keys) and the time format: `xprsParseTs` and its
 inverse `xprsFmtTs`. Never hand-format a `ts:` or split a wire on spaces.
 
+The ONE packet codec (2026-12-08): build with `XprsPacket.of({'t': ..., 'f':
+..., 'm': ...})` (the JSON form, XPRS.md 4.10; null/empty values left out,
+m:, sig:, via: placed last by `encode()`; throws ArgumentError on a value
+with a space) and read with `XprsPacket.parse(w)?[key]` / `toJson()`. Never
+glue `'t:x f:$me ...'` or split on `' m:'`; app/tool/arch_guard.dart's
+`one-packet-codec` rule refuses both. Wapps get `toJson()` as `"packet"` on
+every row and send the JSON form back (hal_xprs_send); the page has its twin
+in portal/page/xprs_packet.js and the firmware in common/xprs_codec.
+
 ### `xprs_callsign` — the shape of a callsign, decided once
 
 `xprsNormaliseCallsign`, `xprsIsCallsignShaped`, `xprsIsSelfGenerated`,

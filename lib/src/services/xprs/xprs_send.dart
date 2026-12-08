@@ -218,9 +218,10 @@ class XprsSend {
       return XprsSendOutcome.malformed;
     }
 
-    var head = XprsPacket.parse('t:message f:$self d:$dest ts:${_now()}'
-        '${original.isEmpty ? '' : ' edit:$original'}'
-        '${parent.isEmpty ? '' : ' r:$parent'}');
+    var head = _packet({
+      't': 'message', 'f': self, 'd': dest, 'ts': _now(),
+      'edit': original, 'r': parent,
+    });
     if (head == null) {
       refused++;
       return XprsSendOutcome.malformed;
@@ -392,8 +393,10 @@ class XprsSend {
       refused++;
       return XprsSendOutcome.malformed;
     }
-    final head = XprsPacket.parse(
-        't:message f:$self d:$dest ts:${_now()} r:$target remove:message');
+    final head = _packet({
+      't': 'message', 'f': self, 'd': dest, 'ts': _now(),
+      'r': target, 'remove': 'message',
+    });
     if (head == null) {
       refused++;
       return XprsSendOutcome.malformed;
@@ -415,6 +418,16 @@ class XprsSend {
   static String? Function(String id) repostWireOf = XprsArchive.instance.wireById;
 
   static bool _isId(String s) => RegExp(r'^[0-9a-f]{6}$').hasMatch(s);
+
+  /// [XprsPacket.of], or null where a value cannot be a field (a space in
+  /// it): the caller refuses the send as malformed rather than throw.
+  static XprsPacket? _packet(Map<String, String?> json) {
+    try {
+      return XprsPacket.of(json);
+    } on ArgumentError {
+      return null;
+    }
+  }
 
   /// Say [text] to everybody in reach, as an undirected `t:message`.
   ///
@@ -451,23 +464,22 @@ class XprsSend {
     // The same lift as a 1:1 (§7.7): the reference is a field, the caption is
     // words. A broadcast is never sealed, so this is only about the wire form.
     final lift = xprsLiftFile(text);
-    var head = 't:message f:$self ts:${_now()}';
-    if (lift.found) {
-      head += ' file:${lift.file}';
-      if (lift.size != null) head += ' size:${lift.size}';
-    }
     // 9.11: global IS the absent field. Writing `scope:global` would be
     // twelve bytes saying the default on a bearer that charges by the byte.
     // Country codes go on the wire in uppercase: a lowercase word is one a
     // receiver does not know, and 9.11 has it stop relaying the packet.
-    if (reach.isNotEmpty && reach != 'global') {
-      final word = reach == 'local' || reach == 'regional' ? reach : reach.toUpperCase();
-      head += ' scope:$word';
-    }
-    final parent = replyTo.trim().toLowerCase();
-    if (parent.isNotEmpty) head += ' r:$parent';
-
-    final h = XprsPacket.parse(head);
+    final word = reach.isEmpty || reach == 'global'
+        ? null
+        : (reach == 'local' || reach == 'regional' ? reach : reach.toUpperCase());
+    final h = _packet({
+      't': 'message',
+      'f': self,
+      'ts': _now(),
+      'file': lift.found ? lift.file : null,
+      'size': lift.found ? lift.size?.toString() : null,
+      'scope': word,
+      'r': replyTo.trim().toLowerCase(),
+    });
     if (h == null) {
       refused++;
       return XprsSendOutcome.malformed;
@@ -541,8 +553,8 @@ class XprsSend {
         refused++;
         return XprsSendOutcome.malformed;
       }
-      final out = _plain(
-          't:reaction', dest, reach, ' ${undo ? 'remove' : 'add'}:$what r:$parent', '');
+      final out = _plain('reaction', dest, reach,
+          {undo ? 'remove' : 'add': what, 'r': parent}, '');
       // A repost passes the original on unchanged (7.5.1): its own wire,
       // f:, ts: and sig: untouched, re-aired like a history replay. Only a
       // packet that fits as it is; parts are not re-cut under another sig.
@@ -562,7 +574,8 @@ class XprsSend {
         refused++;
         return XprsSendOutcome.malformed;
       }
-      return _plain('t:message', dest, reach, ' r:$gone remove:message', '');
+      return _plain('message', dest, reach,
+          {'r': gone, 'remove': 'message'}, '');
     }
     final original = editOf.trim().toLowerCase();
     if (dest.isEmpty || open) {
@@ -571,7 +584,7 @@ class XprsSend {
           refused++;
           return XprsSendOutcome.malformed;
         }
-        return _plain('t:message', dest, reach, ' edit:$original', text);
+        return _plain('message', dest, reach, {'edit': original}, text);
       }
       if (dest.isEmpty) {
         return broadcast(text,
@@ -581,8 +594,7 @@ class XprsSend {
         refused++;
         return XprsSendOutcome.malformed;
       }
-      return _plain(
-          't:message', dest, '', parent.isEmpty ? '' : ' r:$parent', text);
+      return _plain('message', dest, '', {'r': parent}, text);
     }
     return message(dest, text,
         private: private,
@@ -622,8 +634,8 @@ class XprsSend {
   /// with no [dest], to everybody in reach under [reach]; [extra] its fields
   /// after `ts:` and [text] its words. Signed, split and aired by the
   /// publisher, which refuses a closed group's post from a non-member.
-  XprsSendOutcome _plain(
-      String type, String dest, String reach, String extra, String text) {
+  XprsSendOutcome _plain(String type, String dest, String reach,
+      Map<String, String?> extra, String text) {
     final self = dest.isNotEmpty
         ? XprsSelf.instance.forPeer(dest)
         : (ProfileService.instance.activeProfile?.wireCallsign ?? '')
@@ -633,7 +645,12 @@ class XprsSend {
       refused++;
       return XprsSendOutcome.malformed;
     }
-    var head = XprsPacket.parse(xprsPlainHead(type, self, dest, reach, _now(), extra));
+    XprsPacket? head;
+    try {
+      head = xprsPlainHead(type, self, dest, reach, _now(), extra);
+    } on ArgumentError {
+      head = null;
+    }
     if (head == null) {
       refused++;
       return XprsSendOutcome.malformed;
@@ -804,17 +821,21 @@ class XprsSend {
   /// two copies of it would drift.
   static void airFileCompanion(
       String self, String dest, String msgId, XprsFileLift lift) {
-    final b = StringBuffer('t:file f:$self');
-    if (dest.isNotEmpty) b.write(' d:$dest');
-    b.write(' ts:${_now()} r:$msgId file:${lift.original}');
-    if (lift.originalSize != null) b.write(' size:${lift.originalSize}');
-    final base = b.toString();
+    final base = XprsPacket.of({
+      't': 'file',
+      'f': self,
+      'd': dest,
+      'ts': _now(),
+      'r': msgId,
+      'file': '${lift.original}',
+      'size': lift.originalSize?.toString(),
+    });
     unawaited(() async {
       // `ph:` names the file's piece list (7.7.1, 7.7.2), which is what lets
       // a reader take pieces from several holders. A file of one piece has
       // none. Then the name, a courtesy: each is added only while the
       // description still fits one packet, the piece list first.
-      var wire = base;
+      var p = base;
       String? ph;
       try {
         final original = lift.original;
@@ -822,13 +843,12 @@ class XprsSend {
       } catch (_) {
         ph = null;
       }
-      bool fits(String w) => XprsPacket.parse(w)?.fits ?? false;
-      if (ph != null && ph.isNotEmpty && fits('$wire ph:$ph')) {
-        wire = '$wire ph:$ph';
+      if (ph != null && ph.isNotEmpty && p.with_('ph', ph).fits) {
+        p = p.with_('ph', ph);
       }
       final name = lift.originalName;
-      if (name != null && fits('$wire name:$name')) wire = '$wire name:$name';
-      await XprsPublisher.instance.publishWire(wire);
+      if (name != null && p.with_('name', name).fits) p = p.with_('name', name);
+      await XprsPublisher.instance.publishWire(p.encode());
     }());
   }
 
@@ -862,16 +882,21 @@ class _Aired {
 /// The head of a plain packet [XprsSend.post] composes: [type] said by
 /// [self] to [dest] (a group's name or X5) or, with no [dest], to everybody
 /// in reach under [reach] (9.11: `global` is the absent field, country codes
-/// go uppercase), stamped [ts], then [extra] -- its own fields, each with its
-/// leading space. Pure, so the one composition every room kind shares is
-/// tested on its own.
-String xprsPlainHead(String type, String self, String dest, String reach,
-    String ts, String extra) {
-  var line = '$type f:$self';
-  if (dest.isNotEmpty) line += ' d:$dest';
-  line += ' ts:$ts';
-  if (dest.isEmpty && reach.isNotEmpty && reach != 'global') {
-    line += ' scope:${reach == 'local' || reach == 'regional' ? reach : reach.toUpperCase()}';
-  }
-  return '$line$extra';
+/// go uppercase), stamped [ts], then [extra], its own fields in order. Pure,
+/// so the one composition every room kind shares is tested on its own.
+/// Throws ArgumentError when a value is not one word (XprsPacket.of).
+XprsPacket xprsPlainHead(String type, String self, String dest, String reach,
+    String ts, Map<String, String?> extra) {
+  final scoped = dest.isEmpty && reach.isNotEmpty && reach != 'global';
+  return XprsPacket.of({
+    't': type,
+    'f': self,
+    'd': dest,
+    'ts': ts,
+    if (scoped)
+      'scope': reach == 'local' || reach == 'regional'
+          ? reach
+          : reach.toUpperCase(),
+    ...extra,
+  });
 }

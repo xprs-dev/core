@@ -321,10 +321,11 @@ class XprsCollectionFollows {
     final ts = _ts(now);
     // Asked by its X6, as a group's traffic is (plan-collections §2b.5); a
     // followed folder is kept from the answer here.
-    final wire = 't:command f:$me d:${f.holder} ts:$ts cmd:history only:${f.id}'
-        '${f.seen == null ? '' : ' since:${f.seen}'}';
-    final p = XprsPacket.parse(wire);
-    if (p == null || !p.fits) {
+    final p = XprsPacket.of({
+      't': 'command', 'f': me, 'd': f.holder, 'ts': ts, 'cmd': 'history', 'only': f.id,
+      'since': f.seen,
+    });
+    if (!p.fits) {
       LogService.instance.add('collections: the ask for ${f.prefix} does not fit a packet');
       return false;
     }
@@ -332,7 +333,7 @@ class XprsCollectionFollows {
     if (_pending.length > 64) _pending.remove(_pending.keys.first);
     f.askedMs = now.millisecondsSinceEpoch;
     final send = sendOverride ?? XprsPublisher.instance.publishWire;
-    await send(wire);
+    await send(p.encode());
     return true;
   }
 

@@ -241,7 +241,15 @@ class XfwSender {
                 .length +
             65,
         // The biggest chunk: 160 characters whatever the index's digits.
-        't:command f:$owner d:$target relay:$relay cmd:zfw n:${total - 1} m:${'0' * 160}'.length,
+        XprsPacket.of({
+          't': 'command',
+          'f': owner,
+          'd': target,
+          'relay': relay,
+          'cmd': 'zfw',
+          'n': '${total - 1}',
+          'm': '0' * 160,
+        }).encode().length,
       ].reduce((a, b) => a > b ? a : b) + _viaRoom;
 
   Future<void> start({bool resume = false}) async {

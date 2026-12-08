@@ -48,8 +48,13 @@ class XprsPublicModOps {
     if (d == null) return 'no profile open';
     if (!listed) return 'not a moderator of the public rooms';
     final me = XprsArchive.instance.selfCallsign.trim().toUpperCase();
-    final raw = XprsPacket.parse(
-        't:moderate f:$me ts:${xprsNowTs(nowMs)} r:$id remove:message');
+    final raw = _packet({
+      't': 'moderate',
+      'f': me,
+      'ts': xprsNowTs(nowMs),
+      'r': id,
+      'remove': 'message',
+    });
     if (me.isEmpty || raw == null || !XprsPublicModerators.shaped(raw)) {
       return 'not a message identifier';
     }
@@ -64,6 +69,16 @@ class XprsPublicModOps {
     XprsArchive.instance.purgePublic(id);
     unawaited(XprsPublisher.instance.publishWire(p.encode(), verbatim: true));
     return null;
+  }
+
+  /// [keys] as a packet, or null when a value would not make one (a space
+  /// in an identifier or a name).
+  static XprsPacket? _packet(Map<String, String?> keys) {
+    try {
+      return XprsPacket.of(keys);
+    } on ArgumentError {
+      return null;
+    }
   }
 }
 
@@ -83,13 +98,18 @@ class XprsOpenGroupOps {
     return XprsOpenGroupMods.instance.isMod(group, me) ? 3 : 0;
   }
 
-  static String? _act(String group, String body, {int? nowMs}) {
+  static String? _act(String group, Map<String, String?> body, {int? nowMs}) {
     final g = group.trim().replaceFirst('#', '').toUpperCase();
     final d = xprsProfileScalar();
     if (d == null) return 'no profile open';
     final me = XprsArchive.instance.selfCallsign.trim().toUpperCase();
-    final raw = XprsPacket.parse(
-        't:moderate f:$me d:$g ts:${xprsNowTs(nowMs)} $body');
+    final raw = XprsPublicModOps._packet({
+      't': 'moderate',
+      'f': me,
+      'd': g,
+      'ts': xprsNowTs(nowMs),
+      ...body,
+    });
     if (me.isEmpty || raw == null || XprsOpenGroupMods.groupOf(raw) != g) {
       return 'not an act of an open group';
     }
@@ -104,11 +124,13 @@ class XprsOpenGroupOps {
 
   /// Remove the message [id] from [group]. Null when done, else why not.
   static String? remove(String group, String id, {int? nowMs}) =>
-      _act(group, 'r:${id.trim().toLowerCase()} remove:message', nowMs: nowMs);
+      _act(group, {'r': id.trim().toLowerCase(), 'remove': 'message'},
+          nowMs: nowMs);
 
   /// Make [call] a moderator of [group].
   static String? appoint(String group, String call, {int? nowMs}) => _act(
-      group, 'grant:${call.split('-').first.trim().toUpperCase()} role:mod',
+      group,
+      {'grant': call.split('-').first.trim().toUpperCase(), 'role': 'mod'},
       nowMs: nowMs);
 
   /// Dismiss [call] from [group]'s moderators. On success [gone] is filled
@@ -125,7 +147,7 @@ class XprsOpenGroupOps {
       return 'only who appointed them, or a moderator of the public rooms';
     }
     final line = roster.lineOf(c);
-    final why = _act(g, 'revoke:$c', nowMs: nowMs);
+    final why = _act(g, {'revoke': c}, nowMs: nowMs);
     if (why == null) gone?.addAll(line);
     return why;
   }

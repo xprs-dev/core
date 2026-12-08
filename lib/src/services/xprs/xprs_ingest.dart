@@ -180,11 +180,14 @@ class XprsIngest {
     if (from.isEmpty || _base(from) == self) return;
     final n = DateTime.now().toUtc();
     String two(int v) => v.toString().padLeft(2, '0');
-    var pong = XprsPacket.parse('t:pong f:$self d:$from '
-        'ts:${n.year}-${two(n.month)}-${two(n.day)}_'
-        '${two(n.hour)}:${two(n.minute)}:${two(n.second)} '
-        'r:${xprsIdentifier(p)}');
-    if (pong == null) return;
+    var pong = XprsPacket.of({
+      't': 'pong',
+      'f': self,
+      'd': from,
+      'ts': '${n.year}-${two(n.month)}-${two(n.day)}_'
+          '${two(n.hour)}:${two(n.minute)}:${two(n.second)}',
+      'r': xprsIdentifier(p),
+    });
     final d = xprsProfileScalar();
     if (d != null) pong = xprsSign(pong, d);
     if (!pong.fits) return;

@@ -77,7 +77,10 @@ class XprsSighting {
         'type': type,
         'id': id,
         'mine': mine,
+        // The wire stays, verbatim, only to be SHOWN (a traffic monitor
+        // displays what was heard); its fields come parsed by the core.
         'wire': wire,
+        'packet': XprsPacket.parse(wire)?.toJson() ?? const <String, String>{},
       };
 }
 

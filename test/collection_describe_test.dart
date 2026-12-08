@@ -79,9 +79,11 @@ void main() {
     final served = (await XprsServedCollection.startAll([p])).single;
     final webm = d.file.shaHex;
     final lines = (await XprsServedCollection.historyAnswer(
-        xprsFileRefOf(webm, 'webm'), '', null))!;
+        xprsFileRefOf(webm, 'webm'), '', null))!
+        .map((p) => p.encode())
+        .toList();
     expect(lines.length, 3);
-    expect(lines.first, startsWith('file:${xprsFileRefOf(webm, 'webm')} size:11 name:Talk.webm'));
+    expect(lines.first, startsWith('t:file file:${xprsFileRefOf(webm, 'webm')} size:11 name:Talk.webm'));
     expect(lines.first, contains(' tag:radio,how-to '));
     expect(lines.first,
         endsWith(' m:Building a dipole: feed point, balun and the antenna mast'));

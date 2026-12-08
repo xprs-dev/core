@@ -398,17 +398,21 @@ class XprsRedaction {
     String parent = '',
   }) {
     final room = convo.trim();
-    final r = RegExp(r'^[0-9a-f]{6}$').hasMatch(parent) ? ' r:$parent' : '';
-    switch (room.toUpperCase()) {
-      case '#LOCAL':
-        return 't:message f:$self ts:$ts scope:local$r xr:$xr m:$barred';
-      case '#REGIONAL':
-        return 't:message f:$self ts:$ts scope:regional$r xr:$xr m:$barred';
-      case '#GLOBAL':
-        return 't:message f:$self ts:$ts$r xr:$xr m:$barred';
-    }
-    final dest = room.startsWith('#') ? room.substring(1) : room;
-    return 't:message f:$self d:$dest ts:$ts$r xr:$xr m:$barred';
+    final up = room.toUpperCase();
+    final undirected = up == '#LOCAL' || up == '#REGIONAL' || up == '#GLOBAL';
+    return XprsPacket.of({
+      't': 'message',
+      'f': self,
+      'd': undirected ? null : (room.startsWith('#') ? room.substring(1) : room),
+      'ts': ts,
+      'scope': up == '#LOCAL'
+          ? 'local'
+          : up == '#REGIONAL'
+              ? 'regional'
+              : null,
+      'r': RegExp(r'^[0-9a-f]{6}$').hasMatch(parent) ? parent : null,
+      'xr': xr,
+    }).with_('m', barred).encode();
   }
 }
 

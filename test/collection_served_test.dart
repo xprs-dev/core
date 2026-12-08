@@ -161,11 +161,11 @@ void main() {
     // Asked before the second collection has even begun to open.
     final starting = XprsServedCollection.startAll([a, c]);
     final answer = XprsServedCollection.historyAnswer(cId, '', null);
-    final lines = await answer;
+    final lines = (await answer)?.map((p) => p.encode()).toList();
     expect(lines, isNotNull, reason: 'not "not here" while still starting');
     // First what the collection is called (a follower shows it, never the
     // hash), then the files.
-    expect(lines!.first, 'file:$cId tag:collection m:$c');
+    expect(lines!.first, 't:file file:$cId tag:collection m:$c');
     expect(lines.length, 2);
     expect(lines.last, contains('m:T/t.txt'));
     expect(await XprsServedCollection.historyAnswer('none.zx', '', null), isNull);
@@ -188,7 +188,9 @@ void main() {
     await served.start();
     final x6 = collectionCallsignOf(kp.publicKeyHex);
     expect(served.x6, x6);
-    final lines = (await XprsServedCollection.historyAnswer(x6, '', null))!;
+    final lines = (await XprsServedCollection.historyAnswer(x6, '', null))!
+        .map((p) => p.encode())
+        .toList();
     final who = XprsPacket.parse(lines.first)!;
     expect(who.type, 'identity');
     expect(who['f'], x6);

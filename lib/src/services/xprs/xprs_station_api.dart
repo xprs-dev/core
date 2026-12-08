@@ -182,10 +182,16 @@ class XprsStationApi {
     // Relayed or not, alike (XPRS.md 11.4); the answer retraces the road.
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final ts = xprsNowTs(now);
-    final head = 't:result f:${dev.callsign} d:$from ts:$ts '
-        'r:${xprsIdentifier(cmd)}${xprsBackRelay(cmd)}';
+    final head = <String, String?>{
+      't': 'result',
+      'f': dev.callsign,
+      'd': from,
+      'ts': ts,
+      'r': xprsIdentifier(cmd),
+      'relay': xprsVia(cmd).reversed.join(','),
+    };
     String one(int code, [String m = '']) =>
-        '$head code:$code${m.isEmpty ? '' : ' m:$m'}';
+        XprsPacket.of({...head, 'code': '$code', 'm': m}).encode();
 
     if (!verified || !XprsDeviceAdmin.instance.policy().isOwner(from)) {
       refused++;
@@ -292,12 +298,12 @@ class XprsStationApi {
 
   /// [items] as `t:result` pages that each fit a packet with its
   /// signature: whole items, `206` on all but the last, `200` on the last.
-  static List<String> pages(String head, List<String> items) {
+  static List<String> pages(Map<String, String?> head, List<String> items) {
     const room = XprsPacket.maxBytes - 65;
     final out = <String>[];
     var cur = <String>[];
-    String wire(List<String> its, int code) =>
-        '$head code:$code${its.isEmpty ? '' : ' zd:${its.join(',')}'}';
+    String wire(List<String> its, int code) => XprsPacket.of(
+        {...head, 'code': '$code', 'zd': its.join(',')}).encode();
     for (final it in items) {
       final next = [...cur, it];
       if (cur.isNotEmpty && wire(next, 206).length > room) {

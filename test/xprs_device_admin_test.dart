@@ -161,7 +161,8 @@ void main() {
   });
 
   test('an owner reads how it is doing; nobody else does', () {
-    admin.status = () => 'uptime:26h count:1200 size:3GB mail:4';
+    admin.status = () =>
+        {'uptime': '26h', 'count': '1200', 'size': '3GB', 'mail': '4'};
     admin.onCommand(cmd('X1OWNR', 'owner:X1OWNR'),
         verified: true, bearer: 'lan');
     XprsPacket ask(String from) => XprsPacket.parse(

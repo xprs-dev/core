@@ -64,4 +64,29 @@ void main() {
     expect(w, matches(RegExp(r'^t:identity f:X1QZ3N ts:\S+ k:npub1x sig:\S+ via:X3AAAA$')));
     expect(xprsVerify(XprsPacket.parse(w)!, pub), XprsSigState.verified);
   });
+
+  group('XprsPacket.of: the one way to make a packet (4.10)', () {
+    test('keys in the order given, t first, empty values left out', () {
+      final p = XprsPacket.of({
+        'f': 'X1QZ3N', 't': 'command', 'd': 'X3AAAA', 'ts': '2026-12-08_10:00:00',
+        'cmd': 'history', 'only': null, 'n': '',
+      });
+      expect(p.encode(), 't:command f:X1QZ3N d:X3AAAA ts:2026-12-08_10:00:00 cmd:history');
+    });
+    test('m: is placed before sig: and via:, whatever the map order', () {
+      final p = XprsPacket.of({
+        't': 'message', 'via': 'X3AAAA', 'm': 'hello there', 'f': 'X1QZ3N',
+        'sig': 'K' * 60,
+      });
+      expect(p.encode(), 't:message f:X1QZ3N m:hello there sig:${'K' * 60} via:X3AAAA');
+      expect(XprsPacket.parse(p.encode())!.toJson(), {
+        't': 'message', 'f': 'X1QZ3N', 'm': 'hello there', 'sig': 'K' * 60, 'via': 'X3AAAA',
+      });
+    });
+    test('a value with a space (but m:) or a bad key is refused', () {
+      expect(() => XprsPacket.of({'t': 'identity', 'nick': 'two words'}), throwsArgumentError);
+      expect(() => XprsPacket.of({'t': 'identity', 'Bad': 'x'}), throwsArgumentError);
+      expect(() => XprsPacket.of({'f': 'X1QZ3N'}), throwsArgumentError);
+    });
+  });
 }

@@ -88,11 +88,12 @@ class XprsHistoryServer {
 
   /// `cmd:history file:<collection> only:<folder> since:` (docs/plan-
   /// collections.md §3.1): what changed in a collection this station holds,
-  /// as `t:file` lines without `f:`, `d:` or `sig:` (added here; a line
-  /// may start with its own `ts:`, the time of the version that wrote it),
-  /// oldest first; null when the collection is not held here. Set by the
-  /// collections (XprsServedCollection).
-  Future<List<String>?> Function(String fileRef, String only, int? sinceMs)?
+  /// as `t:file` packets without `f:`, `d:` or `sig:` (added here; one may
+  /// carry its own `ts:`, the time of the version that wrote it), oldest
+  /// first, or a packet signed by somebody else (aired as it is); null when
+  /// the collection is not held here. Set by the collections
+  /// (XprsServedCollection).
+  Future<List<XprsPacket>?> Function(String fileRef, String only, int? sinceMs)?
       collectionHistory;
 
   /// A collection question is answered at most this often per asker,
@@ -381,8 +382,10 @@ class XprsHistoryServer {
       final n = MeshStore.instance.ready
           ? MeshStore.instance.heldWiresFor(only).length
           : 0;
-      final ans = _signed('t:observation f:$selfBase d:$from ts:${_ts()} '
-          's:mail mail:$n only:$only');
+      final ans = _signed({
+        't': 'observation', 'f': selfBase, 'd': from, 'ts': _ts(),
+        's': 'mail', 'mail': '$n', 'only': only,
+      });
       if (ans != null) {
         unawaited(_air('xprs-mail:$from', ans.encode(),
             const Duration(seconds: 30), to: from));
@@ -880,13 +883,13 @@ class XprsHistoryServer {
   /// when more follow: the asker asks again from the last one's time). 404
   /// when the collection is not here or nothing changed.
   Future<void> _answerCollection(
-      Future<List<String>?> Function(String, String, int?) collections,
+      Future<List<XprsPacket>?> Function(String, String, int?) collections,
       XprsPacket p,
       String selfBase,
       String from,
       String cmdId,
       {bool askedX6 = false}) async {
-    List<String>? lines;
+    List<XprsPacket>? lines;
     try {
       lines = await collections(askedX6 ? p['only']! : p['file'] ?? '',
           askedX6 ? '' : p['only'] ?? '', xprsParseTs(p['since']));
@@ -902,18 +905,19 @@ class XprsHistoryServer {
     final page = lines.take(pageSize).toList();
     var i = 0;
     for (final l in page) {
-      if (l.startsWith('t:')) {
+      if (l.has('sig')) {
         // Somebody else's signed packet (a collection's own t:identity):
         // aired as it is, its signature intact.
-        unawaited(_air('xprs-coll:$cmdId:${i++}', l,
+        unawaited(_air('xprs-coll:$cmdId:${i++}', l.encode(),
             const Duration(seconds: 60), to: from));
         continue;
       }
-      final own = l.startsWith('ts:');
-      final w = _signed(own
-          ? 't:file f:$selfBase d:$from ${l.substring(0, l.indexOf(' '))} r:$cmdId '
-              '${l.substring(l.indexOf(' ') + 1)}'
-          : 't:file f:$selfBase d:$from ts:${_ts()} r:$cmdId $l');
+      final w = _signed({
+        't': l.type, 'f': selfBase, 'd': from,
+        'ts': l['ts'] ?? _ts(), 'r': cmdId,
+        for (final e in l.fields)
+          if (e.key != 't' && e.key != 'ts') e.key: e.value,
+      });
       if (w == null) continue; // does not fit one packet
       unawaited(_air('xprs-coll:$cmdId:${i++}', w.encode(),
           const Duration(seconds: 60), to: from));
@@ -1067,11 +1071,10 @@ class XprsHistoryServer {
     String two(int n) => n.toString().padLeft(2, '0');
     final ts = '${now.year}-${two(now.month)}-${two(now.day)}_'
         '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
-    var p = XprsPacket.parse('t:result f:$self d:$to ts:$ts r:$cmdId '
-        'code:$code${size == null ? '' : ' size:$size'}'
-        '${until == null ? '' : ' until:$until'}'
-        '${m == null ? '' : ' m:$m'}');
-    if (p == null) return null;
+    var p = XprsPacket.of({
+      't': 'result', 'f': self, 'd': to, 'ts': ts, 'r': cmdId,
+      'code': '$code', 'size': size?.toString(), 'until': until, 'm': m,
+    });
     final d = _keyFor(self);
     if (d != null) p = xprsSign(p, d);
     return p;
@@ -1318,7 +1321,8 @@ class XprsHistoryServer {
       final last = _policyAskedAt[from] ?? 0;
       if (now - last < policyAskEvery.inMilliseconds) return;
       _policyAskedAt[from] = now;
-      final ask = _signed('t:request f:$selfBase d:$from ts:${_ts()} q:policy');
+      final ask = _signed(
+          {'t': 'request', 'f': selfBase, 'd': from, 'ts': _ts(), 'q': 'policy'});
       if (ask != null) {
         unawaited(_air('xprs-pos:policy', ask.encode(),
             const Duration(seconds: 30), to: from));
@@ -1335,10 +1339,12 @@ class XprsHistoryServer {
     // Decimals by what the fix supports (15.1): 4 is a normal fix, 5 only
     // when the phone claims better than five metres.
     final dec = fix.acc > 0 && fix.acc < 5 ? 5 : 4;
-    final acc = fix.acc > 0 ? ' acc:${fix.acc.round()}m' : '';
-    final ans = _signed('t:observation f:$self d:$to '
-        'pos:${fix.lat.toStringAsFixed(dec)},${fix.lon.toStringAsFixed(dec)}'
-        '$acc ts:${_ts()} s:pos');
+    final ans = _signed({
+      't': 'observation', 'f': self, 'd': to,
+      'pos': '${fix.lat.toStringAsFixed(dec)},${fix.lon.toStringAsFixed(dec)}',
+      'acc': fix.acc > 0 ? '${fix.acc.round()}m' : null,
+      'ts': _ts(), 's': 'pos',
+    });
     if (ans == null) return;
     posAnswered++;
     // On the air for two and a half minutes: a phone advertises five
@@ -1529,13 +1535,13 @@ class XprsHistoryServer {
     if (s.welcome.isNotEmpty) {
       // The welcome, from the station to the visitor: a message like any
       // other, carried and receipted by the core.
-      final m = XprsPacket.parse('t:message f:${dev.callsign} d:$from '
-          'ts:$nowTs m:${s.welcome}');
-      if (m != null) {
-        unawaited(XprsPublisher.instance
-            .publishWire(xprsSign(m, key).encode(), verbatim: true)
-            .catchError((_) => <String, String>{}));
-      }
+      final m = XprsPacket.of({
+        't': 'message', 'f': dev.callsign, 'd': from, 'ts': nowTs,
+        'm': s.welcome,
+      });
+      unawaited(XprsPublisher.instance
+          .publishWire(xprsSign(m, key).encode(), verbatim: true)
+          .catchError((_) => <String, String>{}));
     }
   }
 
@@ -1557,9 +1563,13 @@ class XprsHistoryServer {
     if (p.type == 'command') {
       final cmdId = xprsIdentifier(p);
       final key = dev.scalar;
-      var r = XprsPacket.parse('t:result f:${dev.callsign} d:$from '
-          'ts:${_ts()} r:$cmdId code:404${xprsBackRelay(p)}');
-      if (r == null || key == null) return;
+      if (key == null) return;
+      var r = XprsPacket.of({
+        't': 'result', 'f': dev.callsign, 'd': from, 'ts': _ts(),
+        'r': cmdId, 'code': '404',
+        // The road back (11.4), as xprsBackRelay words it.
+        'relay': xprsVia(p).reversed.join(','),
+      });
       r = xprsSign(r, key);
       unawaited(_air('xprs-hist:c404', r.encode(),
           const Duration(seconds: 30), to: from));
@@ -1607,9 +1617,9 @@ class XprsHistoryServer {
         room(fromc, asker) == false;
   }
 
-  XprsPacket? _signed(String wire) {
-    var p = XprsPacket.parse(wire);
-    if (p == null || !p.fits) return null;
+  XprsPacket? _signed(Map<String, String?> json) {
+    final p = XprsPacket.of(json);
+    if (!p.fits) return null;
     final d = _keyFor(p['f'] ?? '');
     if (d == null) return null;
     return xprsSign(p, d);

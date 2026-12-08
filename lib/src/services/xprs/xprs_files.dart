@@ -442,16 +442,29 @@ class XprsFileServer {
     final size = sizeOf(shaHex);
     if (size != null) {
       qHave++;
-      unawaited(XprsPublisher.instance.publishWire('t:result f:$selfBase '
-          'd:$from ts:${xprsNowTs()} r:$id s:have have:full size:$size'));
+      unawaited(XprsPublisher.instance.publishWire(XprsPacket.of({
+        't': 'result',
+        'f': selfBase,
+        'd': from,
+        'ts': xprsNowTs(),
+        'r': id,
+        's': 'have',
+        'have': 'full',
+        'size': '$size',
+      }).encode()));
       return;
     }
     if (!directed) return; // silent on a broadcast miss (§8.1)
     final tries = holderIndex?.call(shaHex) ?? const <String>[];
-    final b = StringBuffer(
-        't:result f:$selfBase d:$from ts:${xprsNowTs()} r:$id code:404');
-    if (tries.isNotEmpty) b.write(' m:try ${tries.join(',')}');
-    unawaited(XprsPublisher.instance.publishWire(b.toString()));
+    unawaited(XprsPublisher.instance.publishWire(XprsPacket.of({
+      't': 'result',
+      'f': selfBase,
+      'd': from,
+      'ts': xprsNowTs(),
+      'r': id,
+      'code': '404',
+      'm': tries.isEmpty ? null : 'try ${tries.join(',')}',
+    }).encode()));
   }
 
   /// The peer verified the bytes and sent FILE_OK. Close the exchange with the
@@ -460,8 +473,14 @@ class XprsFileServer {
     final s =
         _inFlight.remove('${shaHex.toLowerCase()}|${peer.toUpperCase()}');
     if (s == null) return;
-    final wire = 't:result f:${s.self} d:${s.to} '
-        'ts:${xprsNowTs()} r:${s.cmdId} code:200';
+    final wire = XprsPacket.of({
+      't': 'result',
+      'f': s.self,
+      'd': s.to,
+      'ts': xprsNowTs(),
+      'r': s.cmdId,
+      'code': '200',
+    }).encode();
     unawaited(XprsPublisher.instance.publishWire(wire));
     LogService.instance.add('XPRS: cmd:file to ${s.to} complete (200)');
   }
@@ -649,13 +668,18 @@ class XprsFileFetch {
     final h = holder.trim().toUpperCase();
     if (want == null || h.isEmpty) return false;
     if (want.asked.contains(h) || want.asked.length >= maxHolders) return false;
-    final b = StringBuffer('t:command f:${want.self} d:$h '
-        'ts:${xprsNowTs()} cmd:file file:${MediaRef.hexToB64u(sha)}');
-    if (want.ext.isNotEmpty) b.write('.${want.ext}');
-    if (want.off > 0) b.write(' off:${want.off}');
-    final wire = b.toString();
-    final p = XprsPacket.parse(wire);
-    if (p == null || !p.fits) {
+    final p = XprsPacket.of({
+      't': 'command',
+      'f': want.self,
+      'd': h,
+      'ts': xprsNowTs(),
+      'cmd': 'file',
+      'file': '${MediaRef.hexToB64u(sha)}'
+          '${want.ext.isEmpty ? '' : '.${want.ext}'}',
+      'off': want.off > 0 ? '${want.off}' : null,
+    });
+    final wire = p.encode();
+    if (!p.fits) {
       LogService.instance.add('XPRS: cmd:file ask does not fit — not sent');
       return false;
     }

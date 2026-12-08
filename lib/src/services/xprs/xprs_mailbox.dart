@@ -458,7 +458,12 @@ class XprsMailbox {
         .where((c) => c.isNotEmpty && c != me)
         .toList();
     if (me.isEmpty || list.isEmpty) return null;
-    return 't:mailbox f:$me ts:${xprsNowTs()} hold:${list.join(",")}';
+    return XprsPacket.of({
+      't': 'mailbox',
+      'f': me,
+      'ts': xprsNowTs(),
+      'hold': list.join(','),
+    }).encode();
   }
 
   Future<bool> declare() async {
@@ -553,7 +558,9 @@ class XprsMailbox {
         XprsMailboxCounters.receiptsExpired++;
         continue;
       }
-      final once = q != null || _isAnswer(m) || hp?.type == 'receipt';
+      // A held `t:result` is the answer to an ask, which gets no receipt
+      // either.
+      final once = q != null || hp?.type == 'result' || hp?.type == 'receipt';
       if (q != null && !asked.add(q)) {
         drop?.call(m.key);
         XprsMailboxCounters.asksSuperseded++;
@@ -605,9 +612,6 @@ class XprsMailbox {
     }
     return done;
   }
-
-  /// A held `t:result`: the answer to an ask, which gets no receipt either.
-  static bool _isAnswer(HeldMail m) => m.wire.startsWith('t:result ');
 
   /// Is [p] handed over once and then let go (12.8.2)? An ask or the answer
   /// to one: nothing ever comes back to end its custody. Every path that

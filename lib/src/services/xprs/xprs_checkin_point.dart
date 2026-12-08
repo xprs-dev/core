@@ -115,11 +115,15 @@ class XprsCheckinSettings {
   }
 
   /// What IS, for a result: `tag:` `file:` and the running event.
-  String toKeys(String nowTs) => [
-        'tag:$tags',
-        if (badge.isNotEmpty) 'file:$badge',
-        if (eventRuns(nowTs)) 'title:$eventTitle until:$eventUntil',
-      ].join(' ');
+  Map<String, String?> toKeys(String nowTs) {
+    final runs = eventRuns(nowTs);
+    return {
+      'tag': tags,
+      'file': badge,
+      'title': runs ? eventTitle : null,
+      'until': runs ? eventUntil : null,
+    };
+  }
 
   Map<String, dynamic> toJson() => {
         'open': open,
@@ -246,53 +250,61 @@ String? xprsCheckinResultWire(String me, XprsCheckinAsk a,
     String title = '',
     String pos = ''}) {
   final room = XprsPacket.maxBytes - 65;
-  final b = StringBuffer('t:result f:$me d:${a.from} ts:$nowTs r:${a.id} '
-      'code:$code');
-  if (a.scope == 'local' || a.scope == 'regional') b.write(' scope:${a.scope}');
-  if (b.length > room) return null;
+  final keys = <String, String?>{
+    't': 'result',
+    'f': me,
+    'd': a.from,
+    'ts': nowTs,
+    'r': a.id,
+    'code': '$code',
+    'scope': a.scope == 'local' || a.scope == 'regional' ? a.scope : null,
+  };
+  if (XprsPacket.of(keys).encode().length > room) return null;
   if (code == XprsCheckinCode.ok) {
     if (pos.isEmpty) return null;
-    void opt(String k, String v) {
-      if (v.isEmpty || b.length + 2 + k.length + v.length > room) return;
-      b.write(' $k:$v');
-    }
-
+    bool opt(String k, String v) => _addIfRoom(keys, room, k, v);
     opt('link', xprsCheckinLink(a.bearer));
-    final before = b.length;
-    opt('pos', pos);
-    if (b.length == before) return null;
-    if (a.via.isNotEmpty) {
-      final r = b.length;
-      opt('route', a.via);
-      if (b.length == r) return null;
-    }
+    if (!opt('pos', pos)) return null;
+    if (a.via.isNotEmpty && !opt('route', a.via)) return null;
     opt('file', xprsCheckinRef(badge));
     opt('title', title);
     if (a.rssi != 0) opt('rssi', '${a.rssi}dBm');
   }
-  return b.toString();
+  return XprsPacket.of(keys).encode();
+}
+
+/// Add `k:v` to [keys] when [v] is set and the packet still fits [room]
+/// characters; true when it went in.
+bool _addIfRoom(Map<String, String?> keys, int room, String k, String v) {
+  if (v.isEmpty) return false;
+  keys[k] = v;
+  if (XprsPacket.of(keys).encode().length <= room) return true;
+  keys.remove(k);
+  return false;
 }
 
 /// ci_build_point: the standing announcement, or null with no position.
 String? xprsCheckinPointWire(String me, XprsCheckinSettings s,
     {required String nowTs, required String untilTs, required String pos}) {
   if (pos.isEmpty) return null;
-  final b = StringBuffer('t:event f:$me ts:$nowTs title:$kXprsCheckinPointTitle '
-      'tag:${s.open ? s.tags : 'checkin'} until:$untilTs');
+  final keys = <String, String?>{
+    't': 'event',
+    'f': me,
+    'ts': nowTs,
+    'title': kXprsCheckinPointTitle,
+    'tag': s.open ? s.tags : 'checkin',
+    'until': untilTs,
+  };
   final room = XprsPacket.maxBytes - 65;
-  void opt(String k, String v) {
-    if (v.isEmpty || b.length + 2 + k.length + v.length > room) return;
-    b.write(' $k:$v');
-  }
+  bool opt(String k, String v) => _addIfRoom(keys, room, k, v);
 
   // The place before the badge: a point is a place, and a badge that would
   // push it out of the packet is the one left off (the firmware's order).
-  opt('pos', pos);
-  if (!b.toString().contains(' pos:')) return null;
+  if (!opt('pos', pos)) return null;
   opt('file', s.badge);
   // m: runs to the end, whole: the core splits a long one into parts (6.6).
-  if (s.welcome.isNotEmpty) b.write(' m:${s.welcome}');
-  return b.toString();
+  keys['m'] = s.welcome;
+  return XprsPacket.of(keys).encode();
 }
 
 /// The station's point: its settings, who checked in today, and the

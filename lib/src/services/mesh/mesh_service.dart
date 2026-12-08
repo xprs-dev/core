@@ -352,20 +352,20 @@ class MeshService {
   /// How this station is doing, for its owner (XprsDeviceAdmin.status): the
   /// figures its public announcements would carry, said to the owner whether
   /// or not it announces anything.
-  String _deviceStatus() {
+  Map<String, String?> _deviceStatus() {
     final upSec = DateTime.now().difference(_startedAt).inSeconds;
     final media = _media;
     final archive = XprsArchive.instance;
-    return [
-      'uptime:${xprsFmtDuration(upSec)}',
+    return {
+      'uptime': xprsFmtDuration(upSec),
       if (_lifeBaseSec >= 0)
-        'lifetime:${xprsFmtDuration(_lifeBaseSec + upSec)}',
-      'peers:${XprsMonitor.instance.directlyHeard().length}',
-      if (archive.ready) 'count:${archive.dataCount}',
+        'lifetime': xprsFmtDuration(_lifeBaseSec + upSec),
+      'peers': '${XprsMonitor.instance.directlyHeard().length}',
+      if (archive.ready) 'count': '${archive.dataCount}',
       if (archive.ready && media != null)
-        'size:${xprsStepBytes(_freeOffered(media))}',
-      'mail:${_archiverFields().mail}',
-    ].join(' ');
+        'size': xprsStepBytes(_freeOffered(media)),
+      'mail': '${_archiverFields().mail}',
+    };
   }
 
   /// A policy command one of this device's own profiles gave its own
@@ -1090,8 +1090,10 @@ class MeshService {
         XprsInlineAsm.instance.onStalled = (from, ref, have) {
           final self = tableCallsign.trim().toUpperCase();
           if (self.isEmpty || from.isEmpty) return;
-          final wire = 't:command f:$self d:$from ts:${xprsNowTs()} '
-              'cmd:file file:$ref have:$have';
+          final wire = XprsPacket.of({
+            't': 'command', 'f': self, 'd': from, 'ts': xprsNowTs(),
+            'cmd': 'file', 'file': ref, 'have': have,
+          }).encode();
           LogService.instance
               .add('XPRS: inline $ref from $from stalled — asking for the rest');
           unawaited(XprsPublisher.instance.publishWire(wire));
@@ -1138,7 +1140,7 @@ class MeshService {
             if (lx.length != 32) return false;
             return !XprsArchive.instance
                 .query(types: const ['identity'], only: g, limit: 4)
-                .any((r) => '${r['wire']}'.contains(' lx:$lx'));
+                .any((r) => XprsPacket.parse('${r['wire']}')?['lx'] == lx);
           })
           ..vouches = ((g) {
             if (XprsGroupKeys.instance.holdsKey(g)) return true;
@@ -1178,7 +1180,7 @@ class MeshService {
             // one it hands over.
             final lx = (XprsGroupAct.ownLx?.call() ?? '').toLowerCase();
             final current = lx.length != 32 ||
-                ids.any((r) => '${r['wire']}'.contains(' lx:$lx'));
+                ids.any((r) => XprsPacket.parse('${r['wire']}')?['lx'] == lx);
             if (ids.isEmpty || !current) {
               final scalar = XprsGroupKeys.instance.scalarFor(g);
               final npub = XprsGroupKeys.instance.npubFor(g);
@@ -2001,9 +2003,8 @@ class MeshService {
     final self = t.selfCallsign.trim();
     if (self.isEmpty) return;
 
-    var envelope =
-        XprsPacket.parse('t:observation f:$self link:ble peers:0 hears:x');
-    if (envelope == null) return;
+    var envelope = XprsPacket.of(
+        {'t': 'observation', 'f': self, 'link': 'ble', 'peers': '0', 'hears': 'x'});
 
     // `mail:` is how this station says it is holding messages for other people
     // (section 10.6.5), and it is why carried mail no longer needs a broadcast
@@ -2850,11 +2851,12 @@ class MeshService {
     final hold = XprsCatchup.instance.mailboxHoldCsv();
     final decl = hold.isEmpty ? null : pub.mailboxWire(hold);
     if (decl != null) c.send(decl);
-    var ask = XprsPacket.parse(
-        't:request f:$self d:${c.callsign} ts:${xprsNowTs()} q:mail only:$self');
+    var ask = XprsPacket.of({
+      't': 'request', 'f': self, 'd': c.callsign, 'ts': xprsNowTs(), 'q': 'mail', 'only': self,
+    });
     final d = xprsProfileScalar();
-    if (ask != null && d != null) ask = xprsSign(ask, d);
-    if (ask != null) c.send(ask.encode());
+    if (d != null) ask = xprsSign(ask, d);
+    c.send(ask.encode());
     unawaited(XprsCatchup.instance.tick(self));
     // What was composed with nowhere to put it goes now.
     pub.flushDeferredDeposits();

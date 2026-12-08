@@ -22,6 +22,7 @@ import '../background_service.dart';
 import '../log_service.dart';
 import '../media/media_preview.dart';
 import '../receive/core_state.dart';
+import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs;
 import '../web_chat_api.dart';
 import 'station_api.dart';
@@ -136,7 +137,10 @@ class StationShare {
         }
       }
       if (folderId.isEmpty) {
-        final r = await v.send('t:blog f:$me d:$room ts:${xprsNowTs()} title:$title m:${folder.trim().isEmpty ? title : folder.trim()}');
+        final r = await v.send(XprsPacket.of({
+          't': 'blog', 'f': me, 'd': room, 'ts': xprsNowTs(), 'title': title,
+          'm': folder.trim().isEmpty ? title : folder.trim(),
+        }).encode());
         folderId = '${r?.json['id'] ?? ''}';
         if (r == null || !r.ok || folderId.isEmpty) {
           why = 'folder';
@@ -197,12 +201,16 @@ class StationShare {
       } catch (_) {}
     }
     final cap = stationSlug(_base(path));
-    final item = await v.send('t:message f:$me d:$room ts:${xprsNowTs()} r:$folderId'
-        '${pref.isEmpty ? '' : ' file:$pref'}${cap.isEmpty ? '' : ' m:$cap'}');
+    final item = await v.send(XprsPacket.of({
+      't': 'message', 'f': me, 'd': room, 'ts': xprsNowTs(), 'r': folderId,
+      'file': pref, 'm': cap,
+    }).encode());
     final pid = '${item?.json['id'] ?? ''}';
     if (item == null || !item.ok || pid.isEmpty) return false;
-    final named = await v.send('t:file f:$me d:$room ts:${xprsNowTs()} r:$pid file:$oref '
-        'size:${stationSizeWord(size)} name:${cap.isEmpty ? 'file' : cap}.$ext');
+    final named = await v.send(XprsPacket.of({
+      't': 'file', 'f': me, 'd': room, 'ts': xprsNowTs(), 'r': pid, 'file': oref,
+      'size': stationSizeWord(size), 'name': '${cap.isEmpty ? 'file' : cap}.$ext',
+    }).encode());
     return named != null && named.ok;
   }
 

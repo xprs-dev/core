@@ -434,9 +434,8 @@ class XprsGroupRead {
   /// sealed with the group's own key.
   static String? keyMessage(String group, String member, String memberKeyHex,
       XprsReadKey key, BigInt groupScalar) {
-    final head =
-        XprsPacket.parse('t:message f:$group d:$member ts:${xprsNowTs()}');
-    if (head == null) return null;
+    final head = XprsPacket.of(
+        {'t': 'message', 'f': group, 'd': member, 'ts': xprsNowTs()});
     final built = xprsBuildDirect(
       head: head,
       text: 'nsec:${key.nsec}',
@@ -452,9 +451,8 @@ class XprsGroupRead {
   /// words are public".
   static String? publicMessage(
       String group, String member, String memberKeyHex, BigInt groupScalar) {
-    final head =
-        XprsPacket.parse('t:message f:$group d:$member ts:${xprsNowTs()}');
-    if (head == null) return null;
+    final head = XprsPacket.of(
+        {'t': 'message', 'f': group, 'd': member, 'ts': xprsNowTs()});
     final built = xprsBuildDirect(
       head: head,
       text: 'nsec:-',

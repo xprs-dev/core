@@ -447,8 +447,12 @@ class XprsLan {
     final targets = xprsLanSweepTargets(mine);
     // Unsigned: a request is not an act (11.4), and one identical wire for
     // every host means one ts: and no curve operation at all.
-    final wire = 't:request f:$_selfCallsign ts:${xprsNowTs()} q:identity';
-    if (XprsPacket.parse(wire) == null) return;
+    final wire = XprsPacket.of({
+      't': 'request',
+      'f': _selfCallsign,
+      'ts': xprsNowTs(),
+      'q': 'identity',
+    }).encode();
     // The broadcast copy first, for anything the unicast list cannot name.
     send(wire);
     final bytes = utf8.encode(wire);

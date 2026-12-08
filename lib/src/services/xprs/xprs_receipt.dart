@@ -224,10 +224,14 @@ class XprsReceipt {
 
     // No `q:` — this is a device reporting bytes, not a person agreeing to
     // anything. That remains `s:sign`, which is still asked for explicitly.
-    final r = XprsPacket.parse(
-        't:receipt f:$self d:$from r:${forId ?? xprsIdentifier(p)} '
-        'ts:${_nowIso()} s:$state');
-    if (r == null) return null;
+    final r = XprsPacket.of({
+      't': 'receipt',
+      'f': self,
+      'd': from,
+      'r': forId ?? xprsIdentifier(p),
+      'ts': _nowIso(),
+      's': state,
+    });
     final signed = xprsSign(r, d);
     return signed.fits ? signed : null;
   }

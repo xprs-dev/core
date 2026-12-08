@@ -112,9 +112,9 @@ class XprsDeviceAdmin {
   }
 
   /// The check-in point's `tag:` for an `s:policy`, '' when none is open.
-  String pointKeys() {
+  Map<String, String?> pointKeys() {
     final s = XprsCheckinPoint.instance.settings;
-    return s.open ? 'tag:${s.tags}' : '';
+    return {'tag': s.open ? s.tags : null};
   }
 
   /// How the station is doing, as wire keys every station already uses
@@ -122,7 +122,7 @@ class XprsDeviceAdmin {
   /// `mail:` held for others. Answered to an owner's `cmd:zdiag`, the ask
   /// the firmware answers with its own diagnostics, so an owner reads a
   /// station that announces nothing publicly, from wherever they are.
-  String Function()? status;
+  Map<String, String?> Function()? status;
 
   /// Is [cmd] the owner asking how the station is doing?
   static bool isStatusAsk(XprsPacket cmd) =>
@@ -147,7 +147,7 @@ class XprsDeviceAdmin {
     if (!dev.ready || from.isEmpty || !handles(cmd)) return null;
     // Relayed or not, alike (XPRS.md 11.4: relaying is not carrying): the
     // signature says who asked, and the answer retraces the road it came.
-    final back = xprsBackRelay(cmd);
+    final back = xprsVia(cmd).reversed.join(',');
     final before = policy();
     final id = xprsIdentifier(cmd);
     if (isStatusAsk(cmd)) {
@@ -155,24 +155,30 @@ class XprsDeviceAdmin {
       // as often as they look) and a refusal is said out loud even to a
       // signer we cannot check: an asker left waiting learns nothing.
       final ok = verified && before.isOwner(from);
-      final said = ok ? (status?.call() ?? '') : '';
+      final said = ok ? (status?.call() ?? const <String, String?>{}) : const <String, String?>{};
       if (ok) {
         asked++;
       } else {
         refused++;
       }
-      final head = 't:result f:${dev.callsign} d:$from '
-          'ts:${nowTs ?? xprsNowTs()} r:$id code:${ok ? 200 : 403}$back'
-          '${said.isEmpty ? '' : ' $said'}';
+      final head = <String, String?>{
+        't': 'result',
+        'f': dev.callsign,
+        'd': from,
+        'ts': nowTs ?? xprsNowTs(),
+        'r': id,
+        'code': ok ? '200' : '403',
+        'relay': back,
+        ...said,
+      };
       // And what IS, to an owner: the policy, so the page that asked shows
       // what the station does for other people without a second ask. A
       // device administering itself has no other way to learn it (nothing
       // hears its own policy answer). Left out when it would not fit.
-      for (final w in [if (ok) '$head ${before.toKeys()}', head]) {
-        final sp = XprsPacket.parse(w);
-        if (sp != null && sp.byteLength <= XprsPacket.maxBytes - 65) return w;
-      }
-      return null;
+      return _firstFitting([
+        if (ok) {...head, ...before.toKeys()},
+        head,
+      ]);
     }
     if (!verified) return null;
     // An unowned station (a headless server nobody claimed) is taken by
@@ -194,24 +200,37 @@ class XprsDeviceAdmin {
       refused++;
     }
     final ts = nowTs ?? xprsNowTs();
-    final head =
-        't:result f:${dev.callsign} d:$from ts:$ts r:$id code:$code$back';
-    // m: runs to the end of a packet, so it goes last.
-    final why = far ? ' m:claim it from its own network or over Bluetooth' : '';
+    final head = <String, String?>{
+      't': 'result',
+      'f': dev.callsign,
+      'd': from,
+      'ts': ts,
+      'r': id,
+      'code': '$code',
+      'relay': back,
+    };
+    final why = <String, String?>{
+      'm': far ? 'claim it from its own network or over Bluetooth' : null,
+    };
     // A result states what IS: the policy, and the check-in point when the
     // command was about it. The point goes first when it was, since that is
     // what its sender is waiting to read; the rest as far as it fits.
     final point = xprsIsCheckinSet(cmd)
         ? XprsCheckinPoint.instance.settings.toKeys(ts)
-        : '';
-    for (final w in [
-      if (point.isNotEmpty) '$head $point ${policy().toKeys()}$why',
-      if (point.isNotEmpty) '$head $point$why',
-      '$head ${policy().toKeys()}$why',
-      '$head$why',
-    ]) {
-      final p = XprsPacket.parse(w);
-      if (p != null && p.byteLength <= XprsPacket.maxBytes - 65) return w;
+        : const <String, String?>{};
+    return _firstFitting([
+      if (point.isNotEmpty) {...head, ...point, ...policy().toKeys(), ...why},
+      if (point.isNotEmpty) {...head, ...point, ...why},
+      {...head, ...policy().toKeys(), ...why},
+      {...head, ...why},
+    ]);
+  }
+
+  /// The first of [tries] that leaves room for a signature, as a wire.
+  static String? _firstFitting(List<Map<String, String?>> tries) {
+    for (final keys in tries) {
+      final p = XprsPacket.of(keys);
+      if (p.byteLength <= XprsPacket.maxBytes - 65) return p.encode();
     }
     return null;
   }

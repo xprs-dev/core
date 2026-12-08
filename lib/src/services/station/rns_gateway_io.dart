@@ -25,6 +25,7 @@ import 'package:reticulum/reticulum.dart' show RnsDestination;
 import '../log_service.dart';
 import '../reticulum/rns_service.dart';
 import '../web_chat_api.dart';
+import '../xprs/xprs_packet.dart';
 
 class RnsGateway {
   RnsGateway({required this.api, required this.station, this.maxClients = 32});
@@ -132,8 +133,10 @@ class RnsGateway {
         if (rows is List) {
           for (final row in rows) {
             final w = row is Map ? '${row['wire'] ?? ''}' : '';
-            if (identity == null && w.startsWith('t:identity ') && w.contains(' sig:')) identity = w;
-            if (beacon == null && w.contains(' lx:') && w.contains(' sig:')) beacon = w;
+            final p = XprsPacket.parse(w);
+            if (p == null || !p.has('sig')) continue;
+            if (identity == null && p.type == 'identity') identity = w;
+            if (beacon == null && p.has('lx')) beacon = w;
           }
         }
         return {

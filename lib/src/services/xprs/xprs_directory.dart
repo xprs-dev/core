@@ -322,16 +322,18 @@ class XprsDirectoryAnnouncer {
       return null;
     }
 
-    final b = StringBuffer('t:service f:$self serve:$sv');
     final n = count?.call();
-    if (n != null) b.write(' count:$n');
-    b.write(' file:$ref');
-    if (d != null && d.isNotEmpty) b.write(' dial:$d');
-    if (r != null && r.isNotEmpty) b.write(' room:$r');
-    if (sz != null && sz.isNotEmpty) b.write(' size:$sz');
-    b.write(' ts:${xprsNowTs(now)}');
-    var p = XprsPacket.parse(b.toString());
-    if (p == null) return null;
+    var p = XprsPacket.of({
+      't': 'service',
+      'f': self,
+      'serve': sv,
+      'count': n?.toString(),
+      'file': ref,
+      'dial': d,
+      'room': r,
+      'size': sz,
+      'ts': xprsNowTs(now),
+    });
     final key = signingKey?.call();
     if (key != null) p = xprsSign(p, key);
     if (!p.fits) {

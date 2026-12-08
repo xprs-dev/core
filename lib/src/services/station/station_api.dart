@@ -288,7 +288,8 @@ class StationVisit {
       final n = await call('GET', '/api/session');
       final nonce = n?.json['nonce'];
       if (n == null || !n.ok || nonce is! String) return null;
-      final wire = v.sign('t:session f:${v.call} ts:${xprsNowTs()} m:$nonce');
+      final wire = v.sign(
+          XprsPacket.of({'t': 'session', 'f': v.call, 'ts': xprsNowTs(), 'm': nonce}).encode());
       if (wire == null) return null;
       final r = await call('POST', '/api/session', const {},
           Uint8List.fromList(utf8.encode(jsonEncode({'wire': wire}))));
@@ -395,8 +396,10 @@ class StationVisit {
   Future<bool> accept(StationRoom room) async {
     final me = visitor?.call ?? '';
     if (me.isEmpty || room.offer.isEmpty) return false;
-    final r = await send('t:moderate f:$me d:${room.call} ts:${xprsNowTs()} r:${room.offer} '
-        'accept:${room.offerRole == 'mod' ? 'mod' : 'member'}');
+    final r = await send(XprsPacket.of({
+      't': 'moderate', 'f': me, 'd': room.call, 'ts': xprsNowTs(), 'r': room.offer,
+      'accept': room.offerRole == 'mod' ? 'mod' : 'member',
+    }).encode());
     return r != null && r.ok;
   }
 

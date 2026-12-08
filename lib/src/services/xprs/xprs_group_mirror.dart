@@ -122,9 +122,16 @@ class XprsGroupMirror {
     final out = send ?? ((w) => XprsPublisher.instance.publishWire(w));
     for (final peer in peers) {
       keyAsks++;
-      unawaited(out('t:command f:$_self d:$peer ts:${xprsNowTs(now)} '
-          'cmd:history only:$call kind:identity '
-          'since:${xprsNowTs(now - identityWindow.inMilliseconds)}'));
+      unawaited(out(XprsPacket.of({
+        't': 'command',
+        'f': _self,
+        'd': peer,
+        'ts': xprsNowTs(now),
+        'cmd': 'history',
+        'only': call,
+        'kind': 'identity',
+        'since': xprsNowTs(now - identityWindow.inMilliseconds),
+      }).encode()));
     }
   }
 
@@ -205,13 +212,18 @@ class XprsGroupMirror {
     final since = known
         ? _mark(pair) ?? now - firstWindow.inMilliseconds
         : now - identityWindow.inMilliseconds;
-    final wire = StringBuffer('t:command f:$_self d:${pair.peer} '
-        'ts:${xprsNowTs(now)} cmd:history '
-        '${pair.neighbour ? '' : 'only:${pair.group} '}'
-        'kind:${pair.neighbour ? pair.kinds : (known ? pair.kinds : 'identity')} since:${xprsNowTs(since)}');
-    if (s.untilMs != null) wire.write(' until:${xprsNowTs(s.untilMs!)}');
-    final p = XprsPacket.parse(wire.toString());
-    if (p == null || !p.fits) return;
+    final p = XprsPacket.of({
+      't': 'command',
+      'f': _self,
+      'd': pair.peer,
+      'ts': xprsNowTs(now),
+      'cmd': 'history',
+      'only': pair.neighbour ? null : pair.group,
+      'kind': pair.neighbour || known ? pair.kinds : 'identity',
+      'since': xprsNowTs(since),
+      'until': s.untilMs == null ? null : xprsNowTs(s.untilMs!),
+    });
+    if (!p.fits) return;
     final id = xprsIdentifier(p);
     s
       ..askId = id
@@ -221,7 +233,7 @@ class XprsGroupMirror {
     _pending[id] = pair.key;
     asks++;
     final out = send ?? ((w) => XprsPublisher.instance.publishWire(w));
-    await out(wire.toString());
+    await out(p.encode());
   }
 
   /// A heard `t:result`: ours when `r:` names an ask of ours.

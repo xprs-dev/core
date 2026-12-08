@@ -294,12 +294,18 @@ class XprsFetch {
           XprsArchive.instance.newestPts(f.call, types: const ['message']);
       return held ?? now - firstWindow.inMilliseconds;
     }();
-    final wire = StringBuffer('t:command f:${f.self} d:$archiver '
-        'ts:${xprsNowTs(now)} cmd:history kind:${f.kind} only:${f.call} '
-        'since:${xprsNowTs(since)}');
-    if (untilMs != null) wire.write(' until:${xprsNowTs(untilMs)}');
-    final p = XprsPacket.parse(wire.toString());
-    if (p == null || !p.fits) {
+    final p = XprsPacket.of({
+      't': 'command',
+      'f': f.self,
+      'd': archiver,
+      'ts': xprsNowTs(now),
+      'cmd': 'history',
+      'kind': f.kind,
+      'only': f.call,
+      'since': xprsNowTs(since),
+      'until': untilMs == null ? null : xprsNowTs(untilMs),
+    });
+    if (!p.fits) {
       _close(f, 'ask does not fit');
       return;
     }
@@ -313,7 +319,7 @@ class XprsFetch {
     asks++;
     _wake(askGrace + const Duration(seconds: 1)); // give up on it, if unanswered
     final out = send ?? ((w) => XprsPublisher.instance.publishWire(w));
-    await out(wire.toString());
+    await out(p.encode());
   }
 
   /// A `t:result` arrived; ours if `r:` names an ask of ours.

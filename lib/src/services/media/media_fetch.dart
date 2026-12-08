@@ -41,6 +41,7 @@ import '../xprs/xprs_files.dart';
 import '../mesh/mesh_bulk_spool.dart';
 import '../xprs/xprs_inline_file.dart';
 import '../xprs/xprs_lan.dart';
+import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_vocab.dart';
 import 'media_ref_index.dart';
@@ -363,8 +364,10 @@ class MediaFetch {
     final self = selfCallsign?.call().trim().toUpperCase() ?? '';
     final dest = (from ?? '').trim().toUpperCase();
     if (self.isEmpty || dest.isEmpty) return;
-    final wire = 't:command f:$self d:$dest ts:${xprsNowTs()} '
-        'cmd:file file:${ref.token.substring(5)} have:AA';
+    final wire = XprsPacket.of({
+      't': 'command', 'f': self, 'd': dest, 'ts': xprsNowTs(),
+      'cmd': 'file', 'file': ref.token.substring(5), 'have': 'AA',
+    }).encode();
     unawaited(XprsPublisher.instance.publishWire(wire));
   }
 

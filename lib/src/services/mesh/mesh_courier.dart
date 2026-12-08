@@ -417,8 +417,9 @@ class MeshCourier {
     // the whole statement and nothing is negotiated).
     final built = xprsBuildDirect(
       // The conversation's callsign, as every other 1:1 (XprsSelf).
-      head: XprsPacket.parse(
-          't:message f:${XprsSelf.instance.forPeer(call)} d:$call ts:${_nowIso()}')!,
+      head: XprsPacket.of({
+        't': 'message', 'f': XprsSelf.instance.forPeer(call), 'd': call, 'ts': _nowIso(),
+      }),
       text: a.text,
       private: a.private,
       recipientKeyHex: npub,

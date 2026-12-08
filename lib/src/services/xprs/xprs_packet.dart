@@ -35,6 +35,46 @@ class XprsPacket {
   /// letter (`docs/XPRS.md` section 4).
   static final RegExp _key = RegExp(r'^[a-z][a-z0-9]{0,15}$');
 
+  /// A packet from its JSON form (`docs/XPRS.md` 4.10): `t` first, then the
+  /// other keys in the map's order (a Dart map literal keeps the order it was
+  /// written in, so the identifier is stable); a null or empty value leaves
+  /// its key out. Where `m`, `sig` and `via` go is [encode]'s business.
+  ///
+  /// THE way to make a packet: nothing composes a wire by gluing strings
+  /// (`'t:command f:$me …'`), because every such copy has to be found and
+  /// changed the day the format moves (2026-12-08: the m:, sig:, via: order).
+  ///
+  /// Throws [ArgumentError] for a missing `t`, a bad key, or a value other
+  /// than `m`'s that holds a space: either would write a packet that reads
+  /// back as something else.
+  factory XprsPacket.of(Map<String, String?> json) {
+    final t = json['t'];
+    if (t == null || t.isEmpty) {
+      throw ArgumentError.value(json, 'json', 'a packet needs t');
+    }
+    final out = <MapEntry<String, String>>[MapEntry('t', t)];
+    json.forEach((k, v) {
+      if (k == 't' || v == null || v.isEmpty) return;
+      if (!_key.hasMatch(k)) throw ArgumentError.value(k, 'key', 'not an XPRS key');
+      if (k != 'm' && v.contains(' ')) {
+        throw ArgumentError.value(v, k, 'only m: may hold a space');
+      }
+      out.add(MapEntry(k, v));
+    });
+    if (t.contains(' ')) throw ArgumentError.value(t, 't', 'no space in a type');
+    return XprsPacket(out);
+  }
+
+  /// The JSON form (`docs/XPRS.md` 4.10): every value a string, keys in wire
+  /// order; where a key repeats, the first wins (as [operator []] reads it).
+  Map<String, String> toJson() {
+    final out = <String, String>{};
+    for (final f in fields) {
+      out.putIfAbsent(f.key, () => f.value);
+    }
+    return out;
+  }
+
   /// Parse one line of wire text, or null if it is not an XPRS packet.
   ///
   /// Tolerant by design rule 8: an unknown or malformed field is skipped

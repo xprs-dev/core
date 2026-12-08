@@ -32,7 +32,9 @@ Future<bool> xprsPortAnswers(
   Socket? s;
   try {
     s = await Socket.connect(address, port, timeout: timeout);
-    final ping = 't:ping f:$asker d:$call ts:${xprsFmtTs(DateTime.now().toUtc())}';
+    final ping = XprsPacket.of({
+      't': 'ping', 'f': asker, 'd': call, 'ts': xprsFmtTs(DateTime.now().toUtc()),
+    }).encode();
     s.add(utf8.encode('$ping\n'));
     await s.flush();
     final done = Completer<bool>();

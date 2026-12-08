@@ -73,7 +73,7 @@ void main() {
       final a = XprsStationPolicy.fromPacket(
           _p('t:command f:X1A d:X3B ts:$_ts cmd:set serve:none'));
       expect(a.serve, isEmpty);
-      expect(a.toKeys(), contains('serve:none'));
+      expect(a.toKeys(), containsPair('serve', 'none'));
       final b = XprsStationPolicy.fromPacket(
           _p('t:command f:X1A d:X3B ts:$_ts cmd:set serve:relay,disco'));
       expect(b.serve, ['relay']);

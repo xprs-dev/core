@@ -168,9 +168,13 @@ XprsPacket? xprsDescribeMember({
   /// reading the descriptions alone knows which it is offered.
   String? tag,
 }) {
-  var base = XprsPacket.parse(
-      't:file f:$self ts:$ts file:${entry.ref} size:${entry.size}');
-  if (base == null) return null;
+  var base = XprsPacket.of({
+    't': 'file',
+    'f': self,
+    'ts': ts,
+    'file': entry.ref,
+    'size': '${entry.size}',
+  });
   if (tag != null && tag.trim().isNotEmpty) {
     base = base.with_('tag', xprsNameValue(tag.trim()));
   }
@@ -193,11 +197,16 @@ XprsPacket? xprsDescribeFolder({
   required String ts,
   BigInt? key,
 }) {
-  final p0 = XprsPacket.parse('t:file f:$self ts:$ts '
-      'file:${xprsFileRefOf(listingShaHex, 'xfl')} kind:folder '
-      'count:$count size:$totalSize');
-  if (p0 == null) return null;
-  var p = name.trim().isEmpty ? p0 : p0.with_('m', name.trim());
+  var p = XprsPacket.of({
+    't': 'file',
+    'f': self,
+    'ts': ts,
+    'file': xprsFileRefOf(listingShaHex, 'xfl'),
+    'kind': 'folder',
+    'count': '$count',
+    'size': '$totalSize',
+    'm': name.trim(),
+  });
   if (key != null) p = xprsSign(p, key);
   return p.fits ? p : null;
 }

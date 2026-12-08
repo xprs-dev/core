@@ -66,8 +66,7 @@ XprsPacket? xprsComposeObservation({
 }) {
   final me = self.trim();
   if (me.isEmpty) return null;
-  var envelope = XprsPacket.parse('t:observation f:$me link:$link');
-  if (envelope == null) return null;
+  var envelope = XprsPacket.of({'t': 'observation', 'f': me, 'link': link});
   if (mail > 0) envelope = envelope.with_('mail', '$mail');
   if (lx != null && lx.length == 32) envelope = envelope.with_('lx', lx);
   if (uptimeS != null) {

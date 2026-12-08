@@ -20,6 +20,7 @@ import 'dart:typed_data';
 
 import 'reticulum/rns_service.dart';
 import 'web_chat_api.dart';
+import 'xprs/xprs_packet.dart';
 import 'xprs/xprs_vocab.dart' show xprsNowTs;
 
 /// The request path the API answers on.
@@ -93,7 +94,8 @@ Future<Object?> webChatLinkProof(WebChatApi api, Object? data, Uint8List? linkId
   if (sign == null || !RegExp(r'^[A-Za-z0-9_-]{8,64}$').hasMatch(nonce)) return null;
   final me = api.selfCallsign();
   final linkHex = _hexAll(linkId);
-  final session = sign('t:session f:$me ts:${xprsNowTs()} m:$linkHex.$nonce');
+  final session = sign(
+      XprsPacket.of({'t': 'session', 'f': me, 'ts': xprsNowTs(), 'm': '$linkHex.$nonce'}).encode());
   final r = await api.handle('GET', '/api/xprs/history',
       {'call': me, 'kind': 'identity', 'limit': '20'}, '', peer: 'self');
   String? identity;
@@ -101,7 +103,8 @@ Future<Object?> webChatLinkProof(WebChatApi api, Object? data, Uint8List? linkId
   if (rows is List) {
     for (final row in rows) {
       final w = row is Map ? '${row['wire'] ?? ''}' : '';
-      if (w.contains(' k:') && w.contains(' sig:')) {
+      final p = XprsPacket.parse(w);
+      if (p != null && p.has('k') && p.has('sig')) {
         identity = w;
         break;
       }

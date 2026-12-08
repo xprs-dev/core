@@ -30,6 +30,7 @@ import 'dart:async';
 import '../../storage/store_db.dart';
 
 import '../log_service.dart';
+import 'xprs_packet.dart';
 
 /// One reachability edge: [observer] hears [heard] directly, on [bearer].
 ///
@@ -622,9 +623,16 @@ class XprsGossip {
       if (g.isEmpty || g == selfBase) continue;
       // identity first in the kind list: the observation that answers the
       // question verifies against a key that may ride the same page.
-      final wire =
-          't:command f:$selfBase d:$g ts:$ts cmd:history '
-          'kind:identity,observation only:$c since:$sinceS';
+      final wire = XprsPacket.of({
+        't': 'command',
+        'f': selfBase,
+        'd': g,
+        'ts': ts,
+        'cmd': 'history',
+        'kind': 'identity,observation',
+        'only': c,
+        'since': sinceS,
+      }).encode();
       alwaysOnAsks++;
       unawaited(publish(wire));
       break; // one archiver per miss per period

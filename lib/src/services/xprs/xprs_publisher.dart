@@ -1322,7 +1322,7 @@ class XprsPublisher {
     final lift = xprsLiftFile(body);
     var head = _statusHead(call, ts, lift,
         mood: mood, scope: scope, replyTo: replyTo, editOf: editOf);
-    if (withdraw) head += ' remove:status';
+    if (withdraw) head = head.with_('remove', 'status');
     final built =
         _compose(head, lift.found ? lift.text : body, signingKey: signingKey);
     if (built.wires.isEmpty || built.whole == null) {
@@ -1332,27 +1332,24 @@ class XprsPublisher {
   }
 
   /// The fields of a status before its words, the file lifted out of them.
-  String _statusHead(String call, String ts, XprsFileLift lift,
+  XprsPacket _statusHead(String call, String ts, XprsFileLift lift,
       {String? mood, String? scope, String? replyTo, String? editOf}) {
-    var head = 't:status f:$call ts:$ts';
-    if (lift.found) {
-      head += ' file:${lift.file}';
-      if (lift.size != null) head += ' size:${lift.size}';
-    }
-    if (mood != null && mood.trim().isNotEmpty) {
-      head += ' mood:${mood.trim().toLowerCase()}';
-    }
-    if (scope != null && scope.trim().isNotEmpty) {
-      head += ' scope:${scope.trim()}';
-    }
     // A reply names its parent (section 16, the same `r:` a reaction uses).
     final parent = (replyTo ?? '').trim().toLowerCase();
-    if (parent.isNotEmpty) head += ' r:$parent';
     // A correction names the ORIGINAL it corrects, never an earlier edit
     // (XPRS.md 7.8.1); its twelve bytes count against the limit like any field.
     final original = (editOf ?? '').trim().toLowerCase();
-    if (RegExp(r'^[0-9a-f]{6}$').hasMatch(original)) head += ' edit:$original';
-    return head;
+    return XprsPacket.of({
+      't': 'status',
+      'f': call,
+      'ts': ts,
+      'file': lift.found ? lift.file : null,
+      'size': lift.found ? lift.size?.toString() : null,
+      'mood': mood?.trim().toLowerCase(),
+      'scope': scope?.trim(),
+      'r': parent,
+      'edit': RegExp(r'^[0-9a-f]{6}$').hasMatch(original) ? original : null,
+    });
   }
 
   /// Bytes left in ONE packet for a status of [text] (its `file:` token
@@ -1375,8 +1372,7 @@ class XprsPublisher {
     final head = _statusHead(call.isEmpty ? 'X1AAAA' : call, '2026-01-01_00:00:00', lift,
         replyTo: replyTo, editOf: editOf);
     final words = lift.found ? lift.text : body;
-    final p = XprsPacket.parse(words.isEmpty ? head : '$head m:$words');
-    if (p == null) return -1;
+    final p = words.isEmpty ? head : head.with_('m', words);
     final sig = nostrSigned ? _nostrSigChars : _sigChars;
     // What is left for words: with none yet, the ` m:` the first one brings
     // is already counted, so the count drops by one per letter from the start.
@@ -1607,7 +1603,8 @@ class XprsPublisher {
   String? deviceIdentityWire() {
     final dev = DeviceIdentity.instance;
     if (!dev.ready) return null;
-    return identityWire(dev.callsign, dev.npub, key: dev.scalar, place: _place);
+    return identityWire(dev.callsign, dev.npub,
+        key: dev.scalar, place: _place, placeAcc: _placeAcc);
   }
 
   /// Leave this station's signed key binding with its archivers (12.12.1:
@@ -1634,12 +1631,16 @@ class XprsPublisher {
   /// [place] is a place as [setPlace] keeps it (`pos` with its `acc:`),
   /// `''` for "none any more" (`pos:-`), or null to leave it out.
   String? identityWire(String call, String npub,
-      {String? ts, BigInt? key, String? place}) {
-    var p = XprsPacket.parse(
-        't:identity f:${call.toUpperCase()} ts:${ts ?? xprsNowTs()} k:$npub'
-        '${place == null ? '' : ' pos:${place.isEmpty ? '-' : place}'}');
+      {String? ts, BigInt? key, String? place, int placeAcc = 0}) {
+    var p = XprsPacket.of({
+      't': 'identity',
+      'f': call.toUpperCase(),
+      'ts': ts ?? xprsNowTs(),
+      'k': npub,
+      ..._placeFields(place, placeAcc),
+    });
     final d = key ?? xprsProfileScalar();
-    if (p == null || d == null) return null;
+    if (d == null) return null;
     p = xprsSign(p, d);
     return p.fits ? p.encode() : null;
   }
@@ -1665,10 +1666,11 @@ class XprsPublisher {
         .where((c) => c.isNotEmpty)
         .join(',');
     if (call.isEmpty || hold.isEmpty) return null;
-    var p = XprsPacket.parse(
-        't:mailbox f:${call.toUpperCase()} ts:${xprsNowTs()} hold:$hold');
+    final p = XprsPacket.of({
+      't': 'mailbox', 'f': call.toUpperCase(), 'ts': xprsNowTs(), 'hold': hold,
+    });
     final d = xprsProfileScalar();
-    if (p == null || !p.fits || d == null) return null;
+    if (!p.fits || d == null) return null;
     return xprsSign(p, d).encode();
   }
 
@@ -1725,20 +1727,33 @@ class XprsPublisher {
   /// `pos:` and `acc:`, 15.1): the administrator's choice from the page
   /// (the web chat's `pos` and `acc` settings). Null: never named, the field
   /// is not stated. Empty: it had one and has none now, stated as `pos:-`.
+  /// Its `acc:` is [placeAcc] (0: not stated).
   String? get place => _place;
   String? _place;
+  int get placeAcc => _placeAcc;
+  int _placeAcc = 0;
 
   /// The administrator set (or cleared: [pos] empty) the station's place. A
   /// change goes on the air at once as a decoration.
   void setPlace(String pos, int acc) {
     final p = pos.trim();
-    final next = p.isNotEmpty ? (acc > 0 ? '$p acc:$acc' : p) : (_place == null ? null : '');
-    if (next == _place) return;
+    final next = p.isNotEmpty ? p : (_place == null ? null : '');
+    final nextAcc = p.isNotEmpty && acc > 0 ? acc : 0;
+    if (next == _place && nextAcc == _placeAcc) return;
     _place = next;
+    _placeAcc = nextAcc;
     unawaited(publishDecoration());
     // The device's own binding carries it too (the archiver on a phone).
     unawaited(publishDeviceIdentity());
   }
+
+  /// The fields a place states (6.3.2 `pos:` and `acc:`, 15.1): none for
+  /// null, `pos:-` for '' (none any more), else `pos:` with `acc:` when
+  /// [acc] is above zero.
+  static Map<String, String?> _placeFields(String? place, int acc) => {
+        if (place != null) 'pos': place.isEmpty ? '-' : place,
+        if (place != null && place.isNotEmpty && acc > 0) 'acc': '$acc',
+      };
 
   /// The decoration of section 6.3.2, COMPOSED: `nick:`, `file:`, `url:` and
   /// `m:`, signed, as one packet when all fit [decorationFrameMax] and split
@@ -1764,6 +1779,7 @@ class XprsPublisher {
     required BigInt? signingKey,
     String? url,
     String? place,
+    int placeAcc = 0,
   }) {
     final c = call.trim().toUpperCase();
     if (c.isEmpty || signingKey == null) return const [];
@@ -1771,29 +1787,27 @@ class XprsPublisher {
     final ref = fileToken.startsWith('file:') ? fileToken.substring(5) : '';
     final f = ref.isEmpty ? '-' : ref;
     final m = about.replaceAll(RegExp(r'\s+'), ' ').trim();
-    String? signed(String head, {String? body}) {
-      var p = XprsPacket.parse(body == null ? head : '$head m:$body');
-      if (p == null) return null;
-      p = xprsSign(p, signingKey);
-      return p.encode();
-    }
+    String? signed(Map<String, String?> head, {String? body}) =>
+        xprsSign(XprsPacket.of({...head, 'm': body}), signingKey).encode();
 
     int bytes(String w) => utf8.encode(w).length;
-    final env = 't:identity f:$c ts:$ts';
+    final env = <String, String?>{'t': 'identity', 'f': c, 'ts': ts};
     // The address and the place travel together: with the name and the
     // picture when they fit, else in a packet of their own.
-    final u = (url == null
-            ? ''
-            : ' url:${url.isEmpty ? '-' : url.replaceAll(RegExp(r'\s'), '')}') +
-        (place == null ? '' : ' pos:${place.isEmpty ? '-' : place}');
+    final u = <String, String?>{
+      'url': url == null
+          ? null
+          : (url.isEmpty ? '-' : url.replaceAll(RegExp(r'\s'), '')),
+      ..._placeFields(place, placeAcc),
+    }..removeWhere((_, v) => v == null || v.isEmpty);
+    Map<String, String?> named() => {...env, 'nick': n.isEmpty ? '-' : n, 'file': f};
     // The whole decoration in one packet, when the smallest controller takes it.
-    final whole = signed('$env nick:${n.isEmpty ? '-' : n} file:$f$u',
-        body: m.isEmpty ? '-' : m);
+    final whole = signed({...named(), ...u}, body: m.isEmpty ? '-' : m);
     if (whole != null && bytes(whole) <= decorationFrameMax) return [whole];
     // Otherwise the picture and the name, shortening the name until it fits.
     String? a;
     while (true) {
-      a = signed('$env nick:${n.isEmpty ? '-' : n} file:$f');
+      a = signed(named());
       if (a == null) return const [];
       if (bytes(a) <= decorationFrameMax) break;
       if (n.isEmpty) return const [];
@@ -1802,11 +1816,11 @@ class XprsPublisher {
     // The address with them if it still fits, else in a packet of its own.
     String? alone;
     if (u.isNotEmpty) {
-      final withUrl = signed('$env nick:${n.isEmpty ? '-' : n} file:$f$u');
+      final withUrl = signed({...named(), ...u});
       if (withUrl != null && bytes(withUrl) <= decorationFrameMax) {
         a = withUrl;
       } else {
-        alone = signed('$env$u');
+        alone = signed({...env, ...u});
         if (alone != null && bytes(alone) > XprsPacket.maxBytes) alone = null;
       }
     }
@@ -1851,13 +1865,17 @@ class XprsPublisher {
       if (!set.contains(v)) set.add(v);
     }
     final sc = scope.trim();
-    final head = 't:identity f:$c ts:$ts'
-        '${sc.isEmpty || sc.toLowerCase() == 'global' ? '' : ' scope:$sc'}'
-        ' idtype:$type';
     while (true) {
-      var p = XprsPacket.parse('$head data:${set.isEmpty ? '-' : set.join(',')}');
-      if (p == null) return null;
-      p = xprsSign(p, signingKey);
+      final p = xprsSign(
+          XprsPacket.of({
+            't': 'identity',
+            'f': c,
+            'ts': ts,
+            'scope': sc.isEmpty || sc.toLowerCase() == 'global' ? null : sc,
+            'idtype': type,
+            'data': set.isEmpty ? '-' : set.join(','),
+          }),
+          signingKey);
       final w = p.encode();
       if (utf8.encode(w).length <= XprsPacket.maxBytes) return w;
       if (set.length <= 1) return null;
@@ -1945,6 +1963,7 @@ class XprsPublisher {
       signingKey: xprsProfileScalar(),
       url: _publicUrl,
       place: _place,
+      placeAcc: _placeAcc,
     );
     if (wires.isEmpty) return const {};
     final air = await _fanOut(wires, slot: 'decoration');
@@ -2297,12 +2316,7 @@ class XprsPublisher {
     if (verbatim) return const [];
     final body = p['m'];
     if (body == null || body.isEmpty) return const [];
-    final head = [
-      for (final f in p.fields)
-        if (f.key != 'm' && f.key != 'sig' && f.key != 'n') '${f.key}:${f.value}'
-    ].join(' ');
-    if (head.isEmpty) return const [];
-    return _wires(head, body);
+    return _wires(p.without({'m', 'sig', 'n'}), body);
   }
 
   /// Test seam: the exact wire [publishIdentity] would air, with [signingKey]
@@ -2314,8 +2328,7 @@ class XprsPublisher {
     final stamp = ts ??
         '${now.year}-${two(now.month)}-${two(now.day)}_'
             '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
-    final p = XprsPacket.parse('t:identity f:$call ts:$stamp k:$npub');
-    if (p == null) return null;
+    final p = XprsPacket.of({'t': 'identity', 'f': call, 'ts': stamp, 'k': npub});
     final signed = xprsSign(p, signingKey);
     return signed.fits ? signed.encode() : null;
   }
@@ -2506,7 +2519,8 @@ class XprsPublisher {
     final ts = '${t.year}-${two(t.month)}-${two(t.day)}_'
         '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
     // Section 7: a question is `t:request` carrying `q:`.
-    final wire = 't:request f:$self d:$c ts:$ts q:identity';
+    final wire = XprsPacket.of(
+        {'t': 'request', 'f': self, 'd': c, 'ts': ts, 'q': 'identity'}).encode();
     LogService.instance.add('XPRS: asking $c for its identity (18.1)');
     await publishWire(wire, slot: 'qidentity:$c');
   }
@@ -2514,18 +2528,24 @@ class XprsPublisher {
   /// Test seam: exactly the wires [publishStatus] would air for [head] and
   /// [body], with [signingKey] standing in for the profile key (a unit test
   /// has no profile).
-  List<String> debugWires(String head, String body, {BigInt? signingKey}) =>
-      _wires(head, body, signingKey: signingKey);
+  List<String> debugWires(String head, String body, {BigInt? signingKey}) {
+    final h = XprsPacket.parse(head);
+    return h == null ? const [] : _wires(h, body, signingKey: signingKey);
+  }
 
   /// Test seam: the same wires AND the packet they rejoin to, which is what
   /// section 5 names and therefore what [composeStatus] hands a caller.
   ({List<String> wires, XprsPacket? whole}) debugCompose(
-          String head, String body, {BigInt? signingKey}) =>
-      _compose(head, body, signingKey: signingKey);
+      String head, String body, {BigInt? signingKey}) {
+    final h = XprsPacket.parse(head);
+    return h == null
+        ? (wires: const <String>[], whole: null)
+        : _compose(h, body, signingKey: signingKey);
+  }
 
   /// The wires to air: one signed packet when it fits, else section 6.6
   /// parts with the reassembled packet's signature on the last (9.1.1).
-  List<String> _wires(String head, String body, {BigInt? signingKey}) =>
+  List<String> _wires(XprsPacket head, String body, {BigInt? signingKey}) =>
       _compose(head, body, signingKey: signingKey).wires;
 
   /// The wires to air AND the packet they rejoin to.
@@ -2535,16 +2555,17 @@ class XprsPublisher {
   /// a sender that wants to know what its own packet will be CALLED has to
   /// name the same thing. Returned here rather than re-derived by the caller,
   /// because two places computing one identifier is how they come to disagree.
-  ({List<String> wires, XprsPacket? whole}) _compose(String head, String body,
+  ({List<String> wires, XprsPacket? whole}) _compose(
+      XprsPacket head, String body,
       {BigInt? signingKey}) {
     final d = signingKey ?? xprsProfileScalar();
 
-    XprsPacket? make(String m) => XprsPacket.parse('$head m:$m');
+    // `m:` set even when empty: the probe below measures the ` m:` it costs.
+    XprsPacket make(String m) => head.with_('m', m);
 
     // The unsplit packet, signed, when it fits. A picture with no words is a
     // packet with no `m:` at all, not an empty one (7.7.7).
-    final whole = body.isEmpty ? XprsPacket.parse(head) : make(body);
-    if (whole == null) return (wires: const [], whole: null);
+    final whole = body.isEmpty ? head : make(body);
     final signedWhole = d != null ? xprsSign(whole, d) : whole;
     if (signedWhole.fits) {
       return (wires: [signedWhole.encode()], whole: signedWhole);
@@ -2553,7 +2574,7 @@ class XprsPublisher {
     // Split at spaces only (6.6). Every part reserves room for `n:i/9` AND
     // the signature, so whichever part ends up last still fits after the
     // sig is attached — a uniform budget beats a two-pass fit.
-    final probe = make('')!.with_('n', '9/9').with_('sig', 'x' * _sigChars);
+    final probe = make('').with_('n', '9/9').with_('sig', 'x' * _sigChars);
     final capacity = XprsPacket.maxBytes - probe.byteLength;
     if (capacity <= 0) return (wires: const [], whole: null);
 
@@ -2568,14 +2589,14 @@ class XprsPublisher {
     }
 
     // The signature covers the REASSEMBLED packet: joined m:, no n:.
-    final joined = make(chunks.join(' '))!;
+    final joined = make(chunks.join(' '));
     final signedJoined = d != null ? xprsSign(joined, d) : joined;
     final sig = d != null ? signedJoined['sig'] : null;
 
     final n = chunks.length;
     final out = <String>[];
     for (var i = 0; i < n; i++) {
-      var part = make(chunks[i])!.with_('n', '${i + 1}/$n');
+      var part = make(chunks[i]).with_('n', '${i + 1}/$n');
       if (i == n - 1 && sig != null) part = part.with_('sig', sig);
       out.add(part.encode());
     }

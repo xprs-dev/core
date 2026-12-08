@@ -2127,22 +2127,28 @@ class WebChatApi {
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
         .replaceAll(RegExp(r'^-+|-+$'), '');
-    final p = XprsPacket.parse('t:identity f:$call ts:${xprsNowTs(now().millisecondsSinceEpoch)} '
-        'k:$npub${nick.isEmpty ? '' : ' nick:$nick'}');
-    if (p == null) return;
+    final p = XprsPacket.of({
+      't': 'identity', 'f': call, 'ts': xprsNowTs(now().millisecondsSinceEpoch),
+      'k': npub, 'nick': nick,
+    });
     keep!(xprsSign(p, scalar).encode());
   }
 
-  /// Sign [body] as [room] (the station holds its key) and file it.
-  String? _roomSign(String room, String body) {
+  /// Sign [act] (the fields after `ts:`) as [room] (the station holds its
+  /// key) and file it.
+  String? _roomSign(String room, Map<String, String?> act) {
     final scalar = roomKeys!.scalar(room);
     if (scalar == null) return 'this station does not hold that room';
     final ts = now().toUtc();
     String two(int n) => n.toString().padLeft(2, '0');
     final stamp = '${ts.year}-${two(ts.month)}-${two(ts.day)}_'
         '${two(ts.hour)}:${two(ts.minute)}:${two(ts.second)}';
-    final p = XprsPacket.parse('t:moderate f:$room d:$room ts:$stamp $body');
-    if (p == null) return 'malformed';
+    final XprsPacket p;
+    try {
+      p = XprsPacket.of({'t': 'moderate', 'f': room, 'd': room, 'ts': stamp, ...act});
+    } on ArgumentError {
+      return 'malformed';
+    }
     final signed = xprsSign(p, scalar);
     if (!groups!.offer(signed, nowMs: now().millisecondsSinceEpoch)) {
       return 'the act was not taken';
@@ -2278,7 +2284,7 @@ class WebChatApi {
       // The administrator moderates the room too: offered, and accepted by
       // their own signature in the page (10.3.1).
       final admin = adminCall;
-      if (admin != null && kind != 'mesh') _roomSign(call, 'grant:$admin role:mod');
+      if (admin != null && kind != 'mesh') _roomSign(call, {'grant': admin, 'role': 'mod'});
       return _roomListFor(session, call);
     }
     final call = _base('${b['call'] ?? ''}');
@@ -2361,7 +2367,7 @@ class WebChatApi {
         if (state == 'closed' || state == 'open') {
           final closedNow = groups!.rosterOf(call).closed;
           if (closedNow != (state == 'closed')) {
-            final why = _roomSign(call, 'state:$state');
+            final why = _roomSign(call, {'state': state});
             if (why != null) return no(409, why);
             onSync?.call(call);
           }
@@ -2381,9 +2387,9 @@ class WebChatApi {
           return no(400, 'a callsign, please');
         }
         final body = switch (action) {
-          'add' => 'grant:$who',
-          'appoint' => 'grant:$who role:mod',
-          _ => 'revoke:$who',
+          'add' => {'grant': who},
+          'appoint' => {'grant': who, 'role': 'mod'},
+          _ => {'revoke': who},
         };
         // A mesh this station helps run but does not hold the key of: the
         // act is signed by this station, as the moderator it was made (10.3).
@@ -2401,7 +2407,7 @@ class WebChatApi {
         final offer = r.offers[_station];
         if (offer == null) return no(409, 'nothing offered to this station');
         final role = r.offerRoles[_station] == XprsRole.mod ? 'mod' : 'member';
-        final why = _stationAct('r:$offer accept:$role', to: call, file: true);
+        final why = _stationAct({'r': offer, 'accept': role}, to: call, file: true);
         if (why != null) return no(409, why);
         _trustedAt = 0;
         onSync?.call(call);
@@ -2664,8 +2670,9 @@ class WebChatApi {
     return WebChatReply(200, {'ok': true, 'id': _idOf(p), 'wire': w});
   }
 
-  /// Sign [body] as this station about its own rooms, file it and air it.
-  String? _stationAct(String body, {String? to, bool file = false}) {
+  /// Sign [act] (the fields after `ts:`) as this station about its own
+  /// rooms, file it and air it.
+  String? _stationAct(Map<String, String?> act, {String? to, bool file = false}) {
     final g = groups;
     final st = _station;
     final sign = signAsStation;
@@ -2674,7 +2681,8 @@ class WebChatApi {
     String two(int n) => n.toString().padLeft(2, '0');
     final stamp = '${ts.year}-${two(ts.month)}-${two(ts.day)}_'
         '${two(ts.hour)}:${two(ts.minute)}:${two(ts.second)}';
-    final p = sign('t:moderate f:$st d:${to ?? st} ts:$stamp $body');
+    final p = sign(XprsPacket.of(
+        {'t': 'moderate', 'f': st, 'd': to ?? st, 'ts': stamp, ...act}).encode());
     if (p == null) return 'this station cannot sign';
     if (!g.offer(p, nowMs: now().millisecondsSinceEpoch)) {
       return 'the act was not taken';
@@ -3027,7 +3035,7 @@ class WebChatApi {
         // The administrator moderates too: the station offers them the role,
         // and their page accepts it with their own signature (10.3.1).
         if (groups != null && roleOf(call) != 'mod') {
-          _stationAct('grant:$call role:mod');
+          _stationAct({'grant': call, 'role': 'mod'});
         }
         return _adminState(session, peer);
       case 'appoint':
@@ -3039,8 +3047,9 @@ class WebChatApi {
         if (who == _station) return no(400, 'not the station itself');
         // 10.10: a grant with role:mod appoints; a grant without a role makes
         // somebody an ordinary visitor again (dismisses, or lifts).
-        final why = _stationAct(
-            b['action'] == 'appoint' ? 'grant:$who role:mod' : 'grant:$who');
+        final why = _stationAct(b['action'] == 'appoint'
+            ? {'grant': who, 'role': 'mod'}
+            : {'grant': who});
         if (why != null) return no(409, why);
         return _adminState(session, peer);
       case 'release':

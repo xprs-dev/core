@@ -59,23 +59,32 @@ List<String> xprsInlineSplit(
   final sha = _hex(crypto.sha256.convert(bytes).bytes);
   final ref = '${MediaRef.hexToB64u(sha)}.$ext';
   final ts = xprsNowTs(nowSec == null ? null : nowSec * 1000);
-  final dest = (to == null || to.trim().isEmpty) ? '' : ' d:${to.trim()}';
+  final dest = to?.trim();
+  XprsPacket chunkPacket(int off, String b) => XprsPacket.of({
+        't': 'file',
+        'f': from,
+        'd': dest,
+        'ts': ts,
+        'file': ref,
+        'size': '${bytes.length}',
+        'off': '$off',
+        'b': b,
+      });
   // Fixed overhead per packet, then the biggest `b:` that still fits 250 bytes.
-  // Computed against the largest offset so every packet uses one chunk size.
-  final head = 't:file f:$from$dest ts:$ts file:$ref size:${bytes.length} '
-      'off:${bytes.length} b:';
+  // Computed against the largest offset so every packet uses one chunk size:
+  // the packet without `b:`, plus ` b:`.
+  final head = chunkPacket(bytes.length, '').encode().length + ' b:'.length;
   // base64url of N raw bytes is 4*ceil(N/3) chars; invert to the raw bytes that
   // fit the remaining budget, rounded down to a multiple of 3 so no packet ends
   // on base64 padding.
-  final budget = XprsPacket.maxBytes - head.length;
+  final budget = XprsPacket.maxBytes - head;
   var raw = (budget ~/ 4) * 3;
   if (raw < 3) return const []; // ext/callsigns too long to carry anything
   final wires = <String>[];
   for (var off = 0; off < bytes.length; off += raw) {
     final end = (off + raw < bytes.length) ? off + raw : bytes.length;
     final chunk = base64Url.encode(bytes.sublist(off, end)).replaceAll('=', '');
-    wires.add('t:file f:$from$dest ts:$ts file:$ref '
-        'size:${bytes.length} off:$off b:$chunk');
+    wires.add(chunkPacket(off, chunk).encode());
   }
   return wires;
 }

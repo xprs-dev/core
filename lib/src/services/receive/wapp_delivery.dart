@@ -342,12 +342,12 @@ class WappDelivery {
       'from': p['f'] ?? '',
       'to': p['d'] ?? '',
       'ts': p['ts'] ?? '',
-      // Every field, verbatim and IN ORDER, as [key, value] pairs. A wapp
-      // reading `t:poll` needs its options and the core has no business
-      // enumerating them. Pairs rather than a map because the format allows
-      // duplicate keys and order is what the §5 identifier is derived from --
-      // collapsing either would quietly rename the packet.
-      'fields': [for (final f in p.fields) [f.key, f.value]],
+      // The packet, parsed by the core, in its JSON form (XPRS.md 4.10):
+      // every field by key, `m` the words alone (sig: and via: are their own
+      // keys). A wapp reads `t:poll`'s options or `f:` here and never touches
+      // the wire text: one codec, in the core (2026-12-08), so a change of
+      // the format is one change.
+      'packet': p.toJson(),
       'forUs': forUs,
       if (request) 'request': true,
       'sealed': p.has('x'),
@@ -359,14 +359,14 @@ class WappDelivery {
       // XPRS.md 9.11's verdict, NORMALISED: 'global' | 'regional' | 'local'
       // | 'country' | 'unknown'.
       //
-      // A wapp can read `scope:` out of `fields` and three of them will get it
+      // A wapp can read `scope:` out of `packet` and three of them will get it
       // wrong the same way, because an ABSENT field, an empty one and the word
       // `global` are one answer and only the third looks like it. The core
       // already owns that reading -- `xprsScope` is the function the
       // publisher's own reach gate calls -- so it states the verdict here, for
       // the same reason it states `forUs`, `sealed` and `sig` rather than
       // leaving each wapp to re-derive them. The country codes stay in
-      // `fields` for whoever needs the letters.
+      // `packet` for whoever needs the letters.
       'scope': xprsScope(p).scope.name,
       // And whether it came from inside that scope: false for a packet heard
       // on a bearer wider than its scope (scope:local off Reticulum) or with a
@@ -380,13 +380,6 @@ class WappDelivery {
       'via': p['via'] ?? '',
       'link': p['link'] ?? '',
       'sig': sig,
-      // The packet as it stands, one string. `fields` above is the same thing
-      // structured, and both are here on purpose: a wapp that already reads
-      // rows out of `hal_xprs_history` (which carries `wire`) can hand a live
-      // packet to the very same parser instead of writing a second one for
-      // this door. Two parsers for one format is how a feed comes to render a
-      // packet differently depending on which way it arrived.
-      'wire': p.encode(),
     };
     return _publish(topic, row);
   }

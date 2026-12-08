@@ -16,7 +16,7 @@ void main() {
   group('the head every room kind shares', () {
     test('a like in an open group is a reaction to the group, no words', () {
       final h = xprsPlainHead(
-          't:reaction', 'X1WATT', 'LISBOA', '', _ts, ' add:like r:7969a7');
+          'reaction', 'X1WATT', 'LISBOA', '', _ts, {'add': 'like', 'r': '7969a7'}).encode();
       expect(h, 't:reaction f:X1WATT d:LISBOA ts:$_ts add:like r:7969a7');
       final p = XprsPacket.parse(h)!;
       expect(p['m'], isNull);
@@ -24,19 +24,24 @@ void main() {
     });
 
     test('a like in a room by range carries its scope, global none', () {
-      expect(xprsPlainHead('t:reaction', 'X1WATT', '', 'local', _ts, ' add:like r:abc123'),
+      expect(xprsPlainHead(
+          'reaction', 'X1WATT', '', 'local', _ts, {'add': 'like', 'r': 'abc123'}).encode(),
           't:reaction f:X1WATT ts:$_ts scope:local add:like r:abc123');
-      expect(xprsPlainHead('t:reaction', 'X1WATT', '', 'regional', _ts, ' remove:like r:abc123'),
+      expect(xprsPlainHead(
+          'reaction', 'X1WATT', '', 'regional', _ts, {'remove': 'like', 'r': 'abc123'}).encode(),
           't:reaction f:X1WATT ts:$_ts scope:regional remove:like r:abc123');
-      expect(xprsPlainHead('t:reaction', 'X1WATT', '', 'global', _ts, ' add:like r:abc123'),
+      expect(xprsPlainHead(
+          'reaction', 'X1WATT', '', 'global', _ts, {'add': 'like', 'r': 'abc123'}).encode(),
           't:reaction f:X1WATT ts:$_ts add:like r:abc123',
           reason: '9.11: global is the absent field');
-      expect(xprsPlainHead('t:message', 'X1WATT', '', 'pt,es', _ts, ''),
+      expect(xprsPlainHead(
+          'message', 'X1WATT', '', 'pt,es', _ts, {}).encode(),
           't:message f:X1WATT ts:$_ts scope:PT,ES');
     });
 
     test('a group is addressed, never scoped', () {
-      expect(xprsPlainHead('t:message', 'X1WATT', 'X5ROOM', 'local', _ts, ' r:abc123 remove:message'),
+      expect(xprsPlainHead(
+          'message', 'X1WATT', 'X5ROOM', 'local', _ts, {'r': 'abc123', 'remove': 'message'}).encode(),
           't:message f:X1WATT d:X5ROOM ts:$_ts r:abc123 remove:message');
     });
   });
@@ -79,7 +84,8 @@ void main() {
       final s = XprsSend.instance;
       expect(s.post(scope: 'global', react: 'repost', replyTo: 'not-an-id').code, 0);
       expect(s.post(scope: 'global', react: 'reshare', replyTo: 'abc123').code, 0);
-      expect(xprsPlainHead('t:reaction', 'X1WATT', '', 'global', _ts, ' add:repost r:abc123'),
+      expect(xprsPlainHead(
+          'reaction', 'X1WATT', '', 'global', _ts, {'add': 'repost', 'r': 'abc123'}).encode(),
           't:reaction f:X1WATT ts:$_ts add:repost r:abc123');
     });
 

@@ -1024,7 +1024,9 @@ class XprsCollectionShelf {
     if (yes) {
       final me = self();
       if (me.isEmpty) return false;
-      await send('t:moderate f:$me d:$c ts:${xprsNowTs()} r:$grant accept:mod');
+      await send(XprsPacket.of({
+        't': 'moderate', 'f': me, 'd': c, 'ts': xprsNowTs(), 'r': grant, 'accept': 'mod',
+      }).encode());
       _moderating[c] = 1;
     }
     await _saveModerators();
@@ -1041,7 +1043,7 @@ class XprsCollectionShelf {
     final k = keyFor(w.split('-').first);
     if (k == null) return 'no signed packet heard from $w yet: ask them to say something first';
     _moderators.putIfAbsent(c, () => {})[w] = k.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-    final grant = await _actAsCollection(c, 'grant:$w role:mod');
+    final grant = await _actAsCollection(c, {'grant': w, 'role': 'mod'});
     if (grant != null) _offers.putIfAbsent(c, () => {})[w] = grant;
     await _saveModerators();
     _listChanged();
@@ -1054,7 +1056,7 @@ class XprsCollectionShelf {
     if (_moderators[c]?.remove(w) == null) return false;
     _offers[c]?.remove(w);
     await _saveModerators();
-    await _actAsCollection(c, 'revoke:$w');
+    await _actAsCollection(c, {'revoke': w});
     _listChanged();
     return true;
   }
@@ -1067,10 +1069,10 @@ class XprsCollectionShelf {
   Uint8List? Function(String call) keyFor = (c) => XprsArchive.instance.keyResolver?.call(c);
 
   /// Sends an act signed as collection [c]; its id, or null.
-  Future<String?> _actAsCollection(String c, String words) async {
+  Future<String?> _actAsCollection(String c, Map<String, String?> act) async {
     final d = XprsGroupKeys.instance.scalarFor(c);
-    final p = XprsPacket.parse('t:moderate f:$c d:$c ts:${xprsNowTs()} $words');
-    if (d == null || p == null) return null;
+    if (d == null) return null;
+    final p = XprsPacket.of({'t': 'moderate', 'f': c, 'd': c, 'ts': xprsNowTs(), ...act});
     final signed = xprsSign(p, d);
     await send(signed.encode());
     return xprsIdentifier(signed);
@@ -1099,10 +1101,15 @@ class XprsCollectionShelf {
     final where = at.trim().isEmpty ? '' : '${at.trim().replaceAll(RegExp(r'/+$'), '')}/';
     final words = '$where ${note.trim()}'.trim().replaceAll(RegExp(r'\s+'), ' ');
     final file = ref.startsWith('file:') ? ref.substring(5) : ref;
-    final wire = 't:file f:$me d:${x6.toUpperCase()} ts:${xprsNowTs()} file:$file '
-        'size:$size name:${name.replaceAll(RegExp(r'\s+'), '_')}'
-        '${words.isEmpty ? '' : ' m:$words'}';
-    if (XprsPacket.parse(wire) == null) return false;
+    final String wire;
+    try {
+      wire = XprsPacket.of({
+        't': 'file', 'f': me, 'd': x6.toUpperCase(), 'ts': xprsNowTs(), 'file': file,
+        'size': '$size', 'name': name.replaceAll(RegExp(r'\s+'), '_'), 'm': words,
+      }).encode();
+    } on ArgumentError {
+      return false;
+    }
     await send(wire);
     return true;
   }
@@ -1119,7 +1126,9 @@ class XprsCollectionShelf {
             final me = self();
             final s = (_submissions[c] ?? const []).where((x) => x['sub'] == sub).firstOrNull;
             if (me.isEmpty || s == null) throw StateError('no such submission');
-            await send('t:moderate f:$me d:$c ts:${xprsNowTs()} r:$sub add:file');
+            await send(XprsPacket.of({
+              't': 'moderate', 'f': me, 'd': c, 'ts': xprsNowTs(), 'r': sub, 'add': 'file',
+            }).encode());
             _submissions[c]!.removeWhere((x) => x['sub'] == sub);
             await _saveSubmissions();
             _listChanged();
@@ -1165,10 +1174,14 @@ class XprsCollectionShelf {
     if (list == null || !list.any((x) => x['sub'] == sub)) return false;
     final d = XprsGroupKeys.instance.scalarFor(c);
     if (d != null) {
-      final p = XprsPacket.parse('t:moderate f:$c d:$c ts:${xprsNowTs()} r:$sub hide:message');
-      if (p != null) await send(xprsSign(p, d).encode());
+      final p = XprsPacket.of({
+        't': 'moderate', 'f': c, 'd': c, 'ts': xprsNowTs(), 'r': sub, 'hide': 'message',
+      });
+      await send(xprsSign(p, d).encode());
     } else if (_moderating.containsKey(c) && self().isNotEmpty) {
-      await send('t:moderate f:${self()} d:$c ts:${xprsNowTs()} r:$sub hide:message');
+      await send(XprsPacket.of({
+        't': 'moderate', 'f': self(), 'd': c, 'ts': xprsNowTs(), 'r': sub, 'hide': 'message',
+      }).encode());
     }
     list.removeWhere((x) => x['sub'] == sub);
     await _saveSubmissions();

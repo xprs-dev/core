@@ -198,11 +198,16 @@ class XprsTcp {
           // asked, and the answer lands in the archive through the funnel
           // above, so the NEXT signed line registers it.
           askedIdentity = true;
-          var ask = XprsPacket.parse('t:request f:$selfBase d:$from '
-              'ts:${xprsNowTs()} q:identity');
+          var ask = XprsPacket.of({
+            't': 'request',
+            'f': selfBase,
+            'd': from,
+            'ts': xprsNowTs(),
+            'q': 'identity',
+          });
           final d = xprsProfileScalar();
-          if (ask != null && d != null) ask = xprsSign(ask, d);
-          if (ask != null) reply(ask.encode());
+          if (d != null) ask = xprsSign(ask, d);
+          reply(ask.encode());
         }
       }
 
@@ -223,15 +228,17 @@ class XprsTcp {
         final from = (p['f'] ?? '').trim().toUpperCase();
         final now = DateTime.now().toUtc();
         String two(int n) => n.toString().padLeft(2, '0');
-        var pong = XprsPacket.parse('t:pong f:$me d:$from '
-            'ts:${now.year}-${two(now.month)}-${two(now.day)}_'
-            '${two(now.hour)}:${two(now.minute)}:${two(now.second)} '
-            'r:${xprsIdentifier(p)}');
-        if (pong != null) {
-          final d = key();
-          if (d != null) pong = xprsSign(pong, d);
-          reply(pong.encode());
-        }
+        var pong = XprsPacket.of({
+          't': 'pong',
+          'f': me,
+          'd': from,
+          'ts': '${now.year}-${two(now.month)}-${two(now.day)}_'
+              '${two(now.hour)}:${two(now.minute)}:${two(now.second)}',
+          'r': xprsIdentifier(p),
+        });
+        final d = key();
+        if (d != null) pong = xprsSign(pong, d);
+        reply(pong.encode());
         return;
       }
 
@@ -246,13 +253,18 @@ class XprsTcp {
         final n = MeshStore.instance.ready
             ? MeshStore.instance.heldWiresFor(only).length
             : 0;
-        var obs = XprsPacket.parse('t:observation f:$me d:$from '
-            'ts:${xprsNowTs()} s:mail mail:$n only:$only');
-        if (obs != null) {
-          final d = key();
-          if (d != null) obs = xprsSign(obs, d);
-          reply(obs.encode());
-        }
+        var obs = XprsPacket.of({
+          't': 'observation',
+          'f': me,
+          'd': from,
+          'ts': xprsNowTs(),
+          's': 'mail',
+          'mail': '$n',
+          'only': only,
+        });
+        final d = key();
+        if (d != null) obs = xprsSign(obs, d);
+        reply(obs.encode());
         return;
       }
 
