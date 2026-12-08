@@ -196,7 +196,16 @@ class XprsServedCollection implements AsyncRangedFileSource {
         key: key);
     if (wire == null) return;
     await XprsPublisher.instance.publishWire(wire, verbatim: true);
-    XprsPublisher.instance.depositArchivers([wire], what: 'collection');
+    // The key goes first: an archiver checks the announcement against the
+    // device's key binding, which a device on Reticulum alone leaves with it
+    // nowhere else (the hears report carries it only when something is
+    // heard on Bluetooth or the LAN); its Reticulum identity besides, so
+    // the archivers it reaches the device through can reach it back.
+    final pub = XprsPublisher.instance;
+    final keyFirst = dev.ready
+        ? [?pub.deviceIdentityWire(), ?pub.deviceReticulumWire()]
+        : const <String>[];
+    pub.depositArchivers([...keyFirst, wire], what: 'collection');
     done[myId] = {'g': generation, 'at': nowMs};
     try {
       if (state != null) {
