@@ -112,8 +112,8 @@ class PacketGateway {
   /// archive, the courier, the repeater and the wapps all see one copy.
   static int translatedTwice = 0;
 
-  /// The same datagram again from the same sender on the same bearer within
-  /// [echoMs], dropped before it is even decoded. The LAN bearer sends every
+  /// On the LAN, the same datagram again from the same sender within
+  /// [echoMs], dropped before the funnel. The LAN bearer sends every
   /// packet to the broadcast address, each subnet's broadcast and every
   /// known peer (WiFi drops broadcast), so each listener hears it two to
   /// five times; every copy ran the whole receive path, and on a busy LAN
@@ -125,7 +125,7 @@ class PacketGateway {
   /// A signed packet is known again by its signature, whatever its `via:`
   /// says (the owner, 2026-12-08): every relayed copy carries the author's
   /// signature unchanged, and differs only in the one field nobody signs.
-  /// Those copies are kept off the funnel for [repeatMs] on the same bearer,
+  /// Those copies are kept off the funnel for [repeatMs],
   /// but are still shown to [onRepeat]: hearing somebody else relay it is
   /// what makes a waiting repeater stand down (13.2.1), and without it
   /// every phone would relay what it no longer hears relayed.
@@ -189,14 +189,17 @@ class PacketGateway {
     h = (h << 8) ^ bytes.length;
     final now = DateTime.now().millisecondsSinceEpoch;
     final had = _echo[h];
-    _echo[h] = now;
+    // From the first hearing, not the latest: a packet aired again and again
+    // is still taken in once per window.
+    final again = had != null && now - had <= windowMs;
+    if (!again) _echo[h] = now;
     if (_echo.length > 512) {
       _echo.removeWhere((_, ms) => now - ms > repeatMs);
       while (_echo.length > 512) {
         _echo.remove(_echo.keys.first);
       }
     }
-    return had != null && now - had <= windowMs;
+    return again;
   }
 
   RxVerdict receive(
@@ -232,7 +235,9 @@ class PacketGateway {
     // receive path down with it.
     final text = utf8.decode(bytes, allowMalformed: true);
     final p = XprsPacket.parse(text);
-    if (p != null && peer.isNotEmpty) {
+    // The LAN only: the storm was measured there, and Bluetooth's advert
+    // rotation and custody hand-overs depend on hearing a frame again.
+    if (p != null && peer.isNotEmpty && bearer == 'lan') {
       final sig = p['sig'];
       final again = sig != null && sig.isNotEmpty
           // Direct and relayed counted apart: the author's own copy says it
