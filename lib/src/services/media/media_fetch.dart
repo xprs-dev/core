@@ -277,7 +277,8 @@ class MediaFetch {
     final link = station != null ||
         (from != null && from.isNotEmpty &&
             RnsService.instance.reachableByCallsign(from)) ||
-        XprsLan.instance.peerCount > 0;
+        XprsLan.instance.peerCount > 0 ||
+        _archiverReachable(from);
     final lanes = (from == null || from.isEmpty)
         ? const <String>{}
         : XprsPublisher.instance.reachableLanes(from);
@@ -325,7 +326,8 @@ class MediaFetch {
             size: size ?? MediaRefIndex.instance.describe(ref.sha256)?.size,
             link: (from != null && from.isNotEmpty &&
                     RnsService.instance.reachableByCallsign(from)) ||
-                XprsLan.instance.peerCount > 0,
+                XprsLan.instance.peerCount > 0 ||
+                _archiverReachable(from),
             bleOnly: false,
             maxMb: PreferencesService.instanceSync?.mediaAutoMaxMb ?? 10,
             userTapped: userTapped);
@@ -373,6 +375,24 @@ class MediaFetch {
 
   /// The bulk lane: a directed `cmd:file` that XprsFileFetch brackets, racing
   /// its own internet middle. Needs a holder callsign.
+  /// The archivers this station would ask, in its choosing order: asked who
+  /// holds a file when no holder is known. Set by the host.
+  List<String> Function()? archivers;
+
+  /// How many of them one fetch asks.
+  static int askArchivers = 3;
+
+  /// No holder named, and an archiver to ask is reachable over a link: the
+  /// archivers will name the holders (12.9.2), so the lanes that carry any
+  /// size are open.
+  bool _archiverReachable(String? from) {
+    if ((from ?? '').trim().isNotEmpty) return false;
+    for (final c in (archivers?.call() ?? const <String>[]).take(askArchivers)) {
+      if (RnsService.instance.reachableByCallsign(c)) return true;
+    }
+    return false;
+  }
+
   void _askBulkLane(MediaRef ref, String? from) {
     final self = selfCallsign?.call().trim().toUpperCase() ?? '';
     if (self.isEmpty) return;
@@ -387,6 +407,14 @@ class MediaFetch {
         for (final h in xprsKnownHolders(a, ref.sha256Hex))
           if (h != self) h,
     ];
+    // Nobody known to hold it: the archivers are the index (12.9.2). Each
+    // one asked answers with the holders it knows (`404 m:try`), and the
+    // fetch follows them; an archiver holding the bytes itself serves them.
+    if (holders.isEmpty) {
+      for (final c in archivers?.call() ?? const <String>[]) {
+        if (c != self && holders.length < askArchivers) holders.add(c);
+      }
+    }
     for (final dest in holders.toSet()) {
       unawaited(XprsFileFetch.instance.fetch(
         archiver: dest,

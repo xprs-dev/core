@@ -23,6 +23,8 @@ import '../reticulum/rns_service.dart';
 import 'xprs_archive.dart';
 import 'xprs_archiver_push.dart';
 import 'xprs_file_index.dart';
+import 'xprs_holder_index.dart';
+import '../collections/collection_index_io.dart';
 import 'xprs_catchup.dart';
 import 'xprs_files.dart';
 import 'xprs_forwarder.dart';
@@ -115,11 +117,37 @@ Map<String, dynamic>? xprsBenchStatus(String path,
       kXprsFilesStatusPath => {
           ...xprsFilesStatusMap(),
           'index': XprsFileIndex.instance.json,
-          if ((query['sha256'] ?? '').length == 64)
+          // The archiver's index of who holds which file (12.9.2).
+          'holder_index': XprsCollectionIndexer.instance.json,
+          if ((query['sha256'] ?? '').length == 64) ...{
             'holders_of': xprsBenchHoldersOf(query['sha256']!),
+            'indexed_holders_of': [
+              for (final h in XprsHolderIndex.instance?.holdersOf(query['sha256']!) ??
+                  const <XprsHolding>[])
+                h.toJson(),
+            ],
+          },
+          if ((query['ref'] ?? '').isNotEmpty)
+            'collection': _collection(query['ref']!),
+          if ((query['holder'] ?? '').isNotEmpty)
+            'offered_by': _offeredBy(query['holder']!),
         },
       _ => null,
     };
+
+Map<String, Object?>? _collection(String ref) {
+  final c = XprsHolderIndex.instance?.collection(ref);
+  return c == null
+      ? null
+      : {'files': c.files, 'bytes': c.bytes, 'holders': c.holders, 'generation': c.generation};
+}
+
+Map<String, Object?>? _offeredBy(String holder) {
+  final o = XprsHolderIndex.instance?.offeredBy(holder);
+  return o == null
+      ? null
+      : {'files': o.files, 'bytes': o.bytes, 'collections': o.collections};
+}
 
 /// The stations this one knows to hold the file [shaHex], best first: what
 /// it would name in `m:try` and ask on a fetch. For a test of the file index.

@@ -644,6 +644,36 @@ class XprsCollectionBook {
     return out;
   }
 
+  /// The files version [generation] wrote (added or changed), with their
+  /// hashes and sizes, both those listed by reference and those inside: what
+  /// an archiver indexes against a collection's holders (plan-collections
+  /// §2d). One version at a time (keyed on `xprs_refs_gen`), so what is read
+  /// is bounded by a version (a job's batch), never the whole catalog.
+  Future<List<({String path, String shaHex, int size})>> membersAt(int generation) async {
+    final db = await _db();
+    final out = <({String path, String shaHex, int size})>[];
+    final h = await db.execute(
+        'SELECT path, sha256, size, event FROM zx_file_history WHERE generation = ?',
+        [generation]);
+    for (final row in h.rows) {
+      final p = row[0] as String;
+      if (p == descriptorPath || row[3] == 'deleted' || row[1] == null) continue;
+      out.add((path: p, shaHex: _hexOf(row[1]), size: (row[2] as num?)?.toInt() ?? 0));
+    }
+    if (await _refs()) {
+      final r = await db.execute(
+          'SELECT path, sha256, size FROM xprs_refs WHERE since_generation = ?', [generation]);
+      for (final row in r.rows) {
+        out.add((
+          path: row[0] as String,
+          shaHex: _hexOf(row[1]),
+          size: (row[2] as num?)?.toInt() ?? 0
+        ));
+      }
+    }
+    return out;
+  }
+
   /// The newest version written at or before [t] (0 before the first).
   Future<int> generationAt(DateTime t) async {
     final db = await _db();

@@ -321,6 +321,27 @@ collection's files (§2, §2b.5 "stations keep copies", §5's pinning).
 - **Partial holders count.** A device that is downloading a file holds the
   pieces it verified and says so (XPRS.md 7.7.2: "nobody has to finish
   before being useful"); the archiver notes it as a partial holder.
+- **The holder says it again**, like a tracker's announce interval: on a
+  new version, a day after the last time, and at once to an archiver it
+  starts leaning on (it never heard). The archiver drops a holder not
+  confirmed in a week.
+- **The archiver asks again.** A holder that was not reached for its catalog
+  (a phone asleep, no path yet) is asked after 1, 5, 30 minutes, then every
+  2 hours while the index lists it.
+- **Archivers tell each other.** The holder's record is handed on at once to
+  the other always-on archivers (12.9.8) and pulled with `kind:file` as the
+  repair, so whichever archiver a reader asks knows the holders another one
+  heard; each archiver reads the catalog from the holder itself.
+- **A holder behind another hub** (bench 2026-12-07: T knew X3ADKF holds
+  the collection but could not reach it, A being a client of hub S). The
+  device states its Reticulum identity (`t:identity idtype:reticulum`,
+  6.3.3) and T reaches it by a path request for that hash
+  (`RnsService.reachIdentity`). When the holder still cannot be reached, the
+  catalog is read from whoever keeps it: the archivers in the record's
+  `via:`, nearest first, then the known ones; it is checked against its ref,
+  and an archiver serves the catalogs it keeps by ref as a holder does. A
+  reader asking an archiver that knows no holder is sent to up to three
+  other archivers (`404 m:try`), never proxied.
 - Loose files keep the record they have: one `t:file f:<holder> file:<ref>`
   per file (12.9.2).
 - **One system.** These rows are the only answer to "who holds X". The

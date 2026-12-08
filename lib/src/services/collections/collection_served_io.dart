@@ -37,6 +37,7 @@ import '../xprs/xprs_vocab.dart' show xprsNowTs;
 import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_history_server.dart';
 import 'collection.dart';
+import '../../profile/device_identity.dart';
 import 'collection_book_io.dart';
 import 'collection_pool_io.dart';
 
@@ -65,6 +66,47 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// in batches makes a version every few thousand files, and each is not
   /// news for the mesh (the last one is announced when the time is up).
   static Duration announceEvery = const Duration(minutes: 10);
+
+  /// An unchanged collection is announced again after this long: an
+  /// archiver keeps a holder only while it confirms (XprsHolderIndex.maxAge,
+  /// a week), like a tracker's announce interval.
+  static Duration reconfirmEvery = const Duration(days: 1);
+
+  /// How often the served collections look whether that time has come.
+  static Duration reconfirmLook = const Duration(hours: 6);
+
+  static StreamSubscription<List<String>>? _archiversSub;
+  static Timer? _lease;
+
+  /// Says every served collection again: those last said [reconfirmEvery]
+  /// ago, or all of them when [force] (an archiver this device leans on now
+  /// never heard them). One at a time.
+  static Future<void> reconfirmAll({bool force = false}) async {
+    for (final c in {..._byId.values}) {
+      final myId = c.id;
+      if (c._stopped || myId == null) continue;
+      try {
+        if (!await File(c.path).exists()) continue;
+        await c._announce(myId, await File(c.path).length(), force: force);
+      } catch (e) {
+        LogService.instance.add('collection ${c.path}: not announced again: $e');
+      }
+    }
+  }
+
+  /// Is a collection at [generation] to be announced, its last
+  /// announcement being [was] (`{"g": version, "at": ms}`, or a bare
+  /// version from before, read as long ago)? A new version is; the same one
+  /// again after [reconfirmEvery], or at once when [force].
+  static bool announceDue(Object? was, int generation, int nowMs, {bool force = false}) {
+    if (force) return true;
+    final wasGen = was is Map ? was['g'] : was;
+    final wasAt = was is Map ? (was['at'] as num? ?? 0).toInt() : 0;
+    return wasGen != generation || nowMs - wasAt >= reconfirmEvery.inMilliseconds;
+  }
+
+  /// The announcements' state file is read and written by one at a time.
+  static Future<void> _stateTurn = Future<void>.value();
 
   /// The collection's id (`<b64u>.zx`, the hash of version 1), once known.
   String? id;
@@ -113,8 +155,20 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// collection this device never heard of (12.9.6: an archiver is asked
   /// for records, never to search). Its members are not announced: a
   /// follower reads them from the holder.
-  Future<void> _announce(String myId, int size) async {
-    final key = xprsProfileScalar();
+  Future<void> _announce(String myId, int size, {bool force = false}) {
+    final turn = _stateTurn.then((_) => _announceNow(myId, size, force: force));
+    _stateTurn = turn.catchError((_) {});
+    return turn;
+  }
+
+  Future<void> _announceNow(String myId, int size, {required bool force}) async {
+    // The device holds the bytes, so the device says so, as its X3 (what a
+    // device offers to others is the device's, DeviceIdentity): that is the
+    // callsign Reticulum reaches it by, and the one an archiver points a
+    // reader at. A host with no device key (a server whose profile is its
+    // X3) signs with its profile.
+    final dev = DeviceIdentity.instance;
+    final key = dev.ready ? dev.scalar : xprsProfileScalar();
     if (key == null) return;
     final state = stateDir == null ? null : File('$stateDir/collections-announced.json');
     Map<String, dynamic> done = {};
@@ -123,9 +177,12 @@ class XprsServedCollection implements AsyncRangedFileSource {
         done = Map<String, dynamic>.from(jsonDecode(await state.readAsString()) as Map);
       }
     } catch (_) {}
-    if (done[myId] == generation) return;
-    final self = ProfileService.instance.activeProfile?.callsign ??
-        MeshService.instance.tableCallsign; // derived-callsign: the station's own name signs it
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (!announceDue(done[myId], generation, nowMs, force: force)) return;
+    final self = dev.ready
+        ? dev.callsign
+        : (ProfileService.instance.activeProfile?.callsign ??
+            MeshService.instance.tableCallsign); // derived-callsign: the station's own name signs it
     if (self.isEmpty) return;
     final about = _about ?? (name: path.split('/').last, description: '');
     final wire = collectionAnnouncement(
@@ -140,7 +197,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
     if (wire == null) return;
     await XprsPublisher.instance.publishWire(wire, verbatim: true);
     XprsPublisher.instance.depositArchivers([wire], what: 'collection');
-    done[myId] = generation;
+    done[myId] = {'g': generation, 'at': nowMs};
     try {
       if (state != null) {
         await state.parent.create(recursive: true);
@@ -161,6 +218,9 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// answered once it is done.
   static Future<List<XprsServedCollection>> startAll(List<String> paths) {
     XprsHistoryServer.instance.collectionHistory ??= historyAnswer;
+    _archiversSub ??= MeshService.instance.archiversChanged
+        .listen((_) => unawaited(reconfirmAll(force: true)));
+    _lease ??= Timer.periodic(reconfirmLook, (_) => unawaited(reconfirmAll()));
     final run = () async {
       final out = <XprsServedCollection>[];
       for (final p in paths) {
@@ -216,6 +276,10 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   /// Stops every collection served in this process (a test's tear-down).
   static Future<void> stopAllForTest() async {
+    _lease?.cancel();
+    _lease = null;
+    await _archiversSub?.cancel();
+    _archiversSub = null;
     for (final c in {..._byId.values, ..._byX6.values}) {
       await c.stop();
     }

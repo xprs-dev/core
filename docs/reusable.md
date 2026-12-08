@@ -478,6 +478,28 @@ at once when its key is held, else computes the destination from the hash
 answer carries the key), 15 s at most. Use it wherever a callsign must
 become an identity to open a link; `fetchFileFromCallsign` does.
 
+### A catalog from whoever keeps it — `XprsCollectionFollows.keepNow(also:)`
+
+A collection's catalog is a content-addressed archive checked against its
+ref and its admin's seals, so it may be read from any station that keeps a
+copy. `keepNow(key, also: [...])` asks the holder first, then each of
+`also` in order, and takes the first that has more than the local copy.
+The archiver passes `XprsCollectionIndexer.keepersOf(ref)`: the record's
+`via:` nearest first, then `MediaFetch.archivers`. The indexer is itself an
+`AsyncRangedFileSource` serving the catalogs it keeps by ref.
+
+### Name others on a miss — `XprsFileServer.triesFor`
+
+A `q:have` or `cmd:file` miss names holders from the index; with none known,
+up to three other archivers (`otherArchivers`), never the asker or itself.
+Reuse it for any answer that should point onwards instead of fetching for
+the asker.
+
+### A file source before the node is up — `RnsService.addFileSource`
+
+Sources added before Reticulum starts are kept and served once it is up (and
+after a node restart); no need to wait for `isUp` before adding one.
+
 ### A fetch the core times, a screen merges — `FeedBackfill` (`services/social/feed_backfill.dart`)
 
 The pattern for "keep pulling X from peers while a page is open": the core
@@ -1385,3 +1407,32 @@ The last GPS fix is saved with its time (`position.lastFix`,
 ignored past `lastFixMaxAge`. The seams `loadFix`/`saveFix`/`nowMs` let a
 test run it without preferences or a clock. The same shape fits any "say
 what was last known until something newer arrives" value.
+
+## Who holds which file: `XprsHolderIndex` (2026-12-07)
+
+`lib/src/services/xprs/xprs_holder_index.dart`. The one answer to "who holds
+this hash, how big is it": hash -> holders with size, type, partial and text
+flags, last confirmed; a collection's members kept once whatever its number of
+holders; totals per holder and per collection. Writes on a `StoreWorker`,
+reads direct; bounded per holder; soft state (`prune`, `maxAge`). Fed by
+`XprsCollectionIndexer` (`collections/collection_index_io.dart`) from
+`XprsFileIndex.onRecord`, which every lane reaches. Reuse it for any new
+"where is file X" question (search on archivers, the piece engine choosing
+holders) instead of a second holder table; the old DHT provider records are
+to leave (plan-collections step 16).
+
+## Asked again later, bounded: the indexer's retry (2026-12-07)
+
+`XprsCollectionIndexer._keep`: a remote that was not reached is asked again
+after the waits in `retryAfter` (1, 5, 30 min, then 2 h repeated), one
+one-shot `Timer` per key, at most `maxWaiting` keys, dropped when the thing
+asked about is forgotten. Use this shape (not a periodic poll) when a station
+must come back to a peer it could not reach and no event says the peer is back.
+
+## A soft-state lease: `XprsServedCollection.announceDue` (2026-12-07)
+
+A claim the other side forgets unless renewed: said on change, again after
+`reconfirmEvery` (well inside the other side's `maxAge`), and at once on an
+event that means the other side never heard it (`MeshService.archiversChanged`).
+The decision is a pure function, tested without a profile. Fits any record a
+holder keeps alive at the archivers.

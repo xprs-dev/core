@@ -111,21 +111,30 @@ class XprsFileIndex {
     return xprsFileSha(p['file']);
   }
 
+  /// Every verified record, with its hash and holder: the holder index
+  /// (XprsHolderIndex: size, type, whole or partial) and the collection
+  /// indexer hear it, a repeat too, since a repeat is a holder confirming.
+  void Function(XprsPacket p, String shaHex, String holder)? onRecord;
+
   /// Feed one packet the funnel accepted. True when a holder was noted.
   bool offer(XprsPacket p) {
     final sha = recordOf(p);
     final k = keep;
-    if (sha == null || k == null) return false;
+    final heard = onRecord;
+    if (sha == null || (k == null && heard == null)) return false;
     final from = (p['f'] ?? '').split('-').first.trim().toUpperCase();
     final me = (self?.call() ?? '').trim().toUpperCase();
     if (from.isEmpty || from == me) return false;
     final held = holdersOf?.call(sha) ?? const <String>[];
-    if (held.contains(from) || held.length >= maxHolders) return false;
+    final known = held.contains(from) || held.length >= maxHolders;
+    if (known && heard == null) return false;
     if (!(verified?.call(p) ?? false)) {
       // Its author's key may still be on its way: the archivers' hand-on
       // keeps the record and offers it again (XprsArchiverPush.keyLearned).
       return false;
     }
+    heard?.call(p, sha, from);
+    if (known || k == null) return false;
     k(sha, from);
     noted++;
     // What others say they hold has no end; the store keeps the newest.

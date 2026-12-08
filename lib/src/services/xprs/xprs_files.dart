@@ -198,7 +198,11 @@ class XprsFileServer {
     final held = _lookUp(shaHex);
     if (held == null) {
       notHeld++;
-      air(404);
+      // An archiver is the index, not the holder (12.9.2): a miss names
+      // who holds the bytes, as a `q:have` miss does, and the asker
+      // follows it.
+      final tries = triesFor(shaHex, asker: from, self: selfBase);
+      air(404, m: tries.isEmpty ? null : 'try ${tries.join(',')}');
       return 404;
     }
     // WHO MAY FETCH THE BYTES (§11.2): the hash is public, the bytes are not. A
@@ -423,6 +427,39 @@ class XprsFileServer {
   /// callsigns to name in a `q:have` miss's `m:try`. Null = nothing indexed.
   List<String> Function(String shaHex)? holderIndex;
 
+  /// The exact size of a file this station does not hold, as its holders
+  /// said (the holder index): told on a `q:have` miss with `size:`, so an
+  /// asker knows the cost before fetching (12.9.2).
+  int? Function(String shaHex)? holderSize;
+
+  /// Other archivers to name when nobody is known to hold a hash: those
+  /// that handed this station records, then the known always-on ones
+  /// (XPRS.md 12.9.2). The asker asks each once; this station never
+  /// fetches on its behalf.
+  List<String> Function()? otherArchivers;
+
+  /// At most this many archivers are named in place of holders.
+  static const int maxArchiversNamed = 3;
+
+  /// Who a miss names in `m:try` for [shaHex]: its holders as the index
+  /// knows them, or, when it knows none, a few other archivers, never the
+  /// [asker] nor this station ([self]).
+  List<String> triesFor(String shaHex,
+      {required String asker, required String self}) {
+    final holders = holderIndex?.call(shaHex) ?? const <String>[];
+    if (holders.isNotEmpty) return holders;
+    String bare(String c) => c.split('-').first.trim().toUpperCase();
+    final skip = {bare(asker), bare(self)};
+    final out = <String>[];
+    for (final c in otherArchivers?.call() ?? const <String>[]) {
+      final b = bare(c);
+      if (b.isEmpty || skip.contains(b) || out.contains(b)) continue;
+      out.add(b);
+      if (out.length >= maxArchiversNamed) break;
+    }
+    return out;
+  }
+
   int qHave = 0;
 
   /// Answer a `q:have` (§8.1): who holds the bytes for a `file:` reference. The
@@ -455,7 +492,9 @@ class XprsFileServer {
       return;
     }
     if (!directed) return; // silent on a broadcast miss (§8.1)
-    final tries = holderIndex?.call(shaHex) ?? const <String>[];
+    final holders = holderIndex?.call(shaHex) ?? const <String>[];
+    final tries = triesFor(shaHex, asker: from, self: selfBase);
+    final known = holders.isEmpty ? null : holderSize?.call(shaHex);
     unawaited(XprsPublisher.instance.publishWire(XprsPacket.of({
       't': 'result',
       'f': selfBase,
@@ -463,6 +502,7 @@ class XprsFileServer {
       'ts': xprsNowTs(),
       'r': id,
       'code': '404',
+      'size': known?.toString(),
       'm': tries.isEmpty ? null : 'try ${tries.join(',')}',
     }).encode()));
   }

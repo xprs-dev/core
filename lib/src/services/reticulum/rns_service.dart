@@ -324,10 +324,21 @@ class RnsService {
   /// Serve another source over the `xprs/files` lane as well: a directory of
   /// files a person publishes (XPRS.md 7.7.3, the firmware folder). Added to
   /// the live composite, so it takes effect without restarting the node.
-  void addFileSource(FileSource s) => _composite?.add(s);
+  /// One added before the node is up is kept and served once it is (and
+  /// again after a restart of the node).
+  void addFileSource(FileSource s) {
+    if (_extraSources.contains(s)) return;
+    _extraSources.add(s);
+    _composite?.add(s);
+  }
 
   /// Stops serving a source added with [addFileSource].
-  void removeFileSource(FileSource s) => _composite?.remove(s);
+  void removeFileSource(FileSource s) {
+    _extraSources.remove(s);
+    _composite?.remove(s);
+  }
+
+  final List<FileSource> _extraSources = [];
   // LXMF messaging (interop with Sideband/NomadNet/MeshChat).
   LxmfRouter? _lxmf;
   NomadNode? _nomad; // NomadNet page fetcher
@@ -4206,6 +4217,7 @@ class RnsService {
           // held — found on two phones on different networks. The live wrapper
           // means a later assignment takes effect without rebuilding the node.
           _LiveFileSource(() => fileServeSource),
+          ..._extraSources,
         ]);
         // Resumable downloads: persist completed segments so a fetch resumes after a
         // drop or app restart. Generic — every fetch consumer (media, folders, wapp
@@ -6618,6 +6630,26 @@ class RnsService {
     return null;
   }
 
+  /// Bytes `[offset, offset+length)` of the file [fileHash] held by
+  /// [callsign], read over its files destination, with the file's size as it
+  /// holds it now. The link stays open for the next range (FileTransferNode
+  /// .readRange). Null when the callsign is not known or not reached, or
+  /// does not hold the file.
+  Future<({Uint8List bytes, int size})?> readRangeFromCallsign(
+      String callsign, Uint8List fileHash, int offset, int length) async {
+    final f = _files;
+    if (!_up || f == null) return null;
+    final id = await reachIdentity(callsign, aspects: _aspectsFiles);
+    if (id == null) return null;
+    try {
+      return await f.readRange(id, fileHash, offset, length);
+    } catch (e) {
+      LogService.instance.add('RNS/files: range of ${_hex(fileHash).substring(0, 8)} '
+          'from $callsign failed: $e');
+      return null;
+    }
+  }
+
   /// The Reticulum identity of [callsign], from whatever taught it: its chat
   /// or station announce, or any other announce, beacon or signed word that
   /// tied one of its devices to it (XprsPeople). Null when nothing did.
@@ -6629,7 +6661,17 @@ class RnsService {
   RnsIdentity? identityForCallsign(String callsign) {
     final c = _bareUpper(callsign);
     if (c.isEmpty) return null;
-    return _apiStation[c] ?? _wappStation[c] ?? _identityOfCall(c);
+    return _apiStation[c] ?? _wappStation[c] ?? _identityOfCall(c) ?? _identityOfLxmf(c);
+  }
+
+  /// The identity behind [c]'s LXMF destination, from the path to it: every
+  /// destination of a node hangs off one identity, so its files destination
+  /// follows. A device known only by its LXMF announce (a desktop or a phone
+  /// that is a leaf of a hub) is reached for files this way.
+  RnsIdentity? _identityOfLxmf(String c) {
+    final dest = lxmfDestForCallsign(c);
+    final dh = dest.isEmpty ? null : _bytesFromHex(dest);
+    return dh == null ? null : _transport?.pathFor(dh)?.identity;
   }
 
   /// The identity of one of [c]'s devices, through the people record: the

@@ -66,6 +66,7 @@ import '../xprs/xprs_passphrases.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_archiver_push.dart';
 import '../xprs/xprs_file_index.dart';
+import '../xprs/xprs_holder_index.dart';
 import '../xprs/xprs_open_group_mods.dart';
 import '../xprs/xprs_public_moderators.dart';
 import '../xprs/xprs_public_moderators_sync.dart';
@@ -923,7 +924,13 @@ class MeshService {
                 base64Url.encode(hash).replaceAll('=', ''));
         MediaFetch.instance
           ..archive = (() => mediaArchive)
-          ..selfCallsign = (() => tableCallsign);
+          ..selfCallsign = (() => tableCallsign)
+          // Asked who holds a file nobody is known to hold (12.9.2): the
+          // ones this device chose, then those it knows by announcement.
+          ..archivers = (() => xprsMapSources(
+                chosen: PreferencesService.instanceSync?.xprsArchivers ?? const [],
+                known: [for (final k in xprsKnownArchivers(limit: 50)) k.callsign],
+              )..removeWhere(DeviceIdentity.instance.isDevice));
         // What the wire says about a shared file (§7.7.1): the size a receiver
         // decides with, and the name, read from the store at send time.
         XprsFileLift.meta = (sha) {
@@ -1039,8 +1046,23 @@ class MeshService {
         // learned from gossip or a re-seed). A large archiver bridges this to
         // the provider-record/DHT lookup (Phase E) so a hash resolves network-
         // wide; a leaf answers with what its own store knows.
-        XprsFileServer.instance.holderIndex =
-            (shaHex) => xprsKnownHolders(mediaArchive, shaHex);
+        XprsFileServer.instance
+          ..holderIndex = ((shaHex) => {
+                // The archiver's index first (12.9.2: who holds it, from
+                // their own records and the collections they announced),
+                // then what this store learned from answers.
+                for (final h in XprsHolderIndex.instance?.holdersOf(shaHex) ??
+                    const <XprsHolding>[])
+                  h.holder,
+                ...xprsKnownHolders(mediaArchive, shaHex),
+              }.take(XprsHolderIndex.maxHoldersAnswered).toList())
+          ..holderSize = ((shaHex) => XprsHolderIndex.instance?.sizeOf(shaHex))
+          // Nobody known to hold it: the archivers that hand records here,
+          // newest first, then the ones a fetch here would ask.
+          ..otherArchivers = (() => [
+                ...XprsArchiverPush.instance.handers.reversed,
+                ...?MediaFetch.instance.archivers?.call(),
+              ]);
         // A station that answered `202` holds the file: remembered as a
         // source, or the index above has nothing to say.
         XprsFileFetch.instance.onHolder = (shaHex, holder) =>
@@ -2989,8 +3011,18 @@ class MeshService {
     final after = prefs.xprsArchivers;
     if (after.join(',') != before.join(',') && after.isNotEmpty) {
       unawaited(XprsMailbox.instance.declare());
+      // What this device holds is said again to the archiver it now leans
+      // on, which never heard it (12.9.2: the archivers index the holders).
+      _archiversChanged.add(after);
     }
   }
+
+  final StreamController<List<String>> _archiversChanged =
+      StreamController<List<String>>.broadcast();
+
+  /// The archivers this station leans on changed (one was adopted, or the
+  /// operator named others): the new list.
+  Stream<List<String>> get archiversChanged => _archiversChanged.stream;
 
   /// `uptime:` as seconds. The wire writes a quantity with its unit (4.5):
   /// `9day`, `36hour`, `900s`. Unknown or absent reads as zero, which only

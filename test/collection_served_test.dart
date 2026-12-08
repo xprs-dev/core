@@ -129,6 +129,18 @@ void main() {
     expect(whole, isNotNull);
     expect(crypto.sha256.convert(whole!).toString(), filmHex);
 
+    // The catalog by range, as an archiver reads it over Reticulum: asked by
+    // its id (version 1's hash), answered with the size the holder has now.
+    final prov = RnsIdentity.fromPublicKey(provId.getPublicKey());
+    Uint8List hb(String hex) => Uint8List.fromList(
+        [for (var i = 0; i < 64; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)]);
+    final idHash = hb(xprsFileSha(served.id!)!);
+    final cat = File(p).readAsBytesSync();
+    final head = await fl.node.readRange(prov, idHash, 0, 1000);
+    expect(head, isNotNull);
+    expect(head!.size, cat.length);
+    expect(head.bytes, cat.sublist(0, 1000));
+
     // A new version: an added file is served, a removed one is not.
     final t = File('${dir.path}/n.txt')..writeAsStringSync('notes');
     final edit = await XprsCollectionBook.open(p);
@@ -138,6 +150,13 @@ void main() {
     // The book's versions event made it look again; wait for that pass.
     await served.refresh();
     expect(served.generation, edit.generation);
+    // The new version's tail, on the same link: the size has grown.
+    final grown = File(p).readAsBytesSync();
+    expect(grown.length, greaterThan(cat.length));
+    final tail = await fl.node.readRange(prov, idHash, cat.length, grown.length - cat.length);
+    expect(tail, isNotNull);
+    expect(tail!.size, grown.length);
+    expect(tail.bytes, grown.sublist(cat.length));
     expect(XprsFileServer.instance.heldFile(filmHex), isNull);
     final nHex = crypto.sha256.convert(utf8.encode('notes')).toString();
     final n = XprsFileServer.instance.heldFile(nHex);
@@ -173,6 +192,23 @@ void main() {
       await s.stop();
     }
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('a holder says its collection again: new version, a day on, or a new archiver', () {
+    const day = 24 * 3600 * 1000;
+    final t = 100 * day;
+    bool due(Object? was, int g, int now, {bool force = false}) =>
+        XprsServedCollection.announceDue(was, g, now, force: force);
+    expect(due(null, 3, t), isTrue, reason: 'never said');
+    expect(due({'g': 3, 'at': t}, 3, t + 3600 * 1000), isFalse, reason: 'said an hour ago');
+    expect(due({'g': 3, 'at': t}, 4, t + 60 * 1000), isTrue, reason: 'a new version');
+    expect(due({'g': 3, 'at': t}, 3, t + day), isTrue, reason: 'a day on: confirmed again');
+    expect(due({'g': 3, 'at': t}, 3, t + 1000, force: true), isTrue,
+        reason: 'an archiver adopted now never heard it');
+    expect(due(3, 3, t), isTrue, reason: 'a bare version from before: long ago');
+    expect(XprsServedCollection.reconfirmEvery.inMilliseconds,
+        lessThan(const Duration(days: 7).inMilliseconds),
+        reason: 'well inside the archivers\' maxAge');
+  });
 
   test('a station\'s collection says what it is, signed by its own key beside it', () async {
     // What the server's `collection create` makes: the archive and its X6's

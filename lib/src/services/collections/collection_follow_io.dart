@@ -34,6 +34,7 @@ import '../log_service.dart';
 import '../media/media_fetch.dart';
 import 'package:reticulum/reticulum.dart' show MediaRef, NostrCrypto;
 import '../reticulum/rns_service.dart';
+import '../xprs/xprs_files.dart' show xprsFileSha;
 import '../station/station_visits.dart';
 import '../web_chat_api.dart';
 import '../xprs/xprs_id.dart';
@@ -92,6 +93,7 @@ class CollectionFollow {
       this.archive,
       this.identity,
       this.askedMs = 0,
+      this.indexOnly = false,
       List<CollectionNews>? news})
       : news = news ?? [];
 
@@ -137,6 +139,12 @@ class CollectionFollow {
   int askedMs;
   final List<CollectionNews> news;
 
+  /// An archiver's copy of the catalog, kept only to index who holds its
+  /// files (XPRS.md 12.9.2, plan-collections §2d): never served, never
+  /// listed to the person, never asked on a cadence. [id] is the archive's
+  /// ref, and the admin is taken from version 1, which the ref proves.
+  final bool indexOnly;
+
   String get key => '$id|$prefix';
 
   Map<String, Object?> toJson() => {
@@ -153,6 +161,7 @@ class CollectionFollow {
         if (archive != null) 'archive': archive,
         if (identity != null) 'identity': identity,
         'askedMs': askedMs,
+        if (indexOnly) 'index': true,
         'news': [for (final n in news) n.toJson()],
       };
 
@@ -173,6 +182,7 @@ class CollectionFollow {
       archive: j['archive'] as String?,
       identity: j['identity'] as String?,
       askedMs: (j['askedMs'] as num?)?.toInt() ?? 0,
+      indexOnly: j['index'] == true,
       news: [
         for (final n in (j['news'] as List? ?? const []))
           if (CollectionNews.fromJson(n) case final x?) x,
@@ -228,7 +238,14 @@ class XprsCollectionFollows {
   /// A follow changed (news, a mode): screens redraw from this.
   Stream<CollectionFollow> get changes => _changes.stream;
 
-  List<CollectionFollow> get follows => _follows.values.toList();
+  /// What the person follows and keeps (an archiver's index copies are
+  /// not among them: [indexed]).
+  List<CollectionFollow> get follows =>
+      [for (final f in _follows.values) if (!f.indexOnly) f];
+
+  /// The catalogs this station keeps only to index their holders.
+  List<CollectionFollow> get indexed =>
+      [for (final f in _follows.values) if (f.indexOnly) f];
 
   /// Loads the follows and listens for answers and reasons to ask.
   Future<void> start({String? path}) async {
@@ -286,6 +303,29 @@ class XprsCollectionFollows {
     return f;
   }
 
+  /// Keeps the catalog of collection [ref] from [holder] at [path] only to
+  /// index who holds its files (an archiver, plan-collections §2d): each
+  /// new version's tail is fetched and checked as a keeper's is; nothing is
+  /// served from it and nothing is asked on a cadence. A holder's new
+  /// announcement is the reason to look again.
+  /// True when the catalog was brought up to date (keepNow).
+  ///
+  /// The catalog is a content-addressed file checked against its ref and
+  /// its admin's seals, so when the holder is not reached it may come from
+  /// any station that keeps it: [also], asked in order (the archivers that
+  /// handed the record here, then the known ones).
+  Future<bool> index(String ref, String holder, String path,
+      {List<String> also = const []}) async {
+    final f = _follows.putIfAbsent(
+        '$ref|', () => CollectionFollow(id: ref, holder: holder, indexOnly: true));
+    f
+      ..holder = holder
+      ..archive = ref
+      ..keepPath = path;
+    await _save();
+    return keepNow(f.key, also: also);
+  }
+
   Future<void> unfollow(String key) async {
     final f = _follows.remove(key);
     await _save();
@@ -316,7 +356,7 @@ class XprsCollectionFollows {
   Future<bool> askNow(String key) async {
     final f = _follows[key];
     final me = self();
-    if (f == null || me.isEmpty) return false;
+    if (f == null || me.isEmpty || f.indexOnly) return false;
     final now = DateTime.now();
     final ts = _ts(now);
     // Asked by its X6, as a group's traffic is (plan-collections §2b.5); a
@@ -453,27 +493,58 @@ class XprsCollectionFollows {
   /// and the tail read as one file, off the UI isolate), then append it.
   /// Serving the copy follows by itself (XprsCollectionBook.versions).
   /// True when the copy is as long as the holder's.
-  Future<bool> keepNow(String key) async {
+  ///
+  /// [also]: other stations to read the catalog from, in order, when the
+  /// holder is not reached (an archiver's index copy; what they send is
+  /// checked like the holder's).
+  Future<bool> keepNow(String key, {List<String> also = const []}) async {
     final f = _follows[key];
     final path = f?.keepPath;
     final ref = f?.archive;
-    if (f == null || path == null || ref == null || f.admin == null || !_keeping.add(key)) {
+    if (f == null ||
+        path == null ||
+        ref == null ||
+        (f.admin == null && !f.indexOnly) ||
+        !_keeping.add(key)) {
       return false;
     }
     final read = rangeOverride ?? _visitRange;
     try {
       final local = File(path);
       final have = await local.exists() ? await local.length() : 0;
-      final head = await read(f.holder, ref, 0, 1);
-      if (head == null) {
-        LogService.instance.add('collections: ${f.holder} not reached for ${f.id}; '
-            'kept on the next answer');
+      // The holder first; then whoever else keeps the catalog, the first
+      // that has more of it than this copy.
+      final from = <String>[f.holder];
+      for (final c in also) {
+        final b = c.split('-').first.trim().toUpperCase();
+        if (b.isNotEmpty && !from.contains(b)) from.add(b);
+      }
+      String? src;
+      var size = 0;
+      for (final c in from) {
+        final head = await read(c, ref, 0, 1);
+        if (head == null) {
+          final why = rangeOverride == null ? StationVisits.instance.faultOf(c) : '';
+          LogService.instance.add('collections: $c not reached for ${f.id}'
+              '${why.isEmpty ? '' : ' ($why)'}');
+          continue;
+        }
+        if (head.$2 < have) {
+          LogService.instance.add('collections: $c has less of ${f.id} than kept here');
+          continue;
+        }
+        src = c;
+        size = head.$2;
+        if (size > have) break;
+      }
+      if (src == null) {
+        LogService.instance.add('collections: ${f.id} not read from '
+            '${from.length} station${from.length == 1 ? '' : 's'}; asked again later');
         return false;
       }
-      final size = head.$2;
-      if (size < have) {
-        LogService.instance.add('collections: ${f.holder} has less of ${f.id} than kept here');
-        return false;
+      if (src != f.holder) {
+        LogService.instance.add('collections: ${f.id} read from $src, '
+            'which keeps it (${f.holder} not reached)');
       }
       if (size == have) return true;
       final tail = File('$path.tail');
@@ -486,7 +557,7 @@ class XprsCollectionFollows {
       try {
         while (at < size) {
           final n = size - at < (1 << 20) ? size - at : 1 << 20;
-          final r = await read(f.holder, ref, at, n);
+          final r = await read(src, ref, at, n);
           if (r == null || r.$1.isEmpty) return false; // resumed next time
           sink.add(r.$1);
           at += r.$1.length;
@@ -501,13 +572,16 @@ class XprsCollectionFollows {
         f.check = 'broken';
         await _save();
         _changes.add(f);
-        LogService.instance.add('collections: the new versions of ${f.id} from ${f.holder} '
+        LogService.instance.add('collections: the new versions of ${f.id} from $src '
             'do not check; not kept');
         return false;
       }
+      // An index copy learns its admin from version 1, which its ref
+      // proves (the first copy is checked against the id).
+      if (f.indexOnly && f.admin == null && have == 0) f.admin = checked.$2;
       if (checked.$2 != f.admin) {
         await tail.delete();
-        LogService.instance.add('collections: ${f.holder} sent an archive ${f.id} does not sign');
+        LogService.instance.add('collections: $src sent an archive ${f.id} does not sign');
         return false;
       }
       final out = local.openWrite(mode: FileMode.append);
@@ -637,6 +711,15 @@ class XprsCollectionFollows {
 
   static Future<(Uint8List, int)?> _visitRange(
       String holder, String ref, int offset, int length) async {
+    // Reticulum's files lane first: any device that holds the collection
+    // serves its catalog there by range (XprsServedCollection), no web API
+    // needed; a station's web API after it.
+    final hash = xprsFileSha(ref);
+    if (hash != null) {
+      final r = await RnsService.instance
+          .readRangeFromCallsign(holder, _bytes(hash), offset, length);
+      if (r != null) return (r.bytes, r.size);
+    }
     final v = await StationVisits.instance.to(holder);
     final r = await v?.call('GET', '${WebChatApi.filePath}$ref', const {}, null,
         {'Range': 'bytes=$offset-${offset + length - 1}'});
