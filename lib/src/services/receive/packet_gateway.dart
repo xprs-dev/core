@@ -112,6 +112,19 @@ class PacketGateway {
   /// archive, the courier, the repeater and the wapps all see one copy.
   static int translatedTwice = 0;
 
+  /// The same datagram again from the same sender on the same bearer within
+  /// [echoMs], dropped before it is even decoded. The LAN bearer sends every
+  /// packet to the broadcast address, each subnet's broadcast and every
+  /// known peer (WiFi drops broadcast), so each listener hears it two to
+  /// five times; every copy ran the whole receive path, and on a busy LAN
+  /// that alone kept a phone's main thread (where Android runs Dart) busy
+  /// enough to stop answering (the Hotwav, 2026-12-08: 7709 datagrams in four
+  /// minutes, 497 different). Short, so a command said again because its
+  /// answer was lost is still heard and answered again.
+  static int echoes = 0;
+  static const int echoMs = 2000;
+  static final Map<int, int> _echo = {};
+
   /// Set by tests to observe every arrival without standing up a radio.
   /// One slot, like the funnel's own hooks.
   static void Function(String bearer, RxLane lane, RxVerdict verdict)? onFrame;
@@ -129,6 +142,8 @@ class PacketGateway {
   static void debugReset() {
     blobs = sessions = xprsFrames = compactFrames = parcels = ignored = 0;
     translatedTwice = 0;
+    echoes = 0;
+    _echo.clear();
     XprsGatewayDedup.instance.debugReset();
     onFrame = null;
     onXprsPacket = null;
@@ -147,6 +162,29 @@ class PacketGateway {
   /// internal flag, never a word on the wire. [localLink] says whether that
   /// visitor is on the station's own network, which is what decides whether
   /// the hearing is radio truth for the gossip's durable layer (12.9.4).
+  /// FNV-1a over the bytes, the bearer and the sender: microseconds, where
+  /// the copy it saves costs a parse, a signature check and the funnel.
+  static bool _isEcho(Uint8List bytes, String bearer, String peer) {
+    var h = 0x811c9dc5;
+    for (final b in bytes) {
+      h = ((h ^ b) * 0x01000193) & 0xffffffff;
+    }
+    for (final c in '$bearer|$peer'.codeUnits) {
+      h = ((h ^ c) * 0x01000193) & 0xffffffff;
+    }
+    h = (h << 8) ^ bytes.length;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final had = _echo[h];
+    _echo[h] = now;
+    if (_echo.length > 512) {
+      _echo.removeWhere((_, ms) => now - ms > echoMs);
+      while (_echo.length > 512) {
+        _echo.remove(_echo.keys.first);
+      }
+    }
+    return had != null && now - had <= echoMs;
+  }
+
   RxVerdict receive(
     Uint8List bytes, {
     required String bearer,
@@ -173,6 +211,11 @@ class PacketGateway {
         MeshSessionManager.instance.onFrame(bytes, serverSide: serverSide)) {
       sessions++;
       return _done(bearer, lane, RxVerdict.session);
+    }
+
+    if (peer.isNotEmpty && _isEcho(bytes, bearer, peer)) {
+      echoes++;
+      return _done(bearer, lane, RxVerdict.ignored);
     }
 
     // Text from here down. `allowMalformed` because a frame off the air is

@@ -229,6 +229,24 @@ void main() {
       expect(lanes, ['lan']);
     });
 
+    test('on the LAN, a copy somebody already repeated is not repeated again',
+        () async {
+      // Heard only as a relay (the original reached us late or not at all):
+      // a radio would carry it on, a LAN is one room and is covered already.
+      const relayed = 't:message f:X1AAAA d:X1BBBB ts:$ts via:X9OTHER m:hello';
+      hear(relayed, 'lan');
+      await advance(2000);
+      expect(aired, isEmpty);
+      // And the original arriving after it is not repeated either.
+      hear(msg, 'lan');
+      await advance(2000);
+      expect(aired, isEmpty);
+      // On Bluetooth the relay of a relay still goes out (range).
+      hear(relayed, 'ble');
+      await advance(2000);
+      expect(lanes, ['ble']);
+    });
+
     test('a packet heard on BLE is repeated onto BLE', () async {
       hear(msg, 'ble');
       await advance(2000);

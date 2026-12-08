@@ -155,6 +155,17 @@ class XprsDigipeater {
           'XPRS: digipeat $id cancelled — heard it relayed (13.2.1)');
       return;
     }
+    // On the LAN, a copy somebody else already repeated is never repeated
+    // again. A radio relay reaches past its neighbours, so a repeat of a
+    // repeat extends the range; the LAN is one room, the author already sent
+    // to every station on it by broadcast and unicast, and the first repeat
+    // covers any that missed it. The Hotwav's LAN (2026-12-08) carried each
+    // packet relayed by three phones in a chain, each copy heard and
+    // processed by every phone: up to 70 airings of one packet in 4 minutes.
+    if (byOthers && bearer == 'lan') {
+      _aired[key] = now();
+      return;
+    }
     // Per medium: a repeat onto Bluetooth is not a repeat onto the LAN, and a
     // station past our reach on one is not reachable on the other.
     if (!enabled(bearer)) return;
