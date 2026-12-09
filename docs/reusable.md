@@ -1626,3 +1626,18 @@ when not, `xprsWarmVerdict(p, key)` works it out on the crypto worker and
 by `WappDelivery` (deliver once the verdict is known) and `XprsFileIndex`
 (`warm`, offer again once it is). Any receive-path consumer that can wait a
 few ms uses this pair rather than `xprsVerify` alone.
+
+## Normalise a key when it is written, not when it is looked up: `_ObservedNode.bareCall` (2026-12-09)
+
+A field others match by a normal form (a callsign trimmed, bare and upper
+case) gets a setter that stores the normal form beside it
+(`_ObservedNode.callsign` / `bareCall`, `lxmfName` / `bareLxmf` in
+`rns_service.dart`). Scans compare the stored form; nothing normalises per
+row per call (performance.md 8.35).
+
+## Write only what moved: `XprsGossip._ptrLast` (2026-12-09)
+
+A source that resends its whole list (a directory, a catalogue) keeps, per
+source, the value last stored for each key; a read writes only keys whose
+value moved, and a cap that needs a sorted DELETE runs only when rows were
+added and a kept count passes it (`XprsGossip.notePointers`).

@@ -233,11 +233,16 @@ class MeshStore {
   // most of the 150 ms each heard packet cost (2026-12-09). Bookkeeping now
   // gathers into one transaction committed [commitWindow] after its first
   // write; reads on this connection see it at once. Taking custody of
-  // somebody's message ([offer], [reArm]) and our own outgoing queue
-  // ([txPut]) still commit before returning: a kill must not lose a message
-  // we said we hold.
+  // somebody's message ([offer], [reArm]) still commits before returning: a
+  // kill must not lose a message we said we hold. The retry queue ([txPut])
+  // is gathered: the message's own copy is in its sender's store.
+  //
+  // Two seconds, not 200 ms: under steady traffic every window holds a write,
+  // so the window IS the commit rate, and five commits a second were still
+  // 12% of TANK2's main isolate (performance.md 8.35). A kill loses at most
+  // two seconds of bookkeeping, which the next packets write again.
 
-  static const Duration commitWindow = Duration(milliseconds: 200);
+  static const Duration commitWindow = Duration(seconds: 2);
   Timer? _commitTimer;
 
   /// Bookkeeping commits fired, and statements they carried, for /api/status.

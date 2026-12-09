@@ -1270,7 +1270,7 @@ class RnsService {
     if (want.isEmpty) return null;
     _ObservedNode? best;
     for (final n in _observed.values) {
-      if (_bareUpper(n.callsign ?? '') != want) continue;
+      if (n.bareCall != want) continue;
       if (best == null || n.lastSeenMs > best.lastSeenMs) best = n;
     }
     if (best == null) return null;
@@ -1283,7 +1283,7 @@ class RnsService {
               !rnsArrivedLocally(best.via, best.hops - 1)
           ? 'internet'
           : rnsIfaceKind(best.via),
-      'relayer': r == null ? '' : _bareUpper(_observed[r]?.callsign ?? ''),
+      'relayer': r == null ? '' : (_observed[r]?.bareCall ?? ''),
       'ageMs': DateTime.now().millisecondsSinceEpoch - best.lastSeenMs,
     };
   }
@@ -3214,8 +3214,7 @@ class RnsService {
     int bestScore = -1;
     int bestSeen = -1;
     for (final n in _observed.values) {
-      final named = _bareUpper(n.callsign ?? '') == want ||
-          _bareUpper(n.lxmfName ?? '') == want;
+      final named = n.bareCall == want || n.bareLxmf == want;
       if (!named) continue;
       final d = _lxmfDestHexForPub(n.publicKeyHex);
       if (d.isEmpty) continue;
@@ -3459,7 +3458,7 @@ class RnsService {
     final rows = <({String callsign, int lastSeenMs, int uptimeS})>[];
     final seen = <String>{};
     for (final e in _relayDir.archivers()) {
-      final call = _bareUpper(_observed[e.idHex]?.callsign ?? '');
+      final call = _observed[e.idHex]?.bareCall ?? '';
       if (call.isEmpty || xprsKindOf(call) != XprsKind.station) continue;
       if (!seen.add(call)) continue;
       rows.add((
@@ -3648,8 +3647,8 @@ class RnsService {
         // Matched on all three handles for the same reason lxmfDestForCallsign
         // does: an internet-only super shows up as an LXMF node whose announce
         // text may be a display name rather than a callsign.
-        final isAlwaysOn = namedAlwaysOn.contains(_bareUpper(n.callsign ?? '')) ||
-            namedAlwaysOn.contains(_bareUpper(n.lxmfName ?? '')) ||
+        final isAlwaysOn = namedAlwaysOn.contains(n.bareCall) ||
+            namedAlwaysOn.contains(n.bareLxmf) ||
             namedAlwaysOn.contains(_bareUpper(_derivedCallsign(n.nostrPubHex)));
         final isArch = !isAlwaysOn && _relayArchives(relayByHex[n.identityHex]);
         if (!_roleMatches(role, isAlwaysOn: isAlwaysOn, isArchiver: isArch)) {
@@ -13410,7 +13409,18 @@ class _ObservedNode {
   final String publicKeyHex;
   final int firstSeenMs;
   int lastSeenMs;
-  String? callsign;
+
+  /// The callsign, and its bare upper-case form made once when it is set:
+  /// [RnsService.lxmfDestForCallsign] compares every node's names on each
+  /// send, and normalising them there was 10% of TANK2's main isolate.
+  String? get callsign => _callsign;
+  set callsign(String? v) {
+    _callsign = v;
+    bareCall = RnsService._bareUpper(v ?? '');
+  }
+
+  String? _callsign;
+  String bareCall = '';
   final Set<String> services = {};
   int hops = 0;
   String via = '';
@@ -13431,7 +13441,14 @@ class _ObservedNode {
   // The display name from this node's lxmf.delivery announce (a NomadNet /
   // Sideband user's chosen name, e.g. "FixedComp"). Not persisted — announces
   // repeat on their own cadence, so it refills within minutes of a boot.
-  String? lxmfName;
+  String? get lxmfName => _lxmfName;
+  set lxmfName(String? v) {
+    _lxmfName = v;
+    bareLxmf = RnsService._bareUpper(v ?? '');
+  }
+
+  String? _lxmfName;
+  String bareLxmf = '';
   // Liveness this run (NOT persisted): how many announces we've heard and when
   // the first arrived. Used to separate a genuine re-announcing peer from a
   // one-shot hub connect-flood replay. Reset every run (cache hydration removed).

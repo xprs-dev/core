@@ -74,16 +74,22 @@ class LogService {
     if (_kWeb) print(capped); // ignore: avoid_print
     _lines.add('${DateTime.now().toIso8601String()}  $capped');
     onLine?.call(capped);
-    if (_lines.length > _max) {
+    // Trimmed by half a ring at a time: trimming one row per line moved the
+    // whole ring per line once it was full (2.8% of TANK2's main isolate).
+    if (_lines.length >= 2 * _max) {
       _lines.removeRange(0, _lines.length - _max);
     }
   }
 
+  /// Where the newest [_max] rows start.
+  int get _from => _lines.length > _max ? _lines.length - _max : 0;
+
   /// The most recent [n] lines (all of them when n <= 0 or n >= length).
   List<String> tail(int n) {
-    if (n <= 0 || n >= _lines.length) return List<String>.of(_lines);
+    final from = _from;
+    if (n <= 0 || n >= _lines.length - from) return _lines.sublist(from);
     return _lines.sublist(_lines.length - n);
   }
 
-  int get length => _lines.length;
+  int get length => _lines.length - _from;
 }

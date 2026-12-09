@@ -214,6 +214,8 @@ class XprsGossip {
     flush();
     _db?.dispose();
     _db = null;
+    _ptrLast.clear();
+    _ptrRows = null;
     // The meters belong to the table: a closed one forgets them, so a table
     // opened next (another profile's, or the bench's next station) starts
     // with nobody debounced or inside a quota window.
@@ -272,6 +274,11 @@ class XprsGossip {
   /// pointer per line saying [archiver] lists that callsign. One
   /// transaction per file; a listing larger than the cap is cut to its
   /// freshest lines before it is written, so the table is never the file.
+  /// Per archiver, the newest stored time of each pointer it gave; and the
+  /// table's row count once read (null: not known).
+  final Map<String, Map<String, int>> _ptrLast = {};
+  int? _ptrRows;
+
   void notePointers(String archiver, Iterable<(String, int)> entries) {
     final db = _db;
     final a = archiver.trim().toUpperCase();
@@ -284,10 +291,20 @@ class XprsGossip {
     final keep = rows.length > directoryMaxRows
         ? rows.sublist(0, directoryMaxRows)
         : rows;
+    // A directory read again is mostly what it said last time: write only
+    // the pointers that moved. Every row upserted and the table re-sorted
+    // for the cap on each read was 5% of TANK2's main isolate (8.35).
+    final last = _ptrLast.putIfAbsent(a, () => {});
+    final moved = [
+      for (final (call, ts) in keep)
+        if ((last[call] ?? -1) < ts) (call, ts)
+    ];
+    if (moved.isEmpty) return;
+    final added = moved.where((e) => !last.containsKey(e.$1)).length;
     flush();
     try {
       db.transaction(() {
-        for (final (call, ts) in keep) {
+        for (final (call, ts) in moved) {
           db.execute(
             'INSERT INTO directory_ptr(callsign,archiver,last_ts) VALUES(?,?,?) '
             'ON CONFLICT(callsign,archiver) DO UPDATE SET '
@@ -297,14 +314,26 @@ class XprsGossip {
         }
         // The cap: stalest pointers leave, whoever wrote them (every row
         // past the cap-th freshest; an explicit big LIMIT, not
-        // a LIMIT of -1).
-        db.execute(
-          'DELETE FROM directory_ptr WHERE rowid IN '
-          '(SELECT rowid FROM directory_ptr ORDER BY last_ts DESC '
-          'LIMIT 9223372036854775807 OFFSET ?)',
-          [directoryMaxRows],
-        );
+        // a LIMIT of -1). Only when rows were added and may pass it.
+        _ptrRows ??= db
+                .select('SELECT COUNT(*) c FROM directory_ptr LIMIT 1')
+                .first['c'] as int? ??
+            0;
+        _ptrRows = _ptrRows! + added;
+        if (_ptrRows! > directoryMaxRows) {
+          db.execute(
+            'DELETE FROM directory_ptr WHERE rowid IN '
+            '(SELECT rowid FROM directory_ptr ORDER BY last_ts DESC '
+            'LIMIT 9223372036854775807 OFFSET ?)',
+            [directoryMaxRows],
+          );
+          _ptrRows = null; // counted again next time
+          _ptrLast.clear(); // rows of any archiver may have left
+        }
       });
+      for (final (call, ts) in moved) {
+        last[call] = ts;
+      }
     } catch (e) {
       LogService.instance.add('Gossip: directory pointers failed: $e');
     }
@@ -667,6 +696,8 @@ class XprsGossip {
     _db?.execute('DELETE FROM gossip_visits');
     _db?.execute('DELETE FROM gossip_live');
     _db?.execute('DELETE FROM directory_ptr');
+    _ptrLast.clear();
+    _ptrRows = null;
     _signerLastMs.clear();
     _directLastMs.clear();
     _lastSweepMs = 0;
