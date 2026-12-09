@@ -53,6 +53,7 @@ import '../xprs/xprs_gateway_dedup.dart';
 import '../xprs/xprs_archive.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_ingest.dart';
+import 'rx_cost.dart';
 import 'wapp_delivery.dart';
 import '../xprs/xprs_packet.dart';
 
@@ -224,10 +225,16 @@ class PacketGateway {
       blobs++;
       return _done(bearer, lane, RxVerdict.blob);
     }
-    if (mspIsFrame(bytes) &&
-        MeshSessionManager.instance.onFrame(bytes, serverSide: serverSide)) {
-      sessions++;
-      return _done(bearer, lane, RxVerdict.session);
+    final cost = RxCost.instance;
+    var at = cost.now;
+    if (mspIsFrame(bytes)) {
+      final taken =
+          MeshSessionManager.instance.onFrame(bytes, serverSide: serverSide);
+      at = cost.lap('session', at, () => '$bearer ${bytes.length}B');
+      if (taken) {
+        sessions++;
+        return _done(bearer, lane, RxVerdict.session);
+      }
     }
 
     // Text from here down. `allowMalformed` because a frame off the air is
@@ -261,6 +268,8 @@ class PacketGateway {
       return _done(bearer, lane, RxVerdict.ignored);
     }
     if (p != null) {
+      at = cost.lap('parse', at);
+      String what() => 't:${p['t'] ?? ''} f:${p['f'] ?? ''} $bearer';
       xprsFrames++;
       // The hardware address this packet came from is its sender's own when
       // nobody relayed it (no via:) and it came over a radio that has one.
@@ -280,11 +289,13 @@ class PacketGateway {
         localLink: localLink,
         peer: peer,
       );
+      at = cost.lap('heard', at, what);
       try {
         onXprsPacket?.call(p, bearer, peer, rssi, text);
       } catch (e) {
         LogService.instance.add('Gateway: post-funnel handler threw: $e');
       }
+      at = cost.lap('post', at, what);
       // Hand it to whichever wapps asked for this TYPE (§4.2). One topic per
       // `t:` value, so a feed wapp takes `t:status`, a poll wapp takes
       // `t:poll`, and neither has to see the other's traffic to find its own.
@@ -303,6 +314,7 @@ class PacketGateway {
       } catch (e) {
         LogService.instance.add('Gateway: wapp delivery threw: $e');
       }
+      cost.lap('wapps', at, what);
       return _done(bearer, lane, RxVerdict.xprs);
     }
 
@@ -335,6 +347,8 @@ class PacketGateway {
   void receiveInternet(String from, Uint8List payload,
       {String bearer = 'rns'}) {
     if (payload.isEmpty) return;
+    final cost = RxCost.instance;
+    var at = cost.now;
     final p = XprsPacket.parse(utf8.decode(payload, allowMalformed: true));
     if (p != null && XprsGatewayDedup.instance.duplicate(p)) {
       translatedTwice++;
@@ -342,7 +356,9 @@ class PacketGateway {
       return;
     }
     xprsFrames++;
+    String what() => 't:${p?['t'] ?? ''} f:${p?['f'] ?? ''} $bearer';
     XprsIngest.reticulum(from, payload, bearer: bearer);
+    at = cost.lap('netHeard', at, what);
     // Where to write to the sender, from its own signed word (lx:).
     if (p != null) RnsService.instance.noteSignedLx(p);
 
@@ -372,6 +388,7 @@ class PacketGateway {
       } catch (e) {
         LogService.instance.add('Gateway: wapp delivery threw (rns): $e');
       }
+      cost.lap('netWapps', at, what);
     }
     _done(bearer, RxLane.datagram, RxVerdict.xprs);
   }

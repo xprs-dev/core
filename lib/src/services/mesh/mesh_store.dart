@@ -30,6 +30,7 @@ import 'mesh_beacon.dart';
 import 'mesh_bloom.dart';
 import 'mesh_session.dart';
 import 'mesh_table.dart';
+import '../../platform/core_host.dart';
 import '../../platform/fs.dart';
 
 /// How much a carried message is worth keeping when the store is full.
@@ -143,7 +144,12 @@ class MeshStore {
     close();
     try {
       fs.directory(fs.file(path).parent.path).createSync(recursive: true);
-      final db = openStoreDb(path);
+      // Compacted by [sweep], never inside a commit: zx's own compaction
+      // rewrites the whole file in the middle of whatever write crossed its
+      // threshold, and here that is a custody commit on the isolate that
+      // draws (performance.md 8.36).
+      final db = openStoreDb(path, autoCompact: false);
+      CoreHost.perfSources['meshStore'] = _drainCost;
       // relts/reln: when a release was last tried and how often (a release
       // is an ATTEMPT, 12.8.1: only a verified receipt ends custody, so the
       // row stays state 0 and these stop it re-airing at every beacon).
@@ -177,6 +183,10 @@ class MeshStore {
           am TEXT PRIMARY KEY,
           ts INTEGER NOT NULL
         )''');
+      // The sweep ages ids out and the have-bloom reads a day of them: both
+      // by `ts`, a walk of every id without this.
+      db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_received_ts ON received_ams(ts)');
       db.execute('''
         CREATE TABLE IF NOT EXISTS bulk_handover(
           sha TEXT NOT NULL,
@@ -217,6 +227,7 @@ class MeshStore {
   void close() {
     commitNow();
     _received = null;
+    _bloom = null;
     _pending = _pendingWas = null;
     _db?.dispose();
     _db = null;
@@ -243,6 +254,35 @@ class MeshStore {
   // two seconds of bookkeeping, which the next packets write again.
 
   static const Duration commitWindow = Duration(seconds: 2);
+
+  // What this store costs the isolate that draws, said once a minute as
+  // `perf: meshStore` (commit, sweep, compact, pendingFor: `<what>Ms`,
+  // `<what>N`, `<what>Max`). The GATT callback held a Hotwav's main isolate
+  // 250 to 690 ms at a time and nothing could say how much of it was this
+  // store (2026-12-09).
+  final Stopwatch _cost = Stopwatch()..start();
+  final Map<String, int> _costUs = {}, _costN = {}, _costMax = {};
+
+  void _costLap(String what, int since) {
+    final d = _cost.elapsedMicroseconds - since;
+    _costUs[what] = (_costUs[what] ?? 0) + d;
+    _costN[what] = (_costN[what] ?? 0) + 1;
+    if (d > (_costMax[what] ?? 0)) _costMax[what] = d;
+  }
+
+  Map<String, int> _drainCost() {
+    final out = <String, int>{
+      for (final w in _costUs.keys) ...{
+        '${w}Ms': _costUs[w]! ~/ 1000,
+        '${w}N': _costN[w] ?? 0,
+        '${w}Max': (_costMax[w] ?? 0) ~/ 1000,
+      },
+    };
+    _costUs.clear();
+    _costN.clear();
+    _costMax.clear();
+    return out;
+  }
   Timer? _commitTimer;
 
   /// Bookkeeping commits fired, and statements they carried, for /api/status.
@@ -266,9 +306,11 @@ class MeshStore {
     _commitTimer = null;
     final db = _db;
     if (db == null || !db.inTransaction) return;
+    final at = _cost.elapsedMicroseconds;
     try {
       db.execute('COMMIT');
       commits++;
+      _costLap('commit', at);
     } catch (e) {
       // ignore: avoid_print
       print('MeshStore: commit failed: $e');
@@ -284,7 +326,10 @@ class MeshStore {
       {bool commit = true, bool adds = false}) {
     _forget(adds);
     if (!db.inTransaction) {
+      // Outside a transaction the statement is a commit of its own.
+      final at = _cost.elapsedMicroseconds;
       write();
+      _costLap('commit', at);
       return;
     }
     write();
@@ -698,19 +743,28 @@ class MeshStore {
       {int max = 32, String selfCallsign = ''}) {
     final db = _db;
     if (db == null) return const [];
+    final at = _cost.elapsedMicroseconds;
+    try {
+      return _pendingFor(db, peer, table, max: max, selfCallsign: selfCallsign);
+    } finally {
+      _costLap('pendingFor', at);
+    }
+  }
+
+  List<MeshPendingMsg> _pendingFor(ZxSqlDb db, String peer, MeshTable? table,
+      {required int max, required String selfCallsign}) {
     final p = peer.toUpperCase();
     final self = selfCallsign.toUpperCase();
     final out = <MeshPendingMsg>[];
     final seen = <String>{};
 
-    void take(ZxRow r) {
-      final key = r['am'] as String;
+    void take(String key, Uint8List wire, int ts) {
       if (!seen.add(key)) return;
       out.add(MeshPendingMsg(
         am: key.startsWith('c:') ? '' : key,
         key: key,
-        wire: Uint8List.fromList(r['wire'] as List<int>),
-        ts: r['ts'] as int,
+        wire: wire,
+        ts: ts,
       ));
     }
 
@@ -756,7 +810,8 @@ class MeshStore {
         'WHERE state = 0 AND target = ? '
         'ORDER BY urg DESC, (sender = ?) ASC, ts DESC, rowid DESC LIMIT ?',
         [p, self, max])) {
-      take(r);
+      take(r['am'] as String, Uint8List.fromList(r['wire'] as List<int>),
+          r['ts'] as int);
     }
     if (out.length >= max || table == null) return out;
 
@@ -765,24 +820,51 @@ class MeshStore {
     // in SQL. Still bounded — this is a scan, and it runs inside a session
     // (docs/performance.md section 4.2) — but the bound now costs at most a
     // relaying opportunity, never a direct delivery.
+    //
+    // The wire is read only for a row that is going, or whose carrying must
+    // be judged from its words; the neighbours and each target's route are
+    // worked out once, not once per row. This ran after every acknowledgement
+    // in a session, and on a carrier of 500 messages it copied, hashed and
+    // matched every one of 256 rows each time (performance.md 8.36).
     final rows = db.select(
-        'SELECT am,target,sender,wire,ts FROM mesh_store '
+        'SELECT am,target,sender,ts FROM mesh_store '
         'WHERE state = 0 AND target <> ? ORDER BY ts LIMIT 256',
         [p]);
+    final neighbours = {
+      for (final n in table.neighbors.keys) n.toUpperCase(),
+    };
+    final routeOf = <String, MeshRoute?>{};
+    Uint8List wireOf(String am) {
+      final w = db.select(
+          'SELECT wire FROM mesh_store WHERE am = ? LIMIT 1', [am]);
+      return w.isEmpty
+          ? Uint8List(0)
+          : Uint8List.fromList(w.first['wire'] as List<int>);
+    }
+
     for (final r in rows) {
       final target = r['target'] as String;
+      final am = r['am'] as String;
       // DIRECT BEATS RELAYED. A neighbour we can hear is the shortest path
       // there is, and handing its mail to somebody else instead is how a
       // message went round in a circle: the relay's own route pointed back at
       // us, our store already held the row, the offer came back "duplicate",
       // and both copies ended up archived with nobody owing delivery. Only
       // route through a third party when the target itself is out of reach.
-      final targetIsNeighbour = table.neighbors.keys
-          .any((n) => n.toUpperCase() == target.toUpperCase());
-      final hex = meshHashHex(meshHash(target));
-      final route = table.routes[hex];
+      final targetIsNeighbour = neighbours.contains(target.toUpperCase());
+      final route = routeOf.putIfAbsent(
+          target, () => table.routes[meshHashHex(meshHash(target))]);
       var give = false;
       final own = self.isNotEmpty && (r['sender'] as String) == self;
+      // Never the same copy to the same station twice, whichever branch
+      // chooses it. `own` knows only the active callsign, while the
+      // hand-over (custodyTransferred) keeps mail written under any of our
+      // names in transit: mail of an alias went to the next hop without the
+      // ledger being asked, stayed in transit, and went again at every
+      // session (Hotwav to X1EPZ2, 66 times in 100 s, 2026-12-09). Asked
+      // first: it is a lookup, and the carrying rule below reads the packet.
+      if (handedTo?.call(am, p) ?? false) continue;
+      Uint8List? wire;
       if (route != null) {
         give = !targetIsNeighbour && route.viaCallsign.toUpperCase() == p;
         // Our own mail stays in transit after a carrier takes it
@@ -791,28 +873,17 @@ class MeshStore {
         // copies went to the one neighbour at every session, ~100 times
         // each in five minutes (Hotwav, 2026-12-08).
         if (give && own) {
-          give = mayMule?.call(r['am'] as String,
-                  Uint8List.fromList(r['wire'] as List<int>), p) ??
-              true;
+          give = mayMule?.call(am, wire ??= wireOf(am), p) ?? true;
         }
       } else if (own && !targetIsNeighbour) {
         // Own mail, unreachable target: every station met carries it, once
         // each (store-and-forward.md 5.5). The row stays in transit after a
         // carrier takes it (MeshCustodyDelegate.custodyTransferred), so the
         // next station met gets it too.
-        give = mayMule?.call(r['am'] as String,
-                Uint8List.fromList(r['wire'] as List<int>), p) ??
-            true;
+        give = mayMule?.call(am, wire ??= wireOf(am), p) ?? true;
       }
       if (!give) continue;
-      // Never the same copy to the same station twice, whichever branch
-      // chose it. `own` above knows only the active callsign, while the
-      // hand-over (custodyTransferred) keeps mail written under any of our
-      // names in transit: mail of an alias went to the next hop without the
-      // ledger being asked, stayed in transit, and went again at every
-      // session (Hotwav to X1EPZ2, 66 times in 100 s, 2026-12-09).
-      if (handedTo?.call(r['am'] as String, p) ?? false) continue;
-      take(r);
+      take(am, wire ?? wireOf(am), r['ts'] as int);
       if (out.length >= max) break;
     }
     return out;
@@ -883,7 +954,7 @@ class MeshStore {
     final db = _db;
     if (am.isEmpty || db == null) return;
     _gather(db);
-    _received?.add(am);
+    if (_received?.add(am) ?? true) _bloom = null;
     db.execute(
         'INSERT OR REPLACE INTO received_ams(am, ts) VALUES(?, ?)',
         [am, _now()]);
@@ -904,14 +975,29 @@ class MeshStore {
   Set<String>? _received;
 
   /// The beacon have-digest: bloom over ams received in the last ~24 h.
+  ///
+  /// Built once and kept until an id is recorded or aged out, or for
+  /// [_bloomFor]: every session's gossip asked for it, and each time it read
+  /// a day of ids (tens of thousands on a busy carrier) to say the same thing.
   Uint8List buildHaveBloom() {
     final db = _db;
     if (db == null) return Uint8List(0);
+    final now = _now();
+    final held = _bloom;
+    if (held != null && now - _bloomAt < _bloomFor) return held;
     final rows = db.select(
-        'SELECT am FROM received_ams WHERE ts > ?', [_now() - receivedWindowS]);
-    if (rows.isEmpty) return Uint8List(0);
-    return meshBloomBuild(rows.map((r) => r['am'] as String));
+        'SELECT am FROM received_ams WHERE ts > ?', [now - receivedWindowS]);
+    final b = rows.isEmpty
+        ? Uint8List(0)
+        : meshBloomBuild(rows.map((r) => r['am'] as String));
+    _bloom = b;
+    _bloomAt = now;
+    return b;
   }
+
+  Uint8List? _bloom;
+  int _bloomAt = 0;
+  static const int _bloomFor = 600;
 
   /// A neighbor's beacon bloom landed: purge every parked message the bloom
   /// claims its owner already has... only when that neighbor IS the target
@@ -982,8 +1068,14 @@ class MeshStore {
     final db = _db;
     if (db == null) return;
     // One commit for the whole sweep (each statement alone would be one).
+    final at = _cost.elapsedMicroseconds;
     _forget(false);
+    commitNow();
     db.transaction(() => _sweep(db));
+    _costLap('sweep', at);
+    // Here, between commits, and not inside one (see [init]).
+    final c = _cost.elapsedMicroseconds;
+    if (db.maybeCompact(factor: 2, minGrowth: 4 << 20)) _costLap('compact', c);
   }
 
   void _sweep(ZxSqlDb db) {
@@ -994,12 +1086,19 @@ class MeshStore {
         'SELECT am FROM mesh_store WHERE state = 0 '
         'ORDER BY urg DESC, ts DESC LIMIT ?)',
         [pendingRowsMax]);
-    db.execute(
-        'DELETE FROM received_ams WHERE ts < ?', [now - receivedWindowS * 2]);
-    if (db.updatedRows > 0) {
-      _received = {
-        for (final r in db.select('SELECT am FROM received_ams')) r['am'] as String,
-      };
+    // Aged out of the table and of the set in memory alike: the set used to
+    // be read again whole (every id, tens of thousands on a busy carrier)
+    // whenever one went.
+    final old = now - receivedWindowS * 2;
+    final gone = [
+      for (final r
+          in db.select('SELECT am FROM received_ams WHERE ts < ?', [old]))
+        r['am'] as String,
+    ];
+    if (gone.isNotEmpty) {
+      db.execute('DELETE FROM received_ams WHERE ts < ?', [old]);
+      _received?.removeAll(gone);
+      _bloom = null;
     }
     db.execute('DELETE FROM bulk_handover WHERE ts < ?', [now - retentionS]);
     var total = (db.select('SELECT COALESCE(SUM(size),0) s FROM mesh_store')

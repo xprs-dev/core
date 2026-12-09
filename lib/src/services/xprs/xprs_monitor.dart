@@ -412,6 +412,7 @@ class XprsMonitor {
   /// this test 2 inherits test 1's air.
   void debugReset() {
     _stations.clear();
+    _byBase = null;
   }
 
   /// Returns whether [p] was heard FIRST-HAND: from its author's own
@@ -725,12 +726,32 @@ class XprsMonitor {
     final want = call.trim().toUpperCase().split('-').first;
     if (want.isEmpty) return false;
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    for (final s in _stations.values) {
-      if (s.callsign.toUpperCase().split('-').first != want) continue;
+    for (final s in _stationsOf(want)) {
       if (s.bearersFresh(now, within.inMilliseconds).isNotEmpty) return true;
     }
     return false;
   }
+
+  /// The stations heard under [base] (a bare callsign, SSIDs folded), from
+  /// an index kept beside [_stations]. A chat list asks [heardRecently] for
+  /// every row it draws, and each ask walked every station heard, splitting
+  /// each callsign anew (performance.md 8.36). Built again only when a
+  /// station comes or goes.
+  List<XprsStation> _stationsOf(String base) {
+    var by = _byBase;
+    if (by == null || _byBaseLen != _stations.length) {
+      by = <String, List<XprsStation>>{};
+      for (final s in _stations.values) {
+        (by[s.callsign.toUpperCase().split('-').first] ??= []).add(s);
+      }
+      _byBase = by;
+      _byBaseLen = _stations.length;
+    }
+    return by[base] ?? const [];
+  }
+
+  Map<String, List<XprsStation>>? _byBase;
+  int _byBaseLen = -1;
 
   /// What the archive made of a packet's signature (section 9.1).
   ///
@@ -768,6 +789,7 @@ class XprsMonitor {
     ];
     for (final k in gone) {
       final s = _stations.remove(k)!;
+      _byBase = null;
       _recent[k] = (lastMs: s.lastMs, bearer: s.bearer);
     }
     _recent.removeWhere((_, r) => now - r.lastMs > rememberedFor.inMilliseconds);
@@ -816,6 +838,7 @@ class XprsMonitor {
       st.lastMs = now;
       st.bearers['rns'] = now;
       _stations[c] = st;
+      _byBase = null;
     }
     if (!present) {
       _bump();
@@ -923,6 +946,7 @@ class XprsMonitor {
   void clear() {
     _ring.clear();
     _stations.clear();
+    _byBase = null;
     _recent.clear();
     _remote.clear();
     lanOwners.clear();

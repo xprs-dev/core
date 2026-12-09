@@ -1558,12 +1558,14 @@ class MeshService {
       }
 
       if (_table?.sweep() ?? false) revision++;
+      lap('table');
       if (XprsCheckinPoint.instance
           .due(DateTime.now().millisecondsSinceEpoch ~/ 1000)) {
         _announceCheckinPoint();
       }
       if (++sweepTick % 10 == 0) {
         MeshStore.instance.sweep(); // TTL + quota
+        lap('store');
         MeshBulkSpool.instance.sweep();
       }
       // Deliver what we hold to recipients we can reach NOW (12.8.1). The
@@ -1571,7 +1573,7 @@ class MeshService {
       // is the right rule on a radio; an always-on archiver mostly never hears
       // its recipients speak, it simply gains a path to them, and without this
       // minute it would hold their mail for ever while they sat online.
-      lap('table');
+      lap('spool');
       unawaited(XprsMailbox.instance.sweepHeld());
       lap('held');
       // 12.8.1: mail that found no lane toward its holder is tried again.
