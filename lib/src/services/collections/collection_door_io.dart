@@ -28,6 +28,7 @@ import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_sig.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs, xprsParseTs;
+import 'collection_stats_io.dart';
 
 /// What the holder answers at the door: a status, the lines of a history,
 /// or a range with the file's whole size.
@@ -76,6 +77,9 @@ class CollectionDoor {
     final decide = _decide;
     final a = decide == null ? no(404) : await _answer(data, decide, _keyOf);
     a.status == 200 || a.status == 206 ? served++ : refused++;
+    if (a.status != 200 && a.status != 206) CollectionStats.instance.refusedAsk();
+    final out = a.bytes;
+    if (out != null) CollectionStats.instance.sentBytes(out.length);
     return {
       's': a.status,
       if (a.lines.isNotEmpty) 'w': a.lines,
@@ -206,6 +210,7 @@ class CollectionDoor {
       String holder, String ref, int offset, int length) async {
     final r = await read(holder, ref, offset, length);
     final b = r?.bytes;
+    if (b != null) CollectionStats.instance.receivedBytes(b.length);
     return b == null ? null : (b, r!.size);
   }
 }

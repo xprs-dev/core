@@ -1483,3 +1483,31 @@ answer" (null: ask again, a fresh link is opened) from "the door said no"
 whole file through the door, resumable and hashed as it streams, is
 `XprsCollectionShelf._fetchThroughDoor` (copy its loop, not its body, for
 other doors).
+
+## Counted as kept, written by a change: `CollectionStats` (2026-12-09)
+
+`services/collections/collection_stats_io.dart`. Totals and the last N days
+of something that moves (bytes sent and received, reads, refusals), counted
+where it passes, kept in a state store under one key, and written by a
+one-shot timer the first change arms (`saveAfter`), never a poll; `changes`
+fires on the same beat so a screen draws only when the numbers moved, and
+`toJson()` hands every day of the window (0 where nothing moved) ready for
+a sparkline. Copy its shape for any "how much did this cost" screen instead
+of a counter per call site plus a periodic save.
+
+## A folder's count and weight kept as it is written: `xprs_dirs` (2026-12-09)
+
+`XprsCollectionBook.addRefs` keeps, for every folder, how many files are
+under it and what they weigh (all levels), grown in the same version that
+lists them: the paths a batch names in one folder are one keyed range read
+(`dir, path`), so the new ones and a replaced file's difference are known
+before writing. A catalog made before the weights gets them once
+(`weigh`, one grouped pass in a version of its own). Browsing and the
+totals are then keyed reads, never a count or sum over the catalog.
+
+## The next distinct key without a scan
+
+`SELECT k FROM t WHERE k > ? ORDER BY k LIMIT 1`, repeated, walks the
+distinct values of the leading column of a primary key one keyed read each
+(`XprsCollectionShelf._dropOrphans`): a bounded `SELECT DISTINCT` over a
+table of millions of rows.

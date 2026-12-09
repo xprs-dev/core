@@ -54,10 +54,11 @@ class XprsCollectionBook {
       'path TEXT PRIMARY KEY, size INTEGER, sha256 BLOB, since_generation INTEGER, dir TEXT)';
 
   /// Each folder of the files listed by reference with how many files are
-  /// under it (all levels; '' is the whole collection), counted as they
-  /// are listed: browsing and counting never scan the catalog.
+  /// under it and how many bytes they weigh (all levels; '' is the whole
+  /// collection), counted as they are listed: browsing, counting and
+  /// weighing never scan the catalog.
   static const String _dirsTable = 'CREATE TABLE IF NOT EXISTS xprs_dirs ('
-      'dir TEXT PRIMARY KEY, parent TEXT, name TEXT, files INTEGER)';
+      'dir TEXT PRIMARY KEY, parent TEXT, name TEXT, files INTEGER, bytes INTEGER)';
 
   /// The questions asked of them by hash, by version and by folder are keyed.
   static const List<String> _refsIndexes = [
@@ -78,6 +79,23 @@ class XprsCollectionBook {
   bool? _hasRefs;
 
   bool? _hasDirs;
+
+  bool? _hasBytes;
+
+  /// Whether the folders are weighed too (xprs_dirs.bytes; a catalog
+  /// counted before 2026-12-09 counts files only until it is weighed,
+  /// [weigh]).
+  Future<bool> _weighed() async {
+    final known = _hasBytes;
+    if (known != null) return known;
+    if (!await _dirs()) return _hasBytes = false;
+    try {
+      await (await _db()).execute('SELECT bytes FROM xprs_dirs LIMIT 1');
+      return _hasBytes = true;
+    } catch (_) {
+      return _hasBytes = false;
+    }
+  }
 
   /// Whether the folders of the references are counted (xprs_dirs).
   Future<bool> _dirs() async {
@@ -140,7 +158,8 @@ class XprsCollectionBook {
   /// Lists [refs] by reference, in one version signed by [signKey]: each
   /// file's path in the collection, size and hash (hex). A path listed
   /// before is replaced, by reference or inside. The folders' counts grow
-  /// by the paths not listed before.
+  /// by the paths not listed before, their weights by the bytes added (a
+  /// replaced file by the difference).
   Future<void> addRefs(List<({String path, int size, String shaHex})> refs,
           {required String signKey}) =>
       _serial(() async {
@@ -148,6 +167,9 @@ class XprsCollectionBook {
         // A catalog from before the folder counts (2026-12-02) stays as it
         // is: its folders are counted by a grouped query when browsed.
         final legacy = await _refs() && !await _dirs();
+        // One counted but not weighed (before 2026-12-09) is weighed in
+        // this version, once.
+        final unweighed = !legacy && await _dirs() && !await _weighed();
         final db = await ZxDatabaseAsync.open(path,
             options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
         try {
@@ -159,8 +181,9 @@ class XprsCollectionBook {
             for (final q in _refsIndexes) {
               await db.execute(q);
             }
+            if (unweighed) await _weighIn(db);
           }
-          final grew = <String, int>{};
+          final grew = <String, ({int files, int bytes})>{};
           // Many rows a statement: each is a round trip to the store's
           // worker, and one row at a time cost five times as much.
           for (var i = 0; i < refs.length; i += 100) {
@@ -172,45 +195,61 @@ class XprsCollectionBook {
                   [for (final r in rows) ...[r.path, r.size, _bytesOfHex(r.shaHex), g]]);
               continue;
             }
-            // A folder at a time: the rows new to the catalog go in, and
-            // changes() says how many (zx reads `path IN (...)` as a filter
-            // over the whole table, so which paths are known is not asked);
-            // only a folder where some were listed before is written again.
+            // A folder at a time: what it lists already of these paths is
+            // one keyed range (dir, path), so the new ones and the bytes a
+            // replaced one changes by are known before anything is written.
             final byDir = <String, List<({String path, int size, String shaHex})>>{};
             for (final r in rows) {
               (byDir[_dirOf(r.path)] ??= []).add(r);
             }
             for (final MapEntry(key: dir, value: some) in byDir.entries) {
-              final values = List.filled(some.length, '(?, ?, ?, ?, ?)').join(', ');
-              final params = [
-                for (final r in some) ...[r.path, r.size, _bytesOfHex(r.shaHex), g, dir],
-              ];
-              await db.execute(
-                  'INSERT OR IGNORE INTO xprs_refs (path, size, sha256, since_generation, dir) VALUES $values',
-                  params);
-              final added = ((await db.execute('SELECT changes()')).rows.first[0] as num).toInt();
-              if (added < some.length) {
-                await db.execute(
-                    'INSERT OR REPLACE INTO xprs_refs (path, size, sha256, since_generation, dir) VALUES $values',
-                    params);
+              var lo = some.first.path, hi = lo;
+              for (final r in some) {
+                if (r.path.compareTo(lo) < 0) lo = r.path;
+                if (r.path.compareTo(hi) > 0) hi = r.path;
               }
-              if (added == 0) continue;
-              // The new files count in every folder above them, and the top.
+              final had = <String, int>{
+                for (final row in (await db.execute(
+                        'SELECT path, size FROM xprs_refs WHERE dir = ? AND path >= ? AND path <= ?',
+                        [dir, lo, hi]))
+                    .rows)
+                  row[0] as String: (row[1] as num?)?.toInt() ?? 0,
+              };
+              var added = 0, bytes = 0;
+              final seen = <String>{};
+              for (final r in some) {
+                if (!seen.add(r.path)) continue;
+                final was = had[r.path];
+                if (was == null) added++;
+                bytes += r.size - (was ?? 0);
+                had[r.path] = r.size;
+              }
+              await db.execute(
+                  'INSERT OR REPLACE INTO xprs_refs (path, size, sha256, since_generation, dir) VALUES '
+                  '${List.filled(some.length, '(?, ?, ?, ?, ?)').join(', ')}',
+                  [for (final r in some) ...[r.path, r.size, _bytesOfHex(r.shaHex), g, dir]]);
+              if (added == 0 && bytes == 0) continue;
+              // The change counts in every folder above them, and the top.
               var d = dir;
               while (true) {
-                grew[d] = (grew[d] ?? 0) + added;
+                final w = grew[d];
+                grew[d] = (files: (w?.files ?? 0) + added, bytes: (w?.bytes ?? 0) + bytes);
                 if (d.isEmpty) break;
                 d = _dirOf(d.substring(0, d.length - 1));
               }
             }
           }
-          // Each folder touched: made when new, then its count grown (two
-          // keyed writes; a batch touches a few hundred folders at most).
+          // Each folder touched: made when new, then its count and weight
+          // grown (two keyed writes; a batch touches a few hundred folders
+          // at most).
           for (final MapEntry(key: d, value: n) in grew.entries) {
             final parent = d.isEmpty ? null : _dirOf(d.substring(0, d.length - 1));
-            await db.execute('INSERT OR IGNORE INTO xprs_dirs (dir, parent, name, files) VALUES (?, ?, ?, 0)',
+            await db.execute(
+                'INSERT OR IGNORE INTO xprs_dirs (dir, parent, name, files, bytes) VALUES (?, ?, ?, 0, 0)',
                 [d, parent, d.isEmpty ? '' : d.substring(parent!.length, d.length - 1)]);
-            await db.execute('UPDATE xprs_dirs SET files = files + ? WHERE dir = ?', [n, d]);
+            await db.execute(
+                'UPDATE xprs_dirs SET files = files + ?, bytes = coalesce(bytes, 0) + ? WHERE dir = ?',
+                [n.files, n.bytes, d]);
           }
           await db.execute('COMMIT');
         } finally {
@@ -219,6 +258,55 @@ class XprsCollectionBook {
         _hasRefs = null;
         await _afterWrite();
       });
+
+  /// Weighs a catalog counted before its folders were weighed: the
+  /// column, then every folder's bytes from one grouped pass over the
+  /// references (once, inside the version that writes it).
+  static Future<void> _weighIn(ZxDatabaseAsync db) async {
+    try {
+      await db.execute('ALTER TABLE xprs_dirs ADD COLUMN bytes INTEGER');
+    } catch (_) {
+      // Added already (a version that wrote it before this reader looked).
+    }
+    final own = <String, int>{
+      for (final row in (await db.execute('SELECT dir, SUM(size) FROM xprs_refs GROUP BY dir')).rows)
+        (row[0] as String?) ?? '': (row[1] as num?)?.toInt() ?? 0,
+    };
+    final total = <String, int>{};
+    for (final MapEntry(key: dir, value: n) in own.entries) {
+      var d = dir;
+      while (true) {
+        total[d] = (total[d] ?? 0) + n;
+        if (d.isEmpty) break;
+        d = _dirOf(d.substring(0, d.length - 1));
+      }
+    }
+    for (final MapEntry(key: d, value: n) in total.entries) {
+      await db.execute('UPDATE xprs_dirs SET bytes = ? WHERE dir = ?', [n, d]);
+    }
+  }
+
+  /// Weighs the folders of a catalog counted before they were weighed, in
+  /// one version signed by [signKey]; false when there is nothing to weigh
+  /// (weighed already, or no counted folders).
+  Future<bool> weigh({required String signKey}) => _serial(() async {
+        if (!await _dirs() || await _weighed()) return false;
+        final db = await ZxDatabaseAsync.open(path,
+            options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+        try {
+          await db.execute('BEGIN');
+          await _weighIn(db);
+          await db.execute('COMMIT');
+        } finally {
+          await db.close();
+        }
+        await _afterWrite();
+        return true;
+      });
+
+  /// Whether the folders' weights are known (a counted catalog from before
+  /// 2026-12-09 says no until [weigh]).
+  Future<bool> weighed() async => !await _dirs() || await _weighed();
 
   /// The entry that names the collection; written in version 1, so the id
   /// (the bytes of version 1) says what the collection was made as.
@@ -295,6 +383,7 @@ class XprsCollectionBook {
     if (r != null) await r.resetSql();
     _hasRefs = null;
     _hasDirs = null;
+    _hasBytes = null;
     if (tell) _versions.add((path: File(path).absolute.path, generation: generation));
   }
 
@@ -412,7 +501,9 @@ class XprsCollectionBook {
   }
 
   /// One folder level under [prefix] ('' or a folder ending in '/'): the
-  /// folders directly in it with how many files each holds, then its files
+  /// folders directly in it with how many files each holds and what they
+  /// weigh (`bytes`, all levels under it; absent while a catalog from
+  /// before 2026-12-09 is not weighed yet), then its files
   /// by name, at most [max] rows together; `more` when some were left out.
   /// Asked of the catalog, not built from it: a folder of millions costs a
   /// grouped count in the reader's worker, never a list in memory.
@@ -423,14 +514,25 @@ class XprsCollectionBook {
     final range = [p, '$p\u{10FFFF}'];
     final db = await _db();
     final folders = <String, int>{};
+    final weights = <String, int>{};
+    var weighed = true;
+    void weigh(String d, Object? n) {
+      if (n == null) {
+        weighed = false;
+        return;
+      }
+      weights[d] = (weights[d] ?? 0) + (n as num).toInt();
+    }
+
     Future<void> group(String from, String kind) async {
       final r = await db.execute(
-          'SELECT substr($rest, 1, instr($rest, \'/\') - 1) AS d, COUNT(*) FROM $from f '
+          'SELECT substr($rest, 1, instr($rest, \'/\') - 1) AS d, COUNT(*), SUM(f.size) FROM $from f '
           'WHERE $kind f.path >= ? AND f.path < ? AND instr($rest, \'/\') > 0 GROUP BY d',
           [n, n, ...range, n]);
       for (final row in r.rows) {
         final d = row[0] as String;
         folders[d] = (folders[d] ?? 0) + (row[1] as num).toInt();
+        weigh(d, row[2] ?? 0);
       }
     }
 
@@ -439,11 +541,15 @@ class XprsCollectionBook {
     final counted = await _dirs();
     if (counted) {
       // The references' folders as counted when they were listed.
+      final w = await _weighed();
       final r = await db.execute(
-          'SELECT name, files FROM xprs_dirs WHERE parent = ? ORDER BY name LIMIT ${max + 1}', [p]);
+          'SELECT name, files${w ? ', bytes' : ''} FROM xprs_dirs WHERE parent = ? '
+          'ORDER BY name LIMIT ${max + 1}',
+          [p]);
       for (final row in r.rows) {
         final d = row[0] as String;
         folders[d] = (folders[d] ?? 0) + (row[1] as num).toInt();
+        weigh(d, w ? row[2] : null);
       }
     } else if (await _refs()) {
       await group('xprs_refs', '');
@@ -473,7 +579,8 @@ class XprsCollectionBook {
     ]..sort((a, b) => a.path.compareTo(b.path));
     return {
       'folders': [
-        for (final d in names.take(max)) {'name': d, 'files': folders[d]},
+        for (final d in names.take(max))
+          {'name': d, 'files': folders[d], if (weighed) 'bytes': weights[d] ?? 0},
       ],
       'files': [
         for (final e in listed.take(room < 0 ? 0 : room))
@@ -502,6 +609,25 @@ class XprsCollectionBook {
     } else if (await _refs()) {
       final q = await db.execute('SELECT COUNT(*) FROM xprs_refs');
       n += q.rows.isEmpty ? 0 : (q.rows.first[0] as num).toInt();
+    }
+    return n;
+  }
+
+  /// What the collection's files weigh together (the descriptor not
+  /// counted): the files inside summed, the references' top folder read.
+  /// Null while a catalog from before 2026-12-09 is not weighed yet.
+  Future<int?> bytes() async {
+    final db = await _db();
+    final r = await db.execute(
+        "SELECT SUM(size) FROM zx_files WHERE kind = 'file' AND path <> ?", [descriptorPath]);
+    var n = r.rows.isEmpty ? 0 : ((r.rows.first[0] as num?)?.toInt() ?? 0);
+    if (await _dirs()) {
+      if (!await _weighed()) return null;
+      final q = await db.execute("SELECT bytes FROM xprs_dirs WHERE dir = '' LIMIT 1");
+      n += q.rows.isEmpty ? 0 : ((q.rows.first[0] as num?)?.toInt() ?? 0);
+    } else if (await _refs()) {
+      final q = await db.execute('SELECT SUM(size) FROM xprs_refs');
+      n += q.rows.isEmpty ? 0 : ((q.rows.first[0] as num?)?.toInt() ?? 0);
     }
     return n;
   }

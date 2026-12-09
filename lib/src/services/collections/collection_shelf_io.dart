@@ -55,6 +55,7 @@ import 'collection_follow_io.dart';
 import 'collection_pool_io.dart';
 import 'collection_job_io.dart';
 import 'collection_state_io.dart';
+import 'collection_stats_io.dart';
 import 'collection_served_io.dart';
 
 /// One collection on the shelf, as a screen lists it.
@@ -68,6 +69,7 @@ class ShelfRow {
     this.path,
     this.version = 0,
     this.files = 0,
+    this.bytes,
     this.news = 0,
     this.mode = '',
     this.check,
@@ -111,6 +113,11 @@ class ShelfRow {
   final String? path;
   int version;
   int files;
+
+  /// What its files weigh together; null while not known (a followed one
+  /// knows only what its news named, a catalog from before 2026-12-09
+  /// until it is weighed).
+  int? bytes;
   final int news;
   final String mode;
   final String? check;
@@ -123,6 +130,7 @@ class ShelfRow {
         'prefix': prefix,
         'version': version,
         'files': files,
+        if (bytes != null) 'bytes': bytes,
         'news': news,
         'mode': mode,
         if (check != null) 'check': check,
@@ -192,7 +200,7 @@ class XprsCollectionShelf {
 
   String? _dir;
   final List<String> _own = [];
-  final Map<String, ({String name, int version, int files, String id})> _seen = {};
+  final Map<String, ({String name, int version, int files, int? bytes, String id})> _seen = {};
   final Map<String, String> _results = {};
 
   /// Where the files an own collection lists by reference are on this
@@ -286,6 +294,7 @@ class XprsCollectionShelf {
     final st = CollectionState.at(this.dir);
     try {
       await st.open();
+      await CollectionStats.instance.attach(this.dir);
       final j = await st.getOrImport('shelf', '${this.dir}/shelf.json');
       for (final p in (j is Map ? j['own'] as List? : null) ?? const []) {
         if (p is String && await File(p).exists()) _own.add(p);
@@ -355,7 +364,10 @@ class XprsCollectionShelf {
       ..add(XprsCollectionBook.versions.listen((v) async {
         await _look(v.path);
         _listChanged();
-      }));
+      }))
+      // The counters moved (at most once per CollectionStats.saveAfter): a
+      // statistics screen draws them again.
+      ..add(CollectionStats.instance.changes.listen((_) => publish(changedTopic, '{"stats":true}')));
     _listChanged();
     await _dropOrphans(kept);
     // Work cut short (the app stopped, the phone restarted) goes on where
@@ -399,10 +411,18 @@ class XprsCollectionShelf {
     try {
       final db = _index ??= openStoreDb('$dir/$indexFile', pageSize: 4096);
       collectionFilesSchema(db);
-      final gone = [
-        for (final r in db.select('SELECT DISTINCT zx FROM files'))
-          if (!own.contains(File(r['zx'] as String).absolute.path)) r['zx'] as String,
-      ];
+      // The collections it names, one keyed step each along (zx, path):
+      // never a scan of its rows, which may be millions.
+      final gone = <String>[];
+      String? at;
+      for (var i = 0; i < 4096; i++) {
+        final r = at == null
+            ? db.select('SELECT zx FROM files ORDER BY zx LIMIT 1')
+            : db.select('SELECT zx FROM files WHERE zx > ? ORDER BY zx LIMIT 1', [at]);
+        if (r.isEmpty) break;
+        final zx = at = r.first['zx'] as String;
+        if (!own.contains(File(zx).absolute.path)) gone.add(zx);
+      }
       for (final zx in gone) {
         for (final t in const ['files', 'todo', 'walks']) {
           db.execute('DELETE FROM $t WHERE zx = ?', [zx]);
@@ -427,6 +447,7 @@ class XprsCollectionShelf {
   }
 
   Future<void> stopForTest() async {
+    CollectionStats.instance.flush();
     PowerState.instance.powered.removeListener(_onPower);
     _worker?.send('stop');
     _workerIso?.kill(priority: Isolate.immediate);
@@ -467,11 +488,26 @@ class XprsCollectionShelf {
       await CollectionBookPool.instance.use(abs, (b) async {
         final was = _seen[abs];
         if (was != null && was.version == b.generation) return;
+        final id = was?.id.isNotEmpty == true ? was!.id : await _x6Of(b);
+        // An own one counted before its folders were weighed is weighed
+        // once, in a version of its own (its key is here); a kept copy
+        // gets the weights with that version.
+        if (_own.any((p) => File(p).absolute.path == abs) &&
+            id.isNotEmpty &&
+            !await b.weighed() &&
+            keyOf(id).isNotEmpty) {
+          try {
+            await b.weigh(signKey: keyOf(id));
+          } catch (e) {
+            LogService.instance.add('collections: $path not weighed: $e');
+          }
+        }
         _seen[abs] = (
           name: (await b.name()).name,
           version: b.generation,
           files: await b.count(),
-          id: was?.id.isNotEmpty == true ? was!.id : await _x6Of(b),
+          bytes: await b.bytes(),
+          id: id,
         );
       });
     } catch (e) {
@@ -503,7 +539,8 @@ class XprsCollectionShelf {
           job: _jobs[File(p).absolute.path]?.toJson(),
           path: p,
           version: s?.version ?? 0,
-          files: s?.files ?? 0));
+          files: s?.files ?? 0,
+          bytes: s?.bytes));
     }
     for (final f in XprsCollectionFollows.instance.follows) {
       // Kept once the copy is here (read once it arrived, [_look]): until
@@ -521,6 +558,7 @@ class XprsCollectionShelf {
           path: kp,
           version: s?.version ?? 0,
           files: s?.files ?? 0,
+          bytes: s?.bytes,
           news: f.news.length,
           mode: f.mode.name,
           check: f.check,
@@ -530,6 +568,49 @@ class XprsCollectionShelf {
           asked: _asked.containsKey(f.id)));
     }
     return out;
+  }
+
+  /// What this device shares and what it cost (a statistics screen):
+  /// how many collections it makes, keeps and follows, how many files and
+  /// bytes it serves (made and kept), how many people the private ones are
+  /// shared with, and [CollectionStats]' counters.
+  Map<String, Object?> stats() {
+    var own = 0, kept = 0, followed = 0, private = 0, files = 0, bytes = 0, members = 0, news = 0;
+    var weighed = true;
+    for (final r in list()) {
+      switch (r.role) {
+        case 'own':
+          own++;
+        case 'kept':
+          kept++;
+        default:
+          followed++;
+      }
+      if (r.private) private++;
+      members += r.members;
+      news += r.news;
+      if (r.role == 'followed') continue;
+      files += r.files;
+      final b = r.bytes;
+      if (b == null) {
+        weighed = false;
+      } else {
+        bytes += b;
+      }
+    }
+    return {
+      ...CollectionStats.instance.toJson(),
+      'own': own,
+      'kept': kept,
+      'followed': followed,
+      'private': private,
+      'files': files,
+      'bytes': bytes,
+      if (!weighed) 'bytesPartial': true,
+      'members': members,
+      'news': news,
+      'working': _jobs.length,
+    };
   }
 
   /// The file of an own or kept collection [id] on this device, or null.
@@ -979,6 +1060,38 @@ class XprsCollectionShelf {
         }
       }());
 
+  /// Says what the file at [filePath] of own collection [id] is: its
+  /// [title], [description] and [tags] (XPRS.md 7.7.1), in a version signed
+  /// by the collection's key, so every follower reads it too. Empty values
+  /// clear them. Answers `{"file":{..}}` as [describe] has it now.
+  void describeAs(String req, String id, String filePath,
+          {String title = '', String description = '', List<String> tags = const []}) =>
+      unawaited(() async {
+        try {
+          final path = _ownPathOf(id);
+          if (path == null) throw StateError('only its owner describes its files');
+          final key = keyOf(id);
+          if (key.isEmpty) throw StateError('the key of $id is not on this device');
+          await CollectionBookPool.instance.use(path, (b) async {
+            await b.setMeta(
+                filePath,
+                CollectionMeta(
+                  title: title.trim().isEmpty ? null : title.trim(),
+                  description: description.trim().isEmpty ? null : description.trim(),
+                  tags: [
+                    for (final t in tags)
+                      if (t.trim().isNotEmpty) t.trim(),
+                  ],
+                ),
+                signKey: key);
+            final d = await b.describe(filePath);
+            _answer(req, {'file': d == null ? null : _entryJson(d.file)});
+          });
+        } catch (e) {
+          _fail(req, e);
+        }
+      }());
+
   /// Files of collection [id] (on this device) matching [query]. Answers
   /// `{"files":[..]}`.
   void search(String req, String id, String query) => unawaited(() async {
@@ -1092,6 +1205,7 @@ class XprsCollectionShelf {
     }
     final bytes = await fetchFile(xprsFileRefOf(e.shaHex, e.ext), holder, e.size);
     if (bytes == null) throw StateError('$filePath could not be fetched from $holder');
+    CollectionStats.instance.receivedBytes(bytes.length);
     final sum = bytes.length > 1 << 20
         ? await offThread(_sha256Hex, bytes)
         : _sha256Hex(bytes);
@@ -1130,6 +1244,7 @@ class XprsCollectionShelf {
         final n = min(CollectionDoor.rangeMax, e.size - at);
         final r = await doorRange(holder, ref, at, n);
         final b = r?.bytes;
+        if (b != null) CollectionStats.instance.receivedBytes(b.length);
         if (r != null && b == null) {
           // The door said no: not shared with this person (any more).
           throw StateError('$holder no longer shares ${e.path} with you');
@@ -1420,6 +1535,7 @@ class XprsCollectionShelf {
           if (key.isEmpty) throw StateError('the key of $c is not on this device');
           final bytes = await fetchFile('${s['ref']}', '${s['from']}', s['size'] as int? ?? 0);
           if (bytes == null) throw StateError('${s['from']} did not send it: try again when in reach');
+          CollectionStats.instance.receivedBytes(bytes.length);
           final m = '${s['m']}';
           final first = m.split(' ').first;
           final folder = first.endsWith('/') ? first : '';
@@ -1711,7 +1827,7 @@ class XprsCollectionShelf {
 }
 
 /// One folder level of a collection: the folders directly under [prefix]
-/// with how many files each holds, then its files, together at most [max]
+/// with how many files each holds and what they weigh, then its files, together at most [max]
 /// rows (`more` says some were left out). Pure: shared by the archive and
 /// the follow's news.
 Map<String, Object?> collectionLevel(
@@ -1719,6 +1835,7 @@ Map<String, Object?> collectionLevel(
     {int max = 200}) {
   final p = prefix.isEmpty || prefix.endsWith('/') ? prefix : '$prefix/';
   final folders = <String, int>{};
+  final weights = <String, int>{};
   final files = <Map<String, Object?>>[];
   for (final e in all) {
     if (!e.path.startsWith(p)) continue;
@@ -1727,6 +1844,7 @@ Map<String, Object?> collectionLevel(
     if (slash > 0) {
       final f = rest.substring(0, slash);
       folders[f] = (folders[f] ?? 0) + 1;
+      weights[f] = (weights[f] ?? 0) + e.size;
     } else {
       files.add({
         'path': e.path,
@@ -1740,7 +1858,7 @@ Map<String, Object?> collectionLevel(
   final names = folders.keys.toList()..sort();
   final rows = <String, Object?>{
     'folders': [
-      for (final n in names.take(max)) {'name': n, 'files': folders[n]},
+      for (final n in names.take(max)) {'name': n, 'files': folders[n], 'bytes': weights[n]},
     ],
   };
   final room = max - (rows['folders'] as List).length;

@@ -214,6 +214,15 @@ asked for records, never asked to search"), and no word is added. So:
   `open`, `diff`, `follow`, `keep`, `create`, `add`, `meta`, `sign`, `caps`.
   Changes reach the wapp as `system.collections` events from the library's
   change stream. The wapp does not poll.
+- **Shown as Torrents** (2026-12-09, wapp 0.6.0; the id stays
+  `tools.xprs.collections` and the core keeps its names): a torrent wears
+  its own glyph (a swarm, or an icon and colour its reader picks, kept in
+  the wapp's kv), every folder says what it holds and weighs (`xprs_dirs`),
+  a file's owner says what it is (`describe_as`: title, description, tags in
+  a signed version), a statistics screen shows what is shared, sent and
+  received (`stats`, `CollectionStats`), and a torrent, folder or file has a
+  link: `https://xprs.dev/in/<X6>#at=<holder>&p=<path>`, copied, shown as a
+  code or sent in a private message, and read by Follow.
 - It replaces the retired Files and Torrents wapps (app `89780fb`). Their
   HALs (`hal_folder_*`, `hal_share_ctl`, `hal_media_infohash`) are removed in
   step 7.

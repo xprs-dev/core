@@ -41,6 +41,7 @@ import '../xprs/xprs_id.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
+import 'collection_stats_io.dart';
 import 'collection_door_io.dart';
 import 'collection_pool_io.dart';
 import 'collection_served_io.dart' show XprsServedCollection, collectionCallsignOf;
@@ -432,8 +433,15 @@ class XprsCollectionFollows {
 
   /// Where [f]'s bytes are read: a private collection's door, or the open
   /// lanes (a test's own).
-  Future<(Uint8List, int)?> Function(String, String, int, int) _reader(CollectionFollow f) =>
-      rangeOverride ?? (f.private ? _doorRange : _visitRange);
+  Future<(Uint8List, int)?> Function(String, String, int, int) _reader(CollectionFollow f) {
+    final read = rangeOverride ?? (f.private ? _doorRange : _visitRange);
+    // What arrives counts as received (CollectionStats).
+    return (holder, ref, offset, length) async {
+      final r = await read(holder, ref, offset, length);
+      if (r != null) CollectionStats.instance.receivedBytes(r.$1.length);
+      return r;
+    };
+  }
 
   void _askReachable() {
     final cut = DateTime.now().millisecondsSinceEpoch - reachRetry.inMilliseconds;
@@ -811,6 +819,7 @@ class XprsCollectionFollows {
               .want(ref, from: f.holder, size: n.size, userTapped: true);
         };
     final ok = await fetch(n, f);
+    if (ok) CollectionStats.instance.receivedBytes(n.size);
     if (!ok) LogService.instance.add('collections: ${n.path} not fetched yet');
   }
 

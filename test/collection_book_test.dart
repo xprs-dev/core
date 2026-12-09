@@ -11,6 +11,7 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/collections/collection.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:zx/zx.dart';
+import 'package:zx/zxdb.dart';
 
 void main() {
   late Directory dir;
@@ -76,17 +77,22 @@ void main() {
       (path: 'Music/a.mp3', size: 7, shaHex: sha(252)),
     ], signKey: admin);
     expect(await b.count(), 253);
+    // Weighed as listed: a replaced file by the difference (p0 0 -> 99), a
+    // file listed again unchanged not at all, a new one by its size.
+    int cam(int k) => [for (var i = 0; i < 250; i++) if (i % 3 == k) i].fold(0, (a, b) => a + b);
+    final cam0 = cam(0) + 99, cam1w = cam(1) + 5, cam2 = cam(2);
     final top = await b.level('');
     expect(top['folders'], [
-      {'name': 'DCIM', 'files': 251},
-      {'name': 'Music', 'files': 1},
+      {'name': 'DCIM', 'files': 251, 'bytes': cam0 + cam1w + cam2},
+      {'name': 'Music', 'files': 1, 'bytes': 7},
     ]);
     expect([for (final f in top['files'] as List) f['name']], ['top.txt']);
+    expect(await b.bytes(), cam0 + cam1w + cam2 + 7 + 1);
     final dcim = await b.level('DCIM/');
     expect(dcim['folders'], [
-      {'name': 'Cam0', 'files': 84},
-      {'name': 'Cam1', 'files': 84},
-      {'name': 'Cam2', 'files': 83},
+      {'name': 'Cam0', 'files': 84, 'bytes': cam0},
+      {'name': 'Cam1', 'files': 84, 'bytes': cam1w},
+      {'name': 'Cam2', 'files': 83, 'bytes': cam2},
     ]);
     final cam1 = await b.level('DCIM/Cam1', max: 10);
     expect((cam1['files'] as List).length, 10);
@@ -94,6 +100,45 @@ void main() {
     // The changed file is the new one.
     expect((await b.describe('DCIM/Cam0/p0.jpg'))?.file.size, 99);
     await b.close();
+  });
+
+  test('a catalog counted before its folders were weighed is weighed once, then kept weighed',
+      () async {
+    final b = await XprsCollectionBook.create('${dir.path}/w.zx', name: 'Old', signKey: admin);
+    String sha(int n) => List.filled(32, n.toRadixString(16).padLeft(2, '0')).join();
+    await b.addRefs([
+      (path: 'A/x.bin', size: 10, shaHex: sha(1)),
+      (path: 'A/B/y.bin', size: 20, shaHex: sha(2)),
+      (path: 'z.bin', size: 3, shaHex: sha(3)),
+    ], signKey: admin);
+    await b.close();
+    // As an archive from before 2026-12-09 has it: the folders counted, the
+    // weights not there.
+    final old = await ZxDatabaseAsync.open('${dir.path}/w.zx',
+        options: ZxDbStoreOptions(signer: parseSecretKey(admin)));
+    await old.execute('BEGIN');
+    await old.execute('CREATE TABLE d2 (dir TEXT PRIMARY KEY, parent TEXT, name TEXT, files INTEGER)');
+    await old.execute('INSERT INTO d2 SELECT dir, parent, name, files FROM xprs_dirs');
+    await old.execute('DROP TABLE xprs_dirs');
+    await old.execute('ALTER TABLE d2 RENAME TO xprs_dirs');
+    await old.execute('COMMIT');
+    await old.close();
+
+    final o = await XprsCollectionBook.open('${dir.path}/w.zx');
+    expect(await o.weighed(), isFalse);
+    expect(await o.bytes(), isNull);
+    expect((await o.level(''))['folders'], [{'name': 'A', 'files': 2}]);
+    final g = o.generation;
+    expect(await o.weigh(signKey: admin), isTrue);
+    expect(o.generation, g + 1);
+    expect(await o.weigh(signKey: admin), isFalse);
+    expect((await o.level(''))['folders'], [{'name': 'A', 'files': 2, 'bytes': 30}]);
+    expect((await o.level('A/'))['folders'], [{'name': 'B', 'files': 1, 'bytes': 20}]);
+    // Listed after: grown from what was weighed.
+    await o.addRefs([(path: 'A/B/q.bin', size: 5, shaHex: sha(4))], signKey: admin);
+    expect((await o.level(''))['folders'], [{'name': 'A', 'files': 3, 'bytes': 35}]);
+    expect(await o.bytes(), 38);
+    await o.close();
   });
 
   test('metadata and changes under a folder since a version', () async {

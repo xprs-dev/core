@@ -14,6 +14,7 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart' show collectionCallsignOf;
 import 'package:xprs_core/src/services/collections/collection_shelf_io.dart';
+import 'package:xprs_core/src/services/collections/collection_stats_io.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:xprs_core/src/platform/core_host.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
@@ -119,7 +120,7 @@ void main() {
     shelf.browse('b1', id, '');
     final top = await result('b1');
     expect(top['folders'], [
-      {'name': 'Old', 'files': 1}
+      {'name': 'Old', 'files': 1, 'bytes': 8}
     ]);
     expect([for (final f in top['files'] as List) f['name']], ['Talk.en.srt', 'Talk.webm']);
     expect(top['more'], isFalse);
@@ -428,6 +429,44 @@ void main() {
     expect(File('${home.path}/collections.zx').existsSync(), isTrue);
   });
 
+  test('its owner says what a file is, in a version every follower reads; the shelf sums what it shares',
+      () async {
+    final src = Directory('${dir.path}/films')..createSync();
+    File('${src.path}/a.webm').writeAsStringSync('twelve bytes');
+    File('${src.path}/Docs/b.txt')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('four');
+    shelf.create('c1', 'Films', src.path);
+    final id = (await result('c1'))['id'] as String;
+    await settled();
+    final before = shelf.list().single.version;
+
+    shelf.describeAs('d1', id, 'a.webm',
+        title: ' The hill ', description: 'From the top', tags: ['radio', ' ', 'hill']);
+    final d = await result('d1');
+    expect(d['file']['title'], 'The hill');
+    expect(d['file']['description'], 'From the top');
+    expect(d['file']['tags'], ['radio', 'hill']);
+    await listed.stream.first.timeout(const Duration(seconds: 10));
+    expect(shelf.list().single.version, greaterThan(before), reason: 'a new signed version');
+    shelf.browse('b1', id, '');
+    final top = await result('b1');
+    expect([for (final f in top['files'] as List) f['title']], ['The hill']);
+    // Cleared again with empty words.
+    shelf.describeAs('d2', id, 'a.webm');
+    expect((await result('d2'))['file']['title'], isNull);
+    // Only an own collection's files are described here.
+    shelf.describeAs('d3', 'X6NONE', 'a.webm', title: 'x');
+    expect((await result('d3'))['error'], isNotNull);
+
+    final st = shelf.stats();
+    expect(st['own'], 1);
+    expect(st['followed'], 0);
+    expect(st['files'], 2);
+    expect(st['bytes'], 16);
+    expect((st['days'] as List).length, CollectionStats.days);
+  });
+
   test('a folder of thousands shows progress at once, versions by the batch, jobs queue',
       () async {
     final src = Directory('${dir.path}/card')..createSync();
@@ -465,7 +504,10 @@ void main() {
     shelf.browse('b1', id, '');
     final top = await result('b1');
     expect((top['folders'] as List).length, 40);
-    expect((top['folders'] as List).first, {'name': 'd0', 'files': 100});
+    // Each folder weighs what its files do ('0/0' to '0/99').
+    final d0 = [for (var i = 0; i < 100; i++) '0/$i'.length].fold(0, (a, b) => a + b);
+    expect((top['folders'] as List).first, {'name': 'd0', 'files': 100, 'bytes': d0});
+    expect(row.bytes, isNotNull);
     shelf.browse('b2', id, 'd3/');
     expect(((await result('b2'))['files'] as List).length, 100);
   }, timeout: const Timeout(Duration(minutes: 3)));

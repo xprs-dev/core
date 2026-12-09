@@ -37,6 +37,7 @@ import '../xprs/xprs_vocab.dart' show xprsNowTs;
 import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_history_server.dart';
 import 'collection.dart';
+import 'collection_stats_io.dart';
 import '../../profile/device_identity.dart';
 import 'collection_book_io.dart';
 import 'collection_pool_io.dart';
@@ -590,8 +591,13 @@ class XprsServedCollection implements AsyncRangedFileSource {
   Uint8List? read(Uint8List fileHash) => null; // pieces only
 
   @override
-  Future<Uint8List?> readRangeAsync(
-      Uint8List fileHash, int offset, int length) async {
+  Future<Uint8List?> readRangeAsync(Uint8List fileHash, int offset, int length) async {
+    final b = await _rangeAsync(fileHash, offset, length);
+    if (b != null) CollectionStats.instance.sentBytes(b.length);
+    return b;
+  }
+
+  Future<Uint8List?> _rangeAsync(Uint8List fileHash, int offset, int length) async {
     if (private) return null; // anonymous ranges: never a private byte
     final myId = id;
     if (myId != null && _hex(fileHash) == _idHex(myId)) return _rawRange(offset, length);
