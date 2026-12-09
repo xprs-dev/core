@@ -84,7 +84,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
   static Future<void> reconfirmAll({bool force = false}) async {
     for (final c in {..._byId.values}) {
       final myId = c.id;
-      if (c._stopped || myId == null) continue;
+      if (c._stopped || myId == null || c.private) continue;
       try {
         if (!await File(c.path).exists()) continue;
         await c._announce(myId, await File(c.path).length(), force: force);
@@ -110,6 +110,21 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   /// The collection's id (`<b64u>.zx`, the hash of version 1), once known.
   String? id;
+
+  /// Whether the collection at a `.zx` path is private (plan-collections
+  /// §2e): its members alone see it, through [CollectionDoor]. Set by the
+  /// shelf, which keeps the rosters. A private collection is not announced,
+  /// not left with archivers, answers no `cmd:history`, and none of its
+  /// bytes is held for the open lanes (cmd:file, ranges, the web API).
+  static bool Function(String zxPath)? isPrivate;
+
+  bool get private => isPrivate?.call(path) ?? false;
+
+  /// The collection served here as [x6], or null.
+  static XprsServedCollection? ofX6(String x6) => _byX6[x6.toUpperCase()];
+
+  /// Every collection served here (each once).
+  static Iterable<XprsServedCollection> get served => {..._byId.values, ..._byX6.values};
 
   /// The collections served here, by id: who answers `cmd:history file:`.
   static final Map<String, XprsServedCollection> _byId = {};
@@ -318,13 +333,15 @@ class XprsServedCollection implements AsyncRangedFileSource {
       return all;
     });
     final now = <String, CollectionEntry>{for (final e in entries) e.shaHex: e};
-    for (final gone in _bySha.keys.where((k) => !now.containsKey(k)).toList()) {
-      _bySha.remove(gone);
+    final closed = private;
+    for (final gone in _bySha.keys.where((k) => closed || !now.containsKey(k)).toList()) {
+      if (!now.containsKey(gone)) _bySha.remove(gone);
       XprsFileServer.instance.drop(gone);
     }
     for (final e in now.values) {
       final at = e.path;
       _bySha[e.shaHex] = (path: at, size: e.size, disk: null);
+      if (closed) continue; // its members read it through the door alone
       XprsFileServer.instance.hold(XprsHeldFile(
           reader: (o, n) => _read(at, o, n),
           shaHex: e.shaHex,
@@ -334,7 +351,12 @@ class XprsServedCollection implements AsyncRangedFileSource {
     }
     if (x6 case final c?) _byX6[c] = this;
     final myId = id;
-    if (myId != null) {
+    if (myId != null && closed) {
+      _byId[myId] = this;
+      XprsFileServer.instance.drop(_idHex(myId));
+      _announceLater?.cancel();
+      _announceLater = null;
+    } else if (myId != null) {
       _byId[myId] = this;
       // The collection itself, under its id: range reads answer from the
       // newest version of the file (a follower reads its catalog, a keeper
@@ -384,8 +406,26 @@ class XprsServedCollection implements AsyncRangedFileSource {
       c = byX6 ? _byX6[fileRef] : _byId[fileRef];
     }
     if (c == null) return _aboutFile(fileRef);
-    if (c._stopped) return null;
-    final served = c;
+    // A private collection says nothing on the open lanes: an ask about it
+    // is answered as one about a collection not here.
+    if (c._stopped || c.private) return null;
+    return _history(c, fileRef, only, sinceMs);
+  }
+
+  /// What a member asks through the door ([CollectionDoor]): the same
+  /// lines as [historyAnswer], always led by the collection's identity and
+  /// archive line (a member who is up to date still learns its archive).
+  /// Null when [x6] is not served here.
+  static Future<List<XprsPacket>?> memberHistory(String x6, int? sinceMs) async {
+    await _startingAll;
+    final c = _byX6[x6.toUpperCase()];
+    if (c == null || c._stopped) return null;
+    return _history(c, x6, '', sinceMs, whole: true);
+  }
+
+  static Future<List<XprsPacket>?> _history(
+      XprsServedCollection served, String fileRef, String only, int? sinceMs,
+      {bool whole = false}) {
     return CollectionBookPool.instance.use(served.path, (b) async {
       // Another process wrote a version (the CLI, a keeper): the question is
       // the event that says so; serve it before answering.
@@ -421,7 +461,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
               'm': ch.path,
             }),
       ];
-      if (lines.isEmpty) return lines;
+      if (lines.isEmpty && !whole) return lines;
       // First what the collection is: the X6's own signed identity (its key,
       // which every seal is checked against, and its name), then the archive
       // by its ref (`tag:collection`, `m:` the name), which a follower reads
@@ -460,7 +500,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
     if (sha == null) return null;
     for (final c in _byId.values) {
       final at = c._bySha[sha];
-      if (at == null || c._stopped) continue;
+      if (at == null || c._stopped || c.private) continue;
       final lines = await CollectionBookPool.instance.use(c.path, (b) async {
         final d = await b.describe(at.path);
         if (d == null) return null;
@@ -552,6 +592,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
   @override
   Future<Uint8List?> readRangeAsync(
       Uint8List fileHash, int offset, int length) async {
+    if (private) return null; // anonymous ranges: never a private byte
     final myId = id;
     if (myId != null && _hex(fileHash) == _idHex(myId)) return _rawRange(offset, length);
     final sha = _hex(fileHash);
@@ -561,6 +602,24 @@ class XprsServedCollection implements AsyncRangedFileSource {
       return r == null ? null : readDisk(r.disk, r.size, r.mtime, offset, length);
     }
     return _read(at.path, offset, length);
+  }
+
+  /// A range of this collection's archive (asked by its id) or of a file
+  /// inside it, with the whole size, for a member at the door. Files listed
+  /// by reference are read by the shelf, which knows where they are. Null:
+  /// not this collection's.
+  Future<(Uint8List, int)?> memberRange(String shaHex, int offset, int length) async {
+    if (_stopped) return null;
+    final myId = id;
+    if (myId != null && shaHex == _idHex(myId)) {
+      final b = await _rawRange(offset, length);
+      return b == null ? null : (b, await File(path).length());
+    }
+    final at = _bySha[shaHex];
+    if (at == null) return null;
+    if (offset >= at.size) return (Uint8List(0), at.size);
+    final b = await _read(at.path, offset, offset + length > at.size ? at.size - offset : length);
+    return b == null ? null : (b, at.size);
   }
 
   /// A range of a file listed by reference, read where it is: null when it
@@ -584,6 +643,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   @override
   Future<PieceMask?> pieceMaskAsync(Uint8List fileHash, int pieceSize) async {
+    if (private) return null;
     final myId = id;
     if (myId != null && _hex(fileHash) == _idHex(myId)) {
       return PieceMask.full(await File(path).length(), pieceSize);

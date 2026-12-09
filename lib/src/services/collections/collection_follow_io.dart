@@ -41,6 +41,7 @@ import '../xprs/xprs_id.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
+import 'collection_door_io.dart';
 import 'collection_pool_io.dart';
 import 'collection_served_io.dart' show XprsServedCollection, collectionCallsignOf;
 import 'collection_state_io.dart';
@@ -94,6 +95,7 @@ class CollectionFollow {
       this.identity,
       this.askedMs = 0,
       this.indexOnly = false,
+      this.private = false,
       List<CollectionNews>? news})
       : news = news ?? [];
 
@@ -145,6 +147,11 @@ class CollectionFollow {
   /// ref, and the admin is taken from version 1, which the ref proves.
   final bool indexOnly;
 
+  /// A private collection (plan-collections §2e), shared with this person:
+  /// asked and read only through its holder's door ([CollectionDoor]),
+  /// never on the open lanes, and a kept copy is served to nobody else.
+  bool private;
+
   String get key => '$id|$prefix';
 
   Map<String, Object?> toJson() => {
@@ -162,6 +169,7 @@ class CollectionFollow {
         if (identity != null) 'identity': identity,
         'askedMs': askedMs,
         if (indexOnly) 'index': true,
+        if (private) 'private': true,
         'news': [for (final n in news) n.toJson()],
       };
 
@@ -183,6 +191,7 @@ class CollectionFollow {
       identity: j['identity'] as String?,
       askedMs: (j['askedMs'] as num?)?.toInt() ?? 0,
       indexOnly: j['index'] == true,
+      private: j['private'] == true,
       news: [
         for (final n in (j['news'] as List? ?? const []))
           if (CollectionNews.fromJson(n) case final x?) x,
@@ -274,12 +283,14 @@ class XprsCollectionFollows {
   Future<CollectionFollow> follow(String id, String holder,
       {String prefix = '',
       CollectionFetchMode mode = CollectionFetchMode.notify,
-      String name = ''}) async {
+      String name = '',
+      bool private = false}) async {
     final f = _follows.putIfAbsent('$id|$prefix',
         () => CollectionFollow(id: id, holder: holder, prefix: prefix, mode: mode));
     f
       ..holder = holder
       ..mode = mode;
+    if (private) f.private = true;
     if (name.trim().isNotEmpty) f.name = name.trim();
     await _save();
     _changes.add(f);
@@ -359,6 +370,7 @@ class XprsCollectionFollows {
     if (f == null || me.isEmpty || f.indexOnly) return false;
     final now = DateTime.now();
     final ts = _ts(now);
+    if (f.private) return _askDoor(f, ts, now);
     // Asked by its X6, as a group's traffic is (plan-collections §2b.5); a
     // followed folder is kept from the answer here.
     final p = XprsPacket.of({
@@ -376,6 +388,52 @@ class XprsCollectionFollows {
     await send(p.encode());
     return true;
   }
+
+  /// A private collection's ask: through its holder's door, signed by this
+  /// profile; the answer comes back on the same link and is read as the
+  /// open lanes' answer would be.
+  Future<bool> _askDoor(CollectionFollow f, String ts, DateTime now) async {
+    f.askedMs = now.millisecondsSinceEpoch;
+    final lines = await (doorHistoryOverride ?? CollectionDoor.history)(f.holder, f.id, f.seen);
+    if (lines == null) {
+      LogService.instance.add('collections: ${f.id} at ${f.holder}: door not reached');
+      return false;
+    }
+    if (lines.isEmpty) {
+      LogService.instance.add('collections: ${f.id} at ${f.holder}: not let in');
+      if (f.check != 'closed') {
+        f.check = 'closed';
+        _changes.add(f);
+        unawaited(_save());
+      }
+      return true;
+    }
+    if (f.check == 'closed') f.check = null;
+    final id = 'door:${f.key}:$ts';
+    _pending[id] = _Ask(f.key, ts);
+    for (final p in lines) {
+      if (p.type == 'identity') {
+        _onIdentity(p);
+      } else {
+        _onHeard(XprsPacket.of({for (final e in p.fields) e.key: e.value, 'r': id}));
+      }
+    }
+    _onResult(XprsPacket.of({'t': 'result', 'r': id, 'code': '200'}));
+    return true;
+  }
+
+  /// Test seam: a private collection's door, as [CollectionDoor.history].
+  Future<List<XprsPacket>?> Function(String holder, String x6, String? since)?
+      doorHistoryOverride;
+
+  /// Reads a range of a private collection's [ref] at [holder]'s door.
+  Future<(Uint8List, int)?> _doorRange(String holder, String ref, int offset, int length) =>
+      CollectionDoor.range(holder, ref, offset, length);
+
+  /// Where [f]'s bytes are read: a private collection's door, or the open
+  /// lanes (a test's own).
+  Future<(Uint8List, int)?> Function(String, String, int, int) _reader(CollectionFollow f) =>
+      rangeOverride ?? (f.private ? _doorRange : _visitRange);
 
   void _askReachable() {
     final cut = DateTime.now().millisecondsSinceEpoch - reachRetry.inMilliseconds;
@@ -508,14 +566,14 @@ class XprsCollectionFollows {
         !_keeping.add(key)) {
       return false;
     }
-    final read = rangeOverride ?? _visitRange;
+    final read = _reader(f);
     try {
       final local = File(path);
       final have = await local.exists() ? await local.length() : 0;
       // The holder first; then whoever else keeps the catalog, the first
       // that has more of it than this copy.
       final from = <String>[f.holder];
-      for (final c in also) {
+      for (final c in f.private ? const <String>[] : also) {
         final b = c.split('-').first.trim().toUpperCase();
         if (b.isNotEmpty && !from.contains(b)) from.add(b);
       }
@@ -672,7 +730,7 @@ class XprsCollectionFollows {
   /// True: every version since the last checked is signed. False: one is
   /// not. Null: the holder did not answer the reads (checked next time).
   Future<bool?> _check(CollectionFollow f) async {
-    final read = rangeOverride ?? _visitRange;
+    final read = _reader(f);
     final ref = f.archive, admin = f.admin;
     if (ref == null || admin == null) return null; // the X6 not heard yet
     int? size;
@@ -736,6 +794,9 @@ class XprsCollectionFollows {
       [for (var i = 0; i + 1 < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)]);
 
   Future<void> _fetch(CollectionNews n, CollectionFollow f) async {
+    // A private collection's files come through its door when opened from
+    // a kept copy; never fetched on the open lanes, where it is not served.
+    if (f.private) return;
     if (f.mode == CollectionFetchMode.wifi) {
       final wifi = await (onWifiOverride?.call() ??
           CapacityGovernor.instance.detectNetwork().then(

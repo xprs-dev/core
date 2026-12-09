@@ -439,6 +439,67 @@ tags, a photo's caption and place, a document's title and text.
 - A server archiver keeps the holder index like any archiver; the phone's
   is the same code.
 
+## 2e. Private collections (owner, 2026-12-09)
+
+A collection is private or public, as a closed group is (XPRS.md 10.7.1),
+but its privacy is not a shared reading key. A key handed to the members can
+be handed on by any of them, and taking somebody out cannot take it back. A
+private collection is gated per person instead, as files already are (XPRS.md
+11.2, "the hash is public, the bytes are not"): its holder serves its catalog
+and its bytes only to a signed ask from somebody on its roster.
+
+- **Roles.** The owner holds the `X6` key and signs every version; it never
+  leaves the owner's device unless the collection is handed on (10.6).
+  Moderators decide submissions with their own signatures, the owner's
+  device applies them. **Members view**: they read the catalog and fetch the
+  files, and nothing they hold makes a version anybody accepts (readers take
+  only versions signed by the `X6` key). A public collection is the same with
+  everybody as a viewer. Seeing never means changing.
+- **Chosen when it is made** ("Who sees it?": only people I share it with,
+  or everyone), so a private one is never announced, not even once.
+- **The roster** is kept by the owner's device: who it is shared with, and
+  who tried to open it and was not let in (the owner lets them in or forgets
+  the ask). The owner's own callsign, on any of its devices, is always in.
+- **Invisible to everybody else.** Not announced, not left with archivers,
+  no `cmd:history` answer, no byte held for `cmd:file`, anonymous ranges or
+  the web API. An ask about it on those lanes is answered as one about a
+  collection that is not there.
+- **The invitation** is a private message (sealed, 6.2) with the line the
+  collection is followed by, marked `(private)`. A member may pass the line
+  on the same way; whoever follows it is let in only once the owner shares it
+  with them.
+- **The door** (`CollectionDoor`, request path `/xprs/collection` on the
+  holder's `xprs/wapp` destination): a member asks over a Reticulum link with
+  a signed `t:command cmd:history only:<X6> since:`, or `cmd:file file:<ref>`
+  plus a range (the archive by its id, or a file, inside or by reference).
+  The holder checks the signature against the key it knows for the asker,
+  `ts:` within ten minutes, and the asker against the roster; anybody else
+  gets 404. Nothing a member holds lets another person in, and taking a
+  member out closes the door at once (what they fetched stays theirs: no
+  scheme takes back bytes somebody has).
+- **Lanes.** Private bytes and catalog answers travel only on Reticulum links
+  for now (end to end encrypted to the member). The door is the one place
+  that says so: a LAN or Bluetooth lane joins there once it carries its own
+  end-to-end encryption (NOSTR-style sealing).
+- **Keeping a copy**: a member may keep one (read through the door, checked
+  by its seals); a kept private copy is served to nobody else, since its
+  roster is its owner's. Its files open from it, read through the door a
+  range (256 KiB) at a time into `.part`, hashed as they come and checked
+  before use. A range with no answer is asked again on a fresh link (a link
+  the far end lost looks open and answers nothing); three in a row and the
+  open stops, and the next one resumes where it left off. A refusal stops it
+  at once with "no longer shares it with you".
+- **Stopping to follow** a private collection deletes its kept copy and
+  stops serving it: without its follow nothing would say it is private.
+- **Who asks**: the profile's callsign, not the device's (a person is let
+  in), proven by the key the holder knows or the asker's own `t:identity`
+  sent with the ask (its callsign derives from its key).
+- **Not yet**: moderators of a private collection (a grant is said in the
+  open, 10.3; it needs sealed grants), and opening a private collection's
+  files without keeping a copy.
+- **No new words.** `t:command`, `cmd:history`, `cmd:file`, `only:`,
+  `since:`, `file:`, `x:` already say all of it.
+
 ## 3. On the wire: existing XPRS words only
 
 No new word and no new value is needed (owner, 2026-11-30). Each need below

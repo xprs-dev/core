@@ -192,6 +192,33 @@ class StationCollection {
 /// station than the one asked for: the address was wrong, not the station.
 const String stationProofOther = 'the identity is not';
 
+/// The key [call] holds, proven by its own `t:identity` [id]: the callsign
+/// derives from the key in `k:`, and the identity is signed by it. Nobody
+/// can produce one for a callsign whose key they do not hold. Otherwise
+/// null, and why.
+({Uint8List? key, String fault}) identityKeyOf(XprsPacket id, String call) {
+  final c = call.toUpperCase().split('-').first;
+  ({Uint8List? key, String fault}) no(String why) => (key: null, fault: why);
+  if ((id['f'] ?? '').toUpperCase().split('-').first != c) return no('$stationProofOther $c');
+  final npub = id['k'];
+  if (npub == null) return no('the identity carries no key');
+  final String keyHex;
+  try {
+    keyHex = NostrCrypto.decodeNpub(npub);
+  } catch (_) {
+    return no('the key is not an npub');
+  }
+  if (c.length < 4 ||
+      NostrCrypto.deriveCallsign(keyHex, length: c.length - 2) != c.substring(2)) {
+    return no('$c is not derived from that key');
+  }
+  final pub = Uint8List.fromList([
+    for (var i = 0; i < 32; i++) int.parse(keyHex.substring(2 * i, 2 * i + 2), radix: 16)
+  ]);
+  if (xprsVerify(id, pub) != XprsSigState.verified) return no('the identity is not signed by its key');
+  return (key: pub, fault: '');
+}
+
 /// Why a station's proof was refused, or null when it holds: its callsign
 /// derives from the key in `identity`, both wires are signed with that key,
 /// and the session names this link and our nonce. A relay or a gateway in
@@ -203,23 +230,9 @@ String? stationProofFault(Object? proof, String call, String nonce, String linkH
   final sess = XprsPacket.parse('${proof['session'] ?? ''}');
   if (id == null || sess == null) return 'the station sent no proof';
   String bare(String? f) => (f ?? '').toUpperCase().split('-').first;
-  if (bare(id['f']) != c) return '$stationProofOther $c';
-  final npub = id['k'];
-  if (npub == null) return 'the identity carries no key';
-  final String keyHex;
-  try {
-    keyHex = NostrCrypto.decodeNpub(npub);
-  } catch (_) {
-    return 'the key is not an npub';
-  }
-  if (c.length < 4 ||
-      NostrCrypto.deriveCallsign(keyHex, length: c.length - 2) != c.substring(2)) {
-    return '$c is not derived from that key';
-  }
-  final pub = Uint8List.fromList([
-    for (var i = 0; i < 32; i++) int.parse(keyHex.substring(2 * i, 2 * i + 2), radix: 16)
-  ]);
-  if (xprsVerify(id, pub) != XprsSigState.verified) return 'the identity is not signed by its key';
+  final proven = identityKeyOf(id, c);
+  final pub = proven.key;
+  if (pub == null) return proven.fault;
   if (bare(sess['f']) != c) return 'the session is not from $c';
   if (sess['m'] != '$linkHex.$nonce') return 'the session does not name this link';
   if (xprsVerify(sess, pub) != XprsSigState.verified) return 'the session is not signed by $c';

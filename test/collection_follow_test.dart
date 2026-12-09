@@ -15,6 +15,7 @@ import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
 import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsParseTs;
 import 'package:zx/zx.dart' show nsecEncode, ZxArchive, ZxSource;
 
 void main() {
@@ -216,4 +217,74 @@ void main() {
     expect(k.check, 'broken');
     expect(File('$copy.tail').existsSync(), isFalse);
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('a private collection is followed through its door alone: never asked '
+      'on the open lanes, and told when not let in', () async {
+    XprsGroupKeys.instance.init('${dir.path}/groups.zx');
+    final g = XprsGroupKeys.instance.create(nick: 'Diary', prefix: 'X6')!;
+    final id = g.callsign;
+    final admin = XprsGroupKeys.instance.nsecFor(id)!;
+    final p = '${dir.path}/diary.zx';
+    File('${dir.path}/p1.txt').writeAsStringSync('page one');
+    final b = await XprsCollectionBook.create(p, name: 'Diary', signKey: admin);
+    await b.add([('${dir.path}/p1.txt', 'p1.txt')], signKey: admin);
+    await b.close();
+    XprsServedCollection.isPrivate = (_) => true;
+    addTearDown(() => XprsServedCollection.isPrivate = null);
+    final served = XprsServedCollection(p);
+    await served.start();
+    addTearDown(served.stop);
+    expect(await XprsServedCollection.historyAnswer(id, '', null), isNull,
+        reason: 'nothing on the open lanes');
+
+    final fol = XprsCollectionFollows.instance;
+    fol.self = () => 'X1FOLW';
+    final aired = <String>[];
+    fol.sendOverride = (wire) async => aired.add(wire);
+    var letIn = true;
+    final asked = <String>[];
+    fol.doorHistoryOverride = (h, x6, since) async {
+      asked.add('$h $x6');
+      return letIn ? XprsServedCollection.memberHistory(x6, xprsParseTs(since)) : const [];
+    };
+    fol.rangeOverride = (h, ref, off, len) async {
+      final raf = File(p).openSync();
+      try {
+        final size = raf.lengthSync();
+        raf.setPositionSync(off);
+        return (raf.readSync(off + len > size ? size - off : len), size);
+      } finally {
+        raf.closeSync();
+      }
+    };
+    await fol.start(path: '${dir.path}/follows.json');
+
+    Future<void> settle(bool Function() done) async {
+      for (var i = 0; i < 100 && !done(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
+
+    final f = await fol.follow(id, 'X1OWNR', private: true);
+    await settle(() => f.check == 'ok');
+    expect(asked.first, 'X1OWNR $id');
+    expect([for (final n in f.news) n.path], ['p1.txt']);
+    expect(f.name, 'Diary');
+    expect(f.admin, isNotNull);
+    expect(f.archive, endsWith('.zx'));
+    expect(f.check, 'ok');
+    expect(aired, isEmpty, reason: 'a private follow asks at the door only');
+
+    // Taken out by its owner: the next ask is told so.
+    letIn = false;
+    await fol.askNow(f.key);
+    expect(f.check, 'closed');
+    expect(aired, isEmpty);
+
+    // Kept across a restart as private.
+    await fol.stopForTest();
+    await fol.start(path: '${dir.path}/follows.json');
+    expect(fol.follows.single.private, isTrue);
+    fol.doorHistoryOverride = null;
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

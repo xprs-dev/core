@@ -25,6 +25,11 @@ import 'package:reticulum/reticulum.dart' show NostrCrypto;
 import 'dart:typed_data';
 import 'package:xprs_core/src/services/power_state.dart';
 import 'package:xprs_core/src/services/xprs/xprs_files.dart';
+import 'package:xprs_core/src/services/collections/collection_door_io.dart';
+import 'package:xprs_core/src/services/collections/collection_served_io.dart' show XprsServedCollection;
+import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsNowTs;
+import 'package:reticulum/reticulum.dart' show XprsCrypto;
+import 'dart:math' show Random;
 
 void main() {
   late Directory dir;
@@ -504,5 +509,215 @@ void main() {
     expect(shelf.list().single.files, 100);
     expect(groups.fold(0, (a, b) => a + b) - read, 100 - part, reason: 'nothing read twice');
     expect([for (final e in events) if (e['progress'] == id) e].last['state'], 'done');
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('a private collection: nothing on the open lanes; its door lets in its '
+      'members alone, and an invitation goes sealed', () async {
+    BigInt key(int seed) {
+      final r = Random(seed);
+      var d = BigInt.zero;
+      for (var i = 0; i < 31; i++) {
+        d = (d << 8) | BigInt.from(r.nextInt(256));
+      }
+      return d + BigInt.one;
+    }
+
+    final friend = key(11), stranger = key(12);
+    final keys = {
+      'X1FRND': XprsCrypto.publicKeyXOnly(friend),
+      'X1STRG': XprsCrypto.publicKeyXOnly(stranger),
+    };
+    shelf.keyFor = (c) => keys[c];
+    shelf.self = () => 'X1OWNR';
+    final sealed = <(String, String)>[];
+    shelf.sendPrivate = (to, text) {
+      sealed.add((to, text));
+      return 'x';
+    };
+
+    final src = Directory('${dir.path}/diary')..createSync();
+    File('${src.path}/page1.txt').writeAsStringSync('the first page');
+    File('${src.path}/page2.txt').writeAsStringSync('the second page');
+    shelf.create('c1', 'Diary', src.path, private: true);
+    final x6 = (await result('c1'))['id'] as String;
+    await settled();
+    final row = shelf.list().single;
+    expect(row.private, isTrue);
+    expect(row.toJson()['members'], 0);
+
+    // Nothing of it on the open lanes: no catalog, no archive, no file.
+    expect(await XprsServedCollection.historyAnswer(x6, '', null), isNull);
+    shelf.describe('d1', x6, 'page1.txt');
+    final ref = (await result('d1'))['file']['ref'] as String;
+    final sha = xprsFileSha(ref)!;
+    expect(XprsFileServer.instance.heldFile(sha), isNull);
+    final served = XprsServedCollection.ofX6(x6)!;
+    expect(await served.readRangeAsync(Uint8List.fromList([
+      for (var i = 0; i < 64; i += 2) int.parse(sha.substring(i, i + 2), radix: 16)
+    ]), 0, 4), isNull);
+
+    Future<Map<String, Object?>> ask(BigInt d, String from, Map<String, String> f,
+            {int off = 0, int len = 0}) =>
+        CollectionDoor.handle([
+          xprsSign(XprsPacket.of({'t': 'command', 'f': from, 'd': 'X1OWNR', 'ts': xprsNowTs(), ...f}), d)
+              .encode(),
+          off,
+          len,
+        ]);
+    final history = {'cmd': 'history', 'only': x6};
+
+    // Not a member yet: answered as if it were not here, and noted.
+    expect((await ask(friend, 'X1FRND', history))['s'], 404);
+    expect(shelf.members(x6)['asked'], [
+      {'call': 'X1FRND', 'at': isA<int>()}
+    ]);
+    // A forged ask (the stranger's key under the friend's callsign) is nobody.
+    expect((await ask(stranger, 'X1FRND', history))['s'], 404);
+
+    // Invited: on the roster at once, its line sent sealed to them alone.
+    expect(await shelf.invite(x6, 'X1FRND'), isNull);
+    expect(sealed.single.$1, 'X1FRND');
+    expect(sealed.single.$2, contains('Diary \u00b7 $x6 at X1OWNR (private)'));
+    expect(shelf.members(x6)['asked'], isEmpty);
+    expect(shelf.list().single.toJson()['members'], 1);
+
+    final got = await ask(friend, 'X1FRND', history);
+    expect(got['s'], 200);
+    final lines = [for (final w in got['w'] as List) XprsPacket.parse(w as String)!];
+    expect(lines.first.type, 'identity');
+    expect(lines.first['f'], x6);
+    expect(lines.any((l) => l['tag'] == 'collection'), isTrue);
+    expect({for (final l in lines) if (l['m']?.endsWith('.txt') ?? false) l['m']},
+        {'page1.txt', 'page2.txt'});
+
+    // A file listed by reference, by range; and the archive by its id.
+    final part = await ask(friend, 'X1FRND', {'cmd': 'file', 'file': ref}, off: 4, len: 5);
+    expect(part['s'], 206);
+    expect(String.fromCharCodes(part['b'] as Uint8List), 'first');
+    expect(part['z'], 14);
+    final archive = lines.firstWhere((l) => l['tag'] == 'collection')['file']!;
+    final head = await ask(friend, 'X1FRND', {'cmd': 'file', 'file': archive}, len: 2);
+    expect(head['s'], 206);
+    expect(head['z'], File(row.path!).lengthSync());
+
+    // The stranger, signed as themselves, is let into nothing.
+    expect((await ask(stranger, 'X1STRG', {'cmd': 'file', 'file': ref}, len: 4))['s'], 404);
+
+    // Somebody this holder never heard proves their key with their own
+    // identity sent along: still not a member, but their ask is noted.
+    final newcomer = key(13);
+    final pubHex = [
+      for (final b in XprsCrypto.publicKeyXOnly(newcomer)) b.toRadixString(16).padLeft(2, '0')
+    ].join();
+    final call = 'X1${NostrCrypto.deriveCallsign(pubHex)}';
+    final identity = xprsSign(
+            XprsPacket.of({'t': 'identity', 'f': call, 'ts': xprsNowTs(), 'k': NostrCrypto.encodeNpub(pubHex)}),
+            newcomer)
+        .encode();
+    Future<Map<String, Object?>> askAs(BigInt d, String from, String id) => CollectionDoor.handle([
+          xprsSign(XprsPacket.of({'t': 'command', 'f': from, 'd': 'X1OWNR', 'ts': xprsNowTs(), ...history}), d)
+              .encode(),
+          0,
+          0,
+          id,
+        ]);
+    expect((await askAs(newcomer, call, identity))['s'], 404);
+    expect([for (final a in shelf.members(x6)['asked'] as List) (a as Map)['call']], [call]);
+    // Another's identity proves nothing for the friend's callsign.
+    expect((await askAs(newcomer, 'X1FRND', identity))['s'], 404);
+    await shelf.invite(x6, call);
+    expect((await askAs(newcomer, call, identity))['s'], 200,
+        reason: 'a member whose key arrives with the ask');
+
+    // Taken out: the door closes at once.
+    expect(await shelf.removeMember(x6, 'X1FRND'), isTrue);
+    expect((await ask(friend, 'X1FRND', {'cmd': 'file', 'file': ref}, len: 4))['s'], 404);
+
+    // A moderator would be granted in the open: not for a private one yet.
+    expect(await shelf.appoint(x6, 'X1FRND'), contains('private'));
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('a kept private copy opens its files through the door, a range at a '
+      'time, checked, and serves them to nobody', () async {
+    final src = Directory('${dir.path}/diary')..createSync();
+    final page = List<int>.generate(600 << 10, (i) => (i * 7) % 251);
+    File('${src.path}/scan.bin').writeAsBytesSync(page);
+    shelf.create('c1', 'Diary', src.path, private: true);
+    final id = (await result('c1'))['id'] as String;
+    await settled();
+    final own = shelf.list().single.path!;
+
+    // A member's device keeps a copy of the catalog.
+    await shelf.stopForTest();
+    final kept = '${dir.path}/kept/copy.zx';
+    Directory('${dir.path}/kept').createSync();
+    File(own).copySync(kept);
+    final fol = XprsCollectionFollows.instance;
+    fol.sendOverride = (_) async => fail('a private follow airs nothing');
+    fol.doorHistoryOverride = (h, x6, since) async => null;
+    addTearDown(() => fol.doorHistoryOverride = null);
+    fol.rangeOverride = (h, ref, off, len) async => null;
+    await fol.follow(id, 'X1OWNR', private: true);
+    await fol.keep(id, 'X1OWNR', kept);
+    await shelf.start(dir: '${dir.path}/elsewhere');
+    final row = shelf.list().single;
+    expect(row.role, 'kept');
+    expect(row.private, isTrue);
+    expect(shelf.isPrivate(kept), isTrue, reason: 'served to nobody else');
+
+    shelf.fetchFile = (ref, from, size) async => fail('not on the open lanes');
+    final ranges = <int>[];
+    shelf.doorRange = (h, ref, off, len) async {
+      expect(h, 'X1OWNR');
+      ranges.add(off);
+      final end = off + len > page.length ? page.length : off + len;
+      return (status: 206, lines: const <String>[], bytes: Uint8List.fromList(page.sublist(off, end)), size: page.length);
+    };
+    final opened = <String>[];
+    final was = CoreHost.openFile;
+    CoreHost.openFile = (p) async {
+      opened.add(p);
+      return true;
+    };
+    addTearDown(() => CoreHost.openFile = was);
+    // The link breaks after the first range, three times running: the open
+    // stops, and the next one goes on from where the first left off.
+    var lost = 0;
+    final serve = shelf.doorRange;
+    shelf.doorRange = (h, ref, off, len) async {
+      if (off > 0 && lost < 3) {
+        lost++;
+        return null;
+      }
+      return serve(h, ref, off, len);
+    };
+    shelf.open('o0', id, 'scan.bin');
+    expect((await result('o0'))['error'], contains('could not be fetched'));
+    expect(ranges, [0]);
+    shelf.open('o1', id, 'scan.bin');
+    expect((await result('o1'))['opened'], isTrue);
+    expect(ranges, [0, 256 << 10, 512 << 10], reason: 'resumed, nothing read twice');
+    expect(File(opened.single).readAsBytesSync(), page);
+
+    // Removed from the people it is shared with: the door says no, and the
+    // open says so at once (not asked three times as if out of reach).
+    File(opened.single).deleteSync();
+    final before = ranges.length;
+    shelf.doorRange = (h, ref, off, len) async {
+      ranges.add(off);
+      return (status: 404, lines: const <String>[], bytes: null, size: 0);
+    };
+    shelf.open('o2', id, 'scan.bin');
+    expect((await result('o2'))['error'], contains('no longer shares'));
+    expect(ranges.length, before + 1);
+
+    // Not followed any more: the kept copy is no longer served (nothing
+    // would say it is private) and is gone from this device.
+    final abs = File(kept).absolute.path;
+    expect(XprsServedCollection.served.any((c) => c.path == abs), isTrue);
+    await shelf.unfollow(fol.follows.single.key);
+    expect(XprsServedCollection.served.any((c) => c.path == abs), isFalse);
+    expect(File(kept).existsSync(), isFalse);
+    expect(fol.follows, isEmpty);
   }, timeout: const Timeout(Duration(minutes: 3)));
 }

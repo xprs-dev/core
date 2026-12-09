@@ -1463,3 +1463,23 @@ per call, off the UI thread (Android: `FileHashBridge.kt`). Null where the
 platform has nothing better; then hash in a worker with `package:crypto`.
 The collection job (`collection_job_io.dart`, `['hash', id, paths]`) is the
 reference for asking it from a worker isolate.
+
+## A door for a few people: `CollectionDoor` (2026-12-09)
+
+`services/collections/collection_door_io.dart`. Serving something to named
+people only, without a shared key: the asker sends a signed `t:command` (the
+words that already exist) over a Reticulum link request to the holder's
+`xprs/wapp` destination; the holder verifies the signature against the key
+it knows for the callsign, checks `ts:` freshness, then asks its owner's
+`answer(from, ask, offset, length)` whether that callsign is let in. The link
+is end-to-end encrypted, so the answer (lines or a byte range) reaches only
+the asker. Taking somebody off the list closes it at once; nothing they hold
+lets anyone else in. Reuse it for anything private-by-person (a private
+folder, a closed group's files on demand) instead of minting a reading key.
+`CollectionDoor.handle(data)` is the whole server side, callable from tests.
+Client side: `CollectionDoor.read(holder, ref, offset, length)` tells "no
+answer" (null: ask again, a fresh link is opened) from "the door said no"
+(an answer without bytes); `history` and `range` are thin forms of it. A
+whole file through the door, resumable and hashed as it streams, is
+`XprsCollectionShelf._fetchThroughDoor` (copy its loop, not its body, for
+other doors).
