@@ -97,6 +97,7 @@ class CollectionFollow {
       this.askedMs = 0,
       this.indexOnly = false,
       this.private = false,
+      this.unsure = false,
       List<CollectionNews>? news})
       : news = news ?? [];
 
@@ -153,6 +154,11 @@ class CollectionFollow {
   /// never on the open lanes, and a kept copy is served to nobody else.
   bool private;
 
+  /// Followed from a bare reference (`@X6ABCD`), which does not say whether
+  /// the torrent is private: its holder's door is asked first, and its
+  /// answer settles it (let in: private; refused: asked on the open lanes).
+  bool unsure;
+
   String get key => '$id|$prefix';
 
   Map<String, Object?> toJson() => {
@@ -171,6 +177,7 @@ class CollectionFollow {
         'askedMs': askedMs,
         if (indexOnly) 'index': true,
         if (private) 'private': true,
+        if (unsure) 'unsure': true,
         'news': [for (final n in news) n.toJson()],
       };
 
@@ -193,6 +200,7 @@ class CollectionFollow {
       askedMs: (j['askedMs'] as num?)?.toInt() ?? 0,
       indexOnly: j['index'] == true,
       private: j['private'] == true,
+      unsure: j['unsure'] == true,
       news: [
         for (final n in (j['news'] as List? ?? const []))
           if (CollectionNews.fromJson(n) case final x?) x,
@@ -285,13 +293,17 @@ class XprsCollectionFollows {
       {String prefix = '',
       CollectionFetchMode mode = CollectionFetchMode.notify,
       String name = '',
-      bool private = false}) async {
+      bool private = false,
+      bool unsure = false}) async {
     final f = _follows.putIfAbsent('$id|$prefix',
         () => CollectionFollow(id: id, holder: holder, prefix: prefix, mode: mode));
     f
       ..holder = holder
       ..mode = mode;
     if (private) f.private = true;
+    // A follow already settled stays settled; a new one from a reference
+    // asks the door first.
+    if (unsure && !f.private && f.seen == null) f.unsure = true;
     if (name.trim().isNotEmpty) f.name = name.trim();
     await _save();
     _changes.add(f);
@@ -371,7 +383,13 @@ class XprsCollectionFollows {
     if (f == null || me.isEmpty || f.indexOnly) return false;
     final now = DateTime.now();
     final ts = _ts(now);
-    if (f.private) return _askDoor(f, ts, now);
+    if (f.private || f.unsure) {
+      final wasUnsure = f.unsure;
+      final door = await _askDoor(f, ts, now);
+      // Settled private, or private all along: the door was the ask. Refused
+      // (now open) or not reached while unsettled: the open lanes too.
+      if (f.private || !wasUnsure) return door;
+    }
     // Asked by its X6, as a group's traffic is (plan-collections §2b.5); a
     // followed folder is kept from the answer here.
     final p = XprsPacket.of({
@@ -399,6 +417,19 @@ class XprsCollectionFollows {
     if (lines == null) {
       LogService.instance.add('collections: ${f.id} at ${f.holder}: door not reached');
       return false;
+    }
+    if (lines.isEmpty && f.unsure) {
+      // Not a private torrent shared with this person: an open one, asked
+      // on the open lanes from now on.
+      f.unsure = false;
+      unawaited(_save());
+      return false;
+    }
+    if (f.unsure) {
+      f
+        ..unsure = false
+        ..private = true;
+      unawaited(_save());
     }
     if (lines.isEmpty) {
       LogService.instance.add('collections: ${f.id} at ${f.holder}: not let in');

@@ -56,6 +56,7 @@ import 'collection_pool_io.dart';
 import 'collection_job_io.dart';
 import 'collection_state_io.dart';
 import 'collection_stats_io.dart';
+import 'collection_ref.dart';
 import 'collection_served_io.dart';
 
 /// One collection on the shelf, as a screen lists it.
@@ -1045,11 +1046,67 @@ class XprsCollectionShelf {
 
   /// The file at [filePath] of collection [id] (on this device) with its
   /// metadata and companions. Answers `{"file":{..},"companions":[..]}`.
-  void describe(String req, String id, String filePath) => unawaited(() async {
+  /// The reference to [path] in collection [id] (collection_ref.dart):
+  /// answers `{"ref":"@X6..."}`, checked against this catalog so it leads
+  /// back to [path].
+  void reference(String req, String id, String path) => unawaited(() async {
+        try {
+          // [id] is the collection's X6, as the list names it.
+          await CollectionBookPool.instance.use(_localPath(id), (b) async {
+            final ref = await b.refOf(id, path);
+            // Two folders side by side whose names read alike ("Field day"
+            // and "field_day"): no reference tells them apart, and it says so.
+            final p = parseTorrentRef(ref);
+            final to = p == null || p.rest.isEmpty ? null : await b.resolveRef(p);
+            final exact = to == null || to.file || to.path == path;
+            _answer(req, {'ref': ref, if (!exact) 'exact': false});
+          });
+        } catch (e) {
+          _fail(req, e);
+        }
+      }());
+
+  /// Where reference [ref] leads in collection [id], by the best match
+  /// (XprsCollectionBook.resolveRef): `{"path":..,"whole":bool}` for a
+  /// folder, with `"file":{..}` for a file. An error when nothing matches.
+  void resolve(String req, String id, String ref) => unawaited(() async {
+        try {
+          final r = parseTorrentRef(ref.startsWith('@') || ref.contains('/in/') ? ref : '@$ref');
+          if (r == null) throw StateError('not a reference');
+          await CollectionBookPool.instance.use(_localPath(id), (b) async {
+            final at = await b.resolveRef(r);
+            if (at == null) throw StateError('nothing in it by that name');
+            final d = at.file ? await b.describe(at.path) : null;
+            _answer(req, {
+              'path': at.path,
+              'whole': at.whole,
+              if (d != null) 'file': _entryJson(d.file),
+            });
+          });
+        } catch (e) {
+          _fail(req, e);
+        }
+      }());
+
+  /// [sha], when [filePath] is empty: the file is found by the start of its
+  /// SHA-256 in hex (a torrent reference's `-1F3A9C04B2E7`).
+  void describe(String req, String id, String filePath, {String sha = ''}) => unawaited(() async {
         try {
           await CollectionBookPool.instance.use(_localPath(id), (b) async {
-            final d = await b.describe(filePath);
-            if (d == null) throw StateError('$filePath is not in the collection');
+            var at = filePath;
+            if (at.isEmpty && sha.isNotEmpty) {
+              final hex = sha.toLowerCase();
+              if (hex.length.isOdd || !RegExp(r'^[0-9a-f]{8,64}$').hasMatch(hex)) {
+                throw StateError('not a file reference');
+              }
+              at = await b.pathOfSha([
+                    for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16),
+                  ]) ??
+                  '';
+              if (at.isEmpty) throw StateError('no file of the collection has that reference');
+            }
+            final d = await b.describe(at);
+            if (d == null) throw StateError('$at is not in the collection');
             _answer(req, {
               'file': _entryJson(d.file),
               'companions': [for (final c in d.companions) _entryJson(c)],
@@ -1666,8 +1723,12 @@ class XprsCollectionShelf {
 
   /// The line a collection is passed on with (what Share writes), marked
   /// private so whoever follows it asks at the door.
+  /// What an invitation says: the torrent by name, then its reference, an
+  /// @mention (XPRS.md 7.5.2) every reader draws and an XPRS app opens. The
+  /// holder is who sent it; no gateway address in the words (a domain is
+  /// one way in, and it changes).
   String _line(String id, String name) =>
-      '${name.isEmpty ? '' : '$name \u00b7 '}$id at ${_call(self())} (private)';
+      '${name.isEmpty ? '' : '"$name" '}@${id.toUpperCase()}';
 
   /// Sends a private message (sealed, 6.2), set by the host; a test
   /// replaces it. Says what went: '' nothing.
@@ -1689,8 +1750,7 @@ class XprsCollectionShelf {
     _listChanged();
     final name = _seen[p]?.name ?? '';
     final form = sendPrivate(w,
-        'I shared my collection${name.isEmpty ? '' : ' "$name"'} with you. '
-        'In Collections, Follow a collection with this line: ${_line(id, name)}');
+        'Shared with you: ${_line(id, name)}');
     if (form.isEmpty) {
       return '$w is in, but the message could not be sealed to them: no key of theirs heard yet';
     }

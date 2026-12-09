@@ -99,6 +99,12 @@ void main() {
     expect(cam1['more'], isTrue);
     // The changed file is the new one.
     expect((await b.describe('DCIM/Cam0/p0.jpg'))?.file.size, 99);
+    // Found by the start of its hash (a torrent reference's six bytes).
+    expect(await b.pathOfSha(List.filled(6, 201)), 'top.txt');
+    expect(await b.pathOfSha(List.filled(6, 252)), 'Music/a.mp3');
+    expect(await b.pathOfSha(List.filled(6, 0)), 'DCIM/Cam2/p200.jpg'); // p0 was replaced
+    expect(await b.pathOfSha([201, 201, 201, 201, 201, 202]), isNull);
+    expect(await b.pathOfSha([201, 201, 201]), isNull); // too short to mean one file
     await b.close();
   });
 

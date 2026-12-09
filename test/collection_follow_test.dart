@@ -265,8 +265,12 @@ void main() {
       }
     }
 
-    final f = await fol.follow(id, 'X1OWNR', private: true);
+    // Followed from a bare reference (@X6...): the door is asked first, and
+    // letting this person in settles it as private.
+    final f = await fol.follow(id, 'X1OWNR', unsure: true);
     await settle(() => f.check == 'ok');
+    expect(f.private, isTrue);
+    expect(f.unsure, isFalse);
     expect(asked.first, 'X1OWNR $id');
     expect([for (final n in f.news) n.path], ['p1.txt']);
     expect(f.name, 'Diary');
@@ -285,6 +289,15 @@ void main() {
     await fol.stopForTest();
     await fol.start(path: '${dir.path}/follows.json');
     expect(fol.follows.single.private, isTrue);
+
+    // A reference to an open torrent: the door refuses, so it is asked on
+    // the open lanes, and stays open.
+    letIn = false;
+    final open = await fol.follow('X6OPEN', 'X1OWNR', unsure: true);
+    await settle(() => aired.isNotEmpty);
+    expect(open.private, isFalse);
+    expect(open.unsure, isFalse);
+    expect(aired.single, contains('only:X6OPEN'));
     fol.doorHistoryOverride = null;
   }, timeout: const Timeout(Duration(minutes: 2)));
 }

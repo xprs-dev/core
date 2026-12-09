@@ -159,6 +159,12 @@ void main() {
     await settled();
     shelf.describe('d3', id, 'Docs/notes.txt');
     expect((await result('d3'))['file']['byref'], isTrue);
+    // Found by the start of its hash, as a torrent reference names it.
+    final notesSha = sha256.convert(utf8.encode('notes')).toString();
+    shelf.describe('d4', id, '', sha: notesSha.substring(0, 12).toUpperCase());
+    expect((await result('d4'))['file']['path'], 'Docs/notes.txt');
+    shelf.describe('d5', id, '', sha: '000000000000');
+    expect((await result('d5'))['error'], contains('no file'));
 
     shelf.describe('d2', 'nope.zx', 'x');
     expect((await result('d2'))['error'], contains('not on this device'));
@@ -620,7 +626,7 @@ void main() {
     // Invited: on the roster at once, its line sent sealed to them alone.
     expect(await shelf.invite(x6, 'X1FRND'), isNull);
     expect(sealed.single.$1, 'X1FRND');
-    expect(sealed.single.$2, contains('Diary \u00b7 $x6 at X1OWNR (private)'));
+    expect(sealed.single.$2, 'Shared with you: "Diary" @$x6');
     expect(shelf.members(x6)['asked'], isEmpty);
     expect(shelf.list().single.toJson()['members'], 1);
 

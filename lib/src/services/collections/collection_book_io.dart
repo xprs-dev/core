@@ -29,6 +29,7 @@ import 'package:zx/zxdb.dart';
 
 import '../xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'collection.dart';
+import 'collection_ref.dart';
 
 class XprsCollectionBook {
   XprsCollectionBook._(this.path, this._archive) : _length = _lengthOf(path);
@@ -640,6 +641,122 @@ class XprsCollectionBook {
       for (final row in rows)
         if (row[0] != descriptorPath) _entryOf(row),
     ];
+  }
+
+  /// The path of the file whose SHA-256 starts with [prefix] (a torrent
+  /// reference carries six bytes of it, `@X6ABCD-1F3A9C04B2E7`), or null
+  /// when none does or the prefix is shorter than four bytes. A keyed range
+  /// of the hash, not a scan of the catalog; the lowest path when two share
+  /// the prefix.
+  Future<String?> pathOfSha(List<int> prefix) async {
+    if (prefix.length < 4 || prefix.length > 32) return null;
+    final lo = Uint8List.fromList(prefix);
+    final hi = Uint8List.fromList(prefix);
+    var i = hi.length - 1;
+    while (i >= 0 && hi[i] == 0xff) {
+      hi[i] = 0;
+      i--;
+    }
+    final open = i < 0; // all 0xff: no upper bound
+    if (!open) hi[i]++;
+    final rows = await _catalog(
+        open ? 'f.sha256 >= ?' : 'f.sha256 >= ? AND f.sha256 < ?', [lo, if (!open) hi],
+        tail: 'ORDER BY 1 LIMIT 2');
+    for (final row in rows) {
+      final path = row[0] as String?;
+      if (path != null && path != descriptorPath) return path;
+    }
+    return null;
+  }
+
+  /// The folder names directly under [prefix], as [level] lists them.
+  Future<List<String>> _folderNames(String prefix) async => [
+        for (final f in ((await level(prefix, max: 1000))['folders'] as List? ?? const []))
+          '${(f as Map)['name']}',
+      ];
+
+  /// Where reference [ref] (collection_ref.dart) leads in this catalog, by
+  /// the best match: a reference writes names in capitals with any other
+  /// characters as '-', and '-' also separates folders, so each way of
+  /// reading the dashes as folder names is tried against the folders that
+  /// are really there, longest name first (then by name). The first reading
+  /// that uses it all wins ([whole]); else a file whose hash starts with it;
+  /// else the deepest folder reached ([whole] false). Null: not even the
+  /// first name is here. At most [steps] folders are looked into.
+  Future<({String path, bool file, bool whole})?> resolveRef(TorrentRef ref,
+      {int steps = 64}) async {
+    if (ref.rest.isEmpty) return (path: '', file: false, whole: true);
+    final sep = ref.strict ? '/' : '-';
+    var budget = steps;
+    String? bestPath;
+    var bestUsed = 0;
+    Future<String?> walk(String prefix, String rest, int used) async {
+      if (rest.isEmpty) return prefix;
+      if (--budget < 0) return null;
+      final found = <(String, String)>[];
+      for (final name in await _folderNames(prefix)) {
+        final norm = torrentRefName(name);
+        if (norm.isNotEmpty && (rest == norm || rest.startsWith('$norm$sep'))) {
+          found.add((name, norm));
+        }
+      }
+      found.sort((a, b) {
+        final c = b.$2.length - a.$2.length;
+        return c != 0 ? c : a.$1.compareTo(b.$1);
+      });
+      for (final (name, norm) in found) {
+        final at = '$prefix$name/';
+        final u = used + norm.length + 1;
+        if (u > bestUsed) {
+          bestUsed = u;
+          bestPath = at;
+        }
+        final hit = await walk(at, rest.length == norm.length ? '' : rest.substring(norm.length + 1), u);
+        if (hit != null) return hit;
+      }
+      return null;
+    }
+
+    final whole = await walk('', ref.rest, 0);
+    if (whole != null) return (path: whole, file: false, whole: true);
+    if (ref.mayBeFile) {
+      final hex = ref.rest.toLowerCase();
+      final at = await pathOfSha([
+        for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16),
+      ]);
+      if (at != null) return (path: at, file: true, whole: true);
+    }
+    final best = bestPath;
+    return best == null ? null : (path: best, file: false, whole: false);
+  }
+
+  /// The reference to [path] in the collection called [x6]: a file
+  /// ([path] not ending in '/') by the start of its hash, a folder by its
+  /// names, '-' between them unless that would lead somewhere else here
+  /// (two folders whose names read alike), then strict ('/' between them).
+  /// A name with no letter or digit in it ends the reference at its parent.
+  Future<String> refOf(String x6, String path) async {
+    final id = x6.toUpperCase();
+    if (path.isNotEmpty && !path.endsWith('/')) {
+      final f = (await _range(path, '$path\u{0}')).firstOrNull;
+      if (f != null && f.shaHex.length >= 12) {
+        return '@$id-${f.shaHex.substring(0, 12).toUpperCase()}';
+      }
+      path = path.contains('/') ? path.substring(0, path.lastIndexOf('/') + 1) : '';
+    }
+    final names = <String>[];
+    for (final s in path.split('/')) {
+      if (s.isEmpty) continue;
+      if (torrentRefName(s).isEmpty) break;
+      names.add(s);
+    }
+    if (names.isEmpty) return '@$id';
+    final norms = [for (final n in names) torrentRefName(n)];
+    final meant = '${names.join('/')}/';
+    final dash = TorrentRef(id, norms.join('-'));
+    final r = await resolveRef(dash);
+    if (r != null && r.whole && !r.file && r.path == meant) return '$dash';
+    return '${TorrentRef(id, norms.join('/'), strict: true)}';
   }
 
   /// The file at [filePath] with what the collection knows about it, and

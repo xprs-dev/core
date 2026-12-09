@@ -1511,3 +1511,29 @@ totals are then keyed reads, never a count or sum over the catalog.
 distinct values of the leading column of a primary key one keyed read each
 (`XprsCollectionShelf._dropOrphans`): a bounded `SELECT DISTINCT` over a
 table of millions of rows.
+
+## A torrent's reference: `collection_ref.dart` + `resolveRef` / `refOf` (2026-12-09)
+
+`torrentRefName` writes a name as a mention does (capitals, accents off,
+any other run one '-'); `parseTorrentRef` reads `@X6…` or `xprs://in/x6…`.
+A mention loses case and punctuation, and '-' is both inside names and
+between them, so `XprsCollectionBook.resolveRef` finds the best match against
+the folders really there (every way of reading the dashes, longest name
+first, then a file by hash prefix, else the nearest folder with `whole:
+false`), and `refOf` writes the '-' form only when it leads back, else the
+strict '/' form. Shelf ops `reference` / `resolve`. Reuse for any name that
+has to survive being typed in capitals.
+
+## A file by the start of its hash: `XprsCollectionBook.pathOfSha` (2026-12-09)
+
+A keyed range on `xprs_refs (sha256)` (and the packed half of the catalog)
+for a prefix of four to 32 bytes: what a torrent reference's
+`-1F3A9C04B2E7` (six bytes) resolves to, behind `shelf.describe(sha:)`.
+Reuse for any short hash a person types or taps.
+
+## A follow that does not know yet whether it is private: `unsure` (2026-12-09)
+
+`XprsCollectionFollows.follow(..., unsure: true)`: the holder's door is
+asked first; let in settles it private, refused settles it open and asks on
+the open lanes. For a follow made from a bare `@X6…` reference, which does
+not say which it is.
