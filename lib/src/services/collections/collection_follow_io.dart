@@ -33,6 +33,7 @@ import '../files/capacity_governor.dart';
 import '../log_service.dart';
 import '../media/media_fetch.dart';
 import 'package:reticulum/reticulum.dart' show MediaRef, NostrCrypto;
+import '../people/xprs_people.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_files.dart' show xprsFileSha;
 import '../station/station_visits.dart';
@@ -289,8 +290,40 @@ class XprsCollectionFollows {
     final rns = RnsService.instance;
     _subs
       ..add(rns.uplinkUps.listen((_) => _askReachable()))
-      ..add(rns.relayPeerFound.listen((_) => _askReachable()));
+      ..add(rns.relayPeerFound.listen((_) => _askReachable()))
+      ..add(rns.nodeBack.listen(_holderBack));
     CoreHost.keepAlive.addTickListener(_tick);
+  }
+
+  /// When each follow was last looked at because its holder came back.
+  final Map<String, int> _backMs = {};
+
+  /// The device with Reticulum identity [idHex] is heard again: a follow
+  /// whose holder states it as theirs (6.3.3) looks now, at most once a
+  /// minute. A keep that missed its holder waited six hours for its cadence
+  /// (an archiver's index none at all), while the holder, a desktop that
+  /// had just reconnected, was a link away (bench 2026-12-09).
+  void _holderBack(String idHex) {
+    if (_follows.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final ids = <String, bool>{};
+    for (final f in _follows.values) {
+      final h = f.holder;
+      if (h.isEmpty || f.private) continue;
+      final mine = ids[h] ??= XprsPeople.instance
+          .reachCall(h, XprsIdType.reticulum)
+          .contains(idHex);
+      if (!mine) continue;
+      if (_keeping.contains(f.key)) {
+        _keepAgain.add(f.key);
+        continue;
+      }
+      if (now - (_backMs[f.key] ?? 0) < 60000) continue;
+      _backMs[f.key] = now;
+      if (_backMs.length > 1024) _backMs.remove(_backMs.keys.first);
+      LogService.instance.add('collections: ${f.id}: ${f.holder} is back, looking again');
+      unawaited(f.indexOnly ? keepNow(f.key) : askNow(f.key));
+    }
   }
 
   /// Follows [prefix] of collection [id] at [holder] ('' for all of it).
@@ -750,8 +783,14 @@ class XprsCollectionFollows {
       return false;
     } finally {
       _keeping.remove(key);
+      // Its holder came back while this one was reading elsewhere: once
+      // more, now that the holder is a link away.
+      if (_keepAgain.remove(key)) unawaited(keepNow(key));
     }
   }
+
+  /// Keeps whose holder came back while they were running ([_holderBack]).
+  final Set<String> _keepAgain = {};
 
   /// In a worker: the copy's [have] bytes and the tail after them, checked
   /// as one file of [size] bytes from the trusted [root] (from the start

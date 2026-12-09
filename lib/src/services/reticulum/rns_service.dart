@@ -278,6 +278,17 @@ class RnsService {
   Stream<void> get relayPeerFound => _relayPeerFound.stream;
   final StreamController<void> _relayPeerFound =
       StreamController<void>.broadcast();
+
+  /// A node heard: its first announce this run, its first after ten
+  /// minutes of silence, or its first on another interface (a device that
+  /// reconnected; a hub's replay of its old announce came first) — its
+  /// identity hash. Whoever waits on a device that
+  /// was out of reach listens: a keep whose holder was not reached asks
+  /// again when the holder is back, not at its six-hourly cadence
+  /// (XprsCollectionFollows).
+  Stream<String> get nodeBack => _nodeBack.stream;
+  final StreamController<String> _nodeBack =
+      StreamController<String>.broadcast();
   // Per-uplink last-inbound wall-clock, keyed by the uplink's via tag
   // ('tcp:host:port'). The global _lastInboundMs above masks a single wedged hub
   // when another hub is still trickling packets; this lets the watchdog spot and
@@ -2564,6 +2575,11 @@ class RnsService {
     // then goes silent — yet we stamp lastSeen=now on receipt, so "heard
     // recently" alone wrongly marks it reachable. So we require a re-announce
     // spread over time before treating a node as reachable (see graphSnapshot).
+    if (n.firstHeardMs == 0 ||
+        now - n.lastSeenMs > 600000 ||
+        (n.via.isNotEmpty && n.via != via)) {
+      _nodeBack.add(key);
+    }
     if (n.firstHeardMs == 0) n.firstHeardMs = now;
     n.heardCount++;
     n.lastSeenMs = now;
