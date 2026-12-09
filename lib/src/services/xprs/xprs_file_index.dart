@@ -66,6 +66,11 @@ class XprsFileIndex {
   /// True when [p]'s signature verifies under its author's key.
   bool Function(XprsPacket p)? verified;
 
+  /// Works out [p]'s signature off this isolate when [verified] would have
+  /// to do it here; null when it is already known (or cannot be). [offer]
+  /// then waits for it and offers the record again (performance.md 8.34).
+  Future<void>? Function(XprsPacket p)? warm;
+
   int said = 0, heldBack = 0, noted = 0;
   final LinkedHashSet<String> _saidOf = LinkedHashSet<String>();
   int _windowMs = 0, _inWindow = 0;
@@ -117,7 +122,7 @@ class XprsFileIndex {
   void Function(XprsPacket p, String shaHex, String holder)? onRecord;
 
   /// Feed one packet the funnel accepted. True when a holder was noted.
-  bool offer(XprsPacket p) {
+  bool offer(XprsPacket p, {bool warmed = false}) {
     final sha = recordOf(p);
     final k = keep;
     final heard = onRecord;
@@ -128,6 +133,13 @@ class XprsFileIndex {
     final held = holdersOf?.call(sha) ?? const <String>[];
     final known = held.contains(from) || held.length >= maxHolders;
     if (known && heard == null) return false;
+    if (!warmed) {
+      final w = warm?.call(p);
+      if (w != null) {
+        w.whenComplete(() => offer(p, warmed: true));
+        return false;
+      }
+    }
     if (!(verified?.call(p) ?? false)) {
       // Its author's key may still be on its way: the archivers' hand-on
       // keeps the record and offers it again (XprsArchiverPush.keyLearned).

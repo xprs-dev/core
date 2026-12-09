@@ -1574,11 +1574,13 @@ class XprsPublisher {
     }
     // Which Reticulum identity this device answers on, said by its X3. Rare
     // like the other statements: when it changed, else once a day.
-    final ret = deviceReticulumWire();
+    // Signed only when it is to be aired: it was signed at every airing
+    // and thrown away (0.8% of TANK2's main isolate, 2026-12-09).
     final h = RnsService.instance.identityHex ?? '';
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    if (ret != null &&
-        (h != _retStated || nowMs - _retStatedAt > 24 * 3600 * 1000)) {
+    final due = h != _retStated || nowMs - _retStatedAt > 24 * 3600 * 1000;
+    final ret = due ? deviceReticulumWire() : null;
+    if (ret != null) {
       _retStated = h;
       _retStatedAt = nowMs;
       final air = await _fanOut([ret], slot: 'identity:reticulum');

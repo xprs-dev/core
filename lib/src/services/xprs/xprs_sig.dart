@@ -243,6 +243,16 @@ XprsSigState _verifyOne(XprsPacket p, Uint8List? pubXonly) {
 
 final Map<String, XprsSigState> _verdicts = {};
 
+/// Whether [xprsVerify] for [p] under [pubXonly] is a lookup now (or needs
+/// no curve at all): what decides if a caller that can wait should first
+/// [xprsWarmVerdict] on the crypto worker.
+bool xprsVerdictKnown(XprsPacket p, Uint8List? pubXonly) {
+  final s = p['sig'];
+  if (s == null || pubXonly == null || p.has('n')) return true;
+  final digest = xprsSignedDigest(p);
+  return _verdicts.containsKey('${HEX.encode(digest)}|$s|${HEX.encode(pubXonly)}');
+}
+
 /// Work out the verdict for [p] under [pubXonly] on the crypto worker, so a
 /// later [xprsVerify] for the same packet is a lookup. For work that can
 /// wait a moment and comes in bulk (the archive's periodic write): what must

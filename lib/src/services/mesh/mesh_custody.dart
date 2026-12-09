@@ -688,7 +688,10 @@ class MeshCustodyDelegate implements MeshSessionDelegate {
         // Our own outbound copy is sending, not carrying: none of the
         // limits on other people's mail apply to it.
         ours: from.toUpperCase() == self,
-        setKey: setKey)) {
+        setKey: setKey,
+        // Overheard, not handed to us: nobody was told we hold it, so it
+        // joins the gathered commit (MeshStore.commitWindow).
+        durable: false)) {
       parked = true;
       MeshCustodyCounters.parked++;
       LogService.instance.add('Mesh: parked ${am.isEmpty ? "msg" : am} '

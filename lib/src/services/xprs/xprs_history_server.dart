@@ -104,6 +104,9 @@ class XprsHistoryServer {
   Future<List<XprsPacket>?> Function(String x6, String who, int? sinceMs, {String invite})?
       memberCollectionHistory;
 
+  /// When a `q:identity` was last answered (once a minute at most).
+  int _identityAnsweredMs = 0;
+
   /// A collection question is answered at most this often per asker,
   /// collection and folder.
   static const Duration collectionAskEvery = Duration(minutes: 1);
@@ -364,6 +367,12 @@ class XprsHistoryServer {
     // one advert and saves a peer half an hour of being unable to check a
     // single signature of ours.
     if ((p['q'] ?? '') == 'identity') {
+      // Once a minute at most, whoever asks: the answer is aired, so one
+      // airing answers every asker in reach, and each one signed every
+      // binding this device holds again on the isolate that draws.
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - _identityAnsweredMs < 60000) return;
+      _identityAnsweredMs = now;
       unawaited(XprsPublisher.instance.publishIdentity());
       return;
     }

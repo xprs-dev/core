@@ -131,9 +131,17 @@ class CoreState {
   /// "told once per packet", which would cost more than the poll.
   static const Duration window = Duration(milliseconds: 250);
 
+  /// The station table and traffic ring move with every packet heard: on a
+  /// busy LAN several a second. A reader of it redraws whole lists (the XPRS
+  /// and Mesh screens), so it is told at most once a second; every other
+  /// topic keeps [window].
+  static const Duration monitorWindow = Duration(seconds: 1);
+
   final Map<String, int> _revision = {};
   final Set<String> _pending = {};
   Timer? _flush;
+  bool _monitorPending = false;
+  Timer? _monitorFlush;
 
   static int published = 0;
   static int coalesced = 0;
@@ -153,8 +161,21 @@ class CoreState {
     // deliver it. Silence has to cost nothing for any of this to be an
     // improvement on the poll it replaces.
     if (!WappEventBroker.instance.hasSubscriber(topic)) return;
+    if (topic == monitor) {
+      if (_monitorPending) coalesced++;
+      _monitorPending = true;
+      _monitorFlush ??= Timer(monitorWindow, _flushMonitor);
+      return;
+    }
     if (!_pending.add(topic)) coalesced++;
     _flush ??= Timer(window, _flushNow);
+  }
+
+  void _flushMonitor() {
+    _monitorFlush = null;
+    if (!_monitorPending) return;
+    _monitorPending = false;
+    _publish(monitor);
   }
 
   /// Current revision of [topic] — what the last publication carried.
@@ -166,14 +187,18 @@ class CoreState {
     final due = _pending.toList();
     _pending.clear();
     for (final topic in due) {
-      final rev = _revision[topic] ?? 0;
-      WappEventBroker.instance
-          .publish('core', topic, jsonEncode({'topic': topic, 'rev': rev}));
-      published++;
-      try {
-        onPublish?.call(topic, rev);
-      } catch (_) {}
+      _publish(topic);
     }
+  }
+
+  void _publish(String topic) {
+    final rev = _revision[topic] ?? 0;
+    WappEventBroker.instance
+        .publish('core', topic, jsonEncode({'topic': topic, 'rev': rev}));
+    published++;
+    try {
+      onPublish?.call(topic, rev);
+    } catch (_) {}
   }
 
   /// Publish whatever is pending right now instead of at the end of the
@@ -182,11 +207,16 @@ class CoreState {
   void flushForTest() {
     _flush?.cancel();
     _flushNow();
+    _monitorFlush?.cancel();
+    _flushMonitor();
   }
 
   static void debugReset() {
     instance._flush?.cancel();
     instance._flush = null;
+    instance._monitorFlush?.cancel();
+    instance._monitorFlush = null;
+    instance._monitorPending = false;
     instance._pending.clear();
     instance._revision.clear();
     published = 0;

@@ -28,7 +28,9 @@
  * DECISION: which radio to answer on, whether to relay, what to hold. Those
  * stay in the core (docs/architecture.md §1), and none of them is a field.
  */
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import '../events/wapp_event_broker.dart';
 import '../log_service.dart';
@@ -322,12 +324,33 @@ class WappDelivery {
       noSubscriber++;
       return 0;
     }
-    final sig = p.has('sig')
-        ? xprsVerify(p,
-                XprsArchive.instance.keyResolver
-                    ?.call(NostrCrypto.bareCallsign(p['f'] ?? '')))
-            .name
-        : XprsSigState.unsigned.name;
+    final key = p.has('sig')
+        ? XprsArchive.instance.keyResolver
+            ?.call(NostrCrypto.bareCallsign(p['f'] ?? ''))
+        : null;
+    // The curve on the crypto worker, not here: a new packet's check was
+    // tens of ms of pure Dart on the isolate that draws, for every packet a
+    // wapp subscribed to (a busy LAN is several a second). Delivered once
+    // the verdict is known; a shed check is done here as before.
+    if (verifyOffThread && key != null && !xprsVerdictKnown(p, key)) {
+      offThread++;
+      unawaited(xprsWarmVerdict(p, key).whenComplete(
+          () => _deliverChecked(p, topic, key, bearer: bearer, forUs: forUs, rssi: rssi, request: request)));
+      return 0;
+    }
+    return _deliverChecked(p, topic, key, bearer: bearer, forUs: forUs, rssi: rssi, request: request);
+  }
+
+  /// Check signatures on the crypto worker before delivering (the app and
+  /// the server set it once the worker can run; tests deliver at once).
+  static bool verifyOffThread = false;
+
+  /// Packets whose signature was checked off this isolate before delivery.
+  static int offThread = 0;
+
+  int _deliverChecked(XprsPacket p, String topic, Uint8List? key,
+      {required String bearer, required bool forUs, required int rssi, required bool request}) {
+    final sig = p.has('sig') ? xprsVerify(p, key).name : XprsSigState.unsigned.name;
     if (forUs && sig == XprsSigState.unverified.name) {
       unknownSigner++;
       final who = NostrCrypto.bareCallsign(p['f'] ?? '');

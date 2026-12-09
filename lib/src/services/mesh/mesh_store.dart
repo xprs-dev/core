@@ -18,6 +18,7 @@
  * sweep drops expired rows, then archives oldest-first, then in-transit
  * lowest-urgency-oldest-first ([MeshUrgency]).
  */
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -84,6 +85,10 @@ class MeshStore {
   /// bearer, not to one that has it on the LAN, and only what is worth
   /// carrying (XprsCopyLedger). Null hands it over, as before.
   bool Function(String key, Uint8List wire, String peer)? mayMule;
+
+  /// Whether [peer] already took a copy of [key] (the copy ledger): asked of
+  /// every relayed or carried row before it is offered again.
+  bool Function(String key, String peer)? handedTo;
 
   /// Whether this device carries other people's mail at all.
   ///
@@ -197,6 +202,9 @@ class MeshStore {
           tries INTEGER NOT NULL DEFAULT 0,
           at INTEGER NOT NULL
         )''');
+      _received = {
+        for (final r in db.select('SELECT am FROM received_ams')) r['am'] as String,
+      };
       _db = db;
     } catch (e) {
       _db = null;
@@ -207,11 +215,77 @@ class MeshStore {
   }
 
   void close() {
+    commitNow();
+    _received = null;
+    _pending = _pendingWas = null;
     _db?.dispose();
     _db = null;
   }
 
   static int _now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  // --- one commit per burst ------------------------------------------------
+  //
+  // Every statement used to be its own commit: compress, encrypt and write a
+  // new generation of the file, on the isolate that draws, several times for
+  // each packet heard (a received id, a release counter, a retry counter).
+  // On a Hotwav with 20,000 received ids and 500 parked messages that was
+  // most of the 150 ms each heard packet cost (2026-12-09). Bookkeeping now
+  // gathers into one transaction committed [commitWindow] after its first
+  // write; reads on this connection see it at once. Taking custody of
+  // somebody's message ([offer], [reArm]) and our own outgoing queue
+  // ([txPut]) still commit before returning: a kill must not lose a message
+  // we said we hold.
+
+  static const Duration commitWindow = Duration(milliseconds: 200);
+  Timer? _commitTimer;
+
+  /// Bookkeeping commits fired, and statements they carried, for /api/status.
+  int commits = 0, gathered = 0;
+
+  /// Join (or open) the gathered transaction before a bookkeeping write.
+  void _gather(ZxSqlDb db) {
+    _pending = null;
+    gathered++;
+    if (db.inTransaction) return;
+    db.execute('BEGIN IMMEDIATE');
+    _commitTimer = Timer(commitWindow, commitNow);
+  }
+
+  /// Commit what was gathered: at the window's end, before a write that must
+  /// last, and at close.
+  void commitNow() {
+    _commitTimer?.cancel();
+    _commitTimer = null;
+    final db = _db;
+    if (db == null || !db.inTransaction) return;
+    try {
+      db.execute('COMMIT');
+      commits++;
+    } catch (e) {
+      // ignore: avoid_print
+      print('MeshStore: commit failed: $e');
+      try {
+        db.execute('ROLLBACK');
+      } catch (_) {}
+    }
+  }
+
+  /// A write that must be on disk before the caller goes on: the gathered
+  /// ones go with it, in the same commit.
+  void _durable(ZxSqlDb db, void Function() write, {bool commit = true}) {
+    _pending = null;
+    if (!db.inTransaction) {
+      write();
+      return;
+    }
+    write();
+    if (commit) commitNow();
+  }
+
+  /// [pendingCount], kept until the next write to the store. It was a COUNT
+  /// over the table for every beacon, status read and low-urgency offer.
+  int? _pending;
 
   /// Content pseudo-key for frames without an am token.
   static String contentKey(Uint8List wire) {
@@ -240,6 +314,9 @@ class MeshStore {
     /// ts)`, through xprsSetKey). One receipt for any member releases them
     /// all -- see [purgeAm].
     String setKey = '',
+    /// On disk before returning: custody a sender was told we took. False
+    /// for a frame only overheard, which joins the gathered commit.
+    bool durable = true,
   }) {
     final db = _db;
     if (db == null || wire.length > maxWire) return false;
@@ -258,7 +335,8 @@ class MeshStore {
     }
     final from = sender.toUpperCase();
     if (!ours && !_admitOthers(db, from)) return false;
-    db.execute(
+    if (!durable) _gather(db);
+    _durable(db, () => db.execute(
       'INSERT INTO mesh_store(am,target,sender,wire,ts,size,urg,state,setk) '
       'VALUES(?,?,?,?,?,?,?,?,?)',
       [
@@ -272,7 +350,7 @@ class MeshStore {
         inTransit ? 0 : 1,
         setKey,
       ],
-    );
+    ), commit: durable);
     return true;
   }
 
@@ -323,6 +401,12 @@ class MeshStore {
       String content, int tries, int at) {
     final db = _db;
     if (db == null || key.isEmpty) return;
+    // Gathered: the retry queue is a second chance, not the message's only
+    // copy (the sender's own store keeps it), and a receipt lost to a kill
+    // inside the window is answered again when the copy comes back
+    // (MeshCourier._reacknowledge). Each send committed alone was 3.6% of
+    // TANK2's main isolate.
+    _gather(db);
     db.execute(
       'INSERT OR REPLACE INTO tx_outbound(key,dest,packed,title,content,tries,at) '
       'VALUES(?,?,?,?,?,?,?)',
@@ -334,6 +418,7 @@ class MeshStore {
   void txAdvance(String key, int tries, int at) {
     final db = _db;
     if (db == null || key.isEmpty) return;
+    _gather(db);
     db.execute(
         'UPDATE tx_outbound SET tries=?, at=? WHERE key=?', [tries, at, key]);
   }
@@ -342,6 +427,7 @@ class MeshStore {
   void txDrop(String key) {
     final db = _db;
     if (db == null || key.isEmpty) return;
+    _gather(db);
     db.execute('DELETE FROM tx_outbound WHERE key=?', [key]);
   }
 
@@ -383,6 +469,7 @@ class MeshStore {
   int purgeAm(String am) {
     final db = _db;
     if (db == null || am.isEmpty) return 0;
+    _gather(db);
     // The whole SET, not the one part. A split message is delivered or not at
     // all (7.6: a partial message is never displayed), so a receipt for any
     // member of a set says the reader has the message and every part of it can
@@ -412,12 +499,7 @@ class MeshStore {
   static const int inTransitMax = 4000; // ~1.9 MB of wire at maxWire
 
   /// Rows still owed delivery.
-  int countPending() {
-    final db = _db;
-    if (db == null) return 0;
-    final r = db.select('SELECT COUNT(*) c FROM mesh_store WHERE state = 0');
-    return (r.first['c'] as int?) ?? 0;
-  }
+  int countPending() => pendingCount();
 
   /// Take an archived row back into transit.
   ///
@@ -437,13 +519,16 @@ class MeshStore {
         db.select('SELECT state FROM mesh_store WHERE am = ?', [key]);
     if (rows.isEmpty) return false;
     if ((rows.first['state'] as int? ?? 0) == 0) return false;
-    db.execute('UPDATE mesh_store SET state = 0, ts = ? WHERE am = ?',
-        [_now(), key]);
+    _durable(db, () => db.execute('UPDATE mesh_store SET state = 0, ts = ? WHERE am = ?',
+        [_now(), key]));
     return true;
   }
 
   void markArchived(String key) {
-    _db?.execute('UPDATE mesh_store SET state = 1 WHERE am = ?', [key]);
+    final db = _db;
+    if (db == null) return;
+    _gather(db);
+    db.execute('UPDATE mesh_store SET state = 1 WHERE am = ?', [key]);
   }
 
   /// Rows to release to [target] right now, newest first, **carried mail
@@ -583,7 +668,10 @@ class MeshStore {
 
   /// Record a release ATTEMPT against [key]. Not a delivery.
   void noteReleased(String key, {int? nowMs}) {
-    _db?.execute(
+    final db = _db;
+    if (db == null) return;
+    _gather(db);
+    db.execute(
         'UPDATE mesh_store SET relts = ?, reln = reln + 1 WHERE am = ?',
         [nowMs ?? _now(), key]);
   }
@@ -704,6 +792,13 @@ class MeshStore {
             true;
       }
       if (!give) continue;
+      // Never the same copy to the same station twice, whichever branch
+      // chose it. `own` above knows only the active callsign, while the
+      // hand-over (custodyTransferred) keeps mail written under any of our
+      // names in transit: mail of an alias went to the next hop without the
+      // ledger being asked, stayed in transit, and went again at every
+      // session (Hotwav to X1EPZ2, 66 times in 100 s, 2026-12-09).
+      if (handedTo?.call(r['am'] as String, p) ?? false) continue;
       take(r);
       if (out.length >= max) break;
     }
@@ -750,16 +845,33 @@ class MeshStore {
   int pendingCount() {
     final db = _db;
     if (db == null) return 0;
-    final r = db.select('SELECT COUNT(*) c FROM mesh_store WHERE state = 0');
-    return r.first['c'] as int;
+    // A number for a beacon trailer, a status line and the low-urgency
+    // limit: a second old is exact enough, and a write per overheard frame
+    // made it a COUNT per frame (3.3% of TANK2's main isolate).
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final known = _pending ?? _pendingWas;
+    if (known != null && now - _pendingAt < 1000) return known;
+    final n = (db
+            .select('SELECT COUNT(*) c FROM mesh_store WHERE state = 0')
+            .first['c'] as int?) ??
+        0;
+    _pending = _pendingWas = n;
+    _pendingAt = now;
+    return n;
   }
+
+  int? _pendingWas;
+  int _pendingAt = 0;
 
   // --- received side ---------------------------------------------------------
 
   /// Record an am WE received (feeds the have-bloom + duplicate check).
   void recordReceivedAm(String am) {
-    if (am.isEmpty) return;
-    _db?.execute(
+    final db = _db;
+    if (am.isEmpty || db == null) return;
+    _gather(db);
+    _received?.add(am);
+    db.execute(
         'INSERT OR REPLACE INTO received_ams(am, ts) VALUES(?, ?)',
         [am, _now()]);
   }
@@ -767,8 +879,16 @@ class MeshStore {
   bool wasReceived(String am) {
     final db = _db;
     if (db == null || am.isEmpty) return false;
+    final known = _received;
+    if (known != null) return known.contains(am);
     return storeExists(db, 'SELECT 1 FROM received_ams WHERE am = ?', [am]);
   }
+
+  /// Every received id, in memory: asked for every frame overheard and every
+  /// delivery (3.3% of TANK2's main isolate as one indexed read each). Read
+  /// once at [init]; a sweep that ages rows out ages them here too. Tens of
+  /// thousands of short strings, a few MB at the very most.
+  Set<String>? _received;
 
   /// The beacon have-digest: bloom over ams received in the last ~24 h.
   Uint8List buildHaveBloom() {
@@ -793,6 +913,7 @@ class MeshStore {
       final key = r['am'] as String;
       if (key.startsWith('c:')) continue;
       if (meshBloomHas(bloom, key)) {
+        _gather(db);
         db.execute('DELETE FROM mesh_store WHERE am = ?', [key]);
         purged++;
       }
@@ -803,7 +924,10 @@ class MeshStore {
   // --- bulk handover records ---------------------------------------------------
 
   void recordBulkHandover(String shaHex, String target, String peer) {
-    _db?.execute(
+    final db = _db;
+    if (db == null) return;
+    _gather(db);
+    db.execute(
         'INSERT OR REPLACE INTO bulk_handover(sha,target,peer,ts) VALUES(?,?,?,?)',
         [shaHex, target.toUpperCase(), peer.toUpperCase(), _now()]);
   }
@@ -814,7 +938,10 @@ class MeshStore {
   /// peer twice. But a peer that ASKS for the file again is telling us it does
   /// not have it, and that outranks our record of having sent it.
   void clearBulkHandover(String shaHex, String target) {
-    _db?.execute('DELETE FROM bulk_handover WHERE sha = ? AND target = ?',
+    final db = _db;
+    if (db == null) return;
+    _gather(db);
+    db.execute('DELETE FROM bulk_handover WHERE sha = ? AND target = ?',
         [shaHex, target.toUpperCase()]);
   }
 
@@ -842,6 +969,7 @@ class MeshStore {
     final db = _db;
     if (db == null) return;
     // One commit for the whole sweep (each statement alone would be one).
+    _pending = null;
     db.transaction(() => _sweep(db));
   }
 
@@ -855,6 +983,11 @@ class MeshStore {
         [pendingRowsMax]);
     db.execute(
         'DELETE FROM received_ams WHERE ts < ?', [now - receivedWindowS * 2]);
+    if (db.updatedRows > 0) {
+      _received = {
+        for (final r in db.select('SELECT am FROM received_ams')) r['am'] as String,
+      };
+    }
     db.execute('DELETE FROM bulk_handover WHERE ts < ?', [now - retentionS]);
     var total = (db.select('SELECT COALESCE(SUM(size),0) s FROM mesh_store')
         .first['s'] as int);

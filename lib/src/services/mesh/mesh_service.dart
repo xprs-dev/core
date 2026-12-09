@@ -234,6 +234,17 @@ class MeshService {
   /// True when [p] verifies under the key this station holds for its
   /// author. Our own packets are ours: a station never hears its own
   /// identity, and it signed them a moment ago.
+  /// [_signedByItsAuthor]'s curve, on the crypto worker: null when there is
+  /// nothing to work out here (our own, a moderator's act, a key not held,
+  /// a verdict already known).
+  Future<void>? _warmAuthorSig(XprsPacket p) {
+    final from = NostrCrypto.bareCallsign(p['f'] ?? '').toUpperCase();
+    if (from.isEmpty || p.type == 'moderate') return null;
+    final key = XprsArchive.instance.keyResolver?.call(from);
+    if (key == null || xprsVerdictKnown(p, key)) return null;
+    return xprsWarmVerdict(p, key);
+  }
+
   bool _signedByItsAuthor(XprsPacket p) {
     final from = NostrCrypto.bareCallsign(p['f'] ?? '').toUpperCase();
     if (from.isEmpty) return false;
@@ -872,6 +883,9 @@ class MeshService {
         // the only route ran through the BLE 0x41 custody tap, so anything a
         // station replayed on 0x58 — which is every history replay — was
         // archived and never seen again.
+        // A wapp's packets are checked on the crypto worker before they are
+        // handed on, not on this isolate (performance.md 8.34).
+        WappDelivery.verifyOffThread = true;
         XprsIngest.onDeliver = (p, bearer) {
           // This IS the funnel's delivery hook (XprsIngest.onDeliver): the
           // packet has already come through the door to get here.
@@ -914,7 +928,8 @@ class MeshService {
           ..prune = ((n) => mediaArchive.pruneSources('callsign', n))
           ..holdersOf =
               ((sha) => xprsKnownHolders(mediaArchive, sha, max: XprsFileIndex.maxHolders))
-          ..verified = _signedByItsAuthor;
+          ..verified = _signedByItsAuthor
+          ..warm = _warmAuthorSig;
         // Every lane says when its bytes move, so a progress bar redraws on
         // arrival instead of polling (MediaFetch.noteBytes coalesces).
         XprsInlineAsm.instance.onBytes = MediaFetch.instance.noteBytes;
@@ -1256,6 +1271,7 @@ class MeshService {
           ..canHand = XprsPublisher.instance.canHandTo
           ..nearbyArchivers = _nearbyArchivers;
         MeshStore.instance.mayMule = _mayMule;
+        MeshStore.instance.handedTo = XprsCopyLedger.instance.has;
         XprsMailbox.instance
           // REACHABLE MEANS THIS station, not "some station".
           //

@@ -1114,7 +1114,23 @@ class XprsMonitor {
   }
 
   /// The ring, oldest first, as the wapp's traffic log.
-  String trafficJson() => jsonEncode(_ring.map((s) => s.toJson()).toList());
+  String trafficJson() {
+    final b = StringBuffer('[');
+    var first = true;
+    for (final s in _ring) {
+      if (!first) b.write(',');
+      first = false;
+      b.write(_sightingJson[s] ??= jsonEncode(s.toJson()));
+    }
+    b.write(']');
+    return b.toString();
+  }
+
+  /// A sighting's JSON, made once: a sighting never changes, and every read
+  /// of the ring re-parsed each of its 200 wires (with the codec's regular
+  /// expressions) to say the same thing again. 7% of TANK2's main isolate
+  /// on 2026-12-09, at every redraw of the traffic screen.
+  final Expando<String> _sightingJson = Expando('sighting-json');
 
   /// Counters for `/api/status`, so this is checkable without a wapp.
   Map<String, dynamic> statusJson() => {

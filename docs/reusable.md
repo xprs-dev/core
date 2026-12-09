@@ -1606,3 +1606,23 @@ callsign alone; no new words.
 (`ZxArchive.open(version:)`). `resolveRef` returns `generation` (0 = now).
 A future "keep versions of my own files" setting only has to pack changed
 own files; nothing else changes.
+
+## One commit per burst on a store the main isolate writes: `MeshStore._gather` (2026-12-09)
+
+A zx statement outside a transaction is a whole commit (LZ4, AES, a new
+generation) and drops the read cache. For bookkeeping written several times
+per packet, open `BEGIN IMMEDIATE` on the first write and commit from a
+one-shot `Timer(commitWindow)` (200 ms), `commitNow()` also before a write
+that must be on disk (`_durable`) and at `close()`. Reads on the same
+connection see the open transaction. Copy it for any store the main isolate
+writes per event; a store that is written in bulk wants `StoreWorker`
+instead (performance.md 8.28, 8.34).
+
+## Check a signature off the main isolate, then act: `xprsVerdictKnown` + `xprsWarmVerdict` (2026-12-09)
+
+`xprsVerdictKnown(p, key)` says whether `xprsVerify` would be a lookup;
+when not, `xprsWarmVerdict(p, key)` works it out on the crypto worker and
+`xprsVerify` afterwards is the lookup (a shed check falls back inline). Used
+by `WappDelivery` (deliver once the verdict is known) and `XprsFileIndex`
+(`warm`, offer again once it is). Any receive-path consumer that can wait a
+few ms uses this pair rather than `xprsVerify` alone.
