@@ -142,6 +142,12 @@ class XprsFileServer {
   bool Function(String shaHex, String requester, {required bool sigVerified})?
       authorize;
 
+  /// The bytes of [shaHex] for [who] (a callsign a session or a signature
+  /// proved) when they are a member of a private collection that lists it,
+  /// within the part they were let into; null otherwise. Set by the
+  /// collections; what a browser asks through the station API.
+  XprsHeldFile? Function(String shaHex, String who)? memberFile;
+
   /// Files pinned explicitly, by digest. Consulted before the resolvers, so an
   /// operator (or a bench run) can offer one file without displacing whatever
   /// service owns the dynamic lookup.

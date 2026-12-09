@@ -19,6 +19,8 @@ import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:xprs_core/src/platform/core_host.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
+import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
+import 'package:xprs_core/src/services/log_service.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
@@ -724,6 +726,95 @@ void main() {
 
     // A moderator would be granted in the open: not for a private one yet.
     expect(await shelf.appoint(x6, 'X1FRND'), contains('private'));
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('a member let into one folder hears of and gets only what is under it; '
+      'an invitation link lets a browser in until it is cancelled', () async {
+    BigInt key(int seed) {
+      final r = Random(seed);
+      var d = BigInt.zero;
+      for (var i = 0; i < 31; i++) {
+        d = (d << 8) | BigInt.from(r.nextInt(256));
+      }
+      return d + BigInt.one;
+    }
+
+    final friend = key(21);
+    shelf.keyFor = (c) => c == 'X1FRND' ? XprsCrypto.publicKeyXOnly(friend) : null;
+    shelf.self = () => 'X1OWNR';
+    final sealed = <String>[];
+    shelf.sendPrivate = (to, text) {
+      sealed.add(text);
+      return 'x';
+    };
+    final src = Directory('${dir.path}/trip')..createSync();
+    File('${src.path}/Photos/Saturday/one.txt')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('saturday picture');
+    File('${src.path}/Notes/plan.txt')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('the secret plan');
+    shelf.create('c1', 'Trip', src.path, private: true);
+    final x6 = (await result('c1'))['id'] as String;
+    await settled();
+    Future<String> refOf(String path) async {
+      shelf.describe('d$path', x6, path);
+      return (await result('d$path'))['file']['ref'] as String;
+    }
+
+    final photo = await refOf('Photos/Saturday/one.txt'), plan = await refOf('Notes/plan.txt');
+
+    Future<Map<String, Object?>> ask(Map<String, String> f, {int len = 0}) => CollectionDoor.handle([
+          xprsSign(XprsPacket.of({'t': 'command', 'f': 'X1FRND', 'd': 'X1OWNR', 'ts': xprsNowTs(), ...f}),
+                  friend)
+              .encode(),
+          0,
+          len,
+        ]);
+
+    expect(await shelf.invite(x6, 'X1FRND', under: 'Photos/../x'), 'not a folder of it');
+    expect(await shelf.invite(x6, 'X1FRND', under: 'Photos'), isNull);
+    expect(sealed.single, 'Shared with you: "Trip" @$x6/PHOTOS');
+    expect((shelf.members(x6)['members'] as List).single['under'], 'Photos/');
+    final got = await ask({'cmd': 'history', 'only': x6});
+    expect(got['s'], 200, reason: LogService.instance.tail(400).where((e) => e.contains('collections')).join('\n'));
+    final lines = [for (final w in got['w'] as List) XprsPacket.parse(w as String)!];
+    expect({for (final l in lines) if (l['m']?.endsWith('.txt') ?? false) l['m']}, {'Photos/Saturday/one.txt'});
+    expect((await ask({'cmd': 'file', 'file': photo}, len: 8))['s'], 206);
+    expect((await ask({'cmd': 'file', 'file': plan}, len: 8))['s'], 404, reason: 'outside the folder');
+    final archive = lines.firstWhere((l) => l['tag'] == 'collection')['file']!;
+    expect((await ask({'cmd': 'file', 'file': archive}, len: 2))['s'], 404,
+        reason: 'the archive holds everything: no whole copy for a folder guest');
+
+    // Invited again to the whole: the folder limit goes.
+    await shelf.invite(x6, 'X1FRND');
+    expect((await ask({'cmd': 'file', 'file': plan}, len: 8))['s'], 206);
+
+    // A link: a browser's proven callsign comes in by it, to its folder.
+    final link = await shelf.makeLink(x6, under: 'Notes/');
+    expect(link, startsWith('https://xprs.dev/in/x1ownr/${x6.toLowerCase()}#invite='));
+    final secret = link.split('#invite=').last;
+    final web = XprsHistoryServer.instance.memberCollectionHistory!;
+    expect(await web(x6, 'X1BRWS', null), isNull, reason: 'not a member yet');
+    expect(await web(x6, 'X1BRWS', null, invite: 'wrong'), isNull);
+    final seen = await web(x6, 'X1BRWS', null, invite: secret);
+    expect({for (final l in seen!) if (l['m']?.endsWith('.txt') ?? false) l['m']}, {'Notes/plan.txt'});
+    expect(await web(x6, 'X1BRWS', null), isNotNull, reason: 'a member from now on');
+    expect([for (final m in shelf.members(x6)['members'] as List) if ((m as Map)['by'] == 'link') m['call']],
+        ['X1BRWS']);
+    final files = XprsFileServer.instance.memberFile!;
+    expect(files(xprsFileSha(plan)!, 'X1BRWS'), isNotNull);
+    expect(files(xprsFileSha(photo)!, 'X1BRWS'), isNull, reason: 'outside the folder');
+    expect(files(xprsFileSha(plan)!, 'X1NOBD'), isNull);
+    final listed = (shelf.members(x6)['links'] as List).single as Map;
+    expect(listed['uses'], 1);
+    expect(listed['under'], 'Notes/');
+
+    // Cancelled: nobody new comes in by it; who came stays.
+    expect(await shelf.cancelLink(x6, listed['link'] as String), isTrue);
+    expect(await web(x6, 'X1LATE', null, invite: secret), isNull);
+    expect(await web(x6, 'X1BRWS', null), isNotNull);
+    expect(shelf.members(x6)['links'], isEmpty);
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('a kept private copy opens its files through the door, a range at a '

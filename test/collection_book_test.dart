@@ -200,4 +200,27 @@ void main() {
     expect(part, big.sublist((8 << 20) + 100, (8 << 20) + 1100));
     await b.close();
   }, timeout: const Timeout(Duration(minutes: 20)));
+
+  test('each file has its own version: one more when its content changes, none when it is only touched',
+      () async {
+    final b = await XprsCollectionBook.create('${dir.path}/v.zx', name: 'V', signKey: admin);
+    String sha(int n) => List.filled(32, n.toRadixString(16).padLeft(2, '0')).join();
+    await b.addRefs([(path: 'a/notes.txt', size: 1, shaHex: sha(1)), (path: 'b.txt', size: 1, shaHex: sha(2))],
+        signKey: admin);
+    expect(await b.fileVersion('a/notes.txt'), 1);
+    await b.addRefs([(path: 'a/notes.txt', size: 2, shaHex: sha(3))], signKey: admin);
+    expect(await b.fileVersion('a/notes.txt'), 2);
+    expect(await b.fileVersion('b.txt'), 1, reason: 'the other file did not change');
+    final g = b.generation;
+    // Listed again with the same content (its time moved): no new version
+    // of it and nothing for a follower to fetch.
+    await b.addRefs([(path: 'a/notes.txt', size: 2, shaHex: sha(3))], signKey: admin);
+    expect(await b.fileVersion('a/notes.txt'), 2);
+    expect(await b.changesSince(g), isEmpty);
+    expect(await b.count(), 2);
+    expect(await b.bytes(), 3);
+    expect(await b.fileVersion('nope.txt'), isNull);
+    expect(await b.lastChanged(), isNotNull);
+    await b.close();
+  });
 }

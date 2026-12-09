@@ -78,6 +78,7 @@ class XprsCollectionBook {
   /// Whether this archive has the references table (one made before it
   /// lists only the files inside). Asked once per reader.
   bool? _hasRefs;
+  bool? _hasVersion;
 
   bool? _hasDirs;
 
@@ -107,6 +108,20 @@ class XprsCollectionBook {
       return _hasDirs = true;
     } catch (_) {
       return _hasDirs = false;
+    }
+  }
+
+  /// Whether the references carry each file's own version
+  /// (xprs_refs.version, 2026-12-09; before it every file counts as 1).
+  Future<bool> _versioned() async {
+    final known = _hasVersion;
+    if (known != null) return known;
+    if (!await _refs()) return _hasVersion = false;
+    try {
+      await (await _db()).execute('SELECT version FROM xprs_refs LIMIT 1');
+      return _hasVersion = true;
+    } catch (_) {
+      return _hasVersion = false;
     }
   }
 
@@ -171,6 +186,7 @@ class XprsCollectionBook {
         // One counted but not weighed (before 2026-12-09) is weighed in
         // this version, once.
         final unweighed = !legacy && await _dirs() && !await _weighed();
+        final unversioned = !legacy && !await _versioned();
         final db = await ZxDatabaseAsync.open(path,
             options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
         try {
@@ -183,6 +199,13 @@ class XprsCollectionBook {
               await db.execute(q);
             }
             if (unweighed) await _weighIn(db);
+            if (unversioned) {
+              try {
+                await db.execute('ALTER TABLE xprs_refs ADD COLUMN version INTEGER');
+              } catch (_) {
+                // Added already (a version that wrote it before this reader looked).
+              }
+            }
           }
           final grew = <String, ({int files, int bytes})>{};
           // Many rows a statement: each is a round trip to the store's
@@ -209,26 +232,39 @@ class XprsCollectionBook {
                 if (r.path.compareTo(lo) < 0) lo = r.path;
                 if (r.path.compareTo(hi) > 0) hi = r.path;
               }
-              final had = <String, int>{
+              // Each file's own version: 1 when first listed, one more each
+              // time its content changes. The same content listed again (a
+              // file touched, not changed) is left as it was: no new
+              // version of it, no news for its followers.
+              final had = <String, ({int size, String sha, int version})>{
                 for (final row in (await db.execute(
-                        'SELECT path, size FROM xprs_refs WHERE dir = ? AND path >= ? AND path <= ?',
+                        'SELECT path, size, sha256, version FROM xprs_refs '
+                        'WHERE dir = ? AND path >= ? AND path <= ?',
                         [dir, lo, hi]))
                     .rows)
-                  row[0] as String: (row[1] as num?)?.toInt() ?? 0,
+                  row[0] as String: (
+                    size: (row[1] as num?)?.toInt() ?? 0,
+                    sha: _hexOf(row[2]),
+                    version: (row[3] as num?)?.toInt() ?? 1,
+                  ),
               };
               var added = 0, bytes = 0;
+              final write = <({String path, int size, String shaHex, int version})>[];
               final seen = <String>{};
-              for (final r in some) {
+              for (final r in some.reversed) {
+                // The last of a path in the batch is the one that counts.
                 if (!seen.add(r.path)) continue;
                 final was = had[r.path];
+                if (was != null && was.sha == r.shaHex && was.size == r.size) continue;
                 if (was == null) added++;
-                bytes += r.size - (was ?? 0);
-                had[r.path] = r.size;
+                bytes += r.size - (was?.size ?? 0);
+                write.add((path: r.path, size: r.size, shaHex: r.shaHex, version: (was?.version ?? 0) + 1));
               }
+              if (write.isEmpty) continue;
               await db.execute(
-                  'INSERT OR REPLACE INTO xprs_refs (path, size, sha256, since_generation, dir) VALUES '
-                  '${List.filled(some.length, '(?, ?, ?, ?, ?)').join(', ')}',
-                  [for (final r in some) ...[r.path, r.size, _bytesOfHex(r.shaHex), g, dir]]);
+                  'INSERT OR REPLACE INTO xprs_refs (path, size, sha256, since_generation, dir, version) VALUES '
+                  '${List.filled(write.length, '(?, ?, ?, ?, ?, ?)').join(', ')}',
+                  [for (final r in write) ...[r.path, r.size, _bytesOfHex(r.shaHex), g, dir, r.version]]);
               if (added == 0 && bytes == 0) continue;
               // The change counts in every folder above them, and the top.
               var d = dir;
@@ -257,6 +293,7 @@ class XprsCollectionBook {
           await db.close();
         }
         _hasRefs = null;
+        _hasVersion = null;
         await _afterWrite();
       });
 
@@ -944,6 +981,25 @@ class XprsCollectionBook {
       }
     }
     return out;
+  }
+
+  /// The version of the file at [path] (1 when first listed, one more each
+  /// time its content changed); 1 for a file listed before versions were
+  /// counted or kept inside the archive, null when there is none.
+  Future<int?> fileVersion(String path) async {
+    if (await _versioned()) {
+      final r = await (await _db()).execute('SELECT version FROM xprs_refs WHERE path = ?', [path]);
+      if (r.rows.isNotEmpty) return (r.rows.first[0] as num?)?.toInt() ?? 1;
+    }
+    return (await _range(path, '$path\u{0}')).isEmpty ? null : 1;
+  }
+
+  /// When the newest version was written: when the torrent last changed
+  /// (null before the first).
+  Future<DateTime?> lastChanged() async {
+    final r = await (await _db())
+        .execute('SELECT time FROM zx_generations WHERE number = ?', [generation]);
+    return r.rows.isEmpty ? null : _timeOf(r.rows.first[0]);
   }
 
   /// The newest version written at or before [t] (0 before the first).

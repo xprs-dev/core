@@ -19,7 +19,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math' show min;
+import 'dart:math' show Random, min;
 import 'dart:typed_data';
 
 import '../../platform/core_host.dart';
@@ -35,6 +35,7 @@ import '../power_state.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_files.dart';
+import '../xprs/xprs_history_server.dart';
 import '../xprs/xprs_folder.dart' show xprsFileRefOf;
 import '../xprs/xprs_id.dart';
 import '../xprs/xprs_ingest.dart';
@@ -84,7 +85,13 @@ class ShelfRow {
     this.job,
     this.left = 0,
     this.leftSome = const [],
+    this.changed = 0,
   });
+
+  /// When it last changed (ms since the epoch; 0 not known): what a
+  /// person is shown instead of how many versions it has had, which only
+  /// syncing and signing use.
+  final int changed;
 
   /// Names in the folders an own collection was made from that it does not
   /// accept (collection_names.dart), left out: how many, and the first
@@ -151,6 +158,7 @@ class ShelfRow {
         if (private && role == 'own') 'members': members,
         if (askedToSee > 0) 'askedToSee': askedToSee,
         if (job != null) 'job': job,
+        if (changed > 0) 'changed': changed,
         if (left > 0) 'left': left,
         if (left > 0) 'leftSome': leftSome,
       };
@@ -212,7 +220,7 @@ class XprsCollectionShelf {
 
   String? _dir;
   final List<String> _own = [];
-  final Map<String, ({String name, int version, int files, int? bytes, String id})> _seen = {};
+  final Map<String, ({String name, int version, int files, int? bytes, String id, int changed})> _seen = {};
   final Map<String, String> _results = {};
 
   /// Where the files an own collection lists by reference are on this
@@ -287,6 +295,24 @@ class XprsCollectionShelf {
   final Map<String, Map<String, int>> _members = {};
   final Map<String, Map<String, int>> _askedToSee = {};
 
+  /// The folder a member of an own private collection was let into
+  /// (`Photos/Saturday/`); a member not named here has the whole of it.
+  final Map<String, Map<String, String>> _scopes = {};
+
+  /// Who came into an own private collection by an invitation link (and
+  /// not by name): the People list says so.
+  final Map<String, Map<String, int>> _byLink = {};
+
+  /// The invitation links of an own private collection, by the SHA-256
+  /// (hex) of their secret, which is never kept: `{made, under, uses}`.
+  /// Anybody who opens one becomes a member, until it is cancelled.
+  final Map<String, Map<String, Map<String, Object?>>> _links = {};
+
+  /// Where an invitation link points a browser: the web gateway's `/in/`
+  /// (a host may set another; the link is for outside XPRS, never in the
+  /// words of a message, where the @X6 reference goes).
+  static String webGateway = 'https://xprs.dev';
+
   /// Asks to see a collection kept per collection (the oldest dropped).
   static const int askedMax = 50;
 
@@ -352,6 +378,17 @@ class XprsCollectionShelf {
         for (final e in (priv['asked'] as Map? ?? const {}).entries) {
           _askedToSee['${e.key}'] = Map<String, int>.from(e.value as Map);
         }
+        for (final e in (priv['bylink'] as Map? ?? const {}).entries) {
+          _byLink['${e.key}'] = Map<String, int>.from(e.value as Map);
+        }
+        for (final e in (priv['scopes'] as Map? ?? const {}).entries) {
+          _scopes['${e.key}'] = Map<String, String>.from(e.value as Map);
+        }
+        for (final e in (priv['links'] as Map? ?? const {}).entries) {
+          _links['${e.key}'] = {
+            for (final l in (e.value as Map).entries) '${l.key}': Map<String, Object?>.from(l.value as Map),
+          };
+        }
       }
       // What the hash cache was before the file index: nothing reads it.
       final old = File('${this.dir}/hashes.json');
@@ -368,6 +405,10 @@ class XprsCollectionShelf {
     XprsServedCollection.byRef = _byRef;
     XprsServedCollection.isPrivate = isPrivate;
     CollectionDoor.serve(_atDoor, keyOf: (c) => keyFor(c));
+    // A browser reads a private collection through the station API with the
+    // callsign its session proves, by the same rule as the door.
+    XprsHistoryServer.instance.memberCollectionHistory = _memberHistory;
+    XprsFileServer.instance.memberFile = _memberFile;
     XprsIngest.heardListeners.add(_onHeard);
     XprsServedCollection.stateDir ??= this.dir;
     XprsServedCollection.diskOf = diskOf;
@@ -472,6 +513,8 @@ class XprsCollectionShelf {
     _workerIso = null;
     if (_jobs.isNotEmpty) await CoreHost.keepAlive.release('collections');
     XprsFileServer.instance.removeResolver(_heldByRef);
+    XprsFileServer.instance.memberFile = null;
+    XprsHistoryServer.instance.memberCollectionHistory = null;
     XprsServedCollection.byRef = null;
     await XprsServedCollection.stopAllForTest();
     try {
@@ -525,6 +568,7 @@ class XprsCollectionShelf {
           files: await b.count(),
           bytes: await b.bytes(),
           id: id,
+          changed: (await b.lastChanged())?.millisecondsSinceEpoch ?? 0,
         );
       });
     } catch (e) {
@@ -558,6 +602,7 @@ class XprsCollectionShelf {
           leftSome: _leftOf(p).some,
           path: p,
           version: s?.version ?? 0,
+          changed: s?.changed ?? 0,
           files: s?.files ?? 0,
           bytes: s?.bytes));
     }
@@ -576,6 +621,7 @@ class XprsCollectionShelf {
           prefix: f.prefix,
           path: kp,
           version: s?.version ?? 0,
+          changed: s?.changed ?? 0,
           files: s?.files ?? 0,
           bytes: s?.bytes,
           news: f.news.length,
@@ -1036,7 +1082,7 @@ class XprsCollectionShelf {
   /// device (and its size and time when it was read), or null.
   ({String path, String disk, int size, int mtime})? _byRef(String shaHex) =>
       // A private collection's files are for its door alone.
-      _byRefIn(shaHex, (zx) => !_members.containsKey(zx));
+      _byRefIn(shaHex, (zx, _) => !_members.containsKey(zx));
 
   /// Where the file at [collectionPath] of own collection [zxPath] is on
   /// this device, or null: the deepest place [_roots] knows for it.
@@ -1173,8 +1219,9 @@ class XprsCollectionShelf {
             }
             final d = await b.describe(at);
             if (d == null) throw StateError('$at is not in the collection');
+            final v = await b.fileVersion(at);
             _answer(req, {
-              'file': _entryJson(d.file),
+              'file': {..._entryJson(d.file), if (v != null) 'version': v},
               'companions': [for (final c in d.companions) _entryJson(c)],
             });
           });
@@ -1725,6 +1772,9 @@ class XprsCollectionShelf {
     if (p == null || !_own.contains(p)) return;
     _own.remove(p);
     _left.remove(File(p).absolute.path);
+    _scopes.remove(p);
+    _links.remove(p);
+    _byLink.remove(p);
     final wasPrivate = _members.remove(p) != null;
     final hadAsks = _askedToSee.remove(p) != null;
     if (wasPrivate || hadAsks) await _savePrivate();
@@ -1776,7 +1826,8 @@ class XprsCollectionShelf {
 
   Future<void> _savePrivate() async {
     await CollectionState.at(dir).open();
-    CollectionState.at(dir).put('private', {'members': _members, 'asked': _askedToSee});
+    CollectionState.at(dir)
+        .put('private', {'members': _members, 'asked': _askedToSee, 'scopes': _scopes, 'links': _links, 'bylink': _byLink});
   }
 
   static String _call(String c) => c.trim().toUpperCase().split('-').first;
@@ -1789,20 +1840,23 @@ class XprsCollectionShelf {
     List<Map<String, Object?>> rows(Map<String, int> m, String at) =>
         [for (final e in m.entries) {'call': e.key, at: e.value}]
           ..sort((a, b) => '${a['call']}'.compareTo('${b['call']}'));
+    final under = _scopes[p] ?? const {};
     return {
-      'members': rows(_members[p]!, 'since'),
+      'members': [
+        for (final r in rows(_members[p]!, 'since'))
+          {
+            ...r,
+            if (under[r['call']] != null) 'under': under[r['call']],
+            if (_byLink[p]?.containsKey(r['call']) ?? false) 'by': 'link',
+          },
+      ],
       'asked': rows(_askedToSee[p] ?? const {}, 'at'),
+      'links': [
+        for (final e in (_links[p] ?? const <String, Map<String, Object?>>{}).entries)
+          {'link': e.key.substring(0, 12), ...e.value},
+      ],
     };
   }
-
-  /// The line a collection is passed on with (what Share writes), marked
-  /// private so whoever follows it asks at the door.
-  /// What an invitation says: the torrent by name, then its reference, an
-  /// @mention (XPRS.md 7.5.2) every reader draws and an XPRS app opens. The
-  /// holder is who sent it; no gateway address in the words (a domain is
-  /// one way in, and it changes).
-  String _line(String id, String name) =>
-      '${name.isEmpty ? '' : '"$name" '}@${id.toUpperCase()}';
 
   /// Sends a private message (sealed, 6.2), set by the host; a test
   /// replaces it. Says what went: '' nothing.
@@ -1812,19 +1866,27 @@ class XprsCollectionShelf {
   /// Shares own private collection [id] with [who]: they join its roster
   /// at once, and are sent its line as a private message (sealed to them),
   /// which they follow it with. Answers [req] `{"ok":true}` or an error.
-  Future<String?> invite(String id, String who) async {
+  /// [under]: only that folder and what is under it (`Photos/Saturday/`),
+  /// '' the whole of it.
+  Future<String?> invite(String id, String who, {String under = ''}) async {
     final p = _ownPathOf(id);
     final w = _call(who);
     if (p == null) return 'not a collection made here';
     if (!_members.containsKey(p)) return 'only a private collection is shared with people';
     if (w.isEmpty || w == _call(self())) return 'whose callsign?';
-    _members[p]![w] = DateTime.now().millisecondsSinceEpoch;
-    _askedToSee[p]?.remove(w);
+    final folder = _folder(under);
+    if (folder == null) return 'not a folder of it';
+    _let(p, w, folder);
+    _byLink[p]?.remove(w);
     await _savePrivate();
     _listChanged();
     final name = _seen[p]?.name ?? '';
+    // The reference to what they may open: the torrent, or the folder.
+    final ref = folder.isEmpty
+        ? '@${id.toUpperCase()}'
+        : await CollectionBookPool.instance.use(p, (b) async => (await b.refOf(id, folder)).ref);
     final form = sendPrivate(w,
-        'Shared with you: ${_line(id, name)}');
+        'Shared with you: ${name.isEmpty ? '' : '"$name" '}$ref');
     if (form.isEmpty) {
       return '$w is in, but the message could not be sealed to them: no key of theirs heard yet';
     }
@@ -1840,6 +1902,8 @@ class XprsCollectionShelf {
     final w = _call(who);
     if (p == null) return false;
     final wasIn = _members[p]?.remove(w) != null;
+    _scopes[p]?.remove(w);
+    _byLink[p]?.remove(w);
     final hadAsked = _askedToSee[p]?.remove(w) != null;
     final gone = wasIn || hadAsked;
     if (!gone) return false;
@@ -1848,10 +1912,142 @@ class XprsCollectionShelf {
     return true;
   }
 
-  /// May [from] see private collection [zxPath]? Its owner (this profile,
-  /// on any of its devices) and its members.
-  bool _mayView(String zxPath, String from) =>
-      from == _call(self()) || (_members[zxPath]?.containsKey(from) ?? false);
+  /// What of private collection [zxPath] [from] may see: '' the whole of
+  /// it, a folder (`Photos/Saturday/`), null nothing.
+  String? _scopeOf(String zxPath, String from) {
+    if (from == _call(self())) return '';
+    if (!(_members[zxPath]?.containsKey(from) ?? false)) return null;
+    return _scopes[zxPath]?[from] ?? '';
+  }
+
+  /// Lets [who] into private collection [zxPath], the whole of it or
+  /// [under] (a folder ending in '/'): a later invitation replaces what an
+  /// earlier one let them see.
+  void _let(String zxPath, String who, String under) {
+    _members[zxPath]![who] = DateTime.now().millisecondsSinceEpoch;
+    _askedToSee[zxPath]?.remove(who);
+    if (under.isEmpty) {
+      _scopes[zxPath]?.remove(who);
+    } else {
+      (_scopes[zxPath] ??= {})[who] = under;
+    }
+  }
+
+  /// [under] as a folder of a collection: '' the whole, else ending in
+  /// '/'; null when it is not one (an empty name, '.' or '..').
+  static String? _folder(String under) {
+    final f = under.trim().replaceAll(RegExp(r'^/+'), '');
+    if (f.isEmpty) return '';
+    final d = f.endsWith('/') ? f : '$f/';
+    final names = d.substring(0, d.length - 1).split('/');
+    if (names.any((n) => n.isEmpty || n == '.' || n == '..')) return null;
+    return d;
+  }
+
+  // ── Invitation links ──────────────────────────────────────────────────
+
+  /// Makes an invitation link to own private collection [id] (the whole of
+  /// it, or folder [under]): anybody who opens it in a browser becomes a
+  /// member with the identity their page made, until it is cancelled
+  /// ([cancelLink]). Only the secret's hash is kept. Answers the link, or
+  /// throws when it cannot be made.
+  Future<String> makeLink(String id, {String under = ''}) async {
+    final p = _ownPathOf(id);
+    if (p == null) throw StateError('not a collection made here');
+    if (!_members.containsKey(p)) throw StateError('only a private collection is shared with people');
+    final folder = _folder(under) ?? (throw StateError('not a folder of it'));
+    final me = _call(self());
+    if (me.isEmpty) throw StateError('no callsign yet');
+    final r = Random.secure();
+    final secret = base64Url.encode(List<int>.generate(16, (_) => r.nextInt(256))).replaceAll('=', '');
+    final links = _links[p] ??= {};
+    while (links.length >= linksMax) {
+      links.remove(links.keys.first);
+    }
+    links[_sha256Hex(utf8.encode(secret))] = {
+      'made': DateTime.now().millisecondsSinceEpoch,
+      if (folder.isNotEmpty) 'under': folder,
+      'uses': 0,
+    };
+    await _savePrivate();
+    _listChanged();
+    // The secret after '#': a browser keeps it to itself, no server (not
+    // even the gateway) is sent it.
+    return '$webGateway/in/${me.toLowerCase()}/${id.toLowerCase()}#invite=$secret';
+  }
+
+  /// [makeLink] for a request [req]: answers `{link}` or `{error}`.
+  void link(String req, String id, {String under = ''}) => unawaited(makeLink(id, under: under).then(
+      (l) => _answer(req, {'link': l}),
+      onError: (Object e) => _answer(req, {'error': e is StateError ? e.message : '$e'})));
+
+  /// How many invitation links an own collection keeps (the oldest goes).
+  static const int linksMax = 50;
+
+  /// Cancels the invitation link of own collection [id] whose hash starts
+  /// with [link] (as [members] lists it): who came in by it stays a member.
+  Future<bool> cancelLink(String id, String link) async {
+    final p = _ownPathOf(id);
+    final links = p == null ? null : _links[p];
+    if (links == null || link.length < 8) return false;
+    final key = links.keys.where((k) => k.startsWith(link)).firstOrNull;
+    if (key == null) return false;
+    links.remove(key);
+    await _savePrivate();
+    _listChanged();
+    return true;
+  }
+
+  /// Lets [who] in by invitation [secret] to private collection [zxPath]:
+  /// true when the link is one of its own and not cancelled.
+  bool _comeIn(String zxPath, String who, String secret) {
+    final l = _links[zxPath]?[_sha256Hex(utf8.encode(secret))];
+    if (l == null || who.isEmpty) return false;
+    if (_scopeOf(zxPath, who) == null) {
+      _let(zxPath, who, '${l['under'] ?? ''}');
+      (_byLink[zxPath] ??= {})[who] = DateTime.now().millisecondsSinceEpoch;
+      l['uses'] = ((l['uses'] as num?)?.toInt() ?? 0) + 1;
+      LogService.instance.add('collections: $who came in by an invitation link');
+      unawaited(_savePrivate());
+      _listChanged();
+    }
+    return true;
+  }
+
+  /// What a browser reads of private collection [x6] with the callsign its
+  /// session proved (and an invitation's [invite] secret, when it came by a
+  /// link): the door's answer to a member, the part they may see.
+  Future<List<XprsPacket>?> _memberHistory(String x6, String who, int? sinceMs, {String invite = ''}) async {
+    final c = XprsServedCollection.ofX6(x6);
+    if (c == null || !c.private || !_members.containsKey(c.path)) return null;
+    final w = _call(who);
+    if (invite.isNotEmpty) _comeIn(c.path, w, invite);
+    final under = _scopeOf(c.path, w);
+    if (under == null) {
+      if (w.isNotEmpty) _noteAsked(c.path, w);
+      return null;
+    }
+    return XprsServedCollection.memberHistory(c.x6 ?? x6, sinceMs, under: under);
+  }
+
+  /// The bytes of [shaHex] for [who], when an own private collection they
+  /// may see lists it (within their folder): what a browser fetches.
+  XprsHeldFile? _memberFile(String shaHex, String who) {
+    final w = _call(who);
+    final r = _byRefIn(shaHex, (zx, path) {
+      final under = _members.containsKey(zx) ? _scopeOf(zx, w) : null;
+      return under != null && collectionPathUnder(path, under);
+    });
+    if (r == null) return null;
+    final name = r.path.split('/').last;
+    final dot = name.lastIndexOf('.');
+    return XprsHeldFile(
+        reader: (o, n) => XprsServedCollection.readDisk(r.disk, r.size, r.mtime, o, n),
+        shaHex: shaHex.toLowerCase(),
+        size: r.size,
+        name: name,
+        ext: dot > 0 ? name.substring(dot + 1).toLowerCase() : '');
+  }
 
   void _noteAsked(String zxPath, String from) {
     final m = _askedToSee[zxPath];
@@ -1877,25 +2073,30 @@ class XprsCollectionShelf {
           LogService.instance.add('collections: door: ${ask['only']} is no private collection held here');
           return CollectionDoor.no(404);
         }
-        if (!_mayView(c.path, from)) {
+        final under = _scopeOf(c.path, from);
+        if (under == null) {
           _noteAsked(c.path, from);
           LogService.instance.add('collections: door: $from is not a member');
           return CollectionDoor.no(404);
         }
         final lines = await XprsServedCollection.memberHistory(
-            c.x6 ?? '', xprsParseTs(ask['since']));
+            c.x6 ?? '', xprsParseTs(ask['since']), under: under);
         if (lines == null) return CollectionDoor.no(404);
         return (status: 200, lines: [for (final l in lines) l.encode()], bytes: null, size: 0);
       case 'file':
         final sha = xprsFileSha(ask['file'] ?? '');
         if (sha == null) return CollectionDoor.no(400);
         for (final c in XprsServedCollection.served) {
-          if (!c.private || !_mayView(c.path, from)) continue;
-          final r = await c.memberRange(sha, offset, length);
+          final under = c.private ? _scopeOf(c.path, from) : null;
+          if (under == null) continue;
+          final r = await c.memberRange(sha, offset, length, under: under);
           if (r != null) return (status: 206, lines: const <String>[], bytes: r.$1, size: r.$2);
         }
         // Listed by reference: where the file is on this device.
-        final at = _byRefIn(sha, (zx) => _members.containsKey(zx) && _mayView(zx, from));
+        final at = _byRefIn(sha, (zx, path) {
+          final under = _members.containsKey(zx) ? _scopeOf(zx, from) : null;
+          return under != null && collectionPathUnder(path, under);
+        });
         if (at == null) return CollectionDoor.no(404);
         final n = offset >= at.size ? 0 : min(length, at.size - offset);
         final b = n == 0
@@ -1910,14 +2111,14 @@ class XprsCollectionShelf {
   /// Where the file with hash [shaHex] is on this device, in a collection
   /// [ok] lets through, or null.
   ({String path, String disk, int size, int mtime})? _byRefIn(
-      String shaHex, bool Function(String zx) ok) {
+      String shaHex, bool Function(String zx, String path) ok) {
     if (shaHex.length != 64) return null;
     try {
       final db = _index ??= openStoreDb('$dir/$indexFile', pageSize: 4096);
       final rows = db.select(
           'SELECT zx, path, disk, size, mtime FROM files WHERE sha = ? LIMIT 8', [_hexBytes(shaHex)]);
       for (final r in rows) {
-        if (!_own.contains(r['zx']) || !ok(r['zx'] as String)) continue;
+        if (!_own.contains(r['zx']) || !ok(r['zx'] as String, r['path'] as String)) continue;
         return (
           path: r['path'] as String,
           disk: r['disk'] as String,

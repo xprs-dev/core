@@ -417,11 +417,12 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// lines as [historyAnswer], always led by the collection's identity and
   /// archive line (a member who is up to date still learns its archive).
   /// Null when [x6] is not served here.
-  static Future<List<XprsPacket>?> memberHistory(String x6, int? sinceMs) async {
+  /// [under]: a member let into one folder hears of what is under it only.
+  static Future<List<XprsPacket>?> memberHistory(String x6, int? sinceMs, {String under = ''}) async {
     await _startingAll;
     final c = _byX6[x6.toUpperCase()];
     if (c == null || c._stopped) return null;
-    return _history(c, x6, '', sinceMs, whole: true);
+    return _history(c, x6, under, sinceMs, whole: true);
   }
 
   static Future<List<XprsPacket>?> _history(
@@ -614,15 +615,18 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// inside it, with the whole size, for a member at the door. Files listed
   /// by reference are read by the shelf, which knows where they are. Null:
   /// not this collection's.
-  Future<(Uint8List, int)?> memberRange(String shaHex, int offset, int length) async {
+  /// [under]: a member let into one folder gets the files under it only,
+  /// and never the archive (it holds everything).
+  Future<(Uint8List, int)?> memberRange(String shaHex, int offset, int length, {String under = ''}) async {
     if (_stopped) return null;
     final myId = id;
     if (myId != null && shaHex == _idHex(myId)) {
+      if (under.isNotEmpty) return null;
       final b = await _rawRange(offset, length);
       return b == null ? null : (b, await File(path).length());
     }
     final at = _bySha[shaHex];
-    if (at == null) return null;
+    if (at == null || !collectionPathUnder(at.path, under)) return null;
     if (offset >= at.size) return (Uint8List(0), at.size);
     final b = await _read(at.path, offset, offset + length > at.size ? at.size - offset : length);
     return b == null ? null : (b, at.size);

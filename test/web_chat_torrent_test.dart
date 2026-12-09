@@ -1,21 +1,32 @@
 // GET /api/xprs/history?room=<X6>: a torrent this station holds, read by a
 // browser (xprs.dev/in/x6…): its listing as the same lines the air gets for
 // `cmd:history only:X6`, or 404 when it is not held here.
+import 'dart:typed_data';
+
+import 'package:reticulum/reticulum.dart' show XprsCrypto;
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/web_chat_api.dart';
 import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
+import 'package:xprs_core/src/services/xprs/xprs_files.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
+
+final _alice = BigInt.parse('1234567890abcdef1234567890abcdef', radix: 16);
 
 void main() {
+  var clock = DateTime.utc(2026, 12, 9, 12);
+  final Map<String, Uint8List> keys = {'X1ALIC': XprsCrypto.publicKeyXOnly(_alice)};
   WebChatApi make() => WebChatApi(
+        fileStore: () => null,
         publicRows: ({sinceMs, untilMs, required types, from, visitor, room, required limit}) =>
             <Map<String, dynamic>>[],
         held: (_) => 0,
         receive: (_) {},
         mayAir: (_) => true,
         selfCallsign: () => 'X3PTZM',
-        keyOf: (_) => null,
+        keyOf: (c) => keys[c],
         appPath: () => null,
+        now: () => clock = clock.add(const Duration(seconds: 1)),
       );
 
   final asked = <String>[];
@@ -52,5 +63,53 @@ void main() {
     final r = await make().handle('GET', '/api/xprs/history', {'room': 'local'}, '');
     expect(r.status, 200);
     expect(asked, isEmpty);
+  });
+
+  test('a private one is read by a member with a proven session, and an '
+      'invitation link\'s secret is handed on', () async {
+    final calls = <String>[];
+    XprsHistoryServer.instance.memberCollectionHistory = (x6, who, since, {String invite = ''}) async {
+      calls.add('$x6 $who $invite');
+      if (who != 'X1ALIC' || invite != 'S3CRET') return null;
+      return [XprsPacket.parse('t:file size:9 file:GhI m:Notes/plan.txt')!];
+    };
+    addTearDown(() => XprsHistoryServer.instance.memberCollectionHistory = null);
+    final a = make();
+    const lan = '192.168.178.20';
+    final n = (await a.handle('GET', '/api/session', {}, '', peer: lan)).json['nonce'];
+    final proof = await a.handle('POST', '/api/session', {},
+        xprsSign(XprsPacket.parse('t:session f:X1ALIC ts:2026-12-09_12:00:00 m:$n')!, _alice).encode(),
+        peer: lan);
+    final session = proof.json['session'] as String;
+
+    // Without a session: as if it were not here, and nobody is asked.
+    expect((await a.handle('GET', '/api/xprs/history', {'room': 'X6PRIV'}, '', peer: lan)).status, 404);
+    expect(calls, isEmpty);
+    final r = await a.handle(
+        'GET', '/api/xprs/history', {'room': 'x6priv', 'session': session, 'invite': 'S3CRET'}, '',
+        peer: lan);
+    expect(r.status, 200);
+    expect(calls, ['X6PRIV X1ALIC S3CRET']);
+    expect('${(r.json['rows'] as List).single['wire']}', contains('m:Notes/plan.txt'));
+  });
+
+  test('a member\'s file is served to their session only, never cached as open', () async {
+    final sha = List.filled(32, 'ab').join();
+    XprsFileServer.instance.memberFile = (s, who) => s == sha && who == 'X1ALIC'
+        ? XprsHeldFile(
+            reader: (o, n) async => Uint8List.fromList(List.filled(n, 7)), shaHex: sha, size: 4, name: 'a.txt', ext: 'txt')
+        : null;
+    addTearDown(() => XprsFileServer.instance.memberFile = null);
+    final a = make();
+    const lan = '192.168.178.20';
+    final n = (await a.handle('GET', '/api/session', {}, '', peer: lan)).json['nonce'];
+    final session = (await a.handle('POST', '/api/session', {},
+            xprsSign(XprsPacket.parse('t:session f:X1ALIC ts:2026-12-09_12:00:00 m:$n')!, _alice).encode(),
+            peer: lan))
+        .json['session'] as String;
+    expect((await a.handle('GET', '/api/xprs/file/$sha.txt', {}, '', peer: lan)).status, 404);
+    final r = await a.handle('GET', '/api/xprs/file/$sha.txt', {'session': session}, '', peer: lan);
+    expect(r.status, 200);
+    expect(r.headers['Cache-Control'], startsWith('private'));
   });
 }

@@ -96,6 +96,13 @@ class XprsHistoryServer {
   Future<List<XprsPacket>?> Function(String fileRef, String only, int? sinceMs)?
       collectionHistory;
 
+  /// A private collection's history for [who] (a callsign a session
+  /// proved), as its door answers a member: null when [who] is not one, or
+  /// it is not held here. [invite] (a secret from an invitation link) makes
+  /// [who] a member first when it is valid. Set by the collections.
+  Future<List<XprsPacket>?> Function(String x6, String who, int? sinceMs, {String invite})?
+      memberCollectionHistory;
+
   /// A collection question is answered at most this often per asker,
   /// collection and folder.
   static const Duration collectionAskEvery = Duration(minutes: 1);

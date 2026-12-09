@@ -1552,3 +1552,20 @@ Reuse for any short hash a person types or taps.
 asked first; let in settles it private, refused settles it open and asks on
 the open lanes. For a follow made from a bare `@X6…` reference, which does
 not say which it is.
+
+## Who may see what of a private torrent: `_scopeOf` / `_let` (2026-12-09)
+
+`XprsCollectionShelf._scopeOf(zx, call)` answers `''` (all of it), a folder
+(`Photos/Saturday/`) or null (nothing): the one rule the door
+(`CollectionDoor`), the station API (`memberCollectionHistory`,
+`XprsFileServer.memberFile`) and `members()` share. `_let` is the one way in
+(by name or by link). Files are checked by their path with
+`collectionPathUnder`; a folder guest never gets the archive.
+
+## Invitation links: `makeLink` / `cancelLink` (2026-12-09)
+
+A random 16-byte secret after `#invite=` in `<webGateway>/in/<holder>/<x6>`;
+only its SHA-256 is kept, with the folder and a use count. Reuse the same
+shape (secret in the fragment, hash at the holder, redeemed with a proven
+`t:session` callsign) for any other "anybody with this link" invitation, e.g.
+groups, instead of a new mechanism.

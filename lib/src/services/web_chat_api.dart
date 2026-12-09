@@ -63,7 +63,7 @@ import 'xprs/xprs_group_act.dart' show xprsGroupNickShown;
 import 'xprs/xprs_group_index.dart';
 import 'xprs/xprs_archive.dart' show XprsArchive;
 import 'xprs/xprs_file_acl.dart' show XprsFileAcl, XprsFileScope;
-import 'xprs/xprs_files.dart' show XprsFileServer, xprsFileSha, xprsFileExt;
+import 'xprs/xprs_files.dart' show XprsFileServer, XprsHeldFile, xprsFileSha, xprsFileExt;
 import 'xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'xprs/xprs_group_mirror.dart';
 import 'xprs/xprs_groups.dart';
@@ -592,7 +592,7 @@ class WebChatApi {
       // an archive: its room's history is what `cmd:history only:X6` is
       // answered with over the air, for a station that holds it.
       final x6 = (query['room'] ?? '').trim().toUpperCase();
-      if (RegExp(r'^X6[A-Z0-9]{2,5}$').hasMatch(x6)) return _torrentHistory(x6);
+      if (RegExp(r'^X6[A-Z0-9]{2,5}$').hasMatch(x6)) return _torrentHistory(x6, query);
       return _history(query, peer);
     }
     if (method == 'GET' && path == '/api/xprs/mail') return _mail(query);
@@ -1211,9 +1211,18 @@ class WebChatApi {
   /// `t:file` per file (`m:` its path, `size:`, `file:` its reference, read
   /// at /api/xprs/file/). 404 when it is not held here or is private (its
   /// members read it through its door, not the open API).
-  Future<WebChatReply> _torrentHistory(String x6) async {
+  /// A private one is read with a proven session (`session=`) by a member,
+  /// the part they were let into; `invite=` (the secret of an invitation
+  /// link) lets the session's callsign in first. Anybody else is answered as
+  /// if it were not here.
+  Future<WebChatReply> _torrentHistory(String x6, Map<String, String> q) async {
     final answer = XprsHistoryServer.instance.collectionHistory;
-    final lines = answer == null ? null : await answer(x6, '', null);
+    var lines = answer == null ? null : await answer(x6, '', null);
+    final who = sessionCall(q['session']);
+    final member = XprsHistoryServer.instance.memberCollectionHistory;
+    if (lines == null && who != null && member != null) {
+      lines = await member(x6, who, null, invite: (q['invite'] ?? '').trim());
+    }
     if (lines == null) {
       return const WebChatReply(404, {'ok': false, 'error': 'that torrent is not here'});
     }
@@ -1349,6 +1358,14 @@ class WebChatApi {
     return gate(sha, who ?? '', sigVerified: who != null);
   }
 
+  /// A file of a private collection for the callsign [session] proves, when
+  /// they are a member who may see it (XprsFileServer.memberFile).
+  XprsHeldFile? _memberFile(String sha, String? session) {
+    final who = sessionCall(session);
+    final f = XprsFileServer.instance.memberFile;
+    return who == null || f == null ? null : f(sha, who);
+  }
+
   /// Cache-Control for [sha]: shared caches keep only an open file.
   String _cacheOf(String sha) =>
       '${XprsFileAcl.instance.isOpen(sha) ? 'public' : 'private'}, max-age=31536000, immutable';
@@ -1394,19 +1411,25 @@ class WebChatApi {
     final meta = store?.getMeta(sha);
     if (store == null || meta == null) {
       // On disk ([openFile]): whole only up to what a page is served.
-      final held = XprsFileServer.instance.heldFile(sha);
+      // A private collection's file is nobody's to hold but its members'.
+      final member = XprsFileServer.instance.heldFile(sha) == null ? _memberFile(sha, session) : null;
+      final held = member ?? XprsFileServer.instance.heldFile(sha);
       final reader = held?.reader;
       if (held == null || (held.path.isEmpty && reader == null)) {
         return no(404, 'not held');
       }
-      if (!_mayFetch(sha, session)) return no(403, 'not a public file');
+      if (member == null && !_mayFetch(sha, session)) return no(403, 'not a public file');
       if (held.size > fileMax) return no(413, 'larger than this page serves');
       final bytes = held.path.isEmpty
           ? await reader!(0, held.size)
           : readFileRange(held.path, 0, held.size, size: held.size);
       if (bytes == null) return no(404, 'not held');
       return WebChatReply.bytes(200, bytes, fileTypes[xprsFileExt(ref)] ?? 'application/octet-stream',
-          headers: {'Cache-Control': _cacheOf(sha), 'ETag': '"$sha"', 'X-Content-Type-Options': 'nosniff'});
+          headers: {
+            'Cache-Control': member != null ? 'private, max-age=31536000, immutable' : _cacheOf(sha),
+            'ETag': '"$sha"',
+            'X-Content-Type-Options': 'nosniff',
+          });
     }
     if (!_mayFetch(sha, session)) return no(403, 'not a public file');
     if (meta.size > fileMax) return no(413, 'larger than this page serves');
@@ -1512,12 +1535,14 @@ class WebChatApi {
     if (store == null || meta == null || size == null) {
       // A file the station holds on disk (a shared folder, the update
       // mirror): read where it lies, a range at a time, never copied in.
-      final held = XprsFileServer.instance.heldFile(sha);
+      final member = XprsFileServer.instance.heldFile(sha) == null ? _memberFile(sha, session) : null;
+      final held = member ?? XprsFileServer.instance.heldFile(sha);
       final reader = held?.reader;
       if (held == null || (held.path.isEmpty && reader == null)) {
         return no(404, 'not held');
       }
-      if (!_mayFetch(sha, session)) return no(403, 'not a public file');
+      if (member == null && !_mayFetch(sha, session)) return no(403, 'not a public file');
+      if (member != null) headers['Cache-Control'] = 'private, max-age=31536000, immutable';
       return WebChatFile._(null, held.size, type, headers,
           held.path.isEmpty
               ? reader!
