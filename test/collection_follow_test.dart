@@ -4,7 +4,9 @@
 // follows across a restart.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/profile/device_identity.dart';
@@ -15,7 +17,9 @@ import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
 import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
-import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsParseTs;
+import 'package:xprs_core/src/services/xprs/xprs_id.dart' show xprsIdentifier;
+import 'package:xprs_core/src/services/xprs/xprs_sig.dart' show xprsVerify, XprsSigState;
+import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsParseTs, xprsNowTs;
 import 'package:zx/zx.dart' show nsecEncode, ZxArchive, ZxSource;
 
 void main() {
@@ -99,7 +103,35 @@ void main() {
       }
     }
 
-    final fw = await fol.follow(id, holder, prefix: 'Talks/', mode: CollectionFetchMode.wifi);
+    // Who to ask for it, said by its own key: an archiver checks it
+    // against the X6's identity (callsignMatchesKey takes X6).
+    final decl = XprsPacket.parse(collectionHolderDeclaration(id, holder)!)!;
+    expect(decl.type, 'mailbox');
+    expect(decl['f'], id);
+    expect(decl['hold'], holder);
+    final pub = Uint8List.fromList(HEX.decode(NostrCrypto.decodeNpub(XprsGroupKeys.instance.npubFor(id)!)));
+    expect(xprsVerify(decl, pub), XprsSigState.verified);
+    expect(NostrCrypto.callsignMatchesKey(id, NostrCrypto.decodeNpub(XprsGroupKeys.instance.npubFor(id)!)), isTrue);
+
+    // Followed by its X6 alone, as a link names it: an archiver is asked
+    // where it is, and its 404 `try` (the X6's own `t:mailbox hold:`)
+    // names the holder, which is asked next.
+    final toArchiver = <String>[];
+    final send = fol.sendOverride!;
+    fol.archivers = () => ['X3ARCH'];
+    fol.sendOverride = (wire) async {
+      final q = XprsPacket.parse(wire)!;
+      if (q['d'] != 'X3ARCH') return send(wire);
+      toArchiver.add(wire);
+      XprsIngest.dispatchResult(XprsPacket.of({
+        't': 'result', 'f': 'X3ARCH', 'd': 'X1FOLW', 'ts': xprsNowTs(),
+        'r': xprsIdentifier(q), 'code': '404', 'm': 'try $holder',
+      }));
+    };
+    final fw = await fol.follow(id, '', prefix: 'Talks/', mode: CollectionFetchMode.wifi);
+    await settle(() => fw.holder.isNotEmpty);
+    expect(toArchiver.single, contains('only:$id'));
+    expect(fw.holder, holder);
     await settle(() => fetched.isNotEmpty);
     expect([for (final n in fw.news) n.path], ['Talks/a.mp4']);
     expect(fw.name, 'Talks', reason: 'the X6 says what it is called');

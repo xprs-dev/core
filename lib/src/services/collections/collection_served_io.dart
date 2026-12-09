@@ -85,7 +85,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
   static Future<void> reconfirmAll({bool force = false}) async {
     for (final c in {..._byId.values}) {
       final myId = c.id;
-      if (c._stopped || myId == null || c.private) continue;
+      if (c._stopped || myId == null) continue;
       try {
         if (!await File(c.path).exists()) continue;
         await c._announce(myId, await File(c.path).length(), force: force);
@@ -194,13 +194,43 @@ class XprsServedCollection implements AsyncRangedFileSource {
       }
     } catch (_) {}
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    if (!announceDue(done[myId], generation, nowMs, force: force)) return;
+    // A private one says nothing per version: only who to ask, again now
+    // and then.
+    final closed = private;
+    if (!announceDue(done[myId], closed ? 0 : generation, nowMs, force: force)) return;
     final self = dev.ready
         ? dev.callsign
         : (ProfileService.instance.activeProfile?.callsign ??
             MeshService.instance.tableCallsign); // derived-callsign: the station's own name signs it
     if (self.isEmpty) return;
     final about = _about ?? (name: path.split('/').last, description: '');
+    // Who to ask for it (XPRS.md 10.11, 9.12): its own key names this
+    // device in a `t:mailbox hold:`, after its identity, which an archiver
+    // checks it against. A link names the X6 alone, and an archiver asked
+    // about it answers `try <this device>`. A private one's identity carries
+    // no name. Only where its key is (made here).
+    final c6 = x6;
+    final keyFile = collectionKeyFileOf(path);
+    final whoWire = c6 == null ? null : collectionIdentity(c6, closed ? '' : about.name, keyFile: keyFile);
+    final holdWire = c6 == null ? null : collectionHolderDeclaration(c6, self, keyFile: keyFile);
+    final declared = [?whoWire, ?holdWire];
+    if (closed) {
+      if (holdWire == null) return;
+      final pub = XprsPublisher.instance;
+      pub.depositArchivers([
+        if (dev.ready) ...[?pub.deviceIdentityWire(), ?pub.deviceReticulumWire()],
+        ...declared,
+      ], what: 'collection');
+      done[myId] = {'g': 0, 'at': nowMs};
+      try {
+        if (state != null) {
+          await state.parent.create(recursive: true);
+          await state.writeAsString(jsonEncode(done));
+        }
+      } catch (_) {}
+      LogService.instance.add('collection $c6: its holder declared to the archivers');
+      return;
+    }
     final wire = collectionAnnouncement(
         self: self,
         id: myId,
@@ -221,7 +251,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
     final keyFirst = dev.ready
         ? [?pub.deviceIdentityWire(), ?pub.deviceReticulumWire()]
         : const <String>[];
-    pub.depositArchivers([...keyFirst, wire], what: 'collection');
+    pub.depositArchivers([...keyFirst, ...declared, wire], what: 'collection');
     done[myId] = {'g': generation, 'at': nowMs};
     try {
       if (state != null) {
@@ -357,6 +387,8 @@ class XprsServedCollection implements AsyncRangedFileSource {
       XprsFileServer.instance.drop(_idHex(myId));
       _announceLater?.cancel();
       _announceLater = null;
+      // Nothing of it is announced; archivers are told only who to ask.
+      await _announce(myId, 0);
     } else if (myId != null) {
       _byId[myId] = this;
       // The collection itself, under its id: range reads answer from the
@@ -698,7 +730,34 @@ String collectionKeyFileOf(String zxPath) => '$zxPath.key';
 /// `k:` its key, `nick:` its name (XPRS.md §10.1, a space as `_`). The key
 /// is the group key store's (the app) or [keyFile]'s (a station). Null when
 /// the key is not here.
+/// An empty [name] leaves `nick:` out (a private collection's name is its
+/// members' business).
 String? collectionIdentity(String x6, String name, {String? keyFile}) {
+  final k = _collectionKey(x6, keyFile);
+  if (k == null) return null;
+  final nick = name.trim().replaceAll(RegExp(r'\s+'), '_').replaceAll(':', '');
+  final p = XprsPacket.of(
+      {'t': 'identity', 'f': x6, 'ts': xprsNowTs(), 'k': k.npub, if (nick.isNotEmpty) 'nick': nick});
+  final w = xprsSign(p, k.d);
+  return w.fits ? w.encode() : null;
+}
+
+/// Who to ask for collection [x6]: `t:mailbox f:<x6> hold:<holder>`, signed
+/// by the collection's key (XPRS.md 9.12; a collection is a callsign, and
+/// what is said to it or asked of it goes to its holder). Archivers record
+/// it and answer `try <holder>` to whoever asks about the X6, so a link
+/// needs to name nothing but the X6. Null when the key is not here.
+String? collectionHolderDeclaration(String x6, String holder, {String? keyFile}) {
+  final k = _collectionKey(x6, keyFile);
+  final h = holder.trim().toUpperCase();
+  if (k == null || h.isEmpty) return null;
+  final w = xprsSign(XprsPacket.of({'t': 'mailbox', 'f': x6, 'ts': xprsNowTs(), 'hold': h}), k.d);
+  return w.fits ? w.encode() : null;
+}
+
+/// The key of collection [x6] when this device holds it: the group key
+/// store's (the app) or [keyFile]'s (a station).
+({BigInt d, String npub})? _collectionKey(String x6, String? keyFile) {
   final keys = XprsGroupKeys.instance;
   var d = keys.scalarFor(x6);
   var npub = keys.npubFor(x6);
@@ -716,10 +775,7 @@ String? collectionIdentity(String x6, String name, {String? keyFile}) {
     } catch (_) {}
   }
   if (d == null || npub == null || npub.isEmpty) return null;
-  final nick = name.trim().replaceAll(RegExp(r'\s+'), '_').replaceAll(':', '');
-  final p = XprsPacket.of({'t': 'identity', 'f': x6, 'ts': xprsNowTs(), 'k': npub, 'nick': nick});
-  final w = xprsSign(p, d);
-  return w.fits ? w.encode() : null;
+  return (d: d, npub: npub);
 }
 
 /// The signed `t:file` that says what a collection is (XPRS.md 7.7.1):

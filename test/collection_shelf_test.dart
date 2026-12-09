@@ -792,7 +792,8 @@ void main() {
 
     // A link: a browser's proven callsign comes in by it, to its folder.
     final link = await shelf.makeLink(x6, under: 'Notes/');
-    expect(link, startsWith('https://xprs.dev/in/x1ownr/${x6.toLowerCase()}#invite='));
+    expect(link, startsWith('https://xprs.dev/in/${x6.toLowerCase()}#invite='),
+        reason: 'the X6 alone: short, and naming nobody');
     final secret = link.split('#invite=').last;
     final web = XprsHistoryServer.instance.memberCollectionHistory!;
     expect(await web(x6, 'X1BRWS', null), isNull, reason: 'not a member yet');

@@ -1569,3 +1569,25 @@ only its SHA-256 is kept, with the folder and a use count. Reuse the same
 shape (secret in the fragment, hash at the holder, redeemed with a proven
 `t:session` callsign) for any other "anybody with this link" invitation, e.g.
 groups, instead of a new mechanism.
+
+## Where is a callsign held: `t:mailbox hold:` + `m:try` (2026-12-09)
+
+A torrent link names only its X6. Its key signs `t:mailbox f:X6 hold:<device>`
+(`collectionHolderDeclaration`, key from `_collectionKey`: group key store or
+the station's `<zx>.key`), deposited with the archivers after its
+`t:identity`; archivers keep it (`XprsArchive.recordMailboxDecl`) and answer
+`holdersFor(x6)` — in a 404 `m:try` to `cmd:history only:X6` and in
+`/api/xprs/groups?g=X6…`. A follower with no holder asks an archiver
+(`XprsCollectionFollows._askWhere`) and follows the `try`
+(`xprsTryCallsigns`). Reuse this for anything else that must be found by a
+callsign alone; no new words.
+
+## One notion of a file's version (2026-12-09)
+
+`XprsCollectionBook.fileVersion(path)`: packed files count zx's own history
+(`zx_file_history`, every content kept), by-reference files count
+`xprs_refs.version` (old content gone). An old content is found by
+`pastOfSha(prefix)` and written out by `saveAt(path, generation, to)`
+(`ZxArchive.open(version:)`). `resolveRef` returns `generation` (0 = now).
+A future "keep versions of my own files" setting only has to pack changed
+own files; nothing else changes.

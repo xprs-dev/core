@@ -41,6 +41,8 @@ import '../xprs/xprs_id.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
+import '../xprs/xprs_vocab.dart' show xprsTryCallsigns;
+import '../preferences_service.dart';
 import 'collection_stats_io.dart';
 import 'collection_door_io.dart';
 import 'collection_pool_io.dart';
@@ -210,9 +212,12 @@ class CollectionFollow {
 }
 
 class _Ask {
-  _Ask(this.key, this.atTs);
+  _Ask(this.key, this.atTs, {this.where = false});
   final String key;
   final String atTs;
+
+  /// Asked an archiver where the collection is, not its holder.
+  final bool where;
   String? newest;
   final List<CollectionNews> got = [];
 }
@@ -297,9 +302,9 @@ class XprsCollectionFollows {
       bool unsure = false}) async {
     final f = _follows.putIfAbsent('$id|$prefix',
         () => CollectionFollow(id: id, holder: holder, prefix: prefix, mode: mode));
-    f
-      ..holder = holder
-      ..mode = mode;
+    // An X6 alone (a link names nothing else) keeps the holder found.
+    if (holder.isNotEmpty || f.holder.isEmpty) f.holder = holder;
+    f.mode = mode;
     if (private) f.private = true;
     // A follow already settled stays settled; a new one from a reference
     // asks the door first.
@@ -376,13 +381,21 @@ class XprsCollectionFollows {
     _changes.add(f);
   }
 
+  /// The archivers this device leans on: asked about an X6 whose holder is
+  /// not known yet (a test replaces it).
+  List<String> Function() archivers =
+      () => PreferencesService.instanceSync?.xprsArchivers ?? const <String>[];
+
   /// Asks the holder of [key] what changed since the newest change seen.
+  /// No holder known (a link names only the X6): an archiver is asked, and
+  /// its `404 m:try <holder>` (the X6's own `t:mailbox hold:`) names it.
   Future<bool> askNow(String key) async {
     final f = _follows[key];
     final me = self();
     if (f == null || me.isEmpty || f.indexOnly) return false;
     final now = DateTime.now();
     final ts = _ts(now);
+    if (f.holder.isEmpty) return _askWhere(f, me, ts, now);
     if (f.private || f.unsure) {
       final wasUnsure = f.unsure;
       final door = await _askDoor(f, ts, now);
@@ -401,6 +414,23 @@ class XprsCollectionFollows {
       return false;
     }
     _pending[xprsIdentifier(p)] = _Ask(key, ts);
+    if (_pending.length > 64) _pending.remove(_pending.keys.first);
+    f.askedMs = now.millisecondsSinceEpoch;
+    final send = sendOverride ?? XprsPublisher.instance.publishWire;
+    await send(p.encode());
+    return true;
+  }
+
+  /// Where is [f]? `cmd:history only:<X6>` to the first archiver, read like
+  /// any ask; the answer's `try` sets the holder ([_onResult]).
+  Future<bool> _askWhere(CollectionFollow f, String me, String ts, DateTime now) async {
+    final at = archivers().where((a) => a.trim().isNotEmpty).firstOrNull;
+    if (at == null) {
+      LogService.instance.add('collections: no archiver to ask where ${f.id} is');
+      return false;
+    }
+    final p = XprsPacket.of({'t': 'command', 'f': me, 'd': at, 'ts': ts, 'cmd': 'history', 'only': f.id});
+    _pending[xprsIdentifier(p)] = _Ask(f.key, ts, where: true);
     if (_pending.length > 64) _pending.remove(_pending.keys.first);
     f.askedMs = now.millisecondsSinceEpoch;
     final send = sendOverride ?? XprsPublisher.instance.publishWire;
@@ -567,6 +597,19 @@ class XprsCollectionFollows {
     _pending.remove(r);
     final f = _follows[ask.key];
     if (f == null) return;
+    // Not there: who to ask instead (12.9, the X6's own `hold:` first). A
+    // holder found, or moved, is asked at once.
+    final tries = code == 404 ? xprsTryCallsigns(p['m']) : const <String>[];
+    final next = tries.where((t) => t.toUpperCase() != f.holder.toUpperCase()).firstOrNull;
+    if (next != null) {
+      f.holder = next.split('-').first.toUpperCase();
+      LogService.instance.add('collections: ${f.id} is held by ${f.holder}');
+      unawaited(_save());
+      _changes.add(f);
+      unawaited(askNow(f.key));
+      return;
+    }
+    if (ask.where) return;
     if (code == 200 || code == 206) {
       if (ask.newest != null) f.seen = ask.newest;
     } else if (code == 404 && f.seen == null) {

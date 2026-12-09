@@ -10,6 +10,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/collections/collection.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
+import 'package:xprs_core/src/services/collections/collection_ref.dart';
 import 'package:zx/zx.dart';
 import 'package:zx/zxdb.dart';
 
@@ -221,6 +222,26 @@ void main() {
     expect(await b.bytes(), 3);
     expect(await b.fileVersion('nope.txt'), isNull);
     expect(await b.lastChanged(), isNotNull);
+    await b.close();
+  });
+
+  test('a packed file keeps every version: counted, found by an old hash, read as it was', () async {
+    final b = await XprsCollectionBook.create('${dir.path}/p.zx', name: 'P', signKey: admin);
+    await b.add([(file('one.txt', [1, 2, 3]).path, 'notes.txt')], signKey: admin);
+    expect(await b.fileVersion('notes.txt'), 1);
+    final old = crypto.sha256.convert([1, 2, 3]).bytes;
+    await b.add([(file('two.txt', [4, 5, 6, 7]).path, 'notes.txt')], signKey: admin);
+    expect(await b.fileVersion('notes.txt'), 2, reason: 'zx kept the first content');
+    expect(await b.pathOfSha(old.sublist(0, 6)), isNull, reason: 'not the present content');
+    final past = await b.pastOfSha(old.sublist(0, 6));
+    expect(past?.path, 'notes.txt');
+    final to = '${dir.path}/old.txt';
+    expect(await b.saveAt('notes.txt', past!.generation, to), isTrue);
+    expect(File(to).readAsBytesSync(), [1, 2, 3]);
+    final hex = old.sublist(0, 6).map((x) => x.toRadixString(16).padLeft(2, '0')).join().toUpperCase();
+    final r = await b.resolveRef(TorrentRef('X6ABCD', version: hex));
+    expect(r?.path, 'notes.txt');
+    expect(r?.generation, past.generation);
     await b.close();
   });
 }

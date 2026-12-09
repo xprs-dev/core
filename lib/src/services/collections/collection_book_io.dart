@@ -755,16 +755,23 @@ class XprsCollectionBook {
   /// names. The first reading that uses every name wins ([whole]); else the
   /// deepest folder reached ([whole] false). Null: not even the first name
   /// is here. At most [steps] folders are looked into.
-  Future<({String path, bool file, bool whole})?> resolveRef(TorrentRef ref,
+  ///
+  /// A version no longer the present one is found in the archive's history
+  /// ([pastOfSha]): [generation] then names the version of the archive to
+  /// read it as ([saveAt]); 0 is the present.
+  Future<({String path, bool file, bool whole, int generation})?> resolveRef(TorrentRef ref,
       {int steps = 64}) async {
     if (ref.version.isNotEmpty) {
       final hex = ref.version.toLowerCase();
-      final at = await pathOfSha([
+      final prefix = [
         for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16),
-      ]);
-      return at == null ? null : (path: at, file: true, whole: true);
+      ];
+      final at = await pathOfSha(prefix);
+      if (at != null) return (path: at, file: true, whole: true, generation: 0);
+      final past = await pastOfSha(prefix);
+      return past == null ? null : (path: past.path, file: true, whole: true, generation: past.generation);
     }
-    if (ref.names.isEmpty) return (path: '', file: false, whole: true);
+    if (ref.names.isEmpty) return (path: '', file: false, whole: true, generation: 0);
     var budget = steps;
     String? nearest;
     var nearestDepth = 0;
@@ -791,9 +798,9 @@ class XprsCollectionBook {
     }
 
     final hit = await walk('', 0);
-    if (hit != null) return (path: hit.path, file: hit.file, whole: true);
+    if (hit != null) return (path: hit.path, file: hit.file, whole: true, generation: 0);
     final n = nearest;
-    return n == null ? null : (path: n, file: false, whole: false);
+    return n == null ? null : (path: n, file: false, whole: false, generation: 0);
   }
 
   /// The reference to [path] in the collection called [x6]: a folder (ending
@@ -986,12 +993,67 @@ class XprsCollectionBook {
   /// The version of the file at [path] (1 when first listed, one more each
   /// time its content changed); 1 for a file listed before versions were
   /// counted or kept inside the archive, null when there is none.
+  ///
+  /// One notion of a file's version, wherever its bytes are: a file packed
+  /// in the archive counts the archive's own history of it (zx keeps every
+  /// version it wrote, so a copy kept from it has them all, [saveAt]);
+  /// a file listed where it lies on disk counts in `xprs_refs` (its old
+  /// content is gone). A setting that packs an owner's changed files later
+  /// moves them to the first kind, with nothing else to change.
   Future<int?> fileVersion(String path) async {
+    final db = await _db();
     if (await _versioned()) {
-      final r = await (await _db()).execute('SELECT version FROM xprs_refs WHERE path = ?', [path]);
+      final r = await db.execute('SELECT version FROM xprs_refs WHERE path = ?', [path]);
       if (r.rows.isNotEmpty) return (r.rows.first[0] as num?)?.toInt() ?? 1;
     }
-    return (await _range(path, '$path\u{0}')).isEmpty ? null : 1;
+    if ((await _range(path, '$path\u{0}')).isEmpty) return null;
+    final h = await db.execute(
+        "SELECT count(*) FROM zx_file_history WHERE path = ? AND event != 'deleted'", [path]);
+    final n = h.rows.isEmpty ? 0 : (h.rows.first[0] as num?)?.toInt() ?? 0;
+    return n < 1 ? 1 : n;
+  }
+
+  /// An earlier content of a packed file, by the start of its SHA-256: its
+  /// path and the newest version of the archive that holds it (zx keeps
+  /// them, see [fileVersion]). Null when no version had it, or only a file
+  /// on disk did.
+  Future<({String path, int generation})?> pastOfSha(List<int> prefix) async {
+    if (prefix.length < 4 || prefix.length > 32) return null;
+    final want = _hexOf(Uint8List.fromList(prefix));
+    final r = await (await _db()).execute(
+        "SELECT path, generation, sha256 FROM zx_file_history WHERE event != 'deleted' ORDER BY generation DESC");
+    for (final row in r.rows) {
+      final path = row[0] as String?;
+      if (path == null || path == descriptorPath) continue;
+      if (_hexOf(row[2]).startsWith(want)) return (path: path, generation: (row[1] as num).toInt());
+    }
+    return null;
+  }
+
+  /// Writes [filePath] as version [generation] of the archive had it (an
+  /// earlier content, [pastOfSha]) to [to]; false when it was not in it.
+  Future<bool> saveAt(String filePath, int generation, String to) async {
+    final a = await ZxArchive.open(path, version: generation);
+    try {
+      final item = a.items.where((i) => i.path == filePath && !i.isImplied).firstOrNull;
+      final size = item?.size;
+      if (item == null || size == null) return false;
+      final sink = File('$to.part').openWrite();
+      try {
+        for (var at = 0; at < size; at += 1 << 20) {
+          final n = size - at < 1 << 20 ? size - at : 1 << 20;
+          final bytes = await a.readRange(item, at, n);
+          if (bytes == null) return false;
+          sink.add(bytes);
+        }
+      } finally {
+        await sink.close();
+      }
+      await File('$to.part').rename(to);
+      return true;
+    } finally {
+      await a.close();
+    }
   }
 
   /// When the newest version was written: when the torrent last changed

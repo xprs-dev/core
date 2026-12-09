@@ -905,7 +905,10 @@ class XprsHistoryServer {
     }
     if (lines == null || lines.isEmpty) {
       notFound++;
-      _airControl(selfBase, from, cmdId, 404);
+      // Not held here: an X6 says who to ask (its `t:mailbox hold:`, 9.12),
+      // so a link that names only the X6 still reaches its holder.
+      final tries = askedX6 ? tryFor(p['only']!, selfBase: selfBase, asker: from) : const <String>[];
+      _airControl(selfBase, from, cmdId, 404, m: tries.isEmpty ? null : 'try ${tries.join(',')}');
       return;
     }
     answered++;

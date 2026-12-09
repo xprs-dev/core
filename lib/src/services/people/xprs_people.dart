@@ -621,7 +621,7 @@ class XprsPeople {
     return c.length >= 2 &&
             c.codeUnitAt(0) == 0x58 /* X */ &&
             c.codeUnitAt(1) >= 0x31 &&
-            c.codeUnitAt(1) <= 0x35
+            c.codeUnitAt(1) <= 0x36 /* X1-X5, and X6 a collection */
         ? XprsIdType.callsign
         : XprsIdType.licence;
   }

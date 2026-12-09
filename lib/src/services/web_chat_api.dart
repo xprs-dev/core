@@ -607,10 +607,16 @@ class WebChatApi {
             .rows
             .where((r) => '${r['g']}'.toUpperCase() == one)
             .firstOrNull;
+        // A torrent (X6, XPRS.md 10.11) is held by a device, which its own
+        // key declares (`t:mailbox hold:`, 9.12): a link names only the X6.
+        final x6 = RegExp(r'^X6[A-Z0-9]{2,5}$').hasMatch(one);
         return WebChatReply(200, {
           'ok': true,
           'g': one,
-          'holders': groupHolders?.call(one) ?? const <String>[],
+          'holders': [
+            if (x6) ...?holdersOf?.call(one),
+            if (!x6) ...?groupHolders?.call(one),
+          ],
           'row': ?row,
         });
       }

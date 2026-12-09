@@ -1182,15 +1182,20 @@ class XprsCollectionShelf {
           await CollectionBookPool.instance.use(_localPath(id), (b) async {
             final at = await b.resolveRef(r);
             if (at == null) {
+              // Only a file listed where it lies on disk loses its old
+              // content; a packed one keeps every version (fileVersion).
               throw StateError(r.version.isNotEmpty
-                  ? 'that version is not in it any more: the file was changed or removed'
+                  ? 'that version is not in it any more: the file was changed or removed on its owner\'s disk'
                   : 'nothing in it by that name');
             }
-            final d = at.file ? await b.describe(at.path) : null;
+            final d = at.file && at.generation == 0 ? await b.describe(at.path) : null;
             _answer(req, {
               'path': at.path,
               'whole': at.whole,
               if (d != null) 'file': _entryJson(d.file),
+              if (at.generation > 0) 'file': {'path': at.path},
+              // An earlier version: open it with this (open's `generation`).
+              if (at.generation > 0) 'generation': at.generation,
             });
           });
         } catch (e) {
@@ -1294,9 +1299,27 @@ class XprsCollectionShelf {
   /// Hands the file at [filePath] of collection [id] (on this device) to
   /// the system to open: copied out of the archive a MiB at a time into the
   /// app's own `.opened` folder, never whole in memory. Answers `{"opened":bool}`.
-  void open(String req, String id, String filePath) => unawaited(() async {
+  ///
+  /// [generation] above 0: the file as that version of the archive had it
+  /// (an earlier content a pinned reference names, [resolve]).
+  void open(String req, String id, String filePath, {int generation = 0}) => unawaited(() async {
         try {
           final zx = _localPath(id);
+          if (generation > 0) {
+            final out = await CollectionBookPool.instance.use(zx, (b) async {
+              await _pruneOpened();
+              final d = await Directory('$dir/.opened/v$generation-${filePath.hashCode.toUnsigned(32)}')
+                  .create(recursive: true);
+              final to = '${d.path}/${torrentSafeName(filePath.split('/').last)}';
+              if (await File(to).exists()) return to;
+              if (!await b.saveAt(filePath, generation, to)) {
+                throw StateError('that version of $filePath is not kept here');
+              }
+              return to;
+            });
+            _answer(req, {'opened': await CoreHost.openFile(out)});
+            return;
+          }
           final own = _own.any((p) => File(p).absolute.path == File(zx).absolute.path);
           CollectionEntry? elsewhere;
           var out = await CollectionBookPool.instance.use(zx, (b) async {
@@ -1956,8 +1979,6 @@ class XprsCollectionShelf {
     if (p == null) throw StateError('not a collection made here');
     if (!_members.containsKey(p)) throw StateError('only a private collection is shared with people');
     final folder = _folder(under) ?? (throw StateError('not a folder of it'));
-    final me = _call(self());
-    if (me.isEmpty) throw StateError('no callsign yet');
     final r = Random.secure();
     final secret = base64Url.encode(List<int>.generate(16, (_) => r.nextInt(256))).replaceAll('=', '');
     final links = _links[p] ??= {};
@@ -1971,9 +1992,11 @@ class XprsCollectionShelf {
     };
     await _savePrivate();
     _listChanged();
-    // The secret after '#': a browser keeps it to itself, no server (not
-    // even the gateway) is sent it.
-    return '$webGateway/in/${me.toLowerCase()}/${id.toLowerCase()}#invite=$secret';
+    // The X6 alone: short, and it names nobody. Where it is held is the
+    // archivers' answer (its `t:mailbox hold:`, XprsServedCollection). The
+    // secret after '#': a browser keeps it to itself, no server (not even
+    // the gateway) is sent it.
+    return '$webGateway/in/${id.toLowerCase()}#invite=$secret';
   }
 
   /// [makeLink] for a request [req]: answers `{link}` or `{error}`.

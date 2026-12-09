@@ -113,6 +113,20 @@ void main() {
     expect(a.messagesTo('X5ROOM'), 3);
   });
 
+  test("a torrent's own key names its holder: an archiver answers who holds the X6", () async {
+    final torrent = _key(7);
+    final pub = XprsCrypto.publicKeyXOnly(torrent);
+    a.keyResolver = (c) => c == 'X6TORR' ? pub : (c == 'X1ALIC' ? alicePub : null);
+    final decl = xprsSign(
+        XprsPacket.parse('t:mailbox f:X6TORR ts:2026-12-09_10:00:00 hold:X3HOLD')!, torrent);
+    final forged = xprsSign(
+        XprsPacket.parse('t:mailbox f:X6TORR ts:2026-12-09_10:00:01 hold:X3MALL')!, mallory);
+    a.recordMailboxDecl(decl);
+    a.recordMailboxDecl(forged);
+    await a.flushNow();
+    expect(a.holdersFor('X6TORR'), ['X3HOLD'], reason: 'only what its own key signed');
+  });
+
   test('declarations and visitors are written by the thread, not here', () async {
     a.selfCallsign = 'X3SELF';
     final decl = xprsSign(
