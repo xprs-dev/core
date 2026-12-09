@@ -1172,14 +1172,18 @@ class XprsPublisher {
   /// kept is a transport-and-custody decision (docs/architecture.md 1). The
   /// wapp cannot know which archivers this station named, and must not.
   ///
+  /// Returns how many copies left (or were kept for the next session):
+  /// none when no archiver's destination is known yet.
+  ///
   /// One addressed copy per archiver, over LXMF — the lane the community hubs
   /// actually carry between their clients (12.12.1), where a broadcast
   /// announce is not cross-forwarded. Only for wires meant for everybody: mail
   /// has a `d:` and its own custody path (12.7).
-  void depositArchivers(List<String> wires, {required String what}) {
+  int depositArchivers(List<String> wires, {required String what}) {
+    var handed = 0;
     final archivers =
         PreferencesService.instanceSync?.xprsArchivers ?? const <String>[];
-    if (archivers.isEmpty) return;
+    if (archivers.isEmpty) return 0;
     for (final wIn in wires) {
       final p = XprsPacket.parse(wIn);
       if (p == null || (p['d'] ?? '').trim().isNotEmpty) continue;
@@ -1194,6 +1198,7 @@ class XprsPublisher {
         final send = depositTo;
         if (send != null) {
           deposited++;
+          handed++;
           send(call, w);
           continue;
         }
@@ -1204,6 +1209,7 @@ class XprsPublisher {
         // delivery and a retry ladder, every five minutes.
         if (XprsLineLane.instance.sendTo(call, w)) {
           deposited++;
+          handed++;
           depositedLine++;
           continue;
         }
@@ -1212,7 +1218,10 @@ class XprsPublisher {
         // not kept — an observation an hour late is a lie (12.1).
         if (RnsService.instance.connectedHubs.isEmpty &&
             PowerState.instance.profile.value == PowerProfile.normal) {
-          if (what != 'observation') _defer(what, w);
+          if (what != 'observation') {
+            _defer(what, w);
+            handed++;
+          }
           continue;
         }
         final hex = RnsService.instance.lxmfDestForCallsign(call);
@@ -1222,6 +1231,7 @@ class XprsPublisher {
         // carries a wire to it in one packet, so the deposit goes there.
         if (hex.isEmpty && RnsService.instance.isWappStation(call)) {
           deposited++;
+          handed++;
           unawaited(RnsService.instance
               .wireToStation(call, Uint8List.fromList(utf8.encode(w)))
               .catchError((_) => false));
@@ -1242,11 +1252,14 @@ class XprsPublisher {
           continue;
         }
         deposited++;
+          handed++;
         unawaited(RnsService.instance
             .sendLxmf(destHex: hex, title: 'xprs', content: w)
             .catchError((_) => false));
       }
     }
+
+    return handed;
   }
 
   /// A `t:status` (section 27), BUILT: signed, split if it must be, and named.

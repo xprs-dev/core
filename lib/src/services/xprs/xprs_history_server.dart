@@ -31,6 +31,7 @@ import '../log_service.dart';
 import '../mesh/mesh_store.dart';
 import '../preferences_service.dart';
 import 'xprs_archive.dart';
+import 'xprs_conditions.dart';
 import 'xprs_files.dart';
 import 'xprs_folder.dart' show xprsFileShaOf;
 import '../social/archiver_service.dart';
@@ -1657,6 +1658,12 @@ class XprsHistoryServer {
     final a = _base(asked);
     if (a.isEmpty) return const [];
     final self = _base(selfBase), who = _base(asker);
+    // A torrent's holders all hold the same bytes, so the asker gets the
+    // best of them first (13.0.4, by each one's newest observation): an
+    // archiver on a fixed line before a phone on a capped plan. Anybody
+    // else's list keeps its own order (the recipient's word first).
+    final torrent = a.startsWith('X6');
+    final want = torrent ? max + 4 : max;
     final out = <String>[];
     for (final c in [
       ...XprsArchive.instance.holdersFor(a),
@@ -1668,9 +1675,33 @@ class XprsHistoryServer {
         continue;
       }
       out.add(b);
-      if (out.length >= max) break;
+      if (out.length >= want) break;
     }
-    return out;
+    if (torrent && out.length > 1) {
+      final rank = {for (final c in out) c: _conditionsRankOf(c)};
+      final order = [...out];
+      out.sort((x, y) {
+        final r = rank[y]!.compareTo(rank[x]!);
+        return r != 0 ? r : order.indexOf(x).compareTo(order.indexOf(y));
+      });
+    }
+    return out.length > max ? out.sublist(0, max) : out;
+  }
+
+  /// [call]'s 13.0.4 rank from the newest observation this archive holds of
+  /// it (xprsConditionsRank); 0 when it never said.
+  static int _conditionsRankOf(String call) {
+    final rows = XprsArchive.instance
+        .query(from: call, types: const ['observation'], limit: 1);
+    final p = rows.isEmpty ? null : XprsPacket.parse(rows.first['wire'] as String? ?? '');
+    if (p == null) return 0;
+    String? v(String k) {
+      final x = p[k]?.trim();
+      return x == null || x.isEmpty ? null : x;
+    }
+
+    return xprsConditionsRank(
+        source: v('source'), backup: v('backup'), uplink: v('uplink'), plan: v('plan'));
   }
 
   /// Tests only: forget budgets, dedup and any running chain.

@@ -98,11 +98,19 @@ class CollectionFollow {
       this.archive,
       this.identity,
       this.askedMs = 0,
+      List<String>? alt,
       this.indexOnly = false,
       this.private = false,
       this.unsure = false,
       List<CollectionNews>? news})
-      : news = news ?? [];
+      : news = news ?? [],
+        alt = alt ?? [];
+
+  /// The other holders an archiver named after [holder], best first
+  /// (its `m:try`, ranked by what keeps each going, 13.0.4): read from in
+  /// order when [holder] is not reached, and asked instead when it does
+  /// not answer.
+  final List<String> alt;
 
   /// What the collection is called, as people read it ("Field days"): from
   /// the line it was shared with, then from its holder's answers (the
@@ -178,6 +186,7 @@ class CollectionFollow {
         if (archive != null) 'archive': archive,
         if (identity != null) 'identity': identity,
         'askedMs': askedMs,
+        if (alt.isNotEmpty) 'alt': alt,
         if (indexOnly) 'index': true,
         if (private) 'private': true,
         if (unsure) 'unsure': true,
@@ -201,6 +210,7 @@ class CollectionFollow {
       archive: j['archive'] as String?,
       identity: j['identity'] as String?,
       askedMs: (j['askedMs'] as num?)?.toInt() ?? 0,
+      alt: [for (final a in (j['alt'] as List? ?? const [])) '$a'],
       indexOnly: j['index'] == true,
       private: j['private'] == true,
       unsure: j['unsure'] == true,
@@ -446,12 +456,43 @@ class XprsCollectionFollows {
       LogService.instance.add('collections: the ask for ${f.prefix} does not fit a packet');
       return false;
     }
-    _pending[xprsIdentifier(p)] = _Ask(key, ts);
+    final id = xprsIdentifier(p);
+    _pending[id] = _Ask(key, ts);
     if (_pending.length > 64) _pending.remove(_pending.keys.first);
     f.askedMs = now.millisecondsSinceEpoch;
     final send = sendOverride ?? XprsPublisher.instance.publishWire;
     await send(p.encode());
+    // A one-shot deadline: no answer, and another holder was named with
+    // this one, so the next is asked (each once a round).
+    if (f.alt.isNotEmpty) Timer(answerWithin, () => _noAnswer(id, key));
     return true;
+  }
+
+  /// How long a holder has to answer an ask before the next one named with
+  /// it is asked instead.
+  Duration answerWithin = const Duration(seconds: 90);
+
+  /// Holders tried in a row without an answer, per follow; cleared by any
+  /// answer.
+  final Map<String, int> _turns = {};
+
+  void _noAnswer(String id, String key) {
+    if (_pending.remove(id) == null) return; // answered
+    final f = _follows[key];
+    if (f == null || f.alt.isEmpty) return;
+    final n = _turns[key] ?? 0;
+    if (n >= f.alt.length) {
+      _turns.remove(key); // a whole round unanswered: the cadence asks again
+      return;
+    }
+    _turns[key] = n + 1;
+    final was = f.holder;
+    f.holder = f.alt.removeAt(0);
+    f.alt.add(was);
+    LogService.instance.add('collections: ${f.id}: $was did not answer; asking ${f.holder}');
+    unawaited(_save());
+    _changes.add(f);
+    unawaited(askNow(key));
   }
 
   /// Where is [f]? `cmd:history only:<X6>` to up to [whereAsks] of the
@@ -636,6 +677,7 @@ class XprsCollectionFollows {
     final code = int.tryParse(p['code'] ?? '') ?? 0;
     if (code == 202) return; // a page follows
     _pending.remove(r);
+    _turns.remove(ask.key);
     final f = _follows[ask.key];
     if (f == null) return;
     // Not there: who to ask instead (12.9, the X6's own `hold:` first). A
@@ -646,6 +688,12 @@ class XprsCollectionFollows {
     if (ask.where && f.holder.isNotEmpty) return;
     if (next != null) {
       f.holder = next.split('-').first.toUpperCase();
+      f.alt
+        ..clear()
+        ..addAll({
+          for (final t in tries)
+            if (t.split('-').first.toUpperCase() != f.holder) t.split('-').first.toUpperCase()
+        });
       LogService.instance.add('collections: ${f.id} is held by ${f.holder}');
       unawaited(_save());
       _changes.add(f);
@@ -697,7 +745,7 @@ class XprsCollectionFollows {
       final have = await local.exists() ? await local.length() : 0;
       // The holder first; then whoever else keeps the catalog, the first
       // that has more of it than this copy.
-      final from = <String>[f.holder];
+      final from = <String>[f.holder, ...f.alt];
       for (final c in f.private ? const <String>[] : also) {
         final b = c.split('-').first.trim().toUpperCase();
         if (b.isNotEmpty && !from.contains(b)) from.add(b);
@@ -865,15 +913,25 @@ class XprsCollectionFollows {
     final ref = f.archive, admin = f.admin;
     if (ref == null || admin == null) return null; // the X6 not heard yet
     int? size;
+    var src = f.holder;
     Future<Uint8List> fetch(int off, int len) async {
-      final r = await read(f.holder, ref, off, len);
-      if (r == null) throw StateError('${f.holder} did not answer');
+      final r = await read(src, ref, off, len);
+      if (r == null) throw StateError('$src did not answer');
       size ??= r.$2;
       return r.$1;
     }
 
     try {
-      final head = await read(f.holder, ref, 0, 1);
+      // The holder first, then the others named with it, the first that
+      // answers (they hold the same bytes, checked by the same seals).
+      (Uint8List, int)? head;
+      for (final c in [f.holder, ...f.alt]) {
+        head = await read(c, ref, 0, 1);
+        if (head != null) {
+          src = c;
+          break;
+        }
+      }
       if (head == null) return null;
       size = head.$2;
       final seals = await zxCheckSealsRemote(fetch, size!,

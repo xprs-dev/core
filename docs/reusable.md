@@ -466,6 +466,21 @@ The presence dot's verdict (heard on the air OR reachable over the internet)
 is computed here once; screens read it. A second place that combines the same
 sources is the bug "Who is on the mesh, decided once" (architecture.md) names.
 
+### Who is better to ask, by what keeps it going — `xprsConditionsRank`
+
+13.0.4's order (survives an outage, then the uplink, then an unlimited plan)
+as one number, from a station's newest `t:observation`. The archiver choice
+(`XprsKnownArchiver.rank`) and a torrent's holders in `m:try`
+(`XprsHistoryServer.tryFor`) both use it; anything else that picks among
+stations holding the same thing uses it too, never its own order.
+
+### "Somebody I was waiting for is back" — `RnsService.nodeBack`
+
+An identity hash, on a node's first announce this run, its first after ten
+minutes of silence, or its first on another interface (a reconnect). Retry
+whatever waited on that device (a follow's keep: `XprsCollectionFollows._holderBack`)
+instead of on a clock.
+
 ### Reach a station known only by its identity hash — `RnsService.reachIdentity`
 
 A callsign whose announce never reached us (a client of another hub, which

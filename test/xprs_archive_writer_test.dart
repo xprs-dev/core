@@ -10,6 +10,7 @@ import 'dart:math';
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
+import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
@@ -125,6 +126,40 @@ void main() {
     a.recordMailboxDecl(forged);
     await a.flushNow();
     expect(a.holdersFor('X6TORR'), ['X3HOLD'], reason: 'only what its own key signed');
+  });
+
+  test("a torrent's holders come best first: a fixed line before a phone on a capped plan (13.0.4)", () async {
+    final torrent = _key(7), fone = _key(8), arch = _key(9);
+    final keys = {
+      'X6TORR': XprsCrypto.publicKeyXOnly(torrent),
+      'X3FONE': XprsCrypto.publicKeyXOnly(fone),
+      'X3ARCH': XprsCrypto.publicKeyXOnly(arch),
+    };
+    a.keyResolver = (c) => keys[c];
+    // The torrent names the phone first; what keeps each going says otherwise.
+    a.recordMailboxDecl(xprsSign(
+        XprsPacket.parse('t:mailbox f:X6TORR ts:2026-12-09_10:00:00 hold:X3FONE,X3ARCH')!, torrent));
+    a.admit(
+        xprsSign(
+            XprsPacket.parse('t:observation f:X3FONE link:lan serve:archive source:grid '
+                'backup:none uplink:cellular plan:limited ts:2026-12-09_10:00:00 peers:0')!,
+            fone),
+        bearer: 'rns');
+    a.admit(
+        xprsSign(
+            XprsPacket.parse('t:observation f:X3ARCH link:lan serve:archive source:grid '
+                'backup:ups uplink:lan plan:unlimited ts:2026-12-09_10:00:00 peers:0')!,
+            arch),
+        bearer: 'rns');
+    await a.flushNow();
+    expect(a.holdersFor('X6TORR'), ['X3FONE', 'X3ARCH'], reason: 'as the torrent declared');
+    expect(XprsHistoryServer.tryFor('X6TORR', selfBase: 'X3SELF'), ['X3ARCH', 'X3FONE']);
+    // Anybody else's holders keep their own order: the recipient's word.
+    a.keyResolver = (c) => c == 'X1ALIC' ? alicePub : keys[c];
+    a.recordMailboxDecl(
+        xprsSign(XprsPacket.parse('t:mailbox f:X1ALIC ts:2026-12-09_10:00:00 hold:X3FONE,X3ARCH')!, alice));
+    await a.flushNow();
+    expect(XprsHistoryServer.tryFor('X1ALIC', selfBase: 'X3SELF'), ['X3FONE', 'X3ARCH']);
   });
 
   test('declarations and visitors are written by the thread, not here', () async {

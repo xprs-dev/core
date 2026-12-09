@@ -2626,7 +2626,10 @@ class MeshService {
     final now = DateTime.now().millisecondsSinceEpoch;
     final heard = XprsMonitor.instance.directlyHeard(nowMs: now);
     final why = _hearsReporter.due(heard, now);
-    if (why == null) return;
+    if (why == null) {
+      _depositConditions(self, now);
+      return;
+    }
     if ((PreferencesService.instanceSync?.xprsArchivers ?? const []).isEmpty) {
       return; // nobody to tell; the radio beacons still say it
     }
@@ -2651,12 +2654,72 @@ class MeshService {
           stamped: true, sign: false);
       if (dp != null && dk != null) toSign.add([dp.encode(), dk.toString()]);
     }
-    if (toSign.isEmpty) return;
+    if (toSign.isEmpty) {
+      _depositConditions(self, now);
+      return;
+    }
+    // The device's observation carries what keeps it going (13.0.4): this
+    // report says it, so the hourly one below waits its hour again.
+    _conditionsSent = _conditionsWords();
+    _conditionsSentMs = now;
     unawaited(offThread(_signWires, toSign, debugLabel: 'sign-observations')
         .then((wires) => _depositHeard(wires, why, heard.length, now))
         .catchError((Object e) {
       LogService.instance.add('XPRS: could not sign the hears report: $e');
     }));
+  }
+
+  /// What keeps this device going, as last left with the archivers, and when.
+  String _conditionsSent = '';
+  int _conditionsSentMs = 0;
+  bool _conditionsSigning = false;
+
+  String _conditionsWords() =>
+      [for (final e in _conditions()) '${e.key}:${e.value}'].join(' ');
+
+  /// The device's own observation, with what keeps it going (13.0.4), left
+  /// with its archivers every hour and within a minute of a change (a phone
+  /// walking off its Wi-Fi onto a capped plan), whether or not it hears
+  /// anybody. It used to leave only inside the hears report, which a device
+  /// with no radio neighbour never sends: a server, a desktop, a phone alone
+  /// in a room. Their archivers then held no `uplink:` or `plan:` for them,
+  /// and every choice that ranks by those (an archiver, a holder of a
+  /// torrent) found everyone equal (bench 2026-12-09). `link:lan peers:0`,
+  /// as 13.0.4's own example of a phone says it.
+  void _depositConditions(String self, int now) {
+    final words = _conditionsWords();
+    if (words == _conditionsSent && now - _conditionsSentMs < 3600000) return;
+    if ((PreferencesService.instanceSync?.xprsArchivers ?? const []).isEmpty) {
+      return;
+    }
+    final dk = _deviceIsSeparate ? DeviceIdentity.instance.scalar : null;
+    final key = dk ?? (_deviceIsSeparate ? null : xprsProfileScalar());
+    final p = _deviceIsSeparate
+        ? _deviceObservation('lan', const [], XprsPacket.maxBytes - 65,
+            stamped: true, sign: false)
+        : _observation(self, 'lan', const [], XprsPacket.maxBytes - 65,
+            stamped: true, sign: false);
+    if (p == null || key == null) return;
+    if (_conditionsSigning) return;
+    _conditionsSigning = true;
+    final changed = words != _conditionsSent;
+    unawaited(offThread(_signWires, [
+      [p.encode(), key.toString()]
+    ], debugLabel: 'sign-observations')
+        .then((wires) {
+      // Said only once a copy left: just after a start no archiver's
+      // destination is known yet, and a deposit dropped there waited the
+      // whole hour (bench 2026-12-09). Until then, the next minute's tick
+      // tries again.
+      final n = XprsPublisher.instance.depositArchivers(wires, what: 'observation');
+      if (n == 0) return;
+      _conditionsSent = words;
+      _conditionsSentMs = now;
+      LogService.instance.add('XPRS: told the archivers what keeps this '
+          'device going (${changed ? 'changed' : 'hourly'}: $words) — 13.0.4');
+    }).catchError((Object e) {
+      LogService.instance.add('XPRS: could not sign the observation: $e');
+    }).whenComplete(() => _conditionsSigning = false));
   }
 
   void _depositHeard(List<String> wires, String why, int heardN, int now) {

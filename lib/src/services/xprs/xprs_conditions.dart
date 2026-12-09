@@ -77,6 +77,25 @@ List<MapEntry<String, String>> xprsConditions({
   ];
 }
 
+/// 13.0.4's order as one number, higher better: keeping running when the
+/// grid fails (a source other than the grid, or a backup other than none),
+/// then the way out (satellite, then a wired or Wi-Fi line, then cellular),
+/// then an unlimited plan. Unstated is not a yes. The one ranking for
+/// whoever is chosen by what keeps it going: an archiver (12.3), a holder
+/// of a torrent's bytes.
+int xprsConditionsRank(
+    {String? source, String? backup, String? uplink, String? plan}) {
+  final survives =
+      (source != null && source != 'grid') || (backup != null && backup != 'none');
+  final up = switch (uplink) {
+    'satellite' => 3,
+    'lan' || 'wifi' => 2,
+    'cellular' => 1,
+    _ => 0,
+  };
+  return (survives ? 100 : 0) + up * 10 + (plan == 'unlimited' ? 1 : 0);
+}
+
 /// [bytes] rounded DOWN to a step of 1, 2 or 5 times a power of ten, as
 /// `size:` says it (13.0.5): `500MB`, `1GB`, `2GB`, `50GB`. Never more than
 /// there is, and steady while an archiver fills, so it is not re-announced

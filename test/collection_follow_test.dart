@@ -120,22 +120,32 @@ void main() {
     final send = fol.sendOverride!;
     // The first archiver is a board that cannot answer for an X6: a bare
     // 404. The second names the holder.
+    // The archiver names two holders, best first; the first is gone (it
+    // never answers), so the follow asks the next one when its deadline
+    // passes.
     fol.archivers = () => ['X3BORD', 'X3ARCH'];
+    fol.answerWithin = const Duration(milliseconds: 300);
+    final toGone = <String>[];
     fol.sendOverride = (wire) async {
       final q = XprsPacket.parse(wire)!;
       final to = q['d'];
+      if (to == 'X3GONE') return toGone.add(wire);
       if (to != 'X3ARCH' && to != 'X3BORD') return send(wire);
       toArchiver.add(wire);
       XprsIngest.dispatchResult(XprsPacket.of({
         't': 'result', 'f': to!, 'd': 'X1FOLW', 'ts': xprsNowTs(),
-        'r': xprsIdentifier(q), 'code': '404', if (to == 'X3ARCH') 'm': 'try $holder',
+        'r': xprsIdentifier(q), 'code': '404', if (to == 'X3ARCH') 'm': 'try X3GONE,$holder',
       }));
     };
     final fw = await fol.follow(id, '', prefix: 'Talks/', mode: CollectionFetchMode.wifi);
     await settle(() => fw.holder.isNotEmpty);
     expect(toArchiver, hasLength(2), reason: 'both archivers asked at once');
     expect(toArchiver.every((w) => w.contains('only:$id')), isTrue);
-    expect(fw.holder, holder);
+    expect(fw.holder, 'X3GONE', reason: 'the first named is asked first');
+    expect(fw.alt, [holder]);
+    await settle(() => fw.holder == holder);
+    expect(toGone, hasLength(1), reason: 'asked once, then the next holder');
+    expect(fw.alt, ['X3GONE'], reason: 'kept, behind the one that answered');
     await settle(() => fetched.isNotEmpty);
     expect([for (final n in fw.news) n.path], ['Talks/a.mp4']);
     expect(fw.name, 'Talks', reason: 'the X6 says what it is called');

@@ -89,8 +89,8 @@ class XprsKnownArchiver {
   /// surviving an outage, then the uplink, then an unlimited plan. Free
   /// space and speed are left to [xprsCompareArchivers], for a person
   /// comparing; a station does not swap archivers over a gigabyte.
-  int get rank =>
-      (survivesOutage ? 100 : 0) + uplinkRank * 10 + (plan == 'unlimited' ? 1 : 0);
+  int get rank => xprsConditionsRank(
+      source: source, backup: backup, uplink: uplink, plan: plan);
 
   /// The newest [service] and [observation] of one station, read together.
   /// Null when [service] does not claim `serve:archive`.
