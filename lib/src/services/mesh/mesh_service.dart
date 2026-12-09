@@ -3031,11 +3031,11 @@ class MeshService {
     final onLan = XprsLinePeers.instance.isConnected(peer) ||
         XprsLineLane.instance.connectedTo(peer) ||
         (st != null && st.bearer == 'lan' && now - st.lastMs <= 600000);
-    if (onLan) return false;
-    final text = utf8.decode(wire, allowMalformed: true);
-    if (!text.startsWith('t:')) return true; // a compact frame: mail
-    final p = XprsPacket.parse(text);
-    return p != null && XprsMailbox.worthKeeping(p) && xprsMayCarry(p);
+    // What a row is was judged once, when it was stored (MeshStore `live`,
+    // XprsMailbox.worthCarrying): this ran for every row of every batch, a
+    // packet parsed each time, 250 to 700 ms a batch on a carrier of 700
+    // rows (performance.md 8.37). Only the lookups are left.
+    return !onLan;
   }
 
   /// Archivers in reach past the room, best first: where XprsMailbox leaves

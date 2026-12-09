@@ -392,7 +392,7 @@ class _Delegate implements MeshSessionDelegate {
   }
 
   @override
-  List<MeshPendingMsg> custodyBatchFor(String peer, int max) {
+  Future<List<MeshPendingMsg>> custodyBatchFor(String peer, int max) async {
     final batch = outbox.take(max).toList();
     outbox.removeRange(0, batch.length);
     return batch;

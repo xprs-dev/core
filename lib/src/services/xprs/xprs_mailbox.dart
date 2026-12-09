@@ -241,6 +241,34 @@ class XprsMailbox {
   /// `x:` is a WiFi password or a private key (11.10): left with an archiver
   /// it is a ciphertext of a secret, held by a stranger, for nothing. The two
   /// asks that are still worth asking late are the only ones kept.
+  /// Is [p] something a person said to another person, which stations they
+  /// meet carry for them over Bluetooth (USECASES.md 10, XPRS.md 12.8.3
+  /// step 1)? The message, its receipt, a like, a picture's description,
+  /// a group's membership act, an alert.
+  ///
+  /// Not the machinery that runs between two stations: an ask (`t:command`,
+  /// `t:request`), its answer (`t:result`), a mailbox declaration, and a
+  /// piece of a file (`off:`, `have:`). Each is useful to the two stations
+  /// at the moment they talk, and carried for later it is airtime and
+  /// battery spent on a question nobody is waiting for. A bench pair held
+  /// 1,352 rows and not one was something a person wrote: 572 file asks,
+  /// 307 history asks, 198 file pieces, the rest asks and answers
+  /// (2026-12-09, performance.md 8.37). Those are handed over now or never
+  /// ([MeshStore.liveFor]).
+  static bool worthCarrying(XprsPacket p) {
+    if (!worthKeeping(p)) return false;
+    switch (p.type) {
+      case 'command':
+      case 'result':
+      case 'request':
+      case 'mailbox':
+        return false;
+      case 'file':
+        return !(p.has('off') || p.has('have'));
+    }
+    return true;
+  }
+
   static bool worthKeeping(XprsPacket p) {
     if (p.type == 'command') {
       final cmd = p['cmd'];

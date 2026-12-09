@@ -692,8 +692,17 @@ class MeshPendingMsg {
   /// Store lookup key (== am, or the content pseudo-key for am-less frames).
   /// Never goes on the wire.
   final String key;
+
+  /// The station the store filed it for (upper case), '' when unknown. A
+  /// row is filed under the person when its packet names their device, so
+  /// this, not the packet's `d:`, says whether the peer is its recipient.
+  final String target;
   MeshPendingMsg(
-      {required this.am, required this.wire, required this.ts, String? key})
+      {required this.am,
+      required this.wire,
+      required this.ts,
+      String? key,
+      this.target = ''})
       : key = key ?? am;
 }
 
@@ -731,8 +740,9 @@ class MeshBulkDecision {
 }
 
 abstract class MeshSessionDelegate {
-  /// Messages parked for/via [peer], up to [max]. Called repeatedly until empty.
-  List<MeshPendingMsg> custodyBatchFor(String peer, int max);
+  /// Messages parked for/via [peer], up to [max]. Called repeatedly until
+  /// empty. Asynchronous: the store is read on its own isolate.
+  Future<List<MeshPendingMsg>> custodyBatchFor(String peer, int max);
 
   /// Peer accepted custody of [m] — demote our copy to archive.
   void custodyTransferred(String peer, MeshPendingMsg m);
@@ -1043,7 +1053,17 @@ class MeshSession {
     _custodyDraining = true;
     try {
       while (state == MeshSessionState.active && _outMsgs.length < 64) {
-        final batch = delegate.custodyBatchFor(peerCallsign, kMspMsgBatchMax);
+        final got =
+            await delegate.custodyBatchFor(peerCallsign, kMspMsgBatchMax);
+        if (state != MeshSessionState.active) break;
+        // One copy of a message per session, whatever the store says next:
+        // a row kept after its hand-over came back in the next batch, and
+        // the same message went to the same phone 455 times in five
+        // minutes (performance.md 8.37).
+        final batch = [
+          for (final m in got)
+            if (_sentKeys.add(m.key)) m,
+        ];
         if (batch.isEmpty) break;
         for (final m in batch) {
           final seq = _nextSeq = (_nextSeq + 1) & 0xFF;
@@ -1051,13 +1071,16 @@ class MeshSession {
           await _safeSend(
               MspMsg(seq: seq, am: m.am, ts: m.ts, wire: m.wire).encode());
         }
-        if (batch.length < kMspMsgBatchMax) break;
+        if (got.length < kMspMsgBatchMax) break;
       }
     } finally {
       _custodyDraining = false;
       _custodyDrained = true;
     }
   }
+
+  /// What this session has offered, by store key ([_drainCustody]).
+  final Set<String> _sentKeys = {};
 
   final List<int> _ackQueue = [];
   Timer? _ackTimer;

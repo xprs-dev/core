@@ -177,6 +177,31 @@ class MeshTransferScheduler {
     return live != null && live.toUpperCase() == c;
   }
 
+  /// The stations in reach this one has something for, as the store's own
+  /// isolate last worked it out ([MeshStore.peersWithPending]). Asked again
+  /// at each tick; when the answer names somebody new, the tick runs again
+  /// at once, so a station heard is still dialled without waiting.
+  Set<String> _hasFor = {};
+  bool _asking = false;
+
+  Future<void> _refreshHasFor(Iterable<String> peers) async {
+    if (_asking || !MeshStore.instance.ready) return;
+    _asking = true;
+    final Set<String> got;
+    try {
+      got = await MeshStore.instance.peersWithPending(
+          peers, MeshService.instance.table,
+          selfCallsign: MeshService.instance.tableCallsign);
+    } catch (_) {
+      return;
+    } finally {
+      _asking = false;
+    }
+    final fresh = got.difference(_hasFor).isNotEmpty;
+    _hasFor = got;
+    if (fresh) _onTick();
+  }
+
   void _onTick() {
     // A 1:1 held back for point-to-point delivery gets aired after all if the
     // session lane has not moved it in time. Runs first and unconditionally:
@@ -271,6 +296,7 @@ class MeshTransferScheduler {
     // 1) Mail or bulk we owe: dial the target itself, or its route next hop.
     final spool = MeshBulkSpool.instance;
     final havePendingMsgs = store.ready && store.pendingCount() > 0;
+    if (havePendingMsgs) unawaited(_refreshHasFor(dialable.keys));
     final havePendingBulk = spool.ready && spool.pendingCount() > 0;
     if (havePendingMsgs || havePendingBulk) {
       // 1a) A 1:1 WE wrote, to a peer we can dial, goes before everything
@@ -294,8 +320,7 @@ class MeshTransferScheduler {
       }
       for (final peer in dialable.keys) {
         if (blocked(peer, toSend: true)) continue;
-        if (havePendingMsgs &&
-            store.pendingFor(peer, table, max: 1).isNotEmpty) {
+        if (havePendingMsgs && _hasFor.contains(peer.toUpperCase())) {
           _dialTo(peer, dial, 'flush mail');
           return;
         }
@@ -322,11 +347,7 @@ class MeshTransferScheduler {
           if (!dialable.containsKey(peer) || blocked(peer)) continue;
           // Our mail stays in transit after a carrier takes it, so the
           // best custodian may already hold all of it: nothing to dial for.
-          if (store.pendingFor(peer, table, max: 1,
-                  selfCallsign: MeshService.instance.tableCallsign)
-              .isEmpty) {
-            continue;
-          }
+          if (!_hasFor.contains(peer)) continue;
           _dialTo(peer, dial, 'custodian for unreachable $own');
           return;
         }

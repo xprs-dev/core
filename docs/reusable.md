@@ -993,6 +993,22 @@ keeps reading the file directly. First users: the observed-node cache
 the same shape. Reach for it whenever a store's periodic write shows up in
 `perf: main isolate held ... by timer from ...`.
 
+Reads go there too when they are heavy: write the read as a static
+function of the db (`MeshStore.pendingCandidates(db, ...)`), call it inline
+where there is no worker and through `call` where there is, and keep what
+needs main-isolate state (a ledger, a hook) as a cheap second step on the
+answer (`MeshStore.choose`). `MeshStore.pendingForOffThread` is the
+example; data crosses as maps (`MeshCandidate.toMap`/`fromMap`).
+
+## What a carrier carries: XprsMailbox.worthCarrying
+
+`services/xprs/xprs_mailbox.dart`: what a person said to a person (message,
+receipt, like, file description, group act, alert), as opposed to
+`worthKeeping` (what an archiver keeps). Ask it before parking anything
+for later or handing it to another station over a shared radio; asks,
+answers and file pieces are handed over now or never (`MeshStore` `live`
+rows, `liveFor`).
+
 ## StallWatch: name what holds an isolate
 
 `lib/src/platform/stall_watch.dart`: a zone that times every callback and

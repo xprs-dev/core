@@ -25,7 +25,11 @@ import 'dart:typed_data';
 
 import '../../storage/store_db.dart';
 
+import '../../storage/store_worker.dart';
+import '../log_service.dart';
+import '../xprs/xprs_mailbox.dart';
 import '../xprs/xprs_vocab.dart';
+import 'mesh_frame.dart';
 import 'mesh_beacon.dart';
 import 'mesh_bloom.dart';
 import 'mesh_session.dart';
@@ -169,8 +173,18 @@ class MeshStore {
           state INTEGER NOT NULL DEFAULT 0,
           relts INTEGER NOT NULL DEFAULT 0,
           reln INTEGER NOT NULL DEFAULT 0,
-          setk TEXT NOT NULL DEFAULT ''
+          setk TEXT NOT NULL DEFAULT '',
+          live INTEGER NOT NULL DEFAULT 0
         )''');
+      // live: 1 for what is handed over now or never (an ask, an answer, a
+      // piece of a file), 0 for mail carried until it is delivered
+      // (XprsMailbox.worthCarrying, performance.md 8.37). Files made before
+      // it gain the column; their rows are sorted by [_purgeRoutine].
+      try {
+        db.select('SELECT live FROM mesh_store LIMIT 0');
+      } catch (_) {
+        db.execute('ALTER TABLE mesh_store ADD COLUMN live INTEGER DEFAULT 0');
+      }
       db.execute(
           'CREATE INDEX IF NOT EXISTS idx_store_target ON mesh_store(target, state)');
       db.execute(
@@ -216,6 +230,7 @@ class MeshStore {
         for (final r in db.select('SELECT am FROM received_ams')) r['am'] as String,
       };
       _db = db;
+      _workerStarting = _startWorker(path);
     } catch (e) {
       _db = null;
       // Storage failure degrades to no custody, never to a crash.
@@ -225,6 +240,8 @@ class MeshStore {
   }
 
   void close() {
+    _worker?.close();
+    _worker = null;
     commitNow();
     _received = null;
     _bloom = null;
@@ -234,6 +251,54 @@ class MeshStore {
   }
 
   static int _now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  // --- the store's own isolate ----------------------------------------------
+  //
+  // What a Bluetooth session hands over is read there, and the session waits
+  // for it ([pendingForOffThread]): on the owner's Hotwav that read held the
+  // isolate that draws 22 to 26 s of every minute (performance.md 8.37).
+
+  StoreWorker? _worker;
+  Future<void>? _workerStarting;
+
+  /// Whether the store's own isolate is up, once it has started (or failed
+  /// to). For tests and tools; nothing waits for it to work.
+  Future<bool> whenWorkerUp() async {
+    await _workerStarting;
+    return _worker?.alive ?? false;
+  }
+
+  /// How long an ask, an answer or a file piece waits for its station: handed
+  /// over now or never. Nobody is waiting for it after that, and carrying it
+  /// spends a shared radio and a battery on nothing.
+  static const Duration liveFor = Duration(minutes: 2);
+
+  Future<void> _startWorker(String path) async {
+    final w = await startStoreWorker(path, storeSecretFor(path), _openForWorker,
+        name: 'mesh-store');
+    if (w == null) return;
+    if (_db == null) {
+      w.close();
+      return;
+    }
+    _worker = w;
+    // Once a start: what earlier versions kept that is not mail goes.
+    final got = await w.call('purge', null);
+    if (got is Map && (got['dropped'] as int? ?? 0) > 0) {
+      _pending = _pendingWas = null;
+      LogService.instance.add('Mesh: dropped ${got['dropped']} held asks, '
+          'answers and file pieces (not mail; ${got['kept']} kept)');
+    }
+  }
+
+  static StoreWorkerTarget? _openForWorker(String path, String? secret) {
+    try {
+      return _MeshStoreTarget(
+          openStoreDbWithSecret(path, secret, autoCompact: false));
+    } catch (_) {
+      return null;
+    }
+  }
 
   // --- one commit per burst ------------------------------------------------
   //
@@ -375,6 +440,9 @@ class MeshStore {
     /// On disk before returning: custody a sender was told we took. False
     /// for a frame only overheard, which joins the gathered commit.
     bool durable = true,
+    /// Handed over now or never: an ask, an answer, a file piece
+    /// ([liveFor]). Never carried for later, never handed to a carrier.
+    bool live = false,
   }) {
     final db = _db;
     if (db == null || wire.length > maxWire) return false;
@@ -395,8 +463,8 @@ class MeshStore {
     if (!ours && !_admitOthers(db, from)) return false;
     if (!durable) _gather(db, adds: true);
     _durable(db, adds: true, () => db.execute(
-      'INSERT INTO mesh_store(am,target,sender,wire,ts,size,urg,state,setk) '
-      'VALUES(?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO mesh_store(am,target,sender,wire,ts,size,urg,state,setk,live) '
+      'VALUES(?,?,?,?,?,?,?,?,?,?)',
       [
         key,
         target.toUpperCase(),
@@ -407,6 +475,7 @@ class MeshStore {
         urg.index,
         inTransit ? 0 : 1,
         setKey,
+        live ? 1 : 0,
       ],
     ), commit: durable);
     return true;
@@ -745,145 +814,201 @@ class MeshStore {
     if (db == null) return const [];
     final at = _cost.elapsedMicroseconds;
     try {
-      return _pendingFor(db, peer, table, max: max, selfCallsign: selfCallsign);
+      return choose(
+          pendingCandidates(db,
+              peer: peer,
+              self: selfCallsign,
+              max: max,
+              nowS: _now(),
+              routed: table != null,
+              neighbours: _neighboursOf(table),
+              routeVia: _routesOf(table)),
+          peer: peer,
+          max: max);
     } finally {
       _costLap('pendingFor', at);
     }
   }
 
-  List<MeshPendingMsg> _pendingFor(ZxSqlDb db, String peer, MeshTable? table,
-      {required int max, required String selfCallsign}) {
-    final p = peer.toUpperCase();
-    final self = selfCallsign.toUpperCase();
-    final out = <MeshPendingMsg>[];
-    final seen = <String>{};
-
-    void take(String key, Uint8List wire, int ts) {
-      if (!seen.add(key)) return;
-      out.add(MeshPendingMsg(
-        am: key.startsWith('c:') ? '' : key,
-        key: key,
-        wire: wire,
-        ts: ts,
-      ));
+  /// [pendingFor] read on the store's own isolate: the session waits for it
+  /// without the isolate that draws reading a row (performance.md 8.37).
+  /// Inline where there is no worker (the web, tests).
+  Future<List<MeshPendingMsg>> pendingForOffThread(
+      String peer, MeshTable? table,
+      {int max = 32, String selfCallsign = ''}) async {
+    final w = _worker;
+    if (w == null || !w.alive) {
+      return pendingFor(peer, table, max: max, selfCallsign: selfCallsign);
     }
+    final got = await w.call('pending', {
+      'peer': peer,
+      'self': selfCallsign,
+      'max': max,
+      'nowS': _now(),
+      'routed': table != null,
+      'neighbours': _neighboursOf(table).toList(),
+      'routeVia': _routesOf(table),
+    });
+    if (got is! List) {
+      return pendingFor(peer, table, max: max, selfCallsign: selfCallsign);
+    }
+    return choose(
+        [for (final c in got) MeshCandidate.fromMap(c as Map)],
+        peer: peer,
+        max: max);
+  }
 
-    // FRAMES FOR THE PEER ITSELF, SELECTED BY TARGET IN SQL.
-    //
-    // This whole method used to be one `ORDER BY ts LIMIT 256` over the entire
-    // store, filtered for the peer afterwards in Dart — the same defect
-    // `releasableFor` above was rewritten to escape, and for the same reason.
-    // A station holding more than 256 in-transit rows never selected anything
-    // for the peer standing in front of it, because the window was full of
-    // older rows addressed to somebody else. Bench: a phone with 1,508 rows
-    // handed over ZERO across every session it opened, `custodyOut` pinned at
-    // 0, while its neighbour with 19 rows drained normally; a message sent
-    // between the two was parked, taken off the air for 1:1 delivery, and then
-    // never handed over. Direct delivery must not depend on how much unrelated
-    // mail this station happens to be carrying.
-    //
-    // ORDER: carried before our own, and NEWEST first within each -- the same
-    // clause `releasableFor` above uses, and for the same reason. This used to
-    // be `ORDER BY ts` (oldest first), which meant a message the user had just
-    // typed went to the BACK of everything this station was already carrying
-    // for that peer. Measured on the bench: with 1,258 rows queued for the
-    // peer, C61 -> TANK2 arrived in 6 s (37 rows queued) while TANK2 -> C61 had
-    // not arrived after four minutes. A backlog is not a reason to make the
-    // person in front of you wait.
-    //
-    // Carried first is deliberate and unchanged in spirit: a stranger's mail
-    // has this store and nothing else behind it, our own has the LXMF retry
-    // ladder. What changes is only the order WITHIN each class.
-    //
-    // URGENCY FIRST: an answer the peer is waiting for right now (a history
-    // page, a 202/200, an ask: offered urgent by XprsPublisher) goes before
-    // everything carried. TANK2 queued its answers to the C61 behind 500 rows
-    // of carried mail, and sessions that closed every half minute never
-    // reached them (2026-12-01).
-    //
-    // `rowid DESC` breaks ties: `ts` has second-to-millisecond resolution and a
-    // burst parks several rows inside one tick, so without it "newest" is
-    // whatever the engine feels like returning. Insertion order is the real
-    // tiebreak and the table has a rowid.
+  /// Which of [peers] this station has something for now, worked out on the
+  /// store's own isolate (the scheduler asked [pendingFor] for every peer in
+  /// reach at every tick and every sighting, on the isolate that draws).
+  Future<Set<String>> peersWithPending(Iterable<String> peers, MeshTable? table,
+      {String selfCallsign = ''}) async {
+    final list = [for (final p in peers) p.toUpperCase()];
+    if (list.isEmpty || _db == null) return {};
+    final w = _worker;
+    final Map got;
+    if (w != null && w.alive) {
+      final r = await w.call('pendingPeers', {
+        'peers': list,
+        'self': selfCallsign,
+        'nowS': _now(),
+        'routed': table != null,
+        'neighbours': _neighboursOf(table).toList(),
+        'routeVia': _routesOf(table),
+      });
+      if (r is! Map) return {};
+      got = r;
+    } else {
+      got = {
+        for (final p in list)
+          p: [
+            for (final c in pendingCandidates(_db!,
+                peer: p,
+                self: selfCallsign,
+                max: 4,
+                nowS: _now(),
+                routed: table != null,
+                neighbours: _neighboursOf(table),
+                routeVia: _routesOf(table)))
+              c.toMap(),
+          ],
+      };
+    }
+    return {
+      for (final e in got.entries)
+        if (choose([
+          for (final c in e.value as List) MeshCandidate.fromMap(c as Map)
+        ], peer: e.key as String, max: 1)
+            .isNotEmpty)
+          e.key as String,
+    };
+  }
+
+  static Set<String> _neighboursOf(MeshTable? table) => {
+        if (table != null)
+          for (final n in table.neighbors.keys) n.toUpperCase(),
+      };
+
+  /// Route hash -> next hop, as data the worker can take.
+  static Map<String, String> _routesOf(MeshTable? table) => {
+        if (table != null)
+          for (final e in table.routes.entries)
+            e.key: e.value.viaCallsign.toUpperCase(),
+      };
+
+  /// What may be handed to [peer], read from the store alone: rows for the
+  /// peer itself, rows whose route's next hop is the peer, and our own mail
+  /// for somebody out of reach (every station met carries it, once each).
+  /// No packet is parsed: whether a row is mail to carry or a live ask was
+  /// decided when it was stored (`live`). Runs on either isolate.
+  static List<MeshCandidate> pendingCandidates(ZxSqlDb db,
+      {required String peer,
+      required String self,
+      required int max,
+      required int nowS,
+      required bool routed,
+      required Set<String> neighbours,
+      required Map<String, String> routeVia}) {
+    final p = peer.toUpperCase();
+    final me = self.toUpperCase();
+    final out = <MeshCandidate>[];
+    // FOR THE PEER ITSELF, by target in SQL. Urgent first (an answer the
+    // peer is waiting for), carried before our own, newest first, rowid to
+    // break ties (store-and-forward.md 5.5; the history of this order is in
+    // git). A live row (an ask, an answer, a file piece) only while it is
+    // fresh: past [liveFor] nobody is waiting for it.
     for (final r in db.select(
         'SELECT am,target,sender,wire,ts FROM mesh_store '
-        'WHERE state = 0 AND target = ? '
+        'WHERE state = 0 AND target = ? AND (COALESCE(live, 0) = 0 OR ts >= ?) '
         'ORDER BY urg DESC, (sender = ?) ASC, ts DESC, rowid DESC LIMIT ?',
-        [p, self, max])) {
-      take(r['am'] as String, Uint8List.fromList(r['wire'] as List<int>),
-          r['ts'] as int);
+        [p, nowS - liveFor.inSeconds, me, max * 2])) {
+      out.add(MeshCandidate(
+          key: r['am'] as String,
+          target: r['target'] as String,
+          own: (r['sender'] as String) == me,
+          ts: r['ts'] as int,
+          wire: Uint8List.fromList(r['wire'] as List<int>),
+          direct: true));
     }
-    if (out.length >= max || table == null) return out;
-
-    // Relayed and mule candidates: everything NOT addressed to the peer, which
-    // only qualifies by consulting the routing table, so it cannot be answered
-    // in SQL. Still bounded — this is a scan, and it runs inside a session
-    // (docs/performance.md section 4.2) — but the bound now costs at most a
-    // relaying opportunity, never a direct delivery.
-    //
-    // The wire is read only for a row that is going, or whose carrying must
-    // be judged from its words; the neighbours and each target's route are
-    // worked out once, not once per row. This ran after every acknowledgement
-    // in a session, and on a carrier of 500 messages it copied, hashed and
-    // matched every one of 256 rows each time (performance.md 8.36).
-    final rows = db.select(
+    if (!routed) return out;
+    // Relayed and carried: only mail (`live = 0`), never an ask.
+    final routeOf = <String, String?>{};
+    for (final r in db.select(
         'SELECT am,target,sender,ts FROM mesh_store '
-        'WHERE state = 0 AND target <> ? ORDER BY ts LIMIT 256',
-        [p]);
-    final neighbours = {
-      for (final n in table.neighbors.keys) n.toUpperCase(),
-    };
-    final routeOf = <String, MeshRoute?>{};
-    Uint8List wireOf(String am) {
-      final w = db.select(
-          'SELECT wire FROM mesh_store WHERE am = ? LIMIT 1', [am]);
-      return w.isEmpty
-          ? Uint8List(0)
-          : Uint8List.fromList(w.first['wire'] as List<int>);
-    }
-
-    for (final r in rows) {
+        'WHERE state = 0 AND COALESCE(live, 0) = 0 AND target <> ? '
+        'ORDER BY ts LIMIT 256',
+        [p])) {
       final target = r['target'] as String;
-      final am = r['am'] as String;
-      // DIRECT BEATS RELAYED. A neighbour we can hear is the shortest path
-      // there is, and handing its mail to somebody else instead is how a
-      // message went round in a circle: the relay's own route pointed back at
-      // us, our store already held the row, the offer came back "duplicate",
-      // and both copies ended up archived with nobody owing delivery. Only
-      // route through a third party when the target itself is out of reach.
+      final own = me.isNotEmpty && (r['sender'] as String) == me;
       final targetIsNeighbour = neighbours.contains(target.toUpperCase());
-      final route = routeOf.putIfAbsent(
-          target, () => table.routes[meshHashHex(meshHash(target))]);
-      var give = false;
-      final own = self.isNotEmpty && (r['sender'] as String) == self;
-      // Never the same copy to the same station twice, whichever branch
-      // chooses it. `own` knows only the active callsign, while the
-      // hand-over (custodyTransferred) keeps mail written under any of our
-      // names in transit: mail of an alias went to the next hop without the
-      // ledger being asked, stayed in transit, and went again at every
-      // session (Hotwav to X1EPZ2, 66 times in 100 s, 2026-12-09). Asked
-      // first: it is a lookup, and the carrying rule below reads the packet.
-      if (handedTo?.call(am, p) ?? false) continue;
-      Uint8List? wire;
-      if (route != null) {
-        give = !targetIsNeighbour && route.viaCallsign.toUpperCase() == p;
-        // Our own mail stays in transit after a carrier takes it
-        // (custodyTransferred), so the next hop on the route is asked the
-        // ledger like any carrier: once per station. Without it the same
-        // copies went to the one neighbour at every session, ~100 times
-        // each in five minutes (Hotwav, 2026-12-08).
-        if (give && own) {
-          give = mayMule?.call(am, wire ??= wireOf(am), p) ?? true;
-        }
-      } else if (own && !targetIsNeighbour) {
-        // Own mail, unreachable target: every station met carries it, once
-        // each (store-and-forward.md 5.5). The row stays in transit after a
-        // carrier takes it (MeshCustodyDelegate.custodyTransferred), so the
-        // next station met gets it too.
-        give = mayMule?.call(am, wire ??= wireOf(am), p) ?? true;
+      // Direct beats relayed: a neighbour we hear is not handed to somebody
+      // else (a relay's route pointed back at us and the copy went round).
+      final via = routeOf.putIfAbsent(
+          target, () => routeVia[meshHashHex(meshHash(target))]);
+      final bool give;
+      if (via != null) {
+        give = !targetIsNeighbour && via == p;
+      } else {
+        give = own && !targetIsNeighbour;
       }
       if (!give) continue;
-      take(am, wire ?? wireOf(am), r['ts'] as int);
+      final w = db.select(
+          'SELECT wire FROM mesh_store WHERE am = ? LIMIT 1', [r['am']]);
+      if (w.isEmpty) continue;
+      out.add(MeshCandidate(
+          key: r['am'] as String,
+          target: target,
+          own: own,
+          ts: r['ts'] as int,
+          wire: Uint8List.fromList(w.first['wire'] as List<int>),
+          direct: false));
+      if (out.length >= max * 2) break;
+    }
+    return out;
+  }
+
+  /// The candidates this station may hand to [peer] now, on the isolate that
+  /// keeps the copy ledger: never the same copy to the same station twice,
+  /// whichever way it was chosen (a row filed under a person and addressed
+  /// to their device went to them 455 times in five minutes, 2026-12-09),
+  /// and our own mail to a carrier only as the ledger allows. Lookups only.
+  List<MeshPendingMsg> choose(List<MeshCandidate> cands,
+      {required String peer, required int max}) {
+    final p = peer.toUpperCase();
+    final out = <MeshPendingMsg>[];
+    final seen = <String>{};
+    for (final c in cands) {
+      if (!seen.add(c.key)) continue;
+      if (handedTo?.call(c.key, p) ?? false) continue;
+      if (!c.direct && c.own && !(mayMule?.call(c.key, c.wire, p) ?? true)) {
+        continue;
+      }
+      out.add(MeshPendingMsg(
+          am: c.key.startsWith('c:') ? '' : c.key,
+          key: c.key,
+          wire: c.wire,
+          ts: c.ts,
+          target: c.target));
       if (out.length >= max) break;
     }
     return out;
@@ -1082,6 +1207,10 @@ class MeshStore {
     final now = _now();
     db.execute('DELETE FROM mesh_store WHERE ts < ?', [now - retentionS]);
     db.execute(
+        'DELETE FROM mesh_store WHERE state = 0 AND COALESCE(live, 0) = 1 '
+        'AND ts < ?',
+        [now - liveFor.inSeconds]);
+    db.execute(
         'DELETE FROM mesh_store WHERE state = 0 AND am NOT IN ('
         'SELECT am FROM mesh_store WHERE state = 0 '
         'ORDER BY urg DESC, ts DESC LIMIT ?)',
@@ -1193,4 +1322,123 @@ class MeshStore {
     return MeshStoreCounts(
         t['i'] as int, t['a'] as int, t['s'] as int, r['c'] as int);
   }
+}
+
+/// One row [MeshStore.pendingCandidates] found for a peer, as data that
+/// crosses between isolates.
+class MeshCandidate {
+  MeshCandidate(
+      {required this.key,
+      required this.target,
+      required this.own,
+      required this.ts,
+      required this.wire,
+      required this.direct});
+
+  final String key;
+  final String target;
+  final bool own;
+  final int ts;
+  final Uint8List wire;
+
+  /// Addressed to the peer itself, rather than handed to it to pass on.
+  final bool direct;
+
+  Map<String, Object> toMap() => {
+        'key': key,
+        'target': target,
+        'own': own,
+        'ts': ts,
+        'wire': wire,
+        'direct': direct,
+      };
+
+  factory MeshCandidate.fromMap(Map m) => MeshCandidate(
+      key: m['key'] as String,
+      target: m['target'] as String,
+      own: m['own'] as bool,
+      ts: m['ts'] as int,
+      wire: m['wire'] as Uint8List,
+      direct: m['direct'] as bool);
+}
+
+/// The mesh store on its own isolate (store_worker.dart).
+class _MeshStoreTarget implements StoreWorkerTarget {
+  _MeshStoreTarget(this.db);
+  final ZxSqlDb db;
+
+  @override
+  Object? handle(String op, Object? arg) {
+    switch (op) {
+      case 'pending':
+        final a = arg as Map;
+        return [
+          for (final c in MeshStore.pendingCandidates(db,
+              peer: a['peer'] as String,
+              self: a['self'] as String,
+              max: a['max'] as int,
+              nowS: a['nowS'] as int,
+              routed: a['routed'] as bool,
+              neighbours: {...(a['neighbours'] as List).cast<String>()},
+              routeVia: (a['routeVia'] as Map).cast<String, String>()))
+            c.toMap(),
+        ];
+      case 'pendingPeers':
+        final a = arg as Map;
+        final neighbours = {...(a['neighbours'] as List).cast<String>()};
+        final routeVia = (a['routeVia'] as Map).cast<String, String>();
+        return {
+          for (final p in (a['peers'] as List).cast<String>())
+            p: [
+              for (final c in MeshStore.pendingCandidates(db,
+                  peer: p,
+                  self: a['self'] as String,
+                  max: 4,
+                  nowS: a['nowS'] as int,
+                  routed: a['routed'] as bool,
+                  neighbours: neighbours,
+                  routeVia: routeVia))
+                c.toMap(),
+            ],
+        };
+      case 'purge':
+        return _purgeRoutine();
+    }
+    return null;
+  }
+
+  /// Drop the held rows that are not mail: earlier versions parked every
+  /// addressed packet, so a carrier held strangers' history asks, archive
+  /// answers and file pieces by the hundred and handed them on (8.37). A
+  /// hundred rows a commit, so the isolate that draws never waits long for
+  /// the file.
+  Map<String, int> _purgeRoutine() {
+    var dropped = 0, kept = 0;
+    final gone = <String>[];
+    for (final r in db.select(
+        'SELECT am, wire FROM mesh_store '
+        'WHERE state = 0 AND COALESCE(live, 0) = 0')) {
+      final f = MeshFrame.parse(Uint8List.fromList(r['wire'] as List<int>));
+      final pk = f?.packet;
+      if (f != null && f.isXprs && pk != null &&
+          !XprsMailbox.worthCarrying(pk)) {
+        gone.add(r['am'] as String);
+      } else {
+        kept++;
+      }
+    }
+    for (var i = 0; i < gone.length; i += 100) {
+      final part = gone.sublist(i, i + 100 > gone.length ? gone.length : i + 100);
+      db.transaction(() {
+        for (final am in part) {
+          db.execute('DELETE FROM mesh_store WHERE am = ?', [am]);
+        }
+      });
+      dropped += part.length;
+    }
+    return {'dropped': dropped, 'kept': kept};
+  }
+
+  @override
+  void close() => db.dispose();
 }

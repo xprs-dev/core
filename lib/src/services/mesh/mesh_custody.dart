@@ -329,8 +329,8 @@ class MeshCustodyDelegate implements MeshSessionDelegate {
   void _log(String m) => LogService.instance.add('Mesh: $m');
 
   @override
-  List<MeshPendingMsg> custodyBatchFor(String peer, int max) =>
-      MeshStore.instance.pendingFor(peer, MeshService.instance.table,
+  Future<List<MeshPendingMsg>> custodyBatchFor(String peer, int max) =>
+      MeshStore.instance.pendingForOffThread(peer, MeshService.instance.table,
           max: max, selfCallsign: MeshService.instance.tableCallsign);
 
   @override
@@ -347,7 +347,13 @@ class MeshCustodyDelegate implements MeshSessionDelegate {
     final ours = from.isNotEmpty &&
         (from == ms.tableCallsign.toUpperCase() ||
             ms.tableAliases.any((a) => a.toUpperCase() == from));
-    if (ours && to.isNotEmpty && to != peer.toUpperCase()) {
+    // The peer is the recipient when the store filed the row under it, as
+    // well as when the packet names it: a packet to a device (`d:X36XK2`) is
+    // filed under its owner, and was booked as "a copy to carry", kept, and
+    // handed over again at once, 455 times in five minutes (8.37).
+    final p = peer.toUpperCase();
+    final delivered = to == p || (m.target.isNotEmpty && m.target == p);
+    if (ours && to.isNotEmpty && !delivered) {
       final now = DateTime.now().millisecondsSinceEpoch;
       XprsCopyLedger.instance
         ..note(m.key, peer)
@@ -363,7 +369,7 @@ class MeshCustodyDelegate implements MeshSessionDelegate {
     // Handed to the TARGET ITSELF, not to a carrier: that is delivery, and the
     // internet no longer needs to keep trying. Handing a message to a relay
     // proves nothing about arrival, so only the direct case retires anything.
-    if (to.isNotEmpty && to == peer.toUpperCase()) {
+    if (delivered) {
       RnsService.instance.retireLxmfRetriesFor(peer);
     }
   }
@@ -415,6 +421,14 @@ class MeshCustodyDelegate implements MeshSessionDelegate {
       // arch-ignore: one-receive-door re-enters the funnel via MeshCourier.ingest
       MeshCourier.instance.ingest(m.wire, via: 'custody');
       return 0;
+    }
+
+    // Not for us, and not mail: an ask, an answer or a file piece for
+    // somebody else is not ours to carry (worthCarrying, 8.37). Taken as a
+    // duplicate, so the peer stops offering it; an older version handed
+    // them on at every session.
+    if (f.isXprs && f.packet != null && !XprsMailbox.worthCarrying(f.packet!)) {
+      return MspMsgRej.duplicate;
     }
 
     // Not for us: take custody (we owe delivery / next hop).
@@ -571,6 +585,9 @@ class MeshCustodyDelegate implements MeshSessionDelegate {
     final (from, to, text) = (f.from, f.to, f.body);
     if (from.isEmpty) return false;
 
+    // Mail to carry until it is delivered, or a live ask handed over now or
+    // never (MeshStore.liveFor). A compact frame is always mail.
+    var live = false;
     if (f.isXprs) {
       // Only a 1:1 message is CARRIED. Groups are not (store-and-forward.md
       // §4), and neither is anything else — an observation, a status or a poll
@@ -593,9 +610,16 @@ class MeshCustodyDelegate implements MeshSessionDelegate {
       // Mail by shape, not by the one type chat uses (12.7, 12.8.3 step 2):
       // the same test the funnel's carry hook and the mailbox apply, so a
       // receipt or a file description parks here exactly as a message does.
+      //
+      // Mail here is what a person said to a person (worthCarrying): an ask,
+      // an answer or a file piece is the two stations' business at the
+      // moment they talk. Parked as mail, a carrier held strangers' history
+      // asks and file pieces by the hundred and handed them on to every
+      // phone it met (2026-12-09, performance.md 8.37).
       final mail =
-          xprsIsMail(f.packet!) && XprsMailbox.worthKeeping(f.packet!);
+          xprsIsMail(f.packet!) && XprsMailbox.worthCarrying(f.packet!);
       if (!mail && !(outbound && _pointToPointTarget(to))) return false;
+      live = !mail;
     } else {
       // Overheard end-to-end receipt: `?ACK <am> d|r` — the target has it.
       if (text.startsWith('?ACK ')) {
@@ -691,7 +715,8 @@ class MeshCustodyDelegate implements MeshSessionDelegate {
         setKey: setKey,
         // Overheard, not handed to us: nobody was told we hold it, so it
         // joins the gathered commit (MeshStore.commitWindow).
-        durable: false)) {
+        durable: false,
+        live: live)) {
       parked = true;
       MeshCustodyCounters.parked++;
       LogService.instance.add('Mesh: parked ${am.isEmpty ? "msg" : am} '
