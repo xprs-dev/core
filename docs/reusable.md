@@ -1512,6 +1512,18 @@ distinct values of the leading column of a primary key one keyed read each
 (`XprsCollectionShelf._dropOrphans`): a bounded `SELECT DISTINCT` over a
 table of millions of rows.
 
+## Names a torrent accepts: `collection_names.dart` (2026-12-09)
+
+`torrentNameRefusal(name, folder:)` says why a name cannot be in a torrent
+(null when it can): letters of any alphabet, digits, spaces inside; files
+also `. - _ ( )`, folders only `- _`; never hidden, '.'/'..', a space at an
+end, over 255 bytes, '/', ':', '\\', control characters, signs or emoji.
+`torrentPathRefusal(path)` checks every name of a path; `torrentSafeName`
+gives what may be written to this disk from somebody else's name. Used by
+the folder walk (left out, with why, per source: `ShelfRow.left/leftSome`),
+`submit`/`accept`, `browse` (`"refused"` flag) and `open`. Reuse wherever
+a name from a person or another device becomes a file.
+
 ## A torrent's reference: `collection_ref.dart` + `resolveRef` / `refOf` (2026-12-09)
 
 `@X6M9Q8` the torrent, `@X6M9Q8/FIELD-DAY/PHOTOS` a folder,

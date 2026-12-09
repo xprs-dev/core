@@ -34,6 +34,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' show Digest, sha256;
 
 import '../../storage/store_db.dart';
+import 'collection_names.dart';
 
 /// What a job is asked to do: the collection, and each source (a folder or
 /// a file on disk, and the path in the collection it goes to).
@@ -107,6 +108,9 @@ Future<({Isolate iso, SendPort to})> collectionJobSpawn(
 /// - `['hash', id, [disk, ...]]` (with [hostHash]), answered with
 ///   `['hashed', id, [shaHex or null, ...]]`, or `['hashed', id, null]`
 ///   when the host cannot (this worker hashes from then on)
+/// - `['left', from, count, [why, ...]]` once a source is looked at whole:
+///   how many names in it the torrent does not accept (collection_names.dart)
+///   and why, for the first twenty
 /// - `['end', state, failed, firstError, perf]`: done, paused, cancelled or
 ///   failed, and what it cost (counts and milliseconds)
 Future<void> _work(List a) async {
@@ -243,7 +247,13 @@ Future<void> _work(List a) async {
       final lookAt = ms();
       for (final (from, at) in sources) {
         if (stop) break;
-        for (final chunk in _walk(from, at, fail)) {
+        var leftOut = 0;
+        final leftSome = <String>[];
+        void left(String rel, String why) {
+          if (leftOut++ < 20) leftSome.add('$rel: $why');
+        }
+
+        for (final chunk in _walk(from, at, fail, left)) {
           if (stop) break;
           for (final f in chunk) {
             found++;
@@ -287,6 +297,7 @@ Future<void> _work(List a) async {
             await Future<void>.delayed(Duration.zero);
           }
         }
+        if (!stop) to.send(['left', from, leftOut, leftSome]);
       }
       writeTodo();
       mineQ.dispose();
@@ -413,16 +424,26 @@ typedef _Found = ({String disk, String path, int size, int mtime});
 
 /// Every file under [from] (or [from] itself), with its path in the
 /// collection under [at], in chunks of at most 500; hidden ones (a name
-/// starting with a dot) and links left out. Synchronous: this is a worker,
-/// and a directory read and a stat each cost a round trip to the I/O
-/// thread when asked asynchronously (ten times slower on a card).
-Iterable<List<_Found>> _walk(String from, String at, void Function(String) fail) sync* {
+/// starting with a dot) and links left out without a word, and a name the
+/// torrent does not accept (collection_names.dart, or one differing only in
+/// case from a name before it in the same folder) told to [left] with why:
+/// a folder so named is left out with all in it. Synchronous: this is a
+/// worker, and a directory read and a stat each cost a round trip to the
+/// I/O thread when asked asynchronously (ten times slower on a card).
+Iterable<List<_Found>> _walk(String from, String at, void Function(String) fail,
+    void Function(String rel, String why) left) sync* {
   final base = at.replaceAll(RegExp(r'/+$'), '');
   String under(String rel) => base.isEmpty ? rel : '$base/$rel';
   final type = FileSystemEntity.typeSync(from, followLinks: false);
   if (type == FileSystemEntityType.file) {
+    final name = from.split('/').last;
+    final why = torrentNameRefusal(name);
+    if (why != null) {
+      left(name, why);
+      return;
+    }
     final st = File(from).statSync();
-    yield [(disk: File(from).absolute.path, path: under(from.split('/').last), size: st.size,
+    yield [(disk: File(from).absolute.path, path: under(name), size: st.size,
         mtime: st.modified.millisecondsSinceEpoch)];
     return;
   }
@@ -438,16 +459,28 @@ Iterable<List<_Found>> _walk(String from, String at, void Function(String) fail)
       fail('$d: $e');
       continue;
     }
+    // By name, so which of two names alike but for case is kept does not
+    // depend on the order the disk lists them in.
+    list.sort((a, b) => a.path.compareTo(b.path));
+    final seen = <String>{};
     var chunk = <_Found>[];
     for (final e in list) {
       final name = e.path.substring(e.path.lastIndexOf('/') + 1);
       if (name.startsWith('.')) continue;
+      if (e is! Directory && e is! File) continue;
+      final rel = e.path.substring(root.length + 1);
+      final why = torrentNameRefusal(name, folder: e is Directory) ??
+          (seen.add(name.toLowerCase()) ? null : 'another name here differs from it only in case');
+      if (why != null) {
+        left(e is Directory ? '$rel/' : rel, why);
+        continue;
+      }
       if (e is Directory) {
         dirs.add(e.path);
       } else if (e is File) {
         try {
           final st = e.statSync();
-          chunk.add((disk: e.path, path: under(e.path.substring(root.length + 1)), size: st.size,
+          chunk.add((disk: e.path, path: under(rel), size: st.size,
               mtime: st.modified.millisecondsSinceEpoch));
         } catch (err) {
           fail('${e.path}: $err');

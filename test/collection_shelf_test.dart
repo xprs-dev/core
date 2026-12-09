@@ -84,6 +84,46 @@ void main() {
     return j;
   }
 
+  test('names a torrent does not accept are left out, and it says which', () async {
+    final src = Directory('${dir.path}/edge')..createSync();
+    File('${src.path}/ok.txt').writeAsStringSync('generated');
+    File('${src.path}/party 🎉.txt').writeAsStringSync('generated');
+    File('${src.path}/Same.txt').writeAsStringSync('generated');
+    File('${src.path}/same.txt').writeAsStringSync('generated');
+    Directory('${src.path}/v1.2').createSync();
+    File('${src.path}/v1.2/inside.txt').writeAsStringSync('generated');
+    Directory('${src.path}/Música').createSync();
+    File('${src.path}/Música/track (live).txt').writeAsStringSync('generated');
+    shelf.create('n1', 'Edge', src.path);
+    final id = (await result('n1'))['id'] as String;
+    await settled();
+    final row = shelf.list().single;
+    expect(row.files, 3, reason: 'ok.txt, Same.txt and Música/track (live).txt');
+    expect(row.left, 3);
+    expect(row.leftSome.join(' | '), allOf(contains('party 🎉.txt'), contains('v1.2/'), contains('same.txt')));
+    expect(row.toJson()['left'], 3);
+    // A name in a catalog from before the rule (or somebody else's) is
+    // flagged where it is listed.
+    final key = XprsGroupKeys.instance.nsecFor(id)!;
+    final b = await XprsCollectionBook.open(row.path!);
+    await b.addRefs([(path: 'old ★.txt', size: 1, shaHex: List.filled(32, 'ab').join())], signKey: key);
+    await b.close();
+    shelf.browse('n0', id, '');
+    final files = (await result('n0'))['files'] as List;
+    final flagged = {for (final f in files) (f as Map)['name']: f['refused']};
+    expect(flagged['old ★.txt'], 'the sign "★"');
+    expect(flagged['ok.txt'], isNull);
+    // Shared again once renamed: what that folder left out is forgotten.
+    File('${src.path}/party 🎉.txt').renameSync('${src.path}/party.txt');
+    File('${src.path}/same.txt').deleteSync();
+    Directory('${src.path}/v1.2').renameSync('${src.path}/v1-2');
+    shelf.add('n2', id, src.path);
+    await result('n2');
+    await settled();
+    expect(shelf.list().single.left, 0);
+    expect(shelf.list().single.files, 6, reason: 'five from the folder and old ★.txt listed by hand');
+  });
+
   test('a collection made from a folder, browsed, described, searched and grown', () async {
     final src = Directory('${dir.path}/talks')..createSync();
     File('${src.path}/Talk.webm').writeAsStringSync('video');

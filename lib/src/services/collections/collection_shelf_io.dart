@@ -56,6 +56,7 @@ import 'collection_pool_io.dart';
 import 'collection_job_io.dart';
 import 'collection_state_io.dart';
 import 'collection_stats_io.dart';
+import 'collection_names.dart';
 import 'collection_ref.dart';
 import 'collection_served_io.dart';
 
@@ -81,7 +82,15 @@ class ShelfRow {
     this.members = 0,
     this.askedToSee = 0,
     this.job,
+    this.left = 0,
+    this.leftSome = const [],
   });
+
+  /// Names in the folders an own collection was made from that it does not
+  /// accept (collection_names.dart), left out: how many, and the first
+  /// ones with why.
+  final int left;
+  final List<String> leftSome;
 
   /// Seen by its members alone (plan-collections §2e).
   final bool private;
@@ -142,6 +151,8 @@ class ShelfRow {
         if (private && role == 'own') 'members': members,
         if (askedToSee > 0) 'askedToSee': askedToSee,
         if (job != null) 'job': job,
+        if (left > 0) 'left': left,
+        if (left > 0) 'leftSome': leftSome,
       };
 }
 
@@ -308,6 +319,11 @@ class XprsCollectionShelf {
           for (final x in (j['jobs'] as List? ?? const []))
             if (x is Map) Map<String, String>.from(x)
         ]);
+        for (final e in (j['left'] as Map? ?? const {}).entries) {
+          _left['${e.key}'] = {
+            for (final f in (e.value as Map).entries) '${f.key}': Map<String, Object?>.from(f.value as Map),
+          };
+        }
       }
       final subs = await st.getOrImport('submissions', '${this.dir}/submissions.json');
       for (final e in (subs is Map ? subs : const {}).entries) {
@@ -538,6 +554,8 @@ class XprsCollectionShelf {
           members: _members[p]?.length ?? 0,
           askedToSee: _askedToSee[p]?.length ?? 0,
           job: _jobs[File(p).absolute.path]?.toJson(),
+          left: _leftOf(p).count,
+          leftSome: _leftOf(p).some,
           path: p,
           version: s?.version ?? 0,
           files: s?.files ?? 0,
@@ -872,6 +890,20 @@ class XprsCollectionShelf {
             _worker?.send('stop');
           }
         }());
+      case 'left':
+        // A source looked at whole: what it left out replaces what the
+        // same source left out before (renamed since, or not).
+        final at = File(zxPath).absolute.path;
+        final from = m[1] as String;
+        final n = m[2] as int;
+        if (n == 0) {
+          _left[at]?.remove(from);
+          if (_left[at]?.isEmpty ?? false) _left.remove(at);
+        } else {
+          (_left[at] ??= {})[from] = {'n': n, 'some': List<String>.from(m[3] as List)};
+          LogService.instance.add('collections: ${job.name}: $n names left out, not accepted in a torrent');
+        }
+        unawaited(_saveShelf());
       case 'end':
         job.failed = m[2] as int;
         _lastPerf = Map<String, int>.from(m[4] as Map);
@@ -892,6 +924,24 @@ class XprsCollectionShelf {
   }
 
   (String, String?)? _finished;
+
+  /// What each source folder of an own collection left out (by the
+  /// collection's absolute path, then the source): `{n, some}`.
+  final Map<String, Map<String, Map<String, Object?>>> _left = {};
+
+  ({int count, List<String> some}) _leftOf(String zxPath) {
+    final by = _left[File(zxPath).absolute.path];
+    if (by == null) return (count: 0, some: const []);
+    var count = 0;
+    final some = <String>[];
+    for (final v in by.values) {
+      count += (v['n'] as num?)?.toInt() ?? 0;
+      for (final x in (v['some'] as List? ?? const [])) {
+        if (some.length < 20) some.add('$x');
+      }
+    }
+    return (count: count, some: some);
+  }
 
   /// Counts what [job] read on battery since it last told; true when its
   /// share ([batteryBytes]) is read and it should wait for a charger
@@ -1026,7 +1076,7 @@ class XprsCollectionShelf {
           final path = pathOf(id);
           final all = <({String path, int size, String ref, String? title})>[];
           if (path != null) {
-            _answer(req, await CollectionBookPool.instance.use(path, (b) => b.level(prefix, max: pageMax)));
+            _answer(req, _flagged(await CollectionBookPool.instance.use(path, (b) => b.level(prefix, max: pageMax))));
             return;
           } else {
             for (final f in XprsCollectionFollows.instance.follows) {
@@ -1038,14 +1088,27 @@ class XprsCollectionShelf {
               }
             }
           }
-          _answer(req, collectionLevel(all, prefix, max: pageMax));
+          _answer(req, _flagged(collectionLevel(all, prefix, max: pageMax)));
         } catch (e) {
           _fail(req, e);
         }
       }());
 
-  /// The file at [filePath] of collection [id] (on this device) with its
-  /// metadata and companions. Answers `{"file":{..},"companions":[..]}`.
+  /// A level as [browse] answers it, each name this device does not accept
+  /// in a torrent (collection_names.dart: somebody else's, or made before
+  /// the rule) flagged with `"refused": why`. Never written to disk as it
+  /// is ([open] uses [torrentSafeName]).
+  static Map<String, Object?> _flagged(Map<String, Object?> level) {
+    for (final (key, folder) in [('folders', true), ('files', false)]) {
+      for (final e in (level[key] as List? ?? const [])) {
+        if (e is! Map) continue;
+        final why = torrentNameRefusal('${e['name']}', folder: folder);
+        if (why != null) e['refused'] = why;
+      }
+    }
+    return level;
+  }
+
   /// The reference to [path] in collection [id] (collection_ref.dart), a
   /// file's present content with [version]: answers `{"ref":"@X6..."}`,
   /// with `"exact":false` when another name beside it reads the same.
@@ -1089,6 +1152,8 @@ class XprsCollectionShelf {
         }
       }());
 
+  /// The file at [filePath] of collection [id] (on this device) with its
+  /// metadata and companions. Answers `{"file":{..},"companions":[..]}`.
   /// [sha], when [filePath] is empty: the file is found by the start of its
   /// SHA-256 in hex (a torrent reference's `-1F3A9C04B2E7`).
   void describe(String req, String id, String filePath, {String sha = ''}) => unawaited(() async {
@@ -1210,7 +1275,7 @@ class XprsCollectionShelf {
             await _pruneOpened();
             final d = await Directory('$dir/.opened/${e.shaHex.substring(0, 16)}')
                 .create(recursive: true);
-            final to = '${d.path}/${filePath.split('/').last}';
+            final to = '${d.path}/${torrentSafeName(filePath.split('/').last)}';
             if (!(await File(to).exists() && await File(to).length() == e.size)) {
               final sink = File('$to.part').openWrite();
               try {
@@ -1255,7 +1320,7 @@ class XprsCollectionShelf {
     await _pruneOpened();
     final d = await Directory('$dir/.opened/${e.shaHex.substring(0, 16)}')
         .create(recursive: true);
-    final to = '${d.path}/${filePath.split('/').last}';
+    final to = '${d.path}/${torrentSafeName(filePath.split('/').last)}';
     if (await File(to).exists() && await File(to).length() == e.size) return to;
     if (private) {
       await _fetchThroughDoor(holder, xprsFileRefOf(e.shaHex, e.ext), e, to);
@@ -1549,6 +1614,9 @@ class XprsCollectionShelf {
       String note) async {
     final me = self();
     if (me.isEmpty || !x6.toUpperCase().startsWith('X6')) return false;
+    // A name the torrent would refuse is not sent (collection_names.dart).
+    final folders = at.trim().replaceAll(RegExp(r'/+$'), '');
+    if (torrentPathRefusal(folders.isEmpty ? name : '$folders/$name') != null) return false;
     final where = at.trim().isEmpty ? '' : '${at.trim().replaceAll(RegExp(r'/+$'), '')}/';
     final words = '$where ${note.trim()}'.trim().replaceAll(RegExp(r'\s+'), ' ');
     final file = ref.startsWith('file:') ? ref.substring(5) : ref;
@@ -1591,13 +1659,17 @@ class XprsCollectionShelf {
           final path = _ownPath(c);
           final key = keyOf(c);
           if (key.isEmpty) throw StateError('the key of $c is not on this device');
-          final bytes = await fetchFile('${s['ref']}', '${s['from']}', s['size'] as int? ?? 0);
-          if (bytes == null) throw StateError('${s['from']} did not send it: try again when in reach');
-          CollectionStats.instance.receivedBytes(bytes.length);
           final m = '${s['m']}';
           final first = m.split(' ').first;
           final folder = first.endsWith('/') ? first : '';
           final at = '$folder${'${s['name']}'.replaceAll('_', ' ')}';
+          // Only a name a torrent accepts (collection_names.dart), checked
+          // before anything is fetched.
+          final refused = torrentPathRefusal(at);
+          if (refused != null) throw StateError('its name is not accepted in a torrent: $refused');
+          final bytes = await fetchFile('${s['ref']}', '${s['from']}', s['size'] as int? ?? 0);
+          if (bytes == null) throw StateError('${s['from']} did not send it: try again when in reach');
+          CollectionStats.instance.receivedBytes(bytes.length);
           final tmp = File('${Directory.systemTemp.path}/xprs-submit-${DateTime.now().microsecondsSinceEpoch}');
           await tmp.writeAsBytes(bytes);
           var version = 0;
@@ -1652,6 +1724,7 @@ class XprsCollectionShelf {
     final p = pathOf(id);
     if (p == null || !_own.contains(p)) return;
     _own.remove(p);
+    _left.remove(File(p).absolute.path);
     final wasPrivate = _members.remove(p) != null;
     final hadAsks = _askedToSee.remove(p) != null;
     if (wasPrivate || hadAsks) await _savePrivate();
@@ -1867,7 +1940,7 @@ class XprsCollectionShelf {
 
   Future<void> _saveShelf() async {
     await CollectionState.at(dir).open();
-    CollectionState.at(dir).put('shelf', {'own': _own, 'roots': _roots, 'jobs': _pending});
+    CollectionState.at(dir).put('shelf', {'own': _own, 'roots': _roots, 'jobs': _pending, 'left': _left});
   }
 
   static Map<String, Object?> _entryJson(CollectionEntry e) => {
