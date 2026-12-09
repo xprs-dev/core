@@ -30,6 +30,7 @@ import 'package:xprs_core/src/services/collections/collection_served_io.dart' sh
 import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsNowTs;
 import 'package:reticulum/reticulum.dart' show XprsCrypto;
 import 'dart:math' show Random;
+import 'package:xprs_core/src/storage/store_db.dart' show openStoreDb;
 
 void main() {
   late Directory dir;
@@ -720,4 +721,31 @@ void main() {
     expect(File(kept).existsSync(), isFalse);
     expect(fol.follows, isEmpty);
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('a collection removed from the shelf leaves nothing in the file index '
+      'at the next start: not its names, places nor hashes', () async {
+    final src = Directory('${dir.path}/album')..createSync();
+    File('${src.path}/a.jpg').writeAsStringSync('picture one');
+    File('${src.path}/b.jpg').writeAsStringSync('picture two');
+    shelf.create('c1', 'Album', src.path);
+    final id = (await result('c1'))['id'] as String;
+    await settled();
+    final index = '${dir.path}/collections/${XprsCollectionShelf.indexFile}';
+    int rows() {
+      final db = openStoreDb(index, pageSize: 4096);
+      try {
+        return db.select('SELECT COUNT(*) AS n FROM files').first['n'] as int;
+      } finally {
+        db.dispose();
+      }
+    }
+
+    await shelf.forget(id);
+    await shelf.stopForTest();
+    expect(rows(), 2, reason: 'still there before the next start');
+    await shelf.start(dir: '${dir.path}/collections');
+    await shelf.stopForTest();
+    expect(rows(), 0);
+    await shelf.start(dir: '${dir.path}/collections');
+  });
 }

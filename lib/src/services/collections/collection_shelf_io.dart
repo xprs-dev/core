@@ -391,6 +391,29 @@ class XprsCollectionShelf {
         LogService.instance.add('collections: ${e.path} not removed: $err');
       }
     }
+    // The file index forgets them too: its rows of a collection that is gone
+    // still said which files were on this device, where and by which hash
+    // (a private folder's names kept after the collection was removed).
+    final own = {for (final p in _own) File(p).absolute.path};
+    if (!await File('$dir/$indexFile').exists()) return;
+    try {
+      final db = _index ??= openStoreDb('$dir/$indexFile', pageSize: 4096);
+      collectionFilesSchema(db);
+      final gone = [
+        for (final r in db.select('SELECT DISTINCT zx FROM files'))
+          if (!own.contains(File(r['zx'] as String).absolute.path)) r['zx'] as String,
+      ];
+      for (final zx in gone) {
+        for (final t in const ['files', 'todo', 'walks']) {
+          db.execute('DELETE FROM $t WHERE zx = ?', [zx]);
+        }
+      }
+      if (gone.isNotEmpty) {
+        LogService.instance.add('collections: the file index forgot ${gone.length} collection(s) named by nothing');
+      }
+    } catch (err) {
+      LogService.instance.add('collections: file index not pruned: $err');
+    }
   }
 
   /// Jobs not finished, as saved: `{path, from, at, kind}`.
