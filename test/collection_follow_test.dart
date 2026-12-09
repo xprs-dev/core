@@ -118,19 +118,23 @@ void main() {
     // names the holder, which is asked next.
     final toArchiver = <String>[];
     final send = fol.sendOverride!;
-    fol.archivers = () => ['X3ARCH'];
+    // The first archiver is a board that cannot answer for an X6: a bare
+    // 404. The second names the holder.
+    fol.archivers = () => ['X3BORD', 'X3ARCH'];
     fol.sendOverride = (wire) async {
       final q = XprsPacket.parse(wire)!;
-      if (q['d'] != 'X3ARCH') return send(wire);
+      final to = q['d'];
+      if (to != 'X3ARCH' && to != 'X3BORD') return send(wire);
       toArchiver.add(wire);
       XprsIngest.dispatchResult(XprsPacket.of({
-        't': 'result', 'f': 'X3ARCH', 'd': 'X1FOLW', 'ts': xprsNowTs(),
-        'r': xprsIdentifier(q), 'code': '404', 'm': 'try $holder',
+        't': 'result', 'f': to!, 'd': 'X1FOLW', 'ts': xprsNowTs(),
+        'r': xprsIdentifier(q), 'code': '404', if (to == 'X3ARCH') 'm': 'try $holder',
       }));
     };
     final fw = await fol.follow(id, '', prefix: 'Talks/', mode: CollectionFetchMode.wifi);
     await settle(() => fw.holder.isNotEmpty);
-    expect(toArchiver.single, contains('only:$id'));
+    expect(toArchiver, hasLength(2), reason: 'both archivers asked at once');
+    expect(toArchiver.every((w) => w.contains('only:$id')), isTrue);
     expect(fw.holder, holder);
     await settle(() => fetched.isNotEmpty);
     expect([for (final n in fw.news) n.path], ['Talks/a.mp4']);

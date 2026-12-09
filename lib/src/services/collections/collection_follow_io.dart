@@ -421,22 +421,30 @@ class XprsCollectionFollows {
     return true;
   }
 
-  /// Where is [f]? `cmd:history only:<X6>` to the first archiver, read like
-  /// any ask; the answer's `try` sets the holder ([_onResult]).
+  /// Where is [f]? `cmd:history only:<X6>` to up to [whereAsks] of the
+  /// archivers at once (a board among them cannot answer for an X6, and
+  /// any of them may not know it yet), each read like any ask; the first
+  /// answer that names a holder sets it ([_onResult]), the others find it
+  /// set.
   Future<bool> _askWhere(CollectionFollow f, String me, String ts, DateTime now) async {
-    final at = archivers().where((a) => a.trim().isNotEmpty).firstOrNull;
-    if (at == null) {
+    final at = archivers().map((a) => a.trim()).where((a) => a.isNotEmpty).take(whereAsks).toList();
+    if (at.isEmpty) {
       LogService.instance.add('collections: no archiver to ask where ${f.id} is');
       return false;
     }
-    final p = XprsPacket.of({'t': 'command', 'f': me, 'd': at, 'ts': ts, 'cmd': 'history', 'only': f.id});
-    _pending[xprsIdentifier(p)] = _Ask(f.key, ts, where: true);
-    if (_pending.length > 64) _pending.remove(_pending.keys.first);
     f.askedMs = now.millisecondsSinceEpoch;
     final send = sendOverride ?? XprsPublisher.instance.publishWire;
-    await send(p.encode());
+    for (final a in at) {
+      final p = XprsPacket.of({'t': 'command', 'f': me, 'd': a, 'ts': ts, 'cmd': 'history', 'only': f.id});
+      _pending[xprsIdentifier(p)] = _Ask(f.key, ts, where: true);
+      if (_pending.length > 64) _pending.remove(_pending.keys.first);
+      await send(p.encode());
+    }
     return true;
   }
+
+  /// How many archivers are asked at once where an X6 is.
+  static int whereAsks = 3;
 
   /// A private collection's ask: through its holder's door, signed by this
   /// profile; the answer comes back on the same link and is read as the
@@ -601,6 +609,8 @@ class XprsCollectionFollows {
     // holder found, or moved, is asked at once.
     final tries = code == 404 ? xprsTryCallsigns(p['m']) : const <String>[];
     final next = tries.where((t) => t.toUpperCase() != f.holder.toUpperCase()).firstOrNull;
+    // Another archiver named it first: nothing more to do with this one.
+    if (ask.where && f.holder.isNotEmpty) return;
     if (next != null) {
       f.holder = next.split('-').first.toUpperCase();
       LogService.instance.add('collections: ${f.id} is held by ${f.holder}');

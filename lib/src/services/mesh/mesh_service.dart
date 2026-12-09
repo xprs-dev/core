@@ -3008,16 +3008,21 @@ class MeshService {
             : 'Archiver: adopted $call, the volunteer this station can hear (12.3)');
       },
     );
+    archiversSet(before, prefs.xprsArchivers);
+  }
+
+  /// The archivers this device leans on went from [before] to [after]: by
+  /// its own choice (above) or by its owner's (Settings, the API). Says
+  /// where its mail should be left, and has everything it holds said again
+  /// to the archivers it now leans on, which never heard it (12.9.2: the
+  /// archivers index the holders). Nothing when the list did not change.
+  void archiversSet(List<String> before, List<String> after) {
+    if (after.join(',') == before.join(',') || after.isEmpty) return;
     // Say where our mail should be left, but only when the answer changed:
     // a declaration is how the far side knows where to send its receipt
     // (13.12), and repeating an unchanged one is airtime for nothing.
-    final after = prefs.xprsArchivers;
-    if (after.join(',') != before.join(',') && after.isNotEmpty) {
-      unawaited(XprsMailbox.instance.declare());
-      // What this device holds is said again to the archiver it now leans
-      // on, which never heard it (12.9.2: the archivers index the holders).
-      _archiversChanged.add(after);
-    }
+    unawaited(XprsMailbox.instance.declare());
+    _archiversChanged.add(after);
   }
 
   final StreamController<List<String>> _archiversChanged =
