@@ -1,13 +1,12 @@
-// A torrent's reference (collection_ref.dart): names in capitals, anything
-// else '-', and what a reference meant found by the best match against the
-// folders that are really there; the sharer writes the strict form ('/'
-// between folders) when the '-' form would lead elsewhere.
+// A torrent's reference (collection_ref.dart): '/' before a place, '-'
+// before a version; names in capitals, anything else '-', and what a place
+// meant found against the names really there.
 import 'dart:io';
 
-import 'package:zx/zx.dart';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:xprs_core/src/services/collections/collection_ref.dart';
+import 'package:zx/zx.dart';
 
 void main() {
   test('names: capitals, accents taken off, any other run one dash', () {
@@ -15,45 +14,54 @@ void main() {
     expect(torrentRefName('field-day'), 'FIELD-DAY');
     expect(torrentRefName('FIELD__DAY'), 'FIELD-DAY');
     expect(torrentRefName('  .hidden  '), 'HIDDEN');
+    expect(torrentRefName('IMG_20260614_sat.jpg'), 'IMG-20260614-SAT-JPG');
     expect(torrentRefName('Fotografias de Março'), 'FOTOGRAFIAS-DE-MARCO');
     expect(torrentRefName('Ålesund Straße Łódź'), 'ALESUND-STRASE-LODZ');
     expect(torrentRefName('★'), '');
   });
 
   test('parsed from a message or the app link', () {
-    final a = parseTorrentRef('look: @X6M9Q8-PHOTOS-SATURDAY.')!;
-    expect(a.x6, 'X6M9Q8');
-    expect(a.rest, 'PHOTOS-SATURDAY');
-    expect(a.strict, isFalse);
-    final b = parseTorrentRef('@X6M9Q8/FIELD-DAY/PHOTOS')!;
-    expect((b.rest, b.strict), ('FIELD-DAY/PHOTOS', true));
+    final a = parseTorrentRef('look: @X6M9Q8/FIELD-DAY/PHOTOS.')!;
+    expect((a.x6, a.version), ('X6M9Q8', ''));
+    expect(a.names, ['FIELD-DAY', 'PHOTOS']);
     final c = parseTorrentRef('xprs://in/x6m9q8-1f3a9c04b2e7?at=x1pt9t')!;
-    expect((c.x6, c.rest, c.mayBeFile), ('X6M9Q8', '1F3A9C04B2E7', true));
-    expect(parseTorrentRef('@X6M9Q8')!.rest, '');
+    expect((c.x6, c.version), ('X6M9Q8', '1F3A9C04B2E7'));
+    expect(c.names, isEmpty);
+    final d = parseTorrentRef('xprs://in/x6m9q8/photos/img-1-jpg?at=x1pt9t')!;
+    expect(d.names, ['PHOTOS', 'IMG-1-JPG']);
+    expect(parseTorrentRef('@X6M9Q8')!.names, isEmpty);
+    expect(parseTorrentRef('@X6M9Q8/'), isNotNull, reason: 'a trailing / is punctuation');
+    expect(parseTorrentRef('@X6M9Q8-PHOTOS'), isNull, reason: "'-' is only a version");
     expect(parseTorrentRef('me@x6m9q8.org'), isNull, reason: 'lower case is no mention');
     expect(parseTorrentRef('@X5ABCD'), isNull);
     expect('${parseTorrentRef('@X6M9Q8/A/B')}', '@X6M9Q8/A/B');
+    expect('${parseTorrentRef('@X6M9Q8-ABCDEF12')}', '@X6M9Q8-ABCDEF12');
   });
 
-  group('the best match in a catalog', () {
+  group('in a catalog', () {
     late Directory dir;
     late XprsCollectionBook b;
+    String sha(int n) => List.filled(32, n.toRadixString(16).padLeft(2, '0')).join();
     setUp(() async {
       dir = Directory.systemTemp.createTempSync('ref');
       final admin = nsecEncode(List<int>.generate(32, (i) => i + 1));
       b = await XprsCollectionBook.create('${dir.path}/c.zx', name: 'T', signKey: admin);
-      String sha(int n) => List.filled(32, n.toRadixString(16).padLeft(2, '0')).join();
       var i = 0;
       await b.addRefs([
         for (final p in [
-          'Field day/Photos/a.jpg', // FIELD-DAY-PHOTOS
-          'Field/Day/b.jpg', //        FIELD-DAY (another way)
-          'Field/Notes/c.txt',
-          'Saturday-Sunday/d.jpg', //  a dash in the name
-          'Saturday/e.jpg',
-          'Música/f.mp3',
-          '★/g.txt',
-          'field_day/h.txt', //       reads as "Field day" does
+          'Field day/Photos/a.jpg', //  1
+          'Field/Day/b.jpg', //         2
+          'Field/Notes/c.txt', //       3
+          'Saturday-Sunday/d.jpg', //   4
+          'Saturday/e.jpg', //          5
+          'Música/f.mp3', //            6
+          '★/g.txt', //                 7
+          'field_day/h.txt', //         8: reads as "Field day" does
+          'Photos/IMG_1.jpg', //        9
+          'Photos/img-1.jpg', //       10: reads as IMG_1.jpg does
+          'Photos/.notes.txt', //      11: starts with no letter
+          'Photos/✦.txt', //           12: only its extension reads
+          'Photos/✦', //               13: nothing reads
         ])
           (path: p, size: 1, shaHex: sha(++i)),
       ], signKey: admin);
@@ -65,37 +73,52 @@ void main() {
 
     Future<String?> at(String ref) async => (await b.resolveRef(parseTorrentRef(ref)!))?.path;
 
-    test('a dash read as a folder break or as part of a name, whichever is there', () async {
-      expect(await at('@X6M9Q8-FIELD-DAY-PHOTOS'), 'Field day/Photos/');
-      expect(await at('@X6M9Q8-FIELD-NOTES'), 'Field/Notes/');
-      expect(await at('@X6M9Q8-SATURDAY-SUNDAY'), 'Saturday-Sunday/', reason: 'the longer name first');
-      expect(await at('@X6M9Q8-SATURDAY'), 'Saturday/');
-      expect(await at('@X6M9Q8-MUSICA'), 'Música/');
-    });
-
-    test('two readings that both exist: the strict form says which', () async {
-      // FIELD-DAY is both "Field day" and "Field/Day": the longer name wins
-      // the '-' form, and the strict form reaches the other.
-      expect(await at('@X6M9Q8-FIELD-DAY'), 'Field day/');
+    test("'-' is inside a name, '/' between names", () async {
+      expect(await at('@X6M9Q8/FIELD-DAY/PHOTOS'), 'Field day/Photos/');
       expect(await at('@X6M9Q8/FIELD/DAY'), 'Field/Day/');
-      expect(await b.refOf('X6M9Q8', 'Field day/'), '@X6M9Q8-FIELD-DAY');
-      expect(await b.refOf('X6M9Q8', 'Field/Day/'), '@X6M9Q8/FIELD/DAY');
-      expect(await b.refOf('X6M9Q8', 'Field/Notes/'), '@X6M9Q8-FIELD-NOTES');
-      expect(await b.refOf('X6M9Q8', 'Saturday/'), '@X6M9Q8-SATURDAY');
+      expect(await at('@X6M9Q8/FIELD/NOTES'), 'Field/Notes/');
+      expect(await at('@X6M9Q8/SATURDAY-SUNDAY'), 'Saturday-Sunday/');
+      expect(await at('@X6M9Q8/SATURDAY'), 'Saturday/');
+      expect(await at('@X6M9Q8/MUSICA'), 'Música/');
     });
 
-    test('what is not there: the nearest folder, or a file by its hash', () async {
-      final near = await b.resolveRef(parseTorrentRef('@X6M9Q8-FIELD-NOTES-OLD')!);
+    test('a file by its place follows it; by its version it is that content', () async {
+      final f = await b.resolveRef(parseTorrentRef('@X6M9Q8/FIELD/NOTES/C-TXT')!);
+      expect((f?.path, f?.file), ('Field/Notes/c.txt', true));
+      expect(await at('@X6M9Q8/PHOTOS/NOTES-TXT'), 'Photos/.notes.txt');
+      expect(await at('@X6M9Q8-040404040404'), 'Saturday-Sunday/d.jpg');
+      expect(await at('@X6M9Q8-EEEEEEEEEEEE'), isNull, reason: 'that content is not in it');
+      expect((await b.refOf('X6M9Q8', 'Field/Notes/c.txt')).ref, '@X6M9Q8/FIELD/NOTES/C-TXT');
+      expect((await b.refOf('X6M9Q8', 'Field/Notes/c.txt', version: true)).ref,
+          '@X6M9Q8-030303030303');
+      expect(await b.refOf('X6M9Q8', 'Photos/✦.txt'), (ref: '@X6M9Q8/PHOTOS/TXT', exact: true));
+      // A name with no letter or digit: the file is given by its version.
+      expect((await b.refOf('X6M9Q8', 'Photos/✦')).ref, '@X6M9Q8-0D0D0D0D0D0D');
+    });
+
+    test('once the file changes, its place leads to the new content, its version nowhere', () async {
+      final admin = nsecEncode(List<int>.generate(32, (i) => i + 1));
+      await b.addRefs([(path: 'Field/Notes/c.txt', size: 2, shaHex: sha(0x33))], signKey: admin);
+      final f = await b.resolveRef(parseTorrentRef('@X6M9Q8/FIELD/NOTES/C-TXT')!);
+      expect((f?.path, f?.file), ('Field/Notes/c.txt', true));
+      expect(await at('@X6M9Q8-030303030303'), isNull);
+      expect((await b.refOf('X6M9Q8', 'Field/Notes/c.txt', version: true)).ref, '@X6M9Q8-333333333333');
+    });
+
+    test('names side by side that read alike are said to be so', () async {
+      expect(await at('@X6M9Q8/FIELD-DAY'), 'Field day/', reason: 'the first by name');
+      expect(await b.refOf('X6M9Q8', 'Field day/'), (ref: '@X6M9Q8/FIELD-DAY', exact: true));
+      expect(await b.refOf('X6M9Q8', 'field_day/'), (ref: '@X6M9Q8/FIELD-DAY', exact: false));
+      expect(await b.refOf('X6M9Q8', 'Field/Day/'), (ref: '@X6M9Q8/FIELD/DAY', exact: true));
+      expect(await at('@X6M9Q8/PHOTOS/IMG-1-JPG'), 'Photos/IMG_1.jpg');
+      expect((await b.refOf('X6M9Q8', 'Photos/img-1.jpg')).exact, isFalse);
+    });
+
+    test('what is not there: the nearest folder', () async {
+      final near = await b.resolveRef(parseTorrentRef('@X6M9Q8/FIELD/NOTES/OLD')!);
       expect((near?.path, near?.whole), ('Field/Notes/', false));
-      expect(await b.resolveRef(parseTorrentRef('@X6M9Q8-NOWHERE')!), isNull);
-      final f = await b.resolveRef(parseTorrentRef('@X6M9Q8-040404040404')!);
-      expect((f?.path, f?.file), ('Saturday-Sunday/d.jpg', true));
-      expect(await b.refOf('X6M9Q8', 'Saturday-Sunday/d.jpg'), '@X6M9Q8-040404040404');
-      // Side by side and alike: the first by name is the one reached.
-      expect(await at('@X6M9Q8/FIELD-DAY'), 'Field day/');
-      expect(await b.refOf('X6M9Q8', 'field_day/'), '@X6M9Q8/FIELD-DAY');
-      // A name with no letter or digit: the reference stops at its parent.
-      expect(await b.refOf('X6M9Q8', '★/'), '@X6M9Q8');
+      expect(await b.resolveRef(parseTorrentRef('@X6M9Q8/NOWHERE')!), isNull);
+      expect(await b.refOf('X6M9Q8', '★/'), (ref: '@X6M9Q8', exact: false));
     });
   });
 }

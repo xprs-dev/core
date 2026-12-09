@@ -1046,36 +1046,37 @@ class XprsCollectionShelf {
 
   /// The file at [filePath] of collection [id] (on this device) with its
   /// metadata and companions. Answers `{"file":{..},"companions":[..]}`.
-  /// The reference to [path] in collection [id] (collection_ref.dart):
-  /// answers `{"ref":"@X6..."}`, checked against this catalog so it leads
-  /// back to [path].
-  void reference(String req, String id, String path) => unawaited(() async {
+  /// The reference to [path] in collection [id] (collection_ref.dart), a
+  /// file's present content with [version]: answers `{"ref":"@X6..."}`,
+  /// with `"exact":false` when another name beside it reads the same.
+  void reference(String req, String id, String path, {bool version = false}) =>
+      unawaited(() async {
         try {
           // [id] is the collection's X6, as the list names it.
           await CollectionBookPool.instance.use(_localPath(id), (b) async {
-            final ref = await b.refOf(id, path);
-            // Two folders side by side whose names read alike ("Field day"
-            // and "field_day"): no reference tells them apart, and it says so.
-            final p = parseTorrentRef(ref);
-            final to = p == null || p.rest.isEmpty ? null : await b.resolveRef(p);
-            final exact = to == null || to.file || to.path == path;
-            _answer(req, {'ref': ref, if (!exact) 'exact': false});
+            final r = await b.refOf(id, path, version: version);
+            _answer(req, {'ref': r.ref, if (!r.exact) 'exact': false});
           });
         } catch (e) {
           _fail(req, e);
         }
       }());
 
-  /// Where reference [ref] leads in collection [id], by the best match
+  /// Where reference [ref] leads in collection [id]
   /// (XprsCollectionBook.resolveRef): `{"path":..,"whole":bool}` for a
-  /// folder, with `"file":{..}` for a file. An error when nothing matches.
+  /// folder, with `"file":{..}` for a file. An error when nothing matches,
+  /// or the version named is not in it any more.
   void resolve(String req, String id, String ref) => unawaited(() async {
         try {
           final r = parseTorrentRef(ref.startsWith('@') || ref.contains('/in/') ? ref : '@$ref');
           if (r == null) throw StateError('not a reference');
           await CollectionBookPool.instance.use(_localPath(id), (b) async {
             final at = await b.resolveRef(r);
-            if (at == null) throw StateError('nothing in it by that name');
+            if (at == null) {
+              throw StateError(r.version.isNotEmpty
+                  ? 'that version is not in it any more: the file was changed or removed'
+                  : 'nothing in it by that name');
+            }
             final d = at.file ? await b.describe(at.path) : null;
             _answer(req, {
               'path': at.path,

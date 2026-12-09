@@ -1514,14 +1514,17 @@ table of millions of rows.
 
 ## A torrent's reference: `collection_ref.dart` + `resolveRef` / `refOf` (2026-12-09)
 
-`torrentRefName` writes a name as a mention does (capitals, accents off,
-any other run one '-'); `parseTorrentRef` reads `@X6…` or `xprs://in/x6…`.
-A mention loses case and punctuation, and '-' is both inside names and
-between them, so `XprsCollectionBook.resolveRef` finds the best match against
-the folders really there (every way of reading the dashes, longest name
-first, then a file by hash prefix, else the nearest folder with `whole:
-false`), and `refOf` writes the '-' form only when it leads back, else the
-strict '/' form. Shelf ops `reference` / `resolve`. Reuse for any name that
+`@X6M9Q8` the torrent, `@X6M9Q8/FIELD-DAY/PHOTOS` a folder,
+`@X6M9Q8/PHOTOS/IMG-1-JPG` a file as it is now (follows its changes),
+`@X6M9Q8-1F3A9C04B2E7` one version of a file (12 hex of its SHA-256). After
+the X6, '/' starts a place and '-' a version, so '-' in a place is always
+inside a name. `torrentRefName` writes a name as a mention does (capitals,
+accents off, any other run one '-'); `parseTorrentRef` reads `@X6…` or
+`xprs://in/x6…`. `XprsCollectionBook.resolveRef` matches each name against
+the names really there (folders, then files at the last name, by keyed
+first-letter ranges on (dir, path)); `refOf(x6, path, version:)` writes one
+and says `exact: false` when a name beside it reads the same. Shelf ops
+`reference {id,path,version}` / `resolve {id,ref}`. Reuse for any name that
 has to survive being typed in capitals.
 
 ## A file by the start of its hash: `XprsCollectionBook.pathOfSha` (2026-12-09)

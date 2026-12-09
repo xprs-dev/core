@@ -3,21 +3,23 @@
  * folder in it or a file in it is written in text, as an @mention of its X6
  * (XPRS.md 7.5.2, 10.11), which every chat draws and an XPRS app opens:
  *
- *   @X6M9Q8                     the torrent
- *   @X6M9Q8-PHOTOS-SATURDAY     a folder: each name as [torrentRefName]
- *                               writes it, '-' between them
- *   @X6M9Q8/FIELD-DAY/PHOTOS    the same, strict: '/' between folders, so
- *                               '-' is always inside a name. Written when
- *                               the '-' form would lead somewhere else.
- *   @X6M9Q8-1F3A9C04B2E7        a file: the first 12 hex of its SHA-256
+ *   @X6M9Q8                              the torrent
+ *   @X6M9Q8/FIELD-DAY/PHOTOS             a folder: each name as
+ *                                        [torrentRefName] writes it, '/'
+ *                                        between them
+ *   @X6M9Q8/PHOTOS/IMG-20260614-SAT-JPG  a file by its place: the file as it
+ *                                        is now, also after it changes
+ *   @X6M9Q8-1F3A9C04B2E7                 one version of a file: the first 12
+ *                                        hex of its SHA-256; it opens that
+ *                                        content and nothing else
  *
- * A mention is capitals, digits, '-' and '/', so a name loses its case and
- * every other character: "Field day", "field-day" and "FIELD_DAY" are all
- * FIELD-DAY. What a reference meant is therefore found by the best match
- * against the folders that are really there (XprsCollectionBook.resolveRef),
- * and the sharer checks its own reference before handing it out
- * (XprsCollectionBook.refOf). No website address is part of it: a domain is
- * one way in, and it changes.
+ * After the X6, '/' starts a place and '-' a version: '-' inside a place is
+ * always inside a name. A mention is capitals, digits, '-' and '/', so a name
+ * loses its case and every other character ("Field day", "field_day" and
+ * "FIELD-DAY" all read FIELD-DAY); what a place meant is found against the
+ * names really there (XprsCollectionBook.resolveRef), and the sharer checks
+ * its own reference before handing it out (XprsCollectionBook.refOf). No
+ * website address is part of it: a domain is one way in, and it changes.
  *
  * Pure Dart: the app, the server and the web build share it.
  */
@@ -43,25 +45,23 @@ String torrentRefName(String name) {
   return out.toString();
 }
 
-/// One parsed reference: [x6], and what follows it ([rest], without the
-/// leading '-' or '/'); [strict] when the folders are separated by '/'.
+/// One parsed reference: [x6], and either the place in it ([names], each
+/// as [torrentRefName] writes it; empty for the torrent itself) or one
+/// version of a file ([version]: hex, capitals).
 class TorrentRef {
   final String x6;
-  final String rest;
-  final bool strict;
-  const TorrentRef(this.x6, this.rest, {this.strict = false});
-
-  /// Whether [rest] can be a file's hash (8 to 64 hex, whole bytes).
-  bool get mayBeFile =>
-      !strict && rest.length >= 8 && rest.length <= 64 && rest.length.isEven &&
-      RegExp(r'^[0-9A-F]+$').hasMatch(rest);
+  final List<String> names;
+  final String version;
+  const TorrentRef(this.x6, {this.names = const [], this.version = ''});
 
   @override
-  String toString() => '@$x6${rest.isEmpty ? '' : (strict ? '/' : '-')}$rest';
+  String toString() =>
+      version.isNotEmpty ? '@$x6-$version' : '@$x6${[for (final n in names) '/$n'].join()}';
 }
 
 /// The first torrent reference in [text]: `@X6…` as written in a message,
-/// or the app's link `xprs://in/x6…` (any case). Null when there is none.
+/// or the app's link `xprs://in/x6…` (any case). Null when there is none, or
+/// when what follows '-' is not a version (8 to 64 hex, whole bytes).
 TorrentRef? parseTorrentRef(String text) {
   final m = RegExp(r'(?:^|[^A-Za-z0-9_@])@(X6[A-Z0-9][A-Z0-9/-]*[A-Z0-9])|/in/([xX]6[A-Za-z0-9/-]+)')
       .firstMatch(text);
@@ -73,8 +73,18 @@ TorrentRef? parseTorrentRef(String text) {
   final cut = run.indexOf(RegExp(r'[-/]'));
   final x6 = cut < 0 ? run : run.substring(0, cut);
   if (!RegExp(r'^X6[A-Z0-9]{2,5}$').hasMatch(x6)) return null;
-  if (cut < 0) return TorrentRef(x6, '');
-  return TorrentRef(x6, run.substring(cut + 1), strict: run[cut] == '/');
+  if (cut < 0) return TorrentRef(x6);
+  final rest = run.substring(cut + 1);
+  if (run[cut] == '-') {
+    final ok = rest.length >= 8 && rest.length <= 64 && rest.length.isEven &&
+        RegExp(r'^[0-9A-F]+$').hasMatch(rest);
+    return ok ? TorrentRef(x6, version: rest) : null;
+  }
+  final names = [
+    for (final n in rest.split('/'))
+      if (n.isNotEmpty) n,
+  ];
+  return TorrentRef(x6, names: names);
 }
 
 /// Latin letters with a mark, as the letter (é -> e, Ç -> C, ß -> s); any

@@ -675,88 +675,117 @@ class XprsCollectionBook {
           '${(f as Map)['name']}',
       ];
 
-  /// Where reference [ref] (collection_ref.dart) leads in this catalog, by
-  /// the best match: a reference writes names in capitals with any other
-  /// characters as '-', and '-' also separates folders, so each way of
-  /// reading the dashes as folder names is tried against the folders that
-  /// are really there, longest name first (then by name). The first reading
-  /// that uses it all wins ([whole]); else a file whose hash starts with it;
-  /// else the deepest folder reached ([whole] false). Null: not even the
-  /// first name is here. At most [steps] folders are looked into.
+  /// The files directly in folder [dir] whose name [torrentRefName] writes
+  /// as [name]. Keyed: the real name starts with the same letter or digit in
+  /// either case, so two ranges on the folder's (dir, path) index find it;
+  /// a name that starts otherwise (an accent, a '.') is looked for in the
+  /// first [scan] files of the folder.
+  Future<List<String>> _filesNamed(String dir, String name, {int scan = 2000}) async {
+    final db = await _db();
+    final out = <String>{};
+    Future<void> look(String lo, String hi, int limit) async {
+      final rows = [
+        ...await _catalog("f.path >= ? AND f.path < ? AND instr(substr(f.path, ?), '/') = 0",
+            [lo, hi, dir.length + 1],
+            tail: 'ORDER BY 1 LIMIT $limit', packedOnly: true),
+        if (await _refs())
+          ...(await db.execute(
+                  'SELECT path FROM xprs_refs WHERE dir = ? AND path >= ? AND path < ? '
+                  'ORDER BY path LIMIT $limit',
+                  [dir, lo, hi]))
+              .rows,
+      ];
+      for (final row in rows) {
+        final p = row[0] as String;
+        if (p != descriptorPath && torrentRefName(p.substring(dir.length)) == name) out.add(p);
+      }
+    }
+
+    final c = name[0];
+    for (final first in {c, c.toLowerCase()}) {
+      await look('$dir$first', '$dir${String.fromCharCode(first.codeUnitAt(0) + 1)}', scan);
+    }
+    if (out.isEmpty) await look(dir, '$dir\u{10FFFF}', scan);
+    return out.toList()..sort();
+  }
+
+  /// Where reference [ref] (collection_ref.dart) leads in this catalog.
+  /// A version: the file whose hash starts with it, or null once that
+  /// content is not in it any more. A place: each name against the names
+  /// really there (a reference writes them in capitals, anything else '-',
+  /// so "Field day" and "field_day" read alike): folders first, and at the
+  /// last name also files; alike names are tried in order of their real
+  /// names. The first reading that uses every name wins ([whole]); else the
+  /// deepest folder reached ([whole] false). Null: not even the first name
+  /// is here. At most [steps] folders are looked into.
   Future<({String path, bool file, bool whole})?> resolveRef(TorrentRef ref,
       {int steps = 64}) async {
-    if (ref.rest.isEmpty) return (path: '', file: false, whole: true);
-    final sep = ref.strict ? '/' : '-';
+    if (ref.version.isNotEmpty) {
+      final hex = ref.version.toLowerCase();
+      final at = await pathOfSha([
+        for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16),
+      ]);
+      return at == null ? null : (path: at, file: true, whole: true);
+    }
+    if (ref.names.isEmpty) return (path: '', file: false, whole: true);
     var budget = steps;
-    String? bestPath;
-    var bestUsed = 0;
-    Future<String?> walk(String prefix, String rest, int used) async {
-      if (rest.isEmpty) return prefix;
+    String? nearest;
+    var nearestDepth = 0;
+    Future<({String path, bool file})?> walk(String prefix, int i) async {
       if (--budget < 0) return null;
-      final found = <(String, String)>[];
-      for (final name in await _folderNames(prefix)) {
-        final norm = torrentRefName(name);
-        if (norm.isNotEmpty && (rest == norm || rest.startsWith('$norm$sep'))) {
-          found.add((name, norm));
+      final name = ref.names[i];
+      final last = i == ref.names.length - 1;
+      for (final f in await _folderNames(prefix)) {
+        if (torrentRefName(f) != name) continue;
+        final at = '$prefix$f/';
+        if (i + 1 > nearestDepth) {
+          nearestDepth = i + 1;
+          nearest = at;
         }
-      }
-      found.sort((a, b) {
-        final c = b.$2.length - a.$2.length;
-        return c != 0 ? c : a.$1.compareTo(b.$1);
-      });
-      for (final (name, norm) in found) {
-        final at = '$prefix$name/';
-        final u = used + norm.length + 1;
-        if (u > bestUsed) {
-          bestUsed = u;
-          bestPath = at;
-        }
-        final hit = await walk(at, rest.length == norm.length ? '' : rest.substring(norm.length + 1), u);
+        if (last) return (path: at, file: false);
+        final hit = await walk(at, i + 1);
         if (hit != null) return hit;
+      }
+      if (last) {
+        final files = await _filesNamed(prefix, name);
+        if (files.isNotEmpty) return (path: files.first, file: true);
       }
       return null;
     }
 
-    final whole = await walk('', ref.rest, 0);
-    if (whole != null) return (path: whole, file: false, whole: true);
-    if (ref.mayBeFile) {
-      final hex = ref.rest.toLowerCase();
-      final at = await pathOfSha([
-        for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16),
-      ]);
-      if (at != null) return (path: at, file: true, whole: true);
-    }
-    final best = bestPath;
-    return best == null ? null : (path: best, file: false, whole: false);
+    final hit = await walk('', 0);
+    if (hit != null) return (path: hit.path, file: hit.file, whole: true);
+    final n = nearest;
+    return n == null ? null : (path: n, file: false, whole: false);
   }
 
-  /// The reference to [path] in the collection called [x6]: a file
-  /// ([path] not ending in '/') by the start of its hash, a folder by its
-  /// names, '-' between them unless that would lead somewhere else here
-  /// (two folders whose names read alike), then strict ('/' between them).
-  /// A name with no letter or digit in it ends the reference at its parent.
-  Future<String> refOf(String x6, String path) async {
+  /// The reference to [path] in the collection called [x6]: a folder (ending
+  /// in '/') or a file by its place, or with [version] a file's present
+  /// content (its hash). [exact] false: another name beside it reads the
+  /// same, so the reference may open that one; a name with no letter or
+  /// digit ends the reference at its parent (also not [exact]), and a file
+  /// so named is given by its version.
+  Future<({String ref, bool exact})> refOf(String x6, String path, {bool version = false}) async {
     final id = x6.toUpperCase();
-    if (path.isNotEmpty && !path.endsWith('/')) {
+    final file = path.isNotEmpty && !path.endsWith('/');
+    if (file && version) {
       final f = (await _range(path, '$path\u{0}')).firstOrNull;
       if (f != null && f.shaHex.length >= 12) {
-        return '@$id-${f.shaHex.substring(0, 12).toUpperCase()}';
+        return (ref: '${TorrentRef(id, version: f.shaHex.substring(0, 12).toUpperCase())}', exact: true);
       }
-      path = path.contains('/') ? path.substring(0, path.lastIndexOf('/') + 1) : '';
     }
+    final parts = [for (final s in path.split('/')) if (s.isNotEmpty) s];
     final names = <String>[];
-    for (final s in path.split('/')) {
-      if (s.isEmpty) continue;
-      if (torrentRefName(s).isEmpty) break;
-      names.add(s);
+    for (final s in parts) {
+      final n = torrentRefName(s);
+      if (n.isEmpty) break;
+      names.add(n);
     }
-    if (names.isEmpty) return '@$id';
-    final norms = [for (final n in names) torrentRefName(n)];
-    final meant = '${names.join('/')}/';
-    final dash = TorrentRef(id, norms.join('-'));
-    final r = await resolveRef(dash);
-    if (r != null && r.whole && !r.file && r.path == meant) return '$dash';
-    return '${TorrentRef(id, norms.join('/'), strict: true)}';
+    if (file && names.length < parts.length) return refOf(x6, path, version: true);
+    final ref = TorrentRef(id, names: names);
+    if (names.length < parts.length) return (ref: '$ref', exact: false);
+    final to = await resolveRef(ref);
+    return (ref: '$ref', exact: to != null && to.whole && to.path == path);
   }
 
   /// The file at [filePath] with what the collection knows about it, and
