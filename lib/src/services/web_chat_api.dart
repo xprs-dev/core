@@ -69,6 +69,7 @@ import 'xprs/xprs_group_mirror.dart';
 import 'xprs/xprs_groups.dart';
 import 'xprs/xprs_id.dart';
 import 'names/names_keeper.dart';
+import 'xprs/xprs_history_server.dart' show XprsHistoryServer;
 import 'xprs/xprs_packet.dart';
 import 'xprs/xprs_parts.dart';
 import 'xprs/xprs_open_group_mods.dart';
@@ -587,6 +588,11 @@ class WebChatApi {
       return borrowedPart(path.substring(filePath.length), range);
     }
     if (method == 'GET' && path == '/api/xprs/history') {
+      // A torrent (an X6, XPRS.md 10.11) is a closed group whose subject is
+      // an archive: its room's history is what `cmd:history only:X6` is
+      // answered with over the air, for a station that holds it.
+      final x6 = (query['room'] ?? '').trim().toUpperCase();
+      if (RegExp(r'^X6[A-Z0-9]{2,5}$').hasMatch(x6)) return _torrentHistory(x6);
       return _history(query, peer);
     }
     if (method == 'GET' && path == '/api/xprs/mail') return _mail(query);
@@ -1195,6 +1201,33 @@ class WebChatApi {
   /// gossip and the release path throttle at that order themselves).
   final Map<String, int> _pollHeardMs = {};
   static const int _pollHeardEveryMs = 60000;
+
+  /// The most lines a torrent's history answer carries (a listing of
+  /// thousands of files is a page; `more` says some were left out).
+  static const int torrentLinesMax = 5000;
+
+  /// `GET /api/xprs/history?room=<X6>`: a torrent this station holds, as
+  /// its own `t:identity`, the archive's `t:file tag:collection`, then a
+  /// `t:file` per file (`m:` its path, `size:`, `file:` its reference, read
+  /// at /api/xprs/file/). 404 when it is not held here or is private (its
+  /// members read it through its door, not the open API).
+  Future<WebChatReply> _torrentHistory(String x6) async {
+    final answer = XprsHistoryServer.instance.collectionHistory;
+    final lines = answer == null ? null : await answer(x6, '', null);
+    if (lines == null) {
+      return const WebChatReply(404, {'ok': false, 'error': 'that torrent is not here'});
+    }
+    final rows = [
+      for (final p in lines.take(torrentLinesMax)) {'type': p.type, 'wire': p.encode()},
+    ];
+    return WebChatReply(200, {
+      'ok': true,
+      'room': x6,
+      'count': rows.length,
+      'rows': rows,
+      if (lines.length > torrentLinesMax) 'more': true,
+    });
+  }
 
   WebChatReply _history(Map<String, String> q, String peer) {
     final hosted = _hostedRoom(q['room']);
