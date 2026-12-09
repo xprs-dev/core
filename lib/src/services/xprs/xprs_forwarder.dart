@@ -46,6 +46,9 @@ class XprsForwarder {
 
   int forwarded = 0, noRoute = 0, loops = 0, selfDelivers = 0, retries = 0;
 
+  /// Refused because it is not mail (an ask, an answer, a file piece).
+  int notMail = 0;
+
   // ── injected by the core (mesh_service); the defaults are the device ──────
 
   /// Send one wire to one callsign over the directed lane, or false when
@@ -101,6 +104,16 @@ class XprsForwarder {
     // to `via:` -- one of 9.1's three hops spent on traffic that is aired, not
     // couriered (docs/store-and-forward.md: groups are never carried).
     if (!xprsAddressesStation(to)) return const [];
+    // Only what a person said travels on (XprsMailbox.worthCarrying): an
+    // ask, an answer or a file piece for somebody else is the business of
+    // the two stations at the moment they talk. Forwarded, the Hotwav sent
+    // strangers' history asks on toward every gateway that reported their
+    // archivers, 86 a minute, each a copy held for relay (performance.md
+    // 8.37).
+    if (!XprsMailbox.worthCarrying(p)) {
+      notMail++;
+      return const [];
+    }
 
     final via = xprsVia(p).map((c) => c.trim().toUpperCase()).toSet();
     if (via.contains(self)) {
@@ -337,6 +350,7 @@ class XprsForwarder {
         'forwarded': forwarded,
         'noRoute': noRoute,
         'loops': loops,
+        'notMail': notMail,
         'selfDelivers': selfDelivers,
         'pending': _pending.length,
         'retries': retries,
@@ -346,7 +360,7 @@ class XprsForwarder {
   void debugReset() {
     _sent.clear();
     _retriedMs.clear();
-    forwarded = noRoute = loops = selfDelivers = retries = 0;
+    forwarded = noRoute = loops = selfDelivers = retries = notMail = 0;
     heldFor = null;
     sendTo = null;
     canDeliver = null;

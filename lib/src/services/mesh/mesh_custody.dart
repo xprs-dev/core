@@ -402,7 +402,10 @@ class MeshCustodyDelegate implements MeshSessionDelegate {
     if (to.isEmpty ||
         to.toUpperCase() == self.toUpperCase() ||
         (dev.ready && dev.isDevice(to))) {
-      if (m.am.isNotEmpty && store.wasReceived(m.am)) return MspMsgRej.duplicate;
+      // By the key the copy wears, its content hash when it has no id: an
+      // older peer re-offered the same id-less copy 123 times a minute, and
+      // each went through the receive door again (performance.md 8.37).
+      if (store.wasReceived(key)) return MspMsgRej.duplicate;
       store.recordReceivedAm(key);
       MeshCustodyCounters.delivered++;
       _log('custody delivery from $peer: $from -> ${to.isEmpty ? "(undirected)" : to}');
