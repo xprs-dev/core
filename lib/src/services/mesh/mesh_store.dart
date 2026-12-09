@@ -244,8 +244,10 @@ class MeshStore {
   int commits = 0, gathered = 0;
 
   /// Join (or open) the gathered transaction before a bookkeeping write.
-  void _gather(ZxSqlDb db) {
-    _pending = null;
+  /// [adds]: the write only parks rows, so a count a second old may stand
+  /// ([pendingCount]); a write that releases or drops rows makes it exact.
+  void _gather(ZxSqlDb db, {bool adds = false}) {
+    _forget(adds);
     gathered++;
     if (db.inTransaction) return;
     db.execute('BEGIN IMMEDIATE');
@@ -273,8 +275,9 @@ class MeshStore {
 
   /// A write that must be on disk before the caller goes on: the gathered
   /// ones go with it, in the same commit.
-  void _durable(ZxSqlDb db, void Function() write, {bool commit = true}) {
-    _pending = null;
+  void _durable(ZxSqlDb db, void Function() write,
+      {bool commit = true, bool adds = false}) {
+    _forget(adds);
     if (!db.inTransaction) {
       write();
       return;
@@ -286,6 +289,11 @@ class MeshStore {
   /// [pendingCount], kept until the next write to the store. It was a COUNT
   /// over the table for every beacon, status read and low-urgency offer.
   int? _pending;
+
+  void _forget(bool adds) {
+    _pending = null;
+    if (!adds) _pendingWas = null;
+  }
 
   /// Content pseudo-key for frames without an am token.
   static String contentKey(Uint8List wire) {
@@ -335,8 +343,8 @@ class MeshStore {
     }
     final from = sender.toUpperCase();
     if (!ours && !_admitOthers(db, from)) return false;
-    if (!durable) _gather(db);
-    _durable(db, () => db.execute(
+    if (!durable) _gather(db, adds: true);
+    _durable(db, adds: true, () => db.execute(
       'INSERT INTO mesh_store(am,target,sender,wire,ts,size,urg,state,setk) '
       'VALUES(?,?,?,?,?,?,?,?,?)',
       [
@@ -969,7 +977,7 @@ class MeshStore {
     final db = _db;
     if (db == null) return;
     // One commit for the whole sweep (each statement alone would be one).
-    _pending = null;
+    _forget(false);
     db.transaction(() => _sweep(db));
   }
 
