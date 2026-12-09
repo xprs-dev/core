@@ -2616,7 +2616,6 @@ class MeshService {
   // did not, and a BLE-only station beside one was unreachable from the
   // internet unless the phone happened to share a LAN with the archiver.
   final XprsHearsReporter _hearsReporter = XprsHearsReporter();
-  int _identityDepositMs = 0;
 
   /// Reports sent, for /api/status.
   int hearsReports = 0;
@@ -2664,10 +2663,7 @@ class MeshService {
     if (wires.isEmpty) return;
     // The key goes first, every half hour (29.1's cadence): to an archiver
     // that cannot verify our signature the claim feeds nothing (12.9.4).
-    if (now - _identityDepositMs >= 1800000) {
-      _identityDepositMs = now;
-      unawaited(XprsPublisher.instance.depositIdentity());
-    }
+    XprsPublisher.instance.depositIdentityDue(nowMs: now);
     XprsPublisher.instance.depositArchivers(wires, what: 'observation');
     hearsReports++;
     LogService.instance.add('XPRS: told the archivers who we hear ($why, '

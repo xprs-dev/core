@@ -1612,6 +1612,21 @@ class XprsPublisher {
   /// sure to carry, and the deposit is the addressed form of it). Without it
   /// an archiver that never shared a radio with us holds our `hears:` claim
   /// as a signature it cannot check, which 12.9.4 says feeds nothing.
+  /// [depositIdentity] at most every half hour (29.1's cadence), whoever
+  /// asks: the identity airing's tick, which every device runs, and the
+  /// hears report, which only a device with a radio heard sends. Riding the
+  /// report alone, a desktop with no radio never deposited, and its archiver
+  /// kept the Reticulum identity it had before its profile existed: every
+  /// visit asked a path to a dead key (bench 2026-12-09).
+  void depositIdentityDue({int? nowMs}) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    if (now - _identityDepositMs < 1800000) return;
+    _identityDepositMs = now;
+    unawaited(depositIdentity());
+  }
+
+  int _identityDepositMs = 0;
+
   Future<void> depositIdentity() async {
     final wire = ownIdentityWire();
     final dev = deviceIdentityWire();

@@ -619,6 +619,8 @@ class XprsCatchup {
     _identityAtMs = nowMs();
     try {
       final report = await XprsPublisher.instance.publishIdentity();
+      // And left with the archivers, which an airing does not reach.
+      XprsPublisher.instance.depositIdentityDue();
       // The bots this install runs say they are there on the same cadence
       // (XPRS.md 3.3: a bot is a station, announced like one).
       unawaited(XprsBots.instance.announceAll().catchError((_) {}));
