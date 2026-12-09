@@ -117,6 +117,12 @@ class MeshCourierCounters {
   /// Messages handed to a wapp on the second attempt, once one subscribed.
   static int redelivered = 0;
 
+  /// Copies of a message we already had, answered with its receipt again
+  /// (XPRS.md 9.3): the holder that re-delivered it never heard the first.
+  /// Counted when the bound admits the answer; §13.7.1 may still
+  /// refuse to compose one (a stranger, no signing key).
+  static int reAcked = 0;
+
   /// XPRS wires handed to the courier that are not a person's mail: a
   /// `t:result` answering somebody's history ask, a receipt, a pong, a
   /// command, a group post. Dropped, never wrapped. See [MeshCourier.armLxmf].
@@ -137,6 +143,7 @@ class MeshCourierCounters {
         'notMail': notMail,
         'undelivered': undelivered,
         'redelivered': redelivered,
+        'reAcked': reAcked,
         'ingested': ingested,
         'ingestDropped': ingestDropped,
       };
@@ -473,6 +480,11 @@ class MeshCourier {
     _armed.clear();
   }
 
+  /// Mark [id] delivered, as a first arrival would, so a test can hand in
+  /// the copy that comes after it.
+  @visibleForTesting
+  void debugNoteDelivered(String id) => _noteDelivered(id);
+
   /// The bytes to carry when [text] is ALREADY a finished packet, or null
   /// when it is a person's words that still have to be made into one.
   ///
@@ -751,7 +763,10 @@ class MeshCourier {
     // caller that already had the frame calls in directly. The duplicate used
     // to be caught further down, AFTER a signature verify and a sealed-body
     // unseal had both run a second time.
-    if (_alreadyDelivered(f.id)) return false;
+    if (_alreadyDelivered(f.id)) {
+      _reacknowledge(p, via, f.id);
+      return false;
+    }
 
     // Only a person's text reaches a person.
     //
@@ -1241,6 +1256,60 @@ class MeshCourier {
         unawaited(XprsMailbox.instance.sendTo?.call(h, rp) ??
             Future<bool>.value(false));
       }
+    }
+  }
+
+  /// When each message was last answered as a repeat, and how often, by
+  /// identifier. XPRS.md 9.3 bounds it at one receipt per message per 20
+  /// seconds, so the funnel's copy and the direct caller's copy of one
+  /// arrival, or a burst of re-aired copies, are answered once. Past the
+  /// first answer the gap widens like the holder's own release backoff
+  /// (mesh_store `_releaseBackoffS`: 30 s, 2 min, 10 min): a catch-up poll
+  /// replays the last hour or more every minute, and a flat 20 s would sign
+  /// a receipt per recent message per poll.
+  final Map<String, ({int ms, int n})> _reAcked = {};
+
+  static int _reAckGapMs(int answered) => switch (answered) {
+        0 => 0,
+        1 => 20000,
+        2 => 120000,
+        _ => 600000,
+      };
+
+  /// A copy of a message we already delivered: answer it with the same
+  /// receipt (XPRS.md 9.3, "it does answer each copy").
+  ///
+  /// The copy is the evidence: whoever handed it over is still holding it, so
+  /// the first receipt never reached them. Dropping it in silence left a
+  /// custodian re-delivering the same sealed parts to a desktop every minute
+  /// for hours (n5, 2026-12-09: 1282 retries in 6 h), because nothing it could
+  /// hear would ever end its custody. A PART is answered for the part, and
+  /// only to its holders, exactly as [_acknowledge] does for the parts of a
+  /// set that just completed; a whole message gets the ordinary receipt.
+  void _reacknowledge(XprsPacket p, String via, String id) {
+    if (id.isEmpty || p.type != 'message') return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = _reAcked.remove(id);
+    final n = last?.n ?? 0;
+    if (last != null && now - last.ms < _reAckGapMs(n)) {
+      _reAcked[id] = last; // kept, and now the newest
+      return;
+    }
+    _reAcked[id] = (ms: now, n: n + 1);
+    if (_reAcked.length > 256) _reAcked.remove(_reAcked.keys.first);
+    MeshCourierCounters.reAcked++;
+    final self = MeshService.instance.tableCallsign;
+    if (!p.has('n')) {
+      _acknowledge(p, via);
+      return;
+    }
+    final r = XprsReceipt.compose(p, selfCallsign: self, forId: id);
+    if (r == null) return;
+    final wire = r.encode();
+    for (final h in XprsMailbox.instance.receiptFanout(p, selfBase: self)) {
+      XprsReceiptCounters.partReceipts++;
+      unawaited(XprsMailbox.instance.sendTo?.call(h, wire) ??
+          Future<bool>.value(false));
     }
   }
 
