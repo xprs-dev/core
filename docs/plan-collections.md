@@ -500,6 +500,59 @@ and its bytes only to a signed ask from somebody on its roster.
 - **No new words.** `t:command`, `cmd:history`, `cmd:file`, `only:`,
   `since:`, `file:`, `x:` already say all of it.
 
+## 2f. Many holders, the best one first (owner, 2026-12-09)
+
+A torrent is worth having because its bytes do not depend on one device. A
+file of a few gigabytes comes mostly from a station on a fixed line, not from
+a phone on battery and a data plan, and keeps coming when either goes away.
+This builds §2d.7 for collections. No new words.
+
+**Who holds it (core).** Every copy is a holder: the owner, a person who
+kept it (§2d.5), and an archiver whose ADMINISTRATOR chose to keep that X6.
+An archiver never keeps a torrent by itself: keeping one is a manual,
+explicit act of its administrator (owner, 2026-12-09), the same "Keep" a
+person has. Each holder announces itself as today (§2d.2); a downloader asks
+the archivers for every holder of the file's hash, and the follow's holder
+is one of them.
+
+**What each holder is (core).** A holder deposits its own 13.0.4
+observation (`source:` `backup:` `uplink:` `plan:`) beside its holder
+announcement. The archiver keeps it with the holder rows and names holders
+in `m:try` best first (the order already means preference). The one ranking
+rule is `xprsCompareArchivers`, widened to any station: survives an outage,
+then the uplink (fixed line before mobile), then an unlimited plan. A phone
+on `uplink:cellular plan:limited` or on battery stays a holder but ranks
+last: it is asked only for pieces nobody else has.
+
+**Pieces from all of them (core).** The listing job computes each file's
+piece list (XPRS.md 7.7.2) in the pass that already hashes it, and the
+catalog keeps the list's hash, so the X6's signature covers it and a piece
+from a stranger is checked on arrival. `FileTransferNode.fetchFilePieces`
+runs with the ranked holders: more pieces to the faster links (measured as
+pieces arrive), a stalled holder dropped, the endgame asked twice. Verified
+pieces survive a restart, and a downloader serves the pieces it has
+(GET_HAVE), announced as a partial holder.
+
+**Events.** Re-ask holders on `RnsService.uplinkUps`, `relayPeerFound` and
+`MeshService.archiversChanged`; progress on `MediaFetch.events` and
+`FileTransferNode.onFetchProgress`; a one-shot stall deadline per link. No
+poll.
+
+**Seen in the app (wapp).** The file screen says where the bytes come from
+("from 3 devices: X3PTZM fixed line 1.6 GB, X16D8Z phone 120 MB"), read from
+the core's events; the wapp decides nothing about lanes.
+
+**Bench.** One public torrent of generated data (never a person's files),
+held by the Linux desktop (a fresh test identity), kept by the Pi's station
+by its administrator, followed by TANK2. A 1-2 GB file: most bytes come from
+the Pi; TANK2 cut off mid-way loses nothing; the Pi stopped, the download
+goes on from the desktop.
+
+Steps: (1) the bench as it is today, one holder; (2) every copy a holder,
+asked of the archivers; (3) holders' observations and the ranking;
+(4) piece lists in the catalog and the multi-holder fetch; (5) partial
+holders seed; (6) the wapp shows the sources; (7) the bench again.
+
 ## 3. On the wire: existing XPRS words only
 
 No new word and no new value is needed (owner, 2026-11-30). Each need below
