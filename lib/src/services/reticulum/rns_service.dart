@@ -3243,13 +3243,23 @@ class RnsService {
       _lxmfDirLoaded = true;
       _loadLxmfDirectory();
     }
-    for (final e in _lxmfNames.entries) {
-      if (_bareUpper(e.value) == want && e.key.trim().isNotEmpty) {
-        return e.key.trim();
+    // By name, kept until the directory changes: scanning it and
+    // normalising every name on each miss was 7% of TANK2's main isolate
+    // (performance.md 8.35). The first entry in the map's order wins, as
+    // the scan did.
+    final byName = _lxmfByName ??= () {
+      final m = <String, String>{};
+      for (final e in _lxmfNames.entries) {
+        final k = e.key.trim();
+        if (k.isNotEmpty) m.putIfAbsent(_bareUpper(e.value), () => k);
       }
-    }
-    return '';
+      return m;
+    }();
+    return byName[want] ?? '';
   }
+
+  /// [_lxmfNames] by bare upper name; null when it changed since.
+  Map<String, String>? _lxmfByName;
 
   /// A callsign without its device suffix, upper-cased (section 3.1): the two
   /// halves of one person's traffic must resolve to one address.
@@ -9351,6 +9361,7 @@ class RnsService {
     final cUp = _bareUpper(c);
     _lxmfNames.removeWhere((dest, name) => _bareUpper(name) == cUp);
     _lxmfNames[k] = c;
+    _lxmfByName = null;
     final prefs = PreferencesService.instanceSync;
     if (prefs == null) return;
     final keep = <String>[
@@ -9378,6 +9389,7 @@ class RnsService {
       final i = row.indexOf('|');
       if (i <= 0) continue;
       _lxmfNames.putIfAbsent(row.substring(0, i), () => row.substring(i + 1));
+      _lxmfByName = null;
     }
   }
 
@@ -9386,6 +9398,7 @@ class RnsService {
     final k = peerHex.toLowerCase();
     if (name.trim().isNotEmpty && _lxmfNames[k] != name.trim()) {
       _lxmfNames[k] = name.trim();
+      _lxmfByName = null;
       _notifyLxmf();
     }
   }
