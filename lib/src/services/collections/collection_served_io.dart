@@ -24,6 +24,7 @@ import 'dart:typed_data';
 import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, NostrCrypto, PieceMask;
 
 import '../log_service.dart';
+import '../preferences_service.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_files.dart';
 import '../../profile/profile_service.dart';
@@ -76,7 +77,57 @@ class XprsServedCollection implements AsyncRangedFileSource {
   static Duration reconfirmLook = const Duration(hours: 6);
 
   static StreamSubscription<List<String>>? _archiversSub;
+  static StreamSubscription<String>? _learnedSub;
+  static StreamSubscription<void>? _upSub, _relaySub;
   static Timer? _lease;
+
+  /// The archivers said everything to this run once a path to them was
+  /// held, and those being waited for ([tellWhenReachable]).
+  static final Set<String> _toldOnReach = {};
+  static final Set<String> _waitingReach = {};
+
+  /// How long one wait for a path to an archiver lasts; a path that comes
+  /// later is caught by its announce ([RnsService.peerLearned]).
+  static Duration reachWait = const Duration(minutes: 10);
+
+  /// Is [call] one of the [archivers] this device leans on, neither told
+  /// this run nor being waited for? Pure, for the test.
+  static bool isOursToTell(String call, List<String> archivers, Set<String> told,
+      Set<String> waiting) {
+    final c = call.trim().toUpperCase();
+    if (c.isEmpty || !archivers.any((a) => a.trim().toUpperCase() == c)) return false;
+    return !told.contains(c) && !waiting.contains(c);
+  }
+
+  /// Says every served collection to [call] once this run, when a path to
+  /// it is held. An announcement is one unacknowledged copy: the one at
+  /// start leaves before the hub has passed the archiver's announce and is
+  /// lost, and the state file still says "announced", so nothing said it
+  /// again for a day (bench 2026-12-10: the archiver never heard of a
+  /// collection announced 19 s before the path came).
+  static void tellWhenReachable(String call) {
+    final mine = PreferencesService.instanceSync?.xprsArchivers ?? const <String>[];
+    if (!isOursToTell(call, mine, _toldOnReach, _waitingReach)) return;
+    final c = call.trim().toUpperCase();
+    _waitingReach.add(c);
+    unawaited(RnsService.instance.awaitReachable(c, reachWait).then((ok) {
+      _waitingReach.remove(c);
+      if (ok && _toldOnReach.add(c)) {
+        LogService.instance.add('collections: archiver $c reachable, said again');
+        unawaited(reconfirmAll(force: true));
+      }
+    }, onError: (_) => _waitingReach.remove(c)));
+  }
+
+  /// [tellWhenReachable] for every archiver not told yet: at start, and
+  /// again whenever a way out may have opened (an uplink came up, a relay
+  /// peer was heard), since the start can come before Reticulum is up.
+  static void _tellArchivers() {
+    if (_byId.isEmpty) return;
+    for (final a in PreferencesService.instanceSync?.xprsArchivers ?? const <String>[]) {
+      tellWhenReachable(a);
+    }
+  }
 
   /// Says every served collection again: those last said [reconfirmEvery]
   /// ago, or all of them when [force] (an archiver this device leans on now
@@ -288,6 +339,9 @@ class XprsServedCollection implements AsyncRangedFileSource {
     XprsHistoryServer.instance.collectionHistory ??= historyAnswer;
     _archiversSub ??= MeshService.instance.archiversChanged
         .listen((_) => unawaited(reconfirmAll(force: true)));
+    _learnedSub ??= RnsService.instance.peerLearned.listen(tellWhenReachable);
+    _upSub ??= RnsService.instance.uplinkUps.listen((_) => _tellArchivers());
+    _relaySub ??= RnsService.instance.relayPeerFound.listen((_) => _tellArchivers());
     _lease ??= Timer.periodic(reconfirmLook, (_) => unawaited(reconfirmAll()));
     final run = () async {
       final out = <XprsServedCollection>[];
@@ -300,6 +354,8 @@ class XprsServedCollection implements AsyncRangedFileSource {
           LogService.instance.add('collection $p: not served: $e');
         }
       }
+      // Each archiver hears them once this run, when there is a path to it.
+      _tellArchivers();
       return out;
     }();
     final before = _startingAll;
@@ -349,6 +405,14 @@ class XprsServedCollection implements AsyncRangedFileSource {
     _lease = null;
     await _archiversSub?.cancel();
     _archiversSub = null;
+    await _learnedSub?.cancel();
+    _learnedSub = null;
+    await _upSub?.cancel();
+    _upSub = null;
+    await _relaySub?.cancel();
+    _relaySub = null;
+    _toldOnReach.clear();
+    _waitingReach.clear();
     for (final c in {..._byId.values, ..._byX6.values}) {
       await c.stop();
     }

@@ -210,6 +210,22 @@ void main() {
         reason: 'well inside the archivers\' maxAge');
   });
 
+  test('an archiver is told once a run, when a path to it is held', () {
+    final told = <String>{}, waiting = <String>{};
+    bool ours(String c) =>
+        XprsServedCollection.isOursToTell(c, const ['X3FXGS', 'x3d75h'], told, waiting);
+    expect(ours('X3ABCD'), isFalse, reason: 'not an archiver of ours');
+    expect(ours('x3fxgs'), isTrue, reason: 'ours, not told yet');
+    waiting.add('X3FXGS');
+    expect(ours('X3FXGS'), isFalse, reason: 'already waiting for its path');
+    waiting.remove('X3FXGS');
+    expect(ours('X3FXGS'), isTrue, reason: 'the wait ran out: its announce may come later');
+    told.add('X3FXGS');
+    expect(ours('X3FXGS'), isFalse, reason: 'told already this run');
+    expect(ours('X3D75H'), isTrue, reason: 'the other one, named in lower case');
+    expect(ours(''), isFalse);
+  });
+
   test('a station\'s collection says what it is, signed by its own key beside it', () async {
     // What the server's `collection create` makes: the archive and its X6's
     // key in <file>.zx.key (a station keeps no group key store).

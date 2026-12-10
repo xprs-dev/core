@@ -226,7 +226,7 @@ void main() {
     final ix = XprsCollectionIndexer.instance..enabled = () => true;
     await ix.start(root: '${dir.path}/index');
     ix.offer(XprsPacket.parse('t:file f:X3ADKF ts:2026-12-07_10:00:00 file:$ref '
-        'size:${File(p).lengthSync()} count:42 tag:collection via:X3FARR,X3SSSS '
+        'size:${File(p).lengthSync()} count:42 tag:collection via:X3FARR,X3SSSS,X1VISI '
         'm:Songs')!);
     final x = XprsHolderIndex.instance!;
     await settle(() => x.collection(ref)?.files == 42);
@@ -236,6 +236,8 @@ void main() {
     expect(asked.take(2), ['X3ADKF', 'X3SSSS'],
         reason: 'the holder first, then the nearest archiver that handed it');
     expect(asked, isNot(contains('X3FARR')), reason: 'S answered first');
+    expect(asked, isNot(contains('X1VISI')),
+        reason: 'a person in via: keeps no catalog, and is not visited for one');
 
     // This archiver now serves its copy by the collection's ref, as S did.
     final hash = Uint8List.fromList([

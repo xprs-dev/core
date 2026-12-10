@@ -324,7 +324,12 @@ collection's files (§2, §2b.5 "stations keep copies", §5's pinning).
 - **The holder says it again**, like a tracker's announce interval: on a
   new version, a day after the last time, and at once to an archiver it
   starts leaning on (it never heard). The archiver drops a holder not
-  confirmed in a week.
+  confirmed in a week. An announcement is one unacknowledged copy, so each
+  run also says it once to each chosen archiver when a path to it is held
+  (`XprsServedCollection.tellWhenReachable`, on start, `uplinkUps`,
+  `relayPeerFound` and `RnsService.peerLearned`): bench 2026-12-10, the copy
+  sent at start left 19 s before the path to S existed and was lost, while
+  the state file said "announced".
 - **The archiver asks again.** A holder that was not reached for its catalog
   (a phone asleep, no path yet) is asked after 1, 5, 30 minutes, then every
   2 hours while the index lists it.
@@ -341,7 +346,19 @@ collection's files (§2, §2b.5 "stations keep copies", §5's pinning).
   `via:`, nearest first, then the known ones; it is checked against its ref,
   and an archiver serves the catalogs it keeps by ref as a holder does. A
   reader asking an archiver that knows no holder is sent to up to three
-  other archivers (`404 m:try`), never proxied.
+  other archivers (`404 m:try`), never proxied. Only stations are asked for a
+  catalog: a person's callsign in `via:` is skipped, and a visit to a person
+  answered by its device's X3 no longer strikes the identity off the
+  person's record (bench 2026-12-10: T did that to reader R and then dropped
+  R's messages, so R never got the `m:try` naming the holder).
+- **Validated** (2026-12-10): holder A behind hub S, archiver T whose only
+  hub is S, reader R whose only hub is T. On the Pi, S and T each index the
+  42 files (3,897,565 bytes) within 42 s of the start, and R asks T for a
+  file it never saw, is sent to A (`404 m:try`) and has it 5 s later over
+  Reticulum. With T on the n5 (S, A, R on the Pi, joined over the LAN), T
+  indexes all 42 files 1 s after S. Open: on that layout R's download does
+  not finish, because T's answers to R's LXMF address are held (no path to
+  it) although R's asks reach T.
 - Loose files keep the record they have: one `t:file f:<holder> file:<ref>`
   per file (12.9.2).
 - **One system.** These rows are the only answer to "who holds X". The

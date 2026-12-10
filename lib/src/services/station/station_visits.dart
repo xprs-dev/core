@@ -16,6 +16,7 @@ import '../mesh/mesh_service.dart';
 import '../../profile/profile_service.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_packet.dart';
+import '../xprs/xprs_presence.dart' show XprsKind, xprsKindOf;
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_sig.dart';
 import 'station_api.dart';
@@ -125,7 +126,13 @@ class StationVisits {
       proof == null ? unreached++ : refused++;
       _fault[c] = fault;
       LogService.instance.add(proof == null ? 'visit: $c: link up, no proof' : 'visit: $c refused: $fault');
-      if (fault.startsWith(stationProofOther)) {
+      // A person's install answers as its device's X3, on the same
+      // Reticulum identity as the person (architecture.md, "The X3 is the
+      // archiver"): that proves nothing against the person's record, and
+      // striking it there made the station drop the person's messages as
+      // from an unknown source (bench 2026-12-10). Only a station is
+      // contradicted by a proof naming another callsign.
+      if (fault.startsWith(stationProofOther) && xprsKindOf(c) == XprsKind.station) {
         rns.stationIsNot(c, link.peer);
         return (null, true);
       } else {

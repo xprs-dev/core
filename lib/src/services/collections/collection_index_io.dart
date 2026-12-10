@@ -30,6 +30,7 @@ import '../xprs/xprs_file_index.dart';
 import '../xprs/xprs_files.dart' show xprsFileSha;
 import '../xprs/xprs_holder_index.dart';
 import '../xprs/xprs_packet.dart';
+import '../xprs/xprs_presence.dart' show XprsKind, xprsKindOf;
 import '../xprs/xprs_vocab.dart' show xprsVia;
 import 'collection_follow_io.dart';
 import 'collection_pool_io.dart';
@@ -79,7 +80,10 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
   /// that handed its record here, then the ones a fetch here would ask. A
   /// catalog is checked against its ref, so any of them will do.
   List<String> keepersOf(String ref) => [
-        ...?_handedBy[ref],
+        // Only stations keep catalogs: a person's callsign in `via:` (a
+        // visitor's copy relayed on its behalf) is not asked, and a visit
+        // to one is answered by its device's X3 (bench 2026-12-10).
+        ...?_handedBy[ref]?.where((c) => xprsKindOf(c) == XprsKind.station),
         ...?MediaFetch.instance.archivers?.call(),
       ];
   final Map<String, int> _tries = {};

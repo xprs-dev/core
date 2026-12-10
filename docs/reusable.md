@@ -1514,6 +1514,17 @@ event that means the other side never heard it (`MeshService.archiversChanged`).
 The decision is a pure function, tested without a profile. Fits any record a
 holder keeps alive at the archivers.
 
+## Say it again once there is a path: `RnsService.awaitReachable` + `tellWhenReachable` (2026-12-10)
+
+An unacknowledged copy sent before the path exists is lost, and a lease
+that records "said" never sends it again. `awaitReachable(call, within)`
+completes at once when a path is held, else after one path request on the
+transport's path event (no clock); `XprsServedCollection.tellWhenReachable`
+uses it once per archiver per run, re-armed by `uplinkUps`, `relayPeerFound`
+and `RnsService.peerLearned` (a callsign whose key this run heard first).
+Reuse it for anything else a holder deposits at start (identity, mailbox
+declaration) if the bench shows the same loss.
+
 ### Read a whole file from one holder by ranges — `RnsService.fetchByRangesFrom`
 
 `fetchByRangesFrom(fileHash, callsign)` reads a file in 1 MB ranges over one

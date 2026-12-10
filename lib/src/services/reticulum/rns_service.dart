@@ -273,6 +273,14 @@ class RnsService {
   Stream<void> get uplinkUps => _uplinkUps.stream;
   final StreamController<void> _uplinkUps = StreamController<void>.broadcast();
 
+  /// A callsign whose key this run heard for the first time: from now on
+  /// there is a path to it. What was said to it while there was none (a
+  /// holder's announcement to its archiver at start, before the hub had
+  /// passed the archiver's announce) can be said again now.
+  Stream<String> get peerLearned => _peerLearned.stream;
+  final StreamController<String> _peerLearned =
+      StreamController<String>.broadcast();
+
   /// A node's relay announce heard for the first time this run: one more
   /// peer a fetch can ask. Once per node ([_ObservedNode.relayHeard]).
   Stream<void> get relayPeerFound => _relayPeerFound.stream;
@@ -1230,6 +1238,19 @@ class RnsService {
   bool reachableByCallsign(String callsign) {
     final dest = lxmfDestForCallsign(callsign);
     return dest.isNotEmpty && hasPathTo(dest);
+  }
+
+  /// Completes true once [callsign] is [reachableByCallsign]: at once when a
+  /// path is held, else after one path request, when the transport says the
+  /// path came (the path event, never a look on a clock); false after
+  /// [within], or when no address is known for it yet.
+  Future<bool> awaitReachable(String callsign, Duration within) async {
+    if (reachableByCallsign(callsign)) return true;
+    final dest = lxmfDestForCallsign(callsign);
+    final dh = dest.isEmpty ? null : _hexToBytes(dest);
+    if (dh == null || !_up) return false;
+    requestPathIfUnknown(dest);
+    return _awaitPathFor(dh, within);
   }
 
   /// Whether a file can be read from [callsign] over Reticulum now or after
@@ -6558,6 +6579,7 @@ class RnsService {
       LogService.instance.add(
         'RNS: learned $newCallsign at ${ann.identity.hexHash} via $via',
       );
+      _peerLearned.add(newCallsign);
     }
   }
 
