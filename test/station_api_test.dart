@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart';
+import 'package:reticulum/src/util/xprs_station_proof.dart';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/station/station_api.dart';
 import 'package:xprs_core/src/services/station/station_browse.dart';
@@ -326,6 +327,12 @@ void main() {
     final link = Uint8List.fromList([0xab, 0x12]);
     final good = await webChatLinkProof(api(self: x3, key: device, idOf: x3), 'nonce123', link);
     expect(stationProofFault(good, x3, 'nonce123', 'ab12'), isNull);
+    // And as a browser checks it (rns.js, xprs.dev/in/): the same proof,
+    // read by the browser's own reader. It took `m:` for the rest of the
+    // line and refused every station once `sig:` followed it (2026-12-10).
+    final inBrowser = jsonDecode(xprsVerifyStationProof(
+        jsonEncode({...(good as Map), 'link': 'ab12'}), x3, 'nonce123')) as Map;
+    expect(inBrowser['ok'], isTrue, reason: '${inBrowser['why']}');
     // As it was: the person's name and key answering for the device.
     final old = await webChatLinkProof(api(self: x1, key: _alice, idOf: x1), 'nonce123', link);
     expect(stationProofFault(old, x3, 'nonce123', 'ab12'), startsWith(stationProofOther));
