@@ -60,10 +60,11 @@ class TorrentRef {
 }
 
 /// The first torrent reference in [text]: `@X6…` as written in a message,
-/// or the app's link `xprs://in/x6…` (any case). Null when there is none, or
+/// or a link to it, `xprs.dev/x6…` (xprsWebLink), `xprs.dev/in/x6…` or the
+/// app's `xprs://in/x6…` (any case). Null when there is none, or
 /// when what follows '-' is not a version (8 to 64 hex, whole bytes).
 TorrentRef? parseTorrentRef(String text) {
-  final m = RegExp(r'(?:^|[^A-Za-z0-9_@])@(X6[A-Z0-9][A-Z0-9/-]*[A-Z0-9])|/in/([xX]6[A-Za-z0-9/-]+)')
+  final m = RegExp(r'(?:^|[^A-Za-z0-9_@])@(X6[A-Z0-9][A-Z0-9/-]*[A-Z0-9])|(?:/in/|xprs\.dev/)([xX]6[A-Za-z0-9/-]+)')
       .firstMatch(text);
   if (m == null) return null;
   var run = (m[1] ?? m[2]!).toUpperCase();

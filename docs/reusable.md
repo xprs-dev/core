@@ -1719,3 +1719,15 @@ A singleton that writes a file through tmp + rename chains its calls:
 `final run = _writing.then((_) => _write(...)); _writing = run; return run;`.
 Two overlapping writes would share the `.tmp`, and the second rename
 would find it gone (performance.md 8.39).
+
+## A link to a station, a group or a torrent: `xprsWebLink` / `xprsWebLinkName` (2026-12-10)
+
+`lib/src/services/xprs/xprs_web_link.dart`. `xprsWebLink(name)` writes the
+short `https://xprs.dev/<name>` (lower case, a leading `#` dropped), or
+`/in/<name>` for a name in `kXprsWebLinkReserved` (pages the site has or
+may have). `xprsWebLinkName(url)` reads every form back to the upper-case
+name: `/<name>`, `/in/<name>`, `/in/g/<name>`, `xprs://in/<name>`; what the
+name is (station, group, torrent) is the caller's. Use them instead of
+writing or parsing `xprs.dev/...` by hand. The reserved list has three
+twins outside Dart that must stay equal: the site's `404.html` `RESERVED`,
+the chat wapp's `group_link()`, the portal's `groupLink()`.

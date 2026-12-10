@@ -60,6 +60,7 @@ import 'collection_stats_io.dart';
 import 'collection_names.dart';
 import 'collection_ref.dart';
 import 'collection_served_io.dart';
+import '../xprs/xprs_web_link.dart';
 
 /// One collection on the shelf, as a screen lists it.
 class ShelfRow {
@@ -1996,7 +1997,7 @@ class XprsCollectionShelf {
     // archivers' answer (its `t:mailbox hold:`, XprsServedCollection). The
     // secret after '#': a browser keeps it to itself, no server (not even
     // the gateway) is sent it.
-    return '$webGateway/in/${id.toLowerCase()}#invite=$secret';
+    return '${xprsWebLink(id, base: webGateway)}#invite=$secret';
   }
 
   /// [makeLink] for a request [req]: answers `{link}` or `{error}`.
