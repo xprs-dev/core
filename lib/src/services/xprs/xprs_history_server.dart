@@ -224,8 +224,12 @@ class XprsHistoryServer {
     if (o != null) return o(to, wire);
     final hex = RnsService.instance.lxmfDestForCallsign(to);
     if (hex.isEmpty) return Future.value(false);
-    return RnsService.instance
-        .wappSendTo('xprs', hex, Uint8List.fromList(utf8.encode(wire)));
+    // Sent is what this lane can know: nothing acknowledges a datagram, and
+    // an asker whose page did not arrive asks again (XprsCatchup). Only a
+    // wire that never went out stops the replay.
+    return RnsService.instance.wappSendTo(
+        'xprs', hex, Uint8List.fromList(utf8.encode(wire)),
+        sentIsEnough: true);
   }
 
   /// What an ask is asking, for "the same question narrowed" vs "another

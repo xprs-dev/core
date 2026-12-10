@@ -5799,13 +5799,23 @@ class RnsService {
   /// Reliably deliver wapp datagram [payload] for [tag] to ONE peer's LXMF
   /// delivery dest [destHex] (direct if reachable, else held for the peer to
   /// pull). Returns true on direct delivery (false also means "stored to relay").
-  Future<bool> wappSendTo(String tag, String destHex, Uint8List payload) async {
+  ///
+  /// True when a link confirmed it arrived. With [sentIsEnough], also when it
+  /// went out as one unacknowledged packet, which is how a small wire to a
+  /// peer on a local path always leaves: for a sender that has its own way
+  /// of learning about a loss (an asker asks again), "it went out" is the
+  /// answer, and "nothing went out" the failure. Read as a failure, every
+  /// directed history page from n5 stopped after its 202 (212 of 252 in
+  /// three hours, 2026-12-10).
+  Future<bool> wappSendTo(String tag, String destHex, Uint8List payload,
+      {bool sentIsEnough = false}) async {
     if (!_up || _id == null) return false;
     return sendLxmf(
       destHex: destHex,
       fields: {
         _kWappLxmfField: [tag, payload],
       },
+      sentIsEnough: sentIsEnough,
     );
   }
 
@@ -7961,6 +7971,9 @@ class RnsService {
     /// other people's old correspondence on every page it served, and file it
     /// as its own (2026-09-16).
     bool arm = true,
+    /// Return true for a message handed to the radio unacknowledged, too
+    /// (see [wappSendTo]). The retry ladder is the same either way.
+    bool sentIsEnough = false,
   }) async {
     final r = _lxmf;
     if (!_up || r == null || _id == null) return false;
@@ -8058,7 +8071,7 @@ class RnsService {
       MeshCourier.instance
           .armLxmf(destHex: destHex, text: content, private: private);
     }
-    return ok;
+    return ok || (sentIsEnough && outcome == LxmfDelivery.sentUnconfirmed);
   }
 
   /// This node's LXMF propagation (cooperative mailbox) destination hash, hex.

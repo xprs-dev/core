@@ -41,6 +41,7 @@ import 'xprs_archive.dart';
 import 'xprs_cadence.dart';
 import 'xprs_id.dart';
 import 'xprs_groups.dart';
+import 'xprs_group_index.dart' show XprsGroupRanking;
 import 'xprs_ingest.dart';
 import 'xprs_monitor.dart';
 import 'xprs_same_station.dart';
@@ -1636,6 +1637,21 @@ class XprsCatchup {
             ...XprsArchive.instance.followedStations,
             for (final k in XprsIngest.policy.followedKinds) '$_kindTarget$k',
           ];
+    // A group's talk is where the federation's indexes say it is (12.9.7):
+    // the archivers that counted its posts hold them. Asked beside the
+    // stations above, and first, since they are known to hold it; a holder
+    // nobody chose is asked about that group only. Without this, a public
+    // group opened from the ranking asked only stations that never kept it
+    // and stayed empty while its holder served it to others (XPRS Bugs,
+    // 2026-12-10).
+    final holders = groups ? _holdersOf(followed, self) : const <String, Set<String>>{};
+    final chosen = archivers.toSet();
+    if (holders.isNotEmpty) {
+      archivers = oneNameEach([
+        for (final h in holders.values) ...h,
+        ...archivers,
+      ]);
+    }
     if (followed.isEmpty || archivers.isEmpty || _busy(now)) return;
     final followEvery =
         (_visible ? followEveryVisible : followEveryHidden).inMilliseconds;
@@ -1653,7 +1669,8 @@ class XprsCatchup {
         for (final c in followed)
           // A type is never "in earshot": the air carries what is near, an
           // archiver what was said further away while we were not listening.
-          if ((_isKind(c) ||
+          if ((chosen.contains(a) || (holders[c]?.contains(a) ?? false)) &&
+              (_isKind(c) ||
                   !XprsMonitor.instance.heardDirectly(c, nowMs: now)) &&
               !_followAsking(_fk(c, a)) &&
               (_followResume.containsKey(_fk(c, a)) ||
@@ -1679,7 +1696,11 @@ class XprsCatchup {
         // A group is urgent until every station in the list was asked once:
         // the first to answer may hold only part of what was said.
         if ((!_isGroup(station) && station != namesTarget) ||
-            archivers.every((b) => _followAskedAtMs.containsKey(_fk(station, b)))) {
+            archivers
+                .where((b) =>
+                    chosen.contains(b) ||
+                    (holders[station]?.contains(b) ?? false))
+                .every((b) => _followAskedAtMs.containsKey(_fk(station, b)))) {
           _urgent.remove(station);
         }
       }
@@ -1721,7 +1742,13 @@ class XprsCatchup {
                         ? maxWindow
                         : followFirstWindow)
                 .inMilliseconds;
-    if (sinceMs < floorMs) sinceMs = floorMs;
+    // A group somebody opened that was never asked of this archiver is the
+    // deliberate fetch 12.10.1 rule 4 leaves room for: what was said in it
+    // this month, as a fresh install gets its first month of Global
+    // ([backfillWindow]). The background asks after it keep their week.
+    final opened = group && held == null && _urgent.contains(station);
+    if (opened) sinceMs = now - backfillWindow.inMilliseconds;
+    if (sinceMs < floorMs && !opened) sinceMs = floorMs;
     final untilMs = _followResume[k];
     // A station: identity first, since the observations verify against a key
     // that may ride the same page (the order XprsGossip.askAlwaysOn uses).
@@ -1809,6 +1836,23 @@ class XprsCatchup {
   final Map<String, int> _groupMark = {};
   static bool _isGroup(String c) =>
       c.startsWith('X5') || XprsArchive.instance.followedGroups.contains(c);
+
+  /// The holders the ranking names for each followed group, this station
+  /// and the targets that are not groups left out.
+  static Map<String, Set<String>> _holdersOf(List<String> followed, String self) {
+    final me = _base(self);
+    final device = _base(DeviceIdentity.instance.asker(self));
+    final out = <String, Set<String>>{};
+    for (final g in followed) {
+      if (!_isGroup(g)) continue;
+      final h = {
+        for (final c in XprsGroupRanking.instance.othersHolding(g))
+          if (_base(c).isNotEmpty && _base(c) != me && _base(c) != device) _base(c)
+      };
+      if (h.isNotEmpty) out[g] = h;
+    }
+    return out;
+  }
 
   static String _base(String c) {
     final i = c.indexOf('-');

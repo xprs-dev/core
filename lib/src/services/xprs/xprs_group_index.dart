@@ -738,6 +738,19 @@ class XprsGroupRanking {
 
   int get sources => _have.length + (own == null ? 0 : 1);
 
+  /// The other archivers whose index lists [group], in the order their
+  /// indexes were read: [holdersOf] without this station, which costs a
+  /// lookup per index read and never builds this station's own index. For
+  /// whoever asks on every sweep (XprsCatchup, a followed group's fetch).
+  List<String> othersHolding(String group) {
+    final g = group.trim().toUpperCase();
+    if (g.isEmpty) return const [];
+    return [
+      for (final e in _have.entries)
+        if (e.key != self && e.value.groups.containsKey(g)) e.key,
+    ];
+  }
+
   /// The archivers whose index lists [group] (an open group's name or a
   /// closed one's `X5` callsign): where its history can be asked for. This
   /// station first when it lists the group itself, then the others in the
