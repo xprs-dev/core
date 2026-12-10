@@ -60,13 +60,15 @@ import 'xprs_vocab.dart';
 
 /// What a packet is, for the bridge: who would miss it on the other side.
 enum XprsBridgeKind {
-  /// Something a person said: a message, a post, a like, a receipt, an
-  /// event, an alert, a file's description. Always worth the other side.
+  /// Something a person said or a sensor reported: a message, a post, a
+  /// like, a receipt, an event, an alert, a file's description, an
+  /// observation, a position. Always crosses: many stations have Bluetooth
+  /// and LoRa and no LAN at all, and this is what they are there to carry.
   said,
 
-  /// A station saying it exists: its beacon, its key, what it serves, where
-  /// to leave mail for it. The other side needs it now and then, not every
-  /// time it is said.
+  /// A station announcing itself: its key, what it serves, where to leave
+  /// mail for it. The other side needs it now and then, not every time it
+  /// is said.
   beacon,
 
   /// Two stations talking: asks, answers, requests, file pieces, pings.
@@ -77,10 +79,8 @@ enum XprsBridgeKind {
 /// Sort [p] for the bridge (XPRS.md 9; the APRS iGate's rule, 2026-12-10).
 XprsBridgeKind xprsBridgeKind(XprsPacket p) {
   switch (p.type) {
-    case 'observation':
     case 'identity':
     case 'service':
-    case 'track':
     case 'mailbox':
       return XprsBridgeKind.beacon;
     case 'command':
@@ -297,18 +297,21 @@ class XprsBridge {
   static const int staleMs = 10 * 60000;
 
   /// Whether [p], heard on [from], is worth carrying to [target]: the APRS
-  /// iGate's rule (2026-12-10). Everything a person said crosses. What is
-  /// addressed crosses only toward an addressee heard there and not here.
+  /// iGate's rule (2026-12-10). Everything a person said and every sensor
+  /// report crosses. Other addressed traffic does not cross toward an
+  /// addressee heard here; station talk only toward one heard there.
   /// Station-to-station talk crosses for nobody else. A beacon crosses at
   /// most once per [beaconEvery]. An old replay does not cross.
   bool worthBridging(
       XprsPacket p, XprsBridgeKind kind, String from, String target) {
-    if (kind != XprsBridgeKind.said) {
-      final ts = xprsParseTs(p['ts']);
-      if (ts != null && now() - ts > staleMs) {
-        stale++;
-        return false;
-      }
+    // A person's words and a sensor's reading cross whoever heard them
+    // already: Bluetooth may be the only way on to a board with LoRa and
+    // no LAN (2026-12-10, the owner).
+    if (kind == XprsBridgeKind.said) return true;
+    final ts = xprsParseTs(p['ts']);
+    if (ts != null && now() - ts > staleMs) {
+      stale++;
+      return false;
     }
     final d = p['d'];
     if (xprsAddressesStation(d)) {
@@ -319,7 +322,8 @@ class XprsBridge {
         recipientHadIt++;
         return false;
       }
-      final there = hears?.call(to, target) ?? false;
+      final reach = reachesOn ?? hears;
+      final there = reach?.call(to, target) ?? false;
       if (kind == XprsBridgeKind.machine && !there) {
         notForThere++;
         return false;
@@ -377,6 +381,11 @@ class XprsBridge {
   /// Is [call] heard directly on [lane] now? Set by the core (the monitor's
   /// table); null answers no.
   bool Function(String call, String lane)? hearsOn;
+
+  /// Is [call] heard on [lane] now, first-hand or through relays (a station
+  /// behind a Bluetooth-only board that carries LoRa)? Null falls back to
+  /// [hearsOn].
+  bool Function(String call, String lane)? reachesOn;
 
   /// Packets not offered to an archiver because it sits on the very network
   /// they arrived on, and heard them itself.
@@ -458,6 +467,7 @@ class XprsBridge {
     instance._sent.clear();
     instance._beaconAt.clear();
     instance.hearsOn = null;
+    instance.reachesOn = null;
     instance.now = () => DateTime.now().millisecondsSinceEpoch;
     instance.policy = const XprsBridgePolicy();
   }

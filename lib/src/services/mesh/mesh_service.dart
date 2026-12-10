@@ -855,6 +855,25 @@ class MeshService {
           hearsMemo[key] = (now, yes);
           return yes;
         };
+        // Heard on a lane at all, through relays too, in the last ten
+        // minutes: a station behind a Bluetooth-only board is on Bluetooth.
+        XprsBridge.instance.reachesOn = (call, lane) {
+          final now = DateTime.now().millisecondsSinceEpoch;
+          final key = 'r|$call|$lane';
+          final had = hearsMemo[key];
+          if (had != null && now - had.$1 < 30000) return had.$2;
+          final st = XprsMonitor.instance.stationJson(call);
+          final on = st != null && st['bearers'] is List
+              ? st['bearers'] as List
+              : const [];
+          final last = st != null && st['lastMs'] is int
+              ? st['lastMs'] as int
+              : 0;
+          final yes = on.contains(lane) && now - last < 10 * 60 * 1000;
+          if (hearsMemo.length >= 256) hearsMemo.remove(hearsMemo.keys.first);
+          hearsMemo[key] = (now, yes);
+          return yes;
+        };
         XprsIngest.onAnswerPing = (wire, bearer) {
           unawaited(XprsPublisher.instance
               .publishWire(wire, verbatim: true, prefer: bearer));
