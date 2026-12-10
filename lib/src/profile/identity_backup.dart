@@ -178,7 +178,17 @@ class IdentityBackup {
   /// Best-effort: never throws. A missing permission / unreachable path is a
   /// silent no-op so profile saves are never blocked.
   Future<void> backupAll(List<IwiProfile> profiles,
-      {String passphrase = ''}) async {
+      {String passphrase = ''}) {
+    // One write at a time: two at start-up shared the .tmp, and the second
+    // rename found it gone (server 1.2.0 on the Pi, 2026-12-10).
+    final run = _writing.then((_) => _backupAll(profiles, passphrase));
+    _writing = run;
+    return run;
+  }
+
+  Future<void> _writing = Future<void>.value();
+
+  Future<void> _backupAll(List<IwiProfile> profiles, String passphrase) async {
     try {
       // Locked encrypted profiles carry an empty in-memory nsec; never let
       // them overwrite a good backup entry with an empty key — keep the
