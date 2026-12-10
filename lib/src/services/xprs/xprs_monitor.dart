@@ -512,7 +512,10 @@ class XprsMonitor {
     if (peers != null) st.peers = peers;
     if (p.has('mail')) st.mail = xprsMail(p);
     if (p.has('uptime')) st.uptime = p['uptime'];
-    if ((p.type == 'observation' || p.type == 'service') &&
+    // A station says its place on its observation or service, and on its
+    // identity (6.2.1), where the phones' and servers' archivers put it.
+    if ((p.type == 'observation' || p.type == 'service' ||
+            p.type == 'identity') &&
         (p['pos'] ?? '').contains(',')) {
       final at = xprsParseTs(p['ts']) ?? now;
       if (at >= st.posAtMs) {

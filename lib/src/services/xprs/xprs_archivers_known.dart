@@ -17,6 +17,7 @@ library;
 
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 
+import '../../geo/xprs_country.dart';
 import '../reticulum/rns_service.dart';
 import 'xprs_archive.dart';
 import 'xprs_archive_policy.dart';
@@ -49,7 +50,15 @@ class XprsKnownArchiver {
     this.lifetime,
     this.bwBytesPerS,
     this.stale = false,
+    this.pos,
   });
+
+  /// Where it says it is (`pos:` on its observation, 13.0.5), or null.
+  final String? pos;
+
+  /// The country [pos] falls in (xprs_country.dart), or null: no place
+  /// said, or out at sea.
+  XprsCountry? get country => xprsCountryOfPos(pos);
 
   final String callsign;
 
@@ -94,8 +103,12 @@ class XprsKnownArchiver {
 
   /// The newest [service] and [observation] of one station, read together.
   /// Null when [service] does not claim `serve:archive`.
+  ///
+  /// [identity] is its newest `t:identity`: where a station says its place
+  /// (6.2.1, digits hidden as its owner chose), read when the observation
+  /// says none.
   static XprsKnownArchiver? from(XprsPacket service, XprsPacket? observation,
-      {required int nowMs}) {
+      {required int nowMs, XprsPacket? identity}) {
     if (service.type != 'service') return null;
     final serve = xprsServices(service);
     if (!serve.contains('archive')) return null;
@@ -130,8 +143,22 @@ class XprsKnownArchiver {
       // Only a data rate: a radio's `bw:125kHz` is not an internet speed.
       bwBytesPerS: (o('bw') ?? '').endsWith('/s') ? xprsParseBytes(o('bw')) : null,
       stale: nowMs - at > kXprsArchiverStaleAfter.inMilliseconds,
+      pos: o('pos') ?? _posOf(identity, call) ?? _heardPos(call),
     );
   }
+}
+
+/// Where [call] was last heard to say it is (XprsMonitor), or null.
+String? _heardPos(String call) {
+  final v = XprsMonitor.instance.stationOf(call)?.pos ?? '';
+  return v.contains(',') ? v : null;
+}
+
+/// [p]'s `pos:` when [p] is [call]'s own and says a place.
+String? _posOf(XprsPacket? p, String call) {
+  if (p == null || (p['f'] ?? '').trim().toUpperCase() != call) return null;
+  final v = (p['pos'] ?? '').trim();
+  return v.isEmpty || v == '-' ? null : v;
 }
 
 /// The order a station chooses archivers in (13.0.4, 13.0.5), best first:
@@ -172,7 +199,9 @@ List<XprsKnownArchiver> xprsKnownArchivers({int? nowMs, int limit = 500}) {
     if (f.isEmpty || !seen.add(f)) continue; // newest first: the first wins
     final o = archive.query(from: f, types: const ['observation'], limit: 1);
     final op = o.isEmpty ? null : XprsPacket.parse(o.first['wire'] as String);
-    final k = XprsKnownArchiver.from(s, op, nowMs: now);
+    final i = archive.query(from: f, types: const ['identity'], limit: 1);
+    final ip = i.isEmpty ? null : XprsPacket.parse(i.first['wire'] as String);
+    final k = XprsKnownArchiver.from(s, op, nowMs: now, identity: ip);
     if (k != null) out.add(k);
   }
   out.sort(xprsCompareArchivers);
@@ -235,6 +264,24 @@ List<XprsArchiverHeard> xprsArchiversHeard() => [
             uptime: a.uptimeS > 0 ? xprsFmtDuration(a.uptimeS) : null,
           ),
     ];
+
+/// Where [call] last said it is, and so its country: what this station
+/// heard it say (XprsMonitor), else its newest stored identity or
+/// observation with a `pos:`. One map lookup, then one indexed read; for a
+/// page that opens, not a hot path.
+XprsCountry? xprsCountryOfStation(String call) {
+  final c = call.trim().toUpperCase();
+  final heard = _heardPos(c);
+  if (heard != null) return xprsCountryOfPos(heard);
+  final archive = XprsArchive.instance;
+  if (!archive.ready) return null;
+  for (final r in archive.query(
+      from: c, types: const ['identity', 'observation'], limit: 6)) {
+    final pos = _posOf(XprsPacket.parse(r['wire'] as String? ?? ''), c);
+    if (pos != null) return xprsCountryOfPos(pos);
+  }
+  return null;
+}
 
 /// The stations a world map is asked of (WebChatApi.borrowMaps), in order:
 /// the archivers this device chose ([chosen], `xprsArchivers`), then the

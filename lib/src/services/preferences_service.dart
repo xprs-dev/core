@@ -538,6 +538,16 @@ class PreferencesService {
   /// [xprsAccessMembers] (`use:listed`, 11.9), and the people its owner
   /// blocked whatever the mode. Base callsigns. Kept on the device only; the
   /// blocked list is never aired.
+  /// Keep my words only with the archivers I chose (12.3): no spare copy of
+  /// my mail with whichever archiver is in reach (XprsMailbox step 2). For a
+  /// person whose circle has its own closed archiver. Bluetooth custody is
+  /// not this switch's: a message left with a station nearby is still carried
+  /// (store-and-forward.md 5.5), sealed.
+  bool get xprsOnlyChosenArchivers =>
+      _prefs.getBool('xprs.onlyChosenArchivers') ?? false;
+  set xprsOnlyChosenArchivers(bool v) =>
+      _prefs.setBool('xprs.onlyChosenArchivers', v);
+
   bool get xprsAccessClosed => _prefs.getBool('xprs.access.closed') ?? false;
   set xprsAccessClosed(bool v) => _prefs.setBool('xprs.access.closed', v);
   List<String> get xprsAccessMembers =>

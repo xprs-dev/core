@@ -938,8 +938,11 @@ class MeshService {
           XprsFileIndex.instance.landed(sha, size, ext);
         };
         XprsFileIndex.instance
-          ..enabled =
-              (() => PreferencesService.instanceSync?.xprsAlwaysOn ?? false)
+          // A closed archiver (XprsArchiverAccess) keeps its circle's words
+          // to itself: nothing is handed to other archivers.
+          ..enabled = (() =>
+              (PreferencesService.instanceSync?.xprsAlwaysOn ?? false) &&
+              !XprsArchiverAccess.instance.closed)
           // Which files this archiver holds is the archive's word: said as
           // the device's X3, the name a holder is asked by (cmd:file d:X3).
           ..self = (() => XprsArchive.instance.archiverName)
@@ -1290,7 +1293,13 @@ class MeshService {
               .noteKept(id, a, XprsOutbox.keptHanded))
           ..holdersOf = ((call) => XprsArchive.instance.holdersFor(call))
           ..canHand = XprsPublisher.instance.canHandTo
-          ..nearbyArchivers = _nearbyArchivers;
+          // A person who keeps their words only with the archivers they
+          // chose leaves no spare copy with whoever is in reach.
+          ..nearbyArchivers = (() =>
+              (PreferencesService.instanceSync?.xprsOnlyChosenArchivers ??
+                      false)
+                  ? const <String>[]
+                  : _nearbyArchivers());
         MeshStore.instance.mayMule = _mayMule;
         MeshStore.instance.handedTo = XprsCopyLedger.instance.has;
         XprsMailbox.instance
@@ -1405,8 +1414,11 @@ class MeshService {
         // 12.9.8: an always-on public archiver hands what it takes
         // first-hand to the other archivers it knows.
         XprsArchiverPush.instance
-          ..enabled =
-              (() => PreferencesService.instanceSync?.xprsAlwaysOn ?? false)
+          // A closed archiver (XprsArchiverAccess) keeps its circle's words
+          // to itself: nothing is handed to other archivers.
+          ..enabled = (() =>
+              (PreferencesService.instanceSync?.xprsAlwaysOn ?? false) &&
+              !XprsArchiverAccess.instance.closed)
           ..self = (() => NostrCrypto.bareCallsign(tableCallsign))
           ..peers = _archiverPeers
           ..verified = _signedByItsAuthor

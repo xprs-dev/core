@@ -7,6 +7,8 @@ import 'package:xprs_core/src/profile/device_identity.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive_policy.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archiver_access.dart';
 import 'package:xprs_core/src/services/xprs/xprs_device_admin.dart';
+import 'package:xprs_core/src/services/preferences_service.dart';
+import 'package:xprs_core/src/services/xprs/xprs_names.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
 void main() {
@@ -120,5 +122,27 @@ void main() {
         bearer: 'rns')!)!;
     expect(open['use'], 'all');
     expect(access.admits('X1ANYB'), isTrue);
+  });
+
+  test("a closed public archiver keeps its members' words protected", () async {
+    final prefs = await PreferencesService.instance();
+    await prefs.setXprsPublicArchiver(true);
+    access.debugSet(closed: true, members: {'X1FRND'});
+    expect(access.protects('X1FRND', ''), isTrue);
+    expect(access.protects('X1ANYB', 'X1FRND'), isTrue, reason: 'their mail');
+    expect(access.protects('X1ANYB', ''), isFalse);
+    access.debugSet(members: {'X1FRND'});
+    expect(access.protects('X1FRND', ''), isFalse, reason: 'open: no circle');
+    await prefs.setXprsPublicArchiver(false);
+  });
+
+  test("a station's key names its station in the archiver search", () {
+    XprsNames.learnKey = (_, __) {};
+    final st = NostrKeyGenerator.generateKeyPair();
+    final rows = XprsNames.find(query: st.npub, kind: 'station');
+    expect(rows.single['call'],
+        NostrKeyGenerator.deriveStationCallsign(st.npub));
+    expect('${rows.single['call']}', startsWith('X3'));
+    XprsNames.debugReset();
   });
 }

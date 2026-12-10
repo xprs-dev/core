@@ -151,6 +151,22 @@ class XprsArchiverAccess {
     return admits(f) || (to.trim().isNotEmpty && admits(to));
   }
 
+  /// Is traffic from [from] to [to] a member's, on a closed public
+  /// archiver? Then it is kept on the protected shelf, never evicted as a
+  /// stranger's (the shelf a served visitor's mail is on, 12.7): the circle
+  /// chose this archiver to keep it.
+  bool protects(String from, String to) {
+    _ensure();
+    if (!_closed || _members.isEmpty) return false;
+    if (!(PreferencesService.instanceSync?.xprsPublicArchiver ?? false)) {
+      return false;
+    }
+    final f = _base(from);
+    if (_blocked.contains(f)) return false;
+    return _members.contains(f) ||
+        (to.trim().isNotEmpty && _members.contains(_base(to)));
+  }
+
   // ── the owner's changes ──────────────────────────────────────────────────
 
   void setClosed(bool v) {

@@ -26,10 +26,13 @@ void main() {
     expect(learned, {call: hex});
   });
 
-  test('asked for people only it is still found; for groups or stations it is not', () {
+  test('asked for people only it is still found; for groups it is not; '
+      'for stations it names the station that key derives (X3)', () {
     expect(XprsNames.find(query: npub, kind: 'user'), hasLength(1));
     expect(XprsNames.find(query: npub, kind: 'group'), isEmpty);
-    expect(XprsNames.find(query: npub, kind: 'station'), isEmpty);
+    final st = XprsNames.find(query: npub, kind: 'station');
+    expect(st.single['call'], NostrKeyGenerator.deriveStationCallsign(npub));
+    expect(st.single['kind'], 'station');
   });
 
   test('something that only looks like a key is an ordinary search', () {

@@ -678,7 +678,10 @@ class XprsIngest {
     if (meshVerdict == XprsMeshVerdict.drop) meshDropped++;
     // A served visitor's mail (12.7): to or from a callsign this station is
     // the mailbox of. Shelved protected below, whatever the stranger quota.
-    final served = !forUs && _servedMail(p, _base(from));
+    final served = !forUs &&
+        (_servedMail(p, _base(from)) ||
+            XprsArchiverAccess.instance
+                .protects(_base(from), _base(p['d'] ?? '')));
     final shelf = meshVerdict == XprsMeshVerdict.drop
         ? null
         : xprsAdmitTier(
@@ -1472,7 +1475,9 @@ class XprsIngest {
     final shelf = xprsAdmitTier(
       // A served visitor's mail is shelved protected here as on the radio
       // lane (12.7): the page is the only lane that delivers it.
-      tier: _shelfFor(fromC, false, p, served: _servedMail(p, fromC)),
+      tier: _shelfFor(fromC, false, p,
+          served: _servedMail(p, fromC) ||
+              XprsArchiverAccess.instance.protects(fromC, toC)),
       type: p.type,
       publication: _isPublication(p),
       declared: XprsArchive.instance.hasActiveDecl(fromC) ||

@@ -267,6 +267,17 @@ message left with the station is carried for anybody). `revision` says it
 changed; `XprsArchive.caredForCalls` lists who declared the archiver;
 `forgetDepositor` drops what was kept for someone put out.
 
+### Which country a place is in — `xprsCountryAt` / `xprsCountryOfPos`
+
+`lib/src/geo/xprs_country.dart`: the country (ISO 3166-1 alpha-2, and its
+name in en/pt/es/fr/de) at a latitude and longitude, from outlines kept in
+the core (Natural Earth 1:50m, public domain, `tool/country_shapes.py`
+builds `country_shapes.g.dart`). Offline, every host, nothing asked of the
+network. `xprsCountryOfPos` takes a `pos:` value and remembers the answer;
+`XprsKnownArchiver.country` and `xprsCountryOfStation(call)` use it. Use it
+for anything that needs a country from a place, such as XPRS.md 9.11.2's
+"does this station relay a `scope:PT` packet", rather than a lookup service.
+
 ### Which archivers to ask for something — `xprsMapSources` and `DeviceIdentity.asker`
 
 Anything a device did not hear itself is asked of archivers (app

@@ -1325,7 +1325,8 @@ class XprsArchive {
         case 'clearStrangers':
           _clearStrangersNow();
         case 'forgetDepositor':
-          _forgetDepositorNow(op[1] as String);
+          _forgetDepositorNow(op[1] as String,
+              alsoProtected: op.length > 2 && op[2] == true);
         case 'typeIndex':
           // Only the thread builds it; were the thread gone, the next start
           // asks again rather than this isolate taking the seconds.
@@ -2503,18 +2504,23 @@ class XprsArchive {
   Future<int> forgetDepositor(String call) async {
     final c = _base(call);
     if (c.isEmpty) return 0;
+    // A member's words were on the protected shelf (tier 1, XprsArchiverAccess
+    // .protects): theirs go too, unless the owner follows them, whose shelf
+    // that also is.
+    final alsoProtected = !followed.contains(c);
     if (_queues) {
       forgetServed(c);
-      _ops.add(['forgetDepositor', c]);
+      _ops.add(['forgetDepositor', c, alsoProtected]);
       final busy = _handing;
       if (busy != null) await busy;
       await flushInSlices();
       return 0;
     }
-    return _forgetDepositorNow(c);
+    return _forgetDepositorNow(c, alsoProtected: alsoProtected);
   }
 
-  int _forgetDepositorNow(String c) {
+  int _forgetDepositorNow(String c, {bool alsoProtected = false}) {
+    final tiers = alsoProtected ? '(1,2)' : '(2)';
     final db = _db;
     if (db == null) return 0;
     var total = 0;
@@ -2523,7 +2529,7 @@ class XprsArchive {
         final ids = [
           for (final r in db.select(
               'SELECT id FROM packets WHERE fromc = ? AND own = 0 AND mine = 0 '
-              "AND tier = 2 AND type != 'identity' LIMIT 2000",
+              "AND tier IN $tiers AND type != 'identity' LIMIT 2000",
               [c]))
             r['id'] as String,
         ];
@@ -2531,7 +2537,7 @@ class XprsArchive {
         db.transaction(() {
           for (final id in ids) {
             total += _delete(db,
-                'DELETE FROM packets WHERE id = ? AND fromc = ? AND tier = 2',
+                'DELETE FROM packets WHERE id = ? AND fromc = ? AND tier IN $tiers',
                 [id, c]);
           }
           _saveCounts(db);

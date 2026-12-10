@@ -22,6 +22,7 @@ import '../preferences_service.dart';
 import '../reticulum/rns_service.dart';
 import 'xprs_archive.dart';
 import 'xprs_archiver_access.dart';
+import 'xprs_archivers_known.dart';
 import 'xprs_archiver_push.dart';
 import 'xprs_history_server.dart';
 import 'xprs_file_index.dart';
@@ -60,6 +61,13 @@ Map<String, dynamic> xprsArchiverStatusMap() {
     'room': prefs?.xprsRoom ?? true,
     'roomStations': prefs?.xprsRoomStations ?? 500,
     'caredFor': XprsArchive.instance.caredFor(),
+    'onlyChosen': prefs?.xprsOnlyChosenArchivers ?? false,
+    // The archivers in the cache and the country each says it is in
+    // (xprs_country.dart, from `pos:`); null: no place said.
+    'known': [
+      for (final k in xprsKnownArchivers(limit: 200))
+        {'call': k.callsign, 'pos': k.pos, 'country': k.country?.code},
+    ],
     // Who may use it (XprsArchiverAccess), and who declared it.
     'access': {
       'closed': XprsArchiverAccess.instance.closed,

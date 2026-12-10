@@ -16,6 +16,8 @@
 library;
 
 import 'package:reticulum/reticulum.dart';
+
+import '../people/xprs_people.dart';
 import '../reticulum/rns_service.dart';
 import 'xprs_archive.dart';
 import 'xprs_catchup.dart';
@@ -72,6 +74,18 @@ class XprsNames {
     // arithmetic on it (3), so nothing has to have been heard. What lets
     // somebody write to a person no station here has met (12.7.1): the key
     // is learned from the query itself, and the row is theirs to tap.
+    // A station's key names the station (its X3), for Backup's "add an
+    // archiver" as for a person's.
+    if (kind == 'station') {
+      final st = _stationOfKey(query);
+      if (st != null) {
+        return st == me
+            ? const []
+            : [
+                {'call': st, 'nick': '', 'kind': 'station', 'ts': nowMs() ~/ 1000},
+              ];
+      }
+    }
     final byKey = _personOfKey(query);
     if (byKey != null) {
       if (byKey == me || (kind.isNotEmpty && kind != 'user')) return const [];
@@ -120,6 +134,29 @@ class XprsNames {
       learnKey(call, hex);
       _lastKey = q;
       _lastCall = call;
+      return call;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The station a key names: the `X3` (or `X2`/`X4`) already bound to it
+  /// (XprsPeople, a station that took a callsign of its choice), else the
+  /// one its key derives (XPRS.md 3).
+  static String? _stationOfKey(String query) {
+    final q = query.trim().toLowerCase();
+    if (!q.startsWith('npub1') || q.length < 60 || q.length > 70) return null;
+    try {
+      final hex = NostrCrypto.decodeNpub(q);
+      if (hex.length != 64) return null;
+      final known = XprsPeople.instance
+          .valuesOf(q, XprsIdType.callsign)
+          .map((c) => c.trim().toUpperCase())
+          .where((c) => c.startsWith('X3') || c.startsWith('X2') || c.startsWith('X4'));
+      final call = known.isNotEmpty
+          ? known.first
+          : NostrKeyGenerator.deriveStationCallsign(q);
+      learnKey(call, hex);
       return call;
     } catch (_) {
       return null;
