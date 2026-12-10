@@ -46,6 +46,7 @@ import 'xprs_ingest.dart';
 import 'xprs_owned_stations.dart';
 import 'xprs_packet.dart';
 import 'xprs_archive_policy.dart';
+import 'xprs_archiver_access.dart';
 import 'xprs_checkin_point.dart';
 import 'xprs_device_admin.dart';
 import 'xprs_station_api.dart';
@@ -149,6 +150,10 @@ class XprsHistoryServer {
   int pages200 = 0, pages206 = 0, notFound = 0, refusedBusy = 0,
       refusedBudget = 0;
 
+  /// Deposits refused because the owner closed this archiver to the asker
+  /// (XprsArchiverAccess).
+  int refusedClosed = 0;
+
   Map<String, dynamic> statusJson() => {
         // Who answers as the archiver: the device's X3 where the install has
         // one; asks to the person's X1 are still served for old choosers.
@@ -159,6 +164,12 @@ class XprsHistoryServer {
         'notFound': notFound,
         'refusedBusy': refusedBusy,
         'refusedBudget': refusedBudget,
+        'refusedClosed': refusedClosed,
+        'access': {
+          'closed': XprsArchiverAccess.instance.closed,
+          'members': XprsArchiverAccess.instance.members.length,
+          'blocked': XprsArchiverAccess.instance.blocked.length,
+        },
         'posAnswered': posAnswered,
         'posNotOwned': posNotOwned,
         'owned': XprsOwnedStations.instance.all,
@@ -561,6 +572,14 @@ class XprsHistoryServer {
     // only authorises and picks the lane.
     if (cmd == 'put') {
       if (!selfIsAsking) _recordAsk(from, now, bearer: bearer);
+      // Not let in by the owner (XprsArchiverAccess): nothing of theirs is
+      // kept here, files included. Said out loud, so their phone takes the
+      // file elsewhere instead of waiting.
+      if (!selfIsAsking && !XprsArchiverAccess.instance.admits(from)) {
+        refusedClosed++;
+        _airControl(selfBase, from, cmdId, 403, m: 'closed');
+        return;
+      }
       XprsFileServer.instance.onPut(p,
           selfBase: selfBase,
           from: from,
@@ -855,6 +874,9 @@ class XprsHistoryServer {
     // A named mesh of record (xprs_mesh_policy.dart): a station not on the
     // list is a stranger, served this station's own publications only.
     if (trusted != null && !trusted!(_base(from))) return true;
+    // Somebody the owner did not let in (XprsArchiverAccess): answered as a
+    // private station answers a stranger.
+    if (!XprsArchiverAccess.instance.admits(from)) return true;
     return !(PreferencesService.instanceSync?.xprsPublicArchiver ?? false);
   }
 
@@ -1742,6 +1764,7 @@ class XprsHistoryServer {
     answered = 0;
     refused429 = 0;
     pages200 = pages206 = notFound = refusedBusy = refusedBudget = 0;
+    refusedClosed = 0;
   }
 }
 

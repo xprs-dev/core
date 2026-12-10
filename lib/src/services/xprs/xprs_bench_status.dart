@@ -21,7 +21,9 @@ import '../mesh/mesh_service.dart';
 import '../preferences_service.dart';
 import '../reticulum/rns_service.dart';
 import 'xprs_archive.dart';
+import 'xprs_archiver_access.dart';
 import 'xprs_archiver_push.dart';
+import 'xprs_history_server.dart';
 import 'xprs_file_index.dart';
 import 'xprs_holder_index.dart';
 import '../collections/collection_index_io.dart';
@@ -58,6 +60,14 @@ Map<String, dynamic> xprsArchiverStatusMap() {
     'room': prefs?.xprsRoom ?? true,
     'roomStations': prefs?.xprsRoomStations ?? 500,
     'caredFor': XprsArchive.instance.caredFor(),
+    // Who may use it (XprsArchiverAccess), and who declared it.
+    'access': {
+      'closed': XprsArchiverAccess.instance.closed,
+      'members': XprsArchiverAccess.instance.members,
+      'blocked': XprsArchiverAccess.instance.blocked,
+      'users': XprsArchive.instance.caredForCalls(limit: 200),
+      'refusedPut': XprsHistoryServer.instance.refusedClosed,
+    },
     'dials': prefs?.xprsArchiverDials ?? const <String, String>{},
     'dialsByHand': prefs?.xprsArchiverDialsByHand ?? const <String, String>{},
     'line': {

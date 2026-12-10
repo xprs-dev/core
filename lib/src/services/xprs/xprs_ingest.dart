@@ -35,6 +35,7 @@ import 'xprs_archive.dart';
 import 'xprs_archiver_push.dart';
 import 'xprs_file_index.dart';
 import 'xprs_archive_policy.dart';
+import 'xprs_archiver_access.dart';
 import 'xprs_directory.dart' show XprsDirectoryConsumer;
 import 'xprs_mesh_policy.dart';
 import 'xprs_climate.dart';
@@ -691,6 +692,8 @@ class XprsIngest {
       followedStation: _followedStation(_base(from)),
       room: _isRoomTalk(p, _archiveBearer(bearer)) || publicAct,
       followedKind: _followedKind(p),
+      admitted: XprsArchiverAccess.instance
+          .admitsTraffic(_base(from), _base(p['d'] ?? '')),
     );
     if (shelf != null) {
       // `admit` only QUEUES. Whoever needs to know a row exists listens to
@@ -1388,6 +1391,7 @@ class XprsIngest {
           declared: true,
           internet: true,
           policy: policy,
+          admitted: XprsArchiverAccess.instance.admits(p['f'] ?? ''),
         );
         if (shelf != null) {
           XprsArchive.instance.admit(p, bearer: bearer, tier: shelf);
@@ -1478,6 +1482,7 @@ class XprsIngest {
       followedStation: _followedStation(fromC),
       room: _isRoomTalk(p, 'rns') || publicAct,
       followedKind: _followedKind(p),
+      admitted: XprsArchiverAccess.instance.admitsTraffic(fromC, toC),
     );
     if (shelf == null) {
       // A receipt, a ping or a result was never going to be written down by

@@ -254,6 +254,19 @@ the unsigned wire or null when it does not fit 250 bytes), `XprsArchivePolicy`
 `XprsCadence` (how often to ask it), `XprsOwnedStations` (stations an operator
 owns).
 
+### Who may use this archiver — `XprsArchiverAccess.admits` / `admitsTraffic`
+
+The owner's answer to "may this person use my archiver": open (everybody but
+the people put out) or closed (owners plus the people let in, `use:listed`
+with `first:` on the wire, `room:no` announced). Every door that stores or
+serves FOR somebody asks it: `xprsAdmitTier(admitted:)`, `hasActiveDecl`,
+`caredFor`, the history server's `_ownOnlyFor` and `cmd:put`, the page's
+`offerMailbox`. A new door that keeps or serves something for another person
+asks it too, rather than reading the lists. Never asked for custody (a
+message left with the station is carried for anybody). `revision` says it
+changed; `XprsArchive.caredForCalls` lists who declared the archiver;
+`forgetDepositor` drops what was kept for someone put out.
+
 ### Which archivers to ask for something — `xprsMapSources` and `DeviceIdentity.asker`
 
 Anything a device did not hear itself is asked of archivers (app

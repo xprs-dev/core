@@ -171,6 +171,12 @@ Tier? xprsAdmitTier({
   bool room = false,
   /// A publication (no `d:`) of a type this station follows.
   bool followedKind = false,
+  /// The archiver's owner lets this traffic in (XprsArchiverAccess
+  /// `admitsTraffic`): false for somebody blocked, or a stranger to a
+  /// closed archiver writing to nobody in it. Governs only what is kept FOR
+  /// others; mine, the followed, the rooms and followed kinds are the
+  /// operator's own consent and do not ask it.
+  bool admitted = true,
 }) {
   // Never spooled by anybody: acknowledgements, results and reachability
   // tests. The archive drops these at its own door too; naming them here
@@ -229,6 +235,10 @@ Tier? xprsAdmitTier({
   // this station holds nothing for strangers — not their chatter, not their
   // publications, and not mail that merely names us in somebody's `hold:`.
   if (!policy.public) return null;
+
+  // ── Closed to this person (XprsArchiverAccess): the owner said who may use
+  // this archiver, and this is not one of them.
+  if (!admitted) return null;
 
   if (presence) return chatterOk ? Tier.stranger : null;
 

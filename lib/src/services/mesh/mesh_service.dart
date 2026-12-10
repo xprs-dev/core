@@ -34,6 +34,7 @@ import '../power_state.dart';
 import '../preferences_service.dart';
 import '../xprs/xprs_airtime.dart';
 import '../xprs/xprs_archive.dart';
+import '../xprs/xprs_archiver_access.dart';
 import '../xprs/xprs_profiles.dart';
 import '../xprs/xprs_group_index.dart';
 import '../xprs/xprs_group_read.dart';
@@ -687,6 +688,7 @@ class MeshService {
           ..status = _deviceStatus
           ..roomOpen = _hasRoom
           ..setRoom = ((open) => prefs.xprsRoom = open)
+          ..access = XprsArchiverAccess.instance
           ..onCheckinChanged = _announceCheckinPoint
           ..onOwnersChanged = _noteDeviceOwned
           ..onOwnerAdded = XprsHistoryServer.instance.tellOwner;
@@ -2417,6 +2419,9 @@ class MeshService {
   /// announcement, and behind the offer a visitor gets on `/api/session`.
   bool _hasRoom() {
     final prefs = PreferencesService.instanceSync;
+    // An archiver closed to all but its members (XprsArchiverAccess) takes
+    // no new stations: its members name it, nobody picks it on their own.
+    if (XprsArchiverAccess.instance.closed) return false;
     return (prefs?.xprsRoom ?? true) &&
         XprsArchive.instance.caredFor() < (prefs?.xprsRoomStations ?? 500);
   }
@@ -2455,7 +2460,10 @@ class MeshService {
     if (!public || !XprsArchive.instance.ready) return null;
     if (self.isEmpty || c.isEmpty || c == self) return null;
     final a = XprsArchive.instance;
-    if (!a.servesVisitor(c) && !_hasRoom()) return null;
+    final access = XprsArchiverAccess.instance;
+    // Not let in by the owner: no offer. A member always has a place.
+    if (!access.admits(c)) return null;
+    if (!a.servesVisitor(c) && !access.isMember(c) && !_hasRoom()) return null;
     a.noteServed(c);
     // The visitor's page signs `hold:` with this name: the archiver's, which
     // on a phone or a desktop is the device's X3.

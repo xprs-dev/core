@@ -186,10 +186,13 @@ String? xprsPolicyReportWire(
         ...extra,
         'ts': ts ?? xprsNowTs(),
       };
+  // A long `first:` (a closed archiver's members) is left out before the
+  // answer is: the rest of the policy still says `use:listed`.
   return (point.values.every((v) => v == null || v.isEmpty)
           ? null
           : _fit(report(point))) ??
-      _fit(report(const {}));
+      _fit(report(const {})) ??
+      _fit(report(const {'first': null}));
 }
 
 String _list(List<String> l) => l.isEmpty ? 'none' : l.join(',');

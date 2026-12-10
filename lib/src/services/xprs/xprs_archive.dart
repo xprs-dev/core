@@ -34,6 +34,7 @@ import '../log_service.dart';
 import '../receive/core_state.dart';
 import 'xprs_id.dart';
 import 'xprs_archive_policy.dart';
+import 'xprs_archiver_access.dart';
 import 'xprs_archive_writer.dart';
 import 'xprs_directory.dart' show XprsDirectoryEntry;
 import 'xprs_packet.dart';
@@ -1323,6 +1324,8 @@ class XprsArchive {
           purgePublic(op[1] as String);
         case 'clearStrangers':
           _clearStrangersNow();
+        case 'forgetDepositor':
+          _forgetDepositorNow(op[1] as String);
         case 'typeIndex':
           // Only the thread builds it; were the thread gone, the next start
           // asks again rather than this isolate taking the seconds.
@@ -2429,6 +2432,10 @@ class XprsArchive {
   bool hasActiveDecl(String baseCallsign, {int? nowMs}) {
     final db = _db;
     if (db == null) return false;
+    // Somebody the owner did not let in (XprsArchiverAccess) has no ticket,
+    // whatever they declared: their declaration stays recorded for routing
+    // and counts again the day they are let in.
+    if (!XprsArchiverAccess.instance.admits(baseCallsign)) return false;
     if (_served.contains(_base(baseCallsign))) return true;
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     // pos>=0: only declarations that NAME US are an admission ticket --
@@ -2456,12 +2463,88 @@ class XprsArchive {
     final db = _db;
     if (db == null) return 0;
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    return db.select(
-        'SELECT COUNT(*) c FROM ('
-        'SELECT fromc c FROM mailbox_decl WHERE pos>=0 '
-        'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
-        'UNION SELECT call c FROM served_visitors)',
-        [now, now]).first['c'] as int;
+    final access = XprsArchiverAccess.instance;
+    if (!access.closed && access.blocked.isEmpty) {
+      return db.select(
+          'SELECT COUNT(*) c FROM ('
+          'SELECT fromc c FROM mailbox_decl WHERE pos>=0 '
+          'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
+          'UNION SELECT call c FROM served_visitors)',
+          [now, now]).first['c'] as int;
+    }
+    // Only the people let in count (XprsArchiverAccess).
+    return caredForCalls(nowMs: now).where(access.admits).length;
+  }
+
+  /// Who this archiver keeps for, by callsign: active declarations naming
+  /// it and the visitors it serves through its page, whether the owner lets
+  /// them in or not (the Archiver page shows both, to let in or put out).
+  /// Bounded: an archiver's ceiling is hundreds (`roomStations`).
+  List<String> caredForCalls({int? nowMs, int limit = 2000}) {
+    final db = _db;
+    if (db == null) return const [];
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    return [
+      for (final r in db.select(
+          'SELECT c FROM ('
+          'SELECT fromc c FROM mailbox_decl WHERE pos>=0 '
+          'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
+          'UNION SELECT call c FROM served_visitors) ORDER BY c LIMIT ?',
+          [now, now, limit]))
+        '${r['c']}',
+    ];
+  }
+
+  /// The owner put [call] out (XprsArchiverAccess.block): drop what this
+  /// archiver kept FOR them, their publications on the strangers' shelf and
+  /// the page's offer to be their mailbox. Their declarations stay for
+  /// routing (12.8.1) and no longer open any door. Nothing of the owners',
+  /// nothing addressed to this station, nothing followed.
+  Future<int> forgetDepositor(String call) async {
+    final c = _base(call);
+    if (c.isEmpty) return 0;
+    if (_queues) {
+      forgetServed(c);
+      _ops.add(['forgetDepositor', c]);
+      final busy = _handing;
+      if (busy != null) await busy;
+      await flushInSlices();
+      return 0;
+    }
+    return _forgetDepositorNow(c);
+  }
+
+  int _forgetDepositorNow(String c) {
+    final db = _db;
+    if (db == null) return 0;
+    var total = 0;
+    try {
+      while (true) {
+        final ids = [
+          for (final r in db.select(
+              'SELECT id FROM packets WHERE fromc = ? AND own = 0 AND mine = 0 '
+              "AND tier = 2 AND type != 'identity' LIMIT 2000",
+              [c]))
+            r['id'] as String,
+        ];
+        if (ids.isEmpty) break;
+        db.transaction(() {
+          for (final id in ids) {
+            total += _delete(db,
+                'DELETE FROM packets WHERE id = ? AND fromc = ? AND tier = 2',
+                [id, c]);
+          }
+          _saveCounts(db);
+        });
+        if (ids.length < 2000) break;
+      }
+    } catch (e) {
+      LogService.instance.add('XPRS archive: forgetting $c failed: $e');
+    }
+    forgetServed(c);
+    LogService.instance
+        .add('XPRS archive: $c put out, $total of their records dropped');
+    return total;
   }
 
   // ── served visitors (12.7, 12.8.3: the station as a visitor's mailbox) ───

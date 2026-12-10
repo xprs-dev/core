@@ -534,6 +534,21 @@ class PreferencesService {
   int get xprsRoomStations => _prefs.getInt('xprs.roomStations') ?? 500;
   set xprsRoomStations(int v) => _prefs.setInt('xprs.roomStations', v);
 
+  /// Who may use this archiver (XprsArchiverAccess): closed to everybody but
+  /// [xprsAccessMembers] (`use:listed`, 11.9), and the people its owner
+  /// blocked whatever the mode. Base callsigns. Kept on the device only; the
+  /// blocked list is never aired.
+  bool get xprsAccessClosed => _prefs.getBool('xprs.access.closed') ?? false;
+  set xprsAccessClosed(bool v) => _prefs.setBool('xprs.access.closed', v);
+  List<String> get xprsAccessMembers =>
+      _prefs.getStringList('xprs.access.members') ?? const [];
+  set xprsAccessMembers(List<String> v) =>
+      _prefs.setStringList('xprs.access.members', v);
+  List<String> get xprsAccessBlocked =>
+      _prefs.getStringList('xprs.access.blocked') ?? const [];
+  set xprsAccessBlocked(List<String> v) =>
+      _prefs.setStringList('xprs.access.blocked', v);
+
   /// Where each archiver answers, by callsign: what it announced, with any
   /// dial the person typed by hand taking precedence (performance.md 8.21: a
   /// setting the operator made outranks one learned from the air). Remembered

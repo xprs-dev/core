@@ -15,9 +15,12 @@
 ///   decision back to the station's own ceiling (`yes`).
 /// - The check-in point's keys (11.9.1, `tag:` `file:` `m:` `title:`
 ///   `until:`) set what [XprsCheckinPoint] gives and announces.
-/// - `use:` and `first:` are about bridging other people's packets onto a
-///   radio, which this kind of station does not do: they are read, changed
-///   by nothing, and the result states what is.
+/// - `use:` and `first:` say who may use the station. This kind of station
+///   bridges nobody's packets onto a radio, so what they govern is its
+///   archiver (XprsArchiverAccess): `use:listed` closes it to all but the
+///   owners and the callsigns in `first:`, `use:all` opens it again; `owners`
+///   and `none` close it with nobody listed. The people its owner put out
+///   are never on the wire.
 ///
 /// The gate is 11.4 and 11.9, in the firmware's order: never carried
 /// (`via:`), the signature verified, an unowned station claimed only on a
@@ -30,6 +33,7 @@
 library;
 
 import '../../profile/device_identity.dart';
+import 'xprs_archiver_access.dart';
 import 'xprs_checkin_point.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
@@ -56,6 +60,10 @@ class XprsDeviceAdmin {
   /// AND its own ceiling), and the owner's switch.
   bool Function()? roomOpen;
   void Function(bool open)? setRoom;
+
+  /// Who may use the archiver (`use:`, `first:`); null (a test) leaves both
+  /// at what they were: `use:all`, nobody first.
+  XprsArchiverAccess? access;
 
   /// Told when the check-in point changed what it announces (11.9.1), so it
   /// is announced at once rather than at the next renewal.
@@ -107,6 +115,8 @@ class XprsDeviceAdmin {
           ? const []
           : claim.split(',').map((w) => w.trim()).toList(),
       room: roomOpen == null ? null : (roomOpen!() ? 'yes' : 'no'),
+      use: access?.closed == true ? 'listed' : 'all',
+      first: access?.members ?? const [],
       ts: _ts,
     );
   }
@@ -177,6 +187,7 @@ class XprsDeviceAdmin {
       // hears its own policy answer). Left out when it would not fit.
       return _firstFitting([
         if (ok) {...head, ...before.toKeys()},
+        if (ok) {...head, ...before.toKeys(), 'first': null},
         head,
       ]);
     }
@@ -222,6 +233,7 @@ class XprsDeviceAdmin {
       if (point.isNotEmpty) {...head, ...point, ...policy().toKeys(), ...why},
       if (point.isNotEmpty) {...head, ...point, ...why},
       {...head, ...policy().toKeys(), ...why},
+      {...head, ...policy().toKeys(), 'first': null, ...why},
       {...head, ...why},
     ]);
   }
@@ -258,6 +270,17 @@ class XprsDeviceAdmin {
     if (cmd.has('room')) {
       final r = cmd['room'];
       if (r == 'yes' || r == 'no') setRoom?.call(r == 'yes');
+    }
+    final acc = access;
+    if (acc != null && cmd.has('first')) {
+      acc.setMembers(XprsStationPolicy.fromPacket(cmd).first);
+    }
+    if (acc != null && cmd.has('use')) {
+      final u = cmd['use'];
+      if (kXprsUseModes.contains(u)) {
+        if (u != 'listed' && u != 'all') acc.setMembers(const []);
+        acc.setClosed(u != 'all');
+      }
     }
     if (xprsIsCheckinSet(cmd) && XprsCheckinPoint.instance.apply(cmd)) {
       onCheckinChanged?.call();
