@@ -230,7 +230,7 @@ class MeshStore {
         for (final r in db.select('SELECT am FROM received_ams')) r['am'] as String,
       };
       _db = db;
-      _workerStarting = _startWorker(path);
+      _workerStarting = _startWorker(path, ++_workerGen);
     } catch (e) {
       _db = null;
       // Storage failure degrades to no custody, never to a crash.
@@ -240,6 +240,7 @@ class MeshStore {
   }
 
   void close() {
+    _workerGen++; // a worker still starting is closed when it comes up
     _worker?.close();
     _worker = null;
     commitNow();
@@ -273,11 +274,16 @@ class MeshStore {
   /// spends a shared radio and a battery on nothing.
   static const Duration liveFor = Duration(minutes: 2);
 
-  Future<void> _startWorker(String path) async {
+  /// Which [init] a starting worker belongs to: a store closed or opened
+  /// again meanwhile does not get it (a test's folder was being deleted
+  /// while the last test's worker was still opening its file).
+  int _workerGen = 0;
+
+  Future<void> _startWorker(String path, int gen) async {
     final w = await startStoreWorker(path, storeSecretFor(path), _openForWorker,
         name: 'mesh-store');
     if (w == null) return;
-    if (_db == null) {
+    if (_db == null || gen != _workerGen) {
       w.close();
       return;
     }
