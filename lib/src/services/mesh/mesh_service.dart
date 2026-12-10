@@ -851,7 +851,7 @@ class MeshService {
               ? st['bearers'] as List
               : const [];
           final yes = on.contains(lane) && now - last < 10 * 60 * 1000;
-          if (hearsMemo.length >= 16) hearsMemo.remove(hearsMemo.keys.first);
+          if (hearsMemo.length >= 256) hearsMemo.remove(hearsMemo.keys.first);
           hearsMemo[key] = (now, yes);
           return yes;
         };

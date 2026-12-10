@@ -52,9 +52,49 @@ import 'dart:typed_data';
 import '../log_service.dart';
 import '../preferences_service.dart';
 import '../reticulum/rns_service.dart';
+import 'xprs_callsign.dart';
 import 'xprs_id.dart';
+import 'xprs_mailbox.dart';
 import 'xprs_packet.dart';
 import 'xprs_vocab.dart';
+
+/// What a packet is, for the bridge: who would miss it on the other side.
+enum XprsBridgeKind {
+  /// Something a person said: a message, a post, a like, a receipt, an
+  /// event, an alert, a file's description. Always worth the other side.
+  said,
+
+  /// A station saying it exists: its beacon, its key, what it serves, where
+  /// to leave mail for it. The other side needs it now and then, not every
+  /// time it is said.
+  beacon,
+
+  /// Two stations talking: asks, answers, requests, file pieces, pings.
+  /// Worth crossing only toward the one station it is for.
+  machine,
+}
+
+/// Sort [p] for the bridge (XPRS.md 9; the APRS iGate's rule, 2026-12-10).
+XprsBridgeKind xprsBridgeKind(XprsPacket p) {
+  switch (p.type) {
+    case 'observation':
+    case 'identity':
+    case 'service':
+    case 'track':
+    case 'mailbox':
+      return XprsBridgeKind.beacon;
+    case 'command':
+    case 'result':
+    case 'request':
+    case 'ping':
+    case 'pong':
+    case 'challenge':
+    case 'response':
+      return XprsBridgeKind.machine;
+  }
+  if (!XprsMailbox.worthCarrying(p)) return XprsBridgeKind.machine;
+  return XprsBridgeKind.said;
+}
 
 /// Where a packet may be carried, from where it was heard.
 class XprsBridgePolicy {
@@ -115,13 +155,28 @@ class XprsBridge {
 
   static int skippedLocal = 0;
 
+  /// Station-to-station talk not for anybody heard on the other side.
+  static int notForThere = 0;
+
+  /// Already heard on the lane it would go to (9.2: one copy per lane).
+  static int heardThere = 0;
+
+  /// A beacon carried to that lane less than [beaconEvery] ago.
+  static int beaconTooSoon = 0;
+
+  /// An old packet replayed (a history answer), not live traffic.
+  static int stale = 0;
+
+  /// Addressed to a station that already heard it where it came from.
+  static int recipientHadIt = 0;
+
   /// Heard on a bearer wider than its scope (XPRS.md 9.11): not carried on.
   static int outOfRange = 0;
 
   /// Identifiers already carried, per target lane, so a packet heard twice is
   /// bridged once. Bounded — a busy room must not turn this into a leak.
   final Map<String, int> _sent = {};
-  static const int maxSent = 256;
+  static const int maxSent = 1024;
 
   /// How long "already carried" lasts.
   ///
@@ -146,6 +201,11 @@ class XprsBridge {
         'refusedByRule': refusedByRule,
         'laneUnavailable': laneUnavailable,
         'skippedLocal': skippedLocal,
+        'notForThere': notForThere,
+        'heardThere': heardThere,
+        'beaconTooSoon': beaconTooSoon,
+        'stale': stale,
+        'recipientHadIt': recipientHadIt,
         'outOfRange': outOfRange,
         'policy': {'bridge': policy.bridge, 'archivers': policy.archivers},
       };
@@ -162,6 +222,12 @@ class XprsBridge {
     final id = xprsIdentifier(p);
     if (id.isEmpty) return;
     _sweep();
+    final from = _lane(bearer);
+    // 9.2: a packet already on a lane is not put there again, whoever put
+    // it there. Measured (2026-12-10): two thirds of what the Hotwav carried
+    // Bluetooth -> LAN had been on the LAN first, round through a board's
+    // bridge and back.
+    _remember('$from|$id');
 
     // XPRS.md 9.11: a scope binds at both ends of a hop. A packet heard on a
     // bearer wider than its scope -- scope:local off Reticulum -- has left
@@ -183,18 +249,28 @@ class XprsBridge {
       return;
     }
 
+    final kind = xprsBridgeKind(p);
     if (policy.bridge) {
       for (final target in shortRange) {
-        if (target == _lane(bearer)) continue; // digipeat's job, not ours
+        if (target == from) continue; // digipeat's job, not ours
         final key = '$target|$id';
         if (_sent.containsKey(key)) {
-          alreadyCarried++;
+          if (_carried.contains(key)) {
+            alreadyCarried++;
+          } else {
+            heardThere++;
+          }
           continue;
         }
+        if (!worthBridging(p, kind, from, target)) continue;
         _remember(key);
-        unawaited(_carry(out, target, id, bearer));
+        _carried.add(key);
+        unawaited(_carry(out, target, id, bearer, p.type));
       }
     }
+    // Station-to-station talk is the two stations' business, not an
+    // archive's.
+    if (kind == XprsBridgeKind.machine) return;
 
     if (local) {
       skippedLocal++;
@@ -203,20 +279,87 @@ class XprsBridge {
     if (policy.archivers) unawaited(_toArchivers(out, id, _lane(bearer)));
   }
 
+  /// Keys of [_sent] that we carried, as opposed to heard on that lane.
+  final Set<String> _carried = {};
+
+  /// When a station's beacon of a type was last carried to a lane.
+  final Map<String, int> _beaconAt = {};
+  static const int maxBeacons = 512;
+
+  /// How often a station's beacon of one type crosses to a lane. Toward
+  /// Bluetooth, the shared radio, as rarely as a stranger's key is needed;
+  /// toward the LAN, often enough that a Bluetooth-only board stays on the
+  /// map. A beacon repeats on its own cadence; the bridge is not that cadence.
+  static int beaconEvery(String target) =>
+      target == 'ble' ? 30 * 60000 : 10 * 60000;
+
+  /// A packet older than this is a replay (a history answer), not live.
+  static const int staleMs = 10 * 60000;
+
+  /// Whether [p], heard on [from], is worth carrying to [target]: the APRS
+  /// iGate's rule (2026-12-10). Everything a person said crosses. What is
+  /// addressed crosses only toward an addressee heard there and not here.
+  /// Station-to-station talk crosses for nobody else. A beacon crosses at
+  /// most once per [beaconEvery]. An old replay does not cross.
+  bool worthBridging(
+      XprsPacket p, XprsBridgeKind kind, String from, String target) {
+    if (kind != XprsBridgeKind.said) {
+      final ts = xprsParseTs(p['ts']);
+      if (ts != null && now() - ts > staleMs) {
+        stale++;
+        return false;
+      }
+    }
+    final d = p['d'];
+    if (xprsAddressesStation(d)) {
+      final to = xprsNormaliseCallsign(d!);
+      final hears = hearsOn;
+      final here = hears?.call(to, from) ?? false;
+      if (here) {
+        recipientHadIt++;
+        return false;
+      }
+      final there = hears?.call(to, target) ?? false;
+      if (kind == XprsBridgeKind.machine && !there) {
+        notForThere++;
+        return false;
+      }
+      return true;
+    }
+    if (kind == XprsBridgeKind.machine) {
+      notForThere++;
+      return false;
+    }
+    if (kind == XprsBridgeKind.beacon) {
+      final key = '$target|${p['f'] ?? ''}|${p.type}';
+      final last = _beaconAt[key];
+      final t = now();
+      if (last != null && t - last < beaconEvery(target)) {
+        beaconTooSoon++;
+        return false;
+      }
+      if (_beaconAt.length >= maxBeacons) {
+        _beaconAt.remove(_beaconAt.keys.first);
+      }
+      _beaconAt[key] = t;
+    }
+    return true;
+  }
+
   /// The monitor's bearer vocabulary: `ble5` and `ble` are one lane.
   static String _lane(String bearer) {
     final b = bearer.trim().toLowerCase();
     return b == 'ble5' ? 'ble' : b;
   }
 
-  Future<void> _carry(
-      String wire, String target, String id, String from) async {
+  Future<void> _carry(String wire, String target, String id, String from,
+      String type) async {
     try {
       final ok = await air!(wire, target);
       if (ok) {
         bridged++;
         LogService.instance
-            .add('XPRS: bridged $id ${_lane(from)} -> $target');
+            .add('XPRS: bridged $id t:$type ${_lane(from)} -> $target');
       } else {
         // The lane is off, down, or refused the frame. Not a §13 decision.
         laneUnavailable++;
@@ -278,13 +421,21 @@ class XprsBridge {
   }
 
   void _remember(String key) {
-    if (_sent.length >= maxSent) _sent.remove(_sent.keys.first);
+    if (_sent.length >= maxSent) {
+      final oldest = _sent.keys.first;
+      _carried.remove(oldest);
+      _sent.remove(oldest);
+    }
     _sent[key] = now();
   }
 
   void _sweep() {
     final cutoff = now() - seenMs;
-    _sent.removeWhere((_, t) => t < cutoff);
+    _sent.removeWhere((k, t) {
+      if (t >= cutoff) return false;
+      _carried.remove(k);
+      return true;
+    });
   }
 
   /// Test seam: the window is the mechanism, so a test that cannot move the
@@ -299,7 +450,14 @@ class XprsBridge {
     laneUnavailable = 0;
     skippedLocal = 0;
     outOfRange = 0;
+    notForThere = 0;
+    heardThere = 0;
+    beaconTooSoon = 0;
+    stale = 0;
+    recipientHadIt = 0;
     instance._sent.clear();
+    instance._beaconAt.clear();
+    instance.hearsOn = null;
     instance.now = () => DateTime.now().millisecondsSinceEpoch;
     instance.policy = const XprsBridgePolicy();
   }

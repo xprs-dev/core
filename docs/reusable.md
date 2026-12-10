@@ -1009,6 +1009,16 @@ for later or handing it to another station over a shared radio; asks,
 answers and file pieces are handed over now or never (`MeshStore` `live`
 rows, `liveFor`).
 
+## What crosses between lanes: xprsBridgeKind / XprsBridge.worthBridging
+
+`services/xprs/xprs_bridge.dart`: `xprsBridgeKind(p)` sorts a packet into
+`said` (a person's words: always worth the other side), `beacon` (a station
+saying it exists: now and then) and `machine` (two stations talking: only
+toward the one it is for). `worthBridging(p, kind, from, target)` is the
+iGate rule on top (addressee heard there and not here, beacon rate, stale
+replays). Ask it before repeating anything onto another medium: a gateway
+to LoRa, Meshtastic or APRS-IS has the same question.
+
 ## StallWatch: name what holds an isolate
 
 `lib/src/platform/stall_watch.dart`: a zone that times every callback and
