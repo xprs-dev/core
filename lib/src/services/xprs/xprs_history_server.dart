@@ -38,6 +38,7 @@ import '../social/archiver_service.dart';
 import 'xprs_gossip.dart';
 import 'xprs_group_keys.dart';
 import 'xprs_group_read.dart';
+import 'xprs_group_index.dart' show xprsIsOpenGroupName;
 import 'xprs_groups.dart';
 import '../reticulum/rns_service.dart';
 import 'xprs_id.dart';
@@ -675,10 +676,17 @@ class XprsHistoryServer {
     // observers' identities is a page of claims the asker must discard.
     // Prepend the newest stored `t:identity` of every observation signer on
     // the page, once each, before the observations they vouch for.
+    // A group's page the same (2026-12-10): whether a post stands is decided
+    // against the roster, and a member's acts and posts verify only against
+    // that member's key. Served without the authors' identities, a station
+    // that never met them read every post of a closed group as a stranger's
+    // and showed none.
+    final groupPage = onlyBase.startsWith('X5') || xprsIsOpenGroupName(onlyBase);
     {
       final signers = <String>{};
       for (final r in rows) {
-        if (r['type'] == 'observation') {
+        if (r['type'] == 'observation' ||
+            (groupPage && const {'message', 'reaction', 'moderate'}.contains(r['type']))) {
           final s = (r['from'] as String? ?? '').trim();
           if (s.isNotEmpty && s != from) signers.add(s);
         }

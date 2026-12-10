@@ -169,6 +169,15 @@ WebChatApi stationWebChatApi({
       ..ownIdentity = (() =>
           XprsPublisher.instance.deviceIdentityWire() ?? XprsPublisher.instance.ownIdentityWire())
       ..groupHolders = XprsGroupRanking.instance.holdersOf
+      // A group a visitor reads that this station does not follow, and that
+      // other archivers hold: followed as the app follows a group it opens,
+      // so its posts are fetched from the holders. Only a group the ranking
+      // knows of, so a visitor cannot make the station follow any name.
+      ..onGroupRead = (g) {
+        if (XprsArchive.instance.followedGroups.contains(g)) return;
+        if (XprsGroupRanking.instance.othersHolding(g).isEmpty) return;
+        RnsService.instance.followGroup(g, true);
+      }
       // Link cards for the web chat page, made here as the phone's Link
       // cards wapp makes them (one maker, xprs_link_cards_io.dart).
       ..linkCard = xprsLinkCardJson

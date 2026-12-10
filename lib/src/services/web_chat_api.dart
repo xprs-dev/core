@@ -355,6 +355,14 @@ class WebChatApi {
   /// is resolved with. Null where the host keeps no ranking.
   List<String> Function(String group)? groupHolders;
 
+  /// A visitor read [group] (`/api/xprs/history?room=<group>`). The host
+  /// makes the station keep and fetch it as a reader would in the app: a
+  /// page opened from the ranking or a link on a station that never kept the
+  /// group was empty while its holders served it to others. Called with
+  /// every read; the host decides whether it is new (a lookup). Null where
+  /// the host fetches nothing.
+  void Function(String group)? onGroupRead;
+
   /// Another station's API, for a world map this one does not hold: a GET
   /// of [path] with [headers] at [station] (a visit over Reticulum), as its
   /// status, bytes and headers; null when it was not reached. Null where
@@ -1073,6 +1081,7 @@ class WebChatApi {
     if (rowsOf == null) {
       return const WebChatReply(404, {'ok': false, 'error': 'no groups here'});
     }
+    onGroupRead?.call(group);
     final limit =
         (int.tryParse(q['limit'] ?? '') ?? defaultLimit).clamp(1, maxLimit);
     var types = <String>[
