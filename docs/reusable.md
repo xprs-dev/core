@@ -1668,3 +1668,19 @@ A source that resends its whole list (a directory, a catalogue) keeps, per
 source, the value last stored for each key; a read writes only keys whose
 value moved, and a cap that needs a sorted DELETE runs only when rows were
 added and a kept count passes it (`XprsGossip.notePointers`).
+
+## An async start that belongs to one init: `MeshStore._workerGen` + `whenWorkerUp` (2026-12-10)
+
+Something `init` starts asynchronously (a worker isolate, a connection)
+takes the generation at its start (`_startWorker(path, ++_workerGen)`).
+`close()` bumps it, and on arrival a starter whose generation is stale
+closes what it made and runs nothing. A `whenUp()` future (`whenWorkerUp`)
+lets tests and tools wait for it before deleting its folder
+(performance.md 8.39).
+
+## One writer at a time from several async callers: `IdentityBackup._writing` (2026-12-10)
+
+A singleton that writes a file through tmp + rename chains its calls:
+`final run = _writing.then((_) => _write(...)); _writing = run; return run;`.
+Two overlapping writes would share the `.tmp`, and the second rename
+would find it gone (performance.md 8.39).
