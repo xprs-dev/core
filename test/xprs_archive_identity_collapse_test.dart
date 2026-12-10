@@ -42,4 +42,32 @@ void main() {
     expect(wires.where((w) => w.contains(' k:')), hasLength(1));
     expect(wires.where((w) => w.contains('nick:')), hasLength(1));
   });
+
+  test("an archiver's announcements: one row per fact that takes turns", () {
+    a.init('${dir.path}/b.zx');
+    a.followedKinds = const {'service'}; // as the receive policy always has
+    void say(String w) =>
+        a.admit(XprsPacket.parse(w)!, bearer: 'lan', nowMs: now);
+    const head = 't:service f:X3FRAG serve:archive count:9';
+    say('$head pos:38.7,-9.1 acc:10000 ts:2026-12-08_11:00:00');
+    say('$head backup:ups uplink:lan ts:2026-12-08_11:10:00');
+    say('$head ts:2026-12-08_11:20:00');
+    say('$head uplink:wifi ts:2026-12-08_11:30:00');
+    say('$head ts:2026-12-08_11:40:00');
+    say('$head ts:2026-12-08_11:50:00');
+    a.flush();
+    final wires = [
+      for (final r in a.query(only: 'X3FRAG', types: const ['service']))
+        '${r['wire']}'
+    ];
+    expect(wires, hasLength(5), reason: wires.join(' | '));
+    expect(wires.first, contains('11:50:00'), reason: 'the newest two');
+    expect(wires[1], contains('11:40:00'));
+    expect(wires.where((w) => w.contains('pos:')), hasLength(1));
+    expect(wires.where((w) => w.contains('backup:ups')), hasLength(1),
+        reason: 'still the only backup:');
+    expect(wires.where((w) => w.contains('uplink:wifi')), hasLength(1));
+    expect(wires.where((w) => w.contains('11:20:00')), isEmpty,
+        reason: 'it held nothing the others do not');
+  });
 }

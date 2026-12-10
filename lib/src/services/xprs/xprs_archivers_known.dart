@@ -203,6 +203,24 @@ String? _posOf(XprsPacket? p, String call) {
   return v.isEmpty || v == '-' ? null : v;
 }
 
+/// One archiver's announcements, newest first, read as one: the newest as it
+/// is, with each fact that takes turns (kXprsServiceFragments) from the
+/// newest announcement that carried it (13.0.5, as 6.3.2 for identities).
+/// `acc:` comes with the `pos:` it was sent with.
+XprsPacket xprsMergeServices(List<XprsPacket> newestFirst) {
+  var out = newestFirst.first;
+  for (final f in kXprsServiceFragments) {
+    if (out.has(f)) continue;
+    for (final older in newestFirst.skip(1)) {
+      if (!older.has(f)) continue;
+      out = out.with_(f, older[f]!);
+      if (f == 'pos' && older.has('acc')) out = out.with_('acc', older['acc']!);
+      break;
+    }
+  }
+  return out;
+}
+
 /// Free space from which an archiver counts as roomy ([XprsKnownArchiver.marks]).
 const int kXprsRoomyBytes = 1 << 30;
 
@@ -237,11 +255,19 @@ List<XprsKnownArchiver> xprsKnownArchivers({int? nowMs, int limit = 500}) {
   final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
   final out = <XprsKnownArchiver>[];
   final seen = <String>{};
+  // Newest first, grouped by archiver: the newest says what every
+  // announcement carries, the older ones the facts that take turns.
+  final byCall = <String, List<XprsPacket>>{};
   for (final r in archive.query(types: const ['service'], limit: limit)) {
     final s = XprsPacket.parse(r['wire'] as String? ?? '');
     if (s == null) continue;
     final f = (s['f'] ?? '').trim().toUpperCase();
-    if (f.isEmpty || !seen.add(f)) continue; // newest first: the first wins
+    if (f.isEmpty) continue;
+    (byCall[f] ??= []).add(s);
+  }
+  for (final MapEntry(key: f, value: rows) in byCall.entries) {
+    if (!seen.add(f)) continue;
+    final s = xprsMergeServices(rows);
     final o = archive.query(from: f, types: const ['observation'], limit: 1);
     final op = o.isEmpty ? null : XprsPacket.parse(o.first['wire'] as String);
     final i = archive.query(from: f, types: const ['identity'], limit: 1);

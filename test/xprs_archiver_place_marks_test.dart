@@ -18,38 +18,57 @@ void main() {
     MapEntry('plan', 'unlimited'),
   ];
 
-  Future<XprsPacket> announce({String? dial}) async {
-    a
-      ..debugReset()
-      ..isPublic = (() => true)
-      ..entries = (() => const [])
-      ..count = (() => 54275)
-      ..selfCallsign = (() => 'X3W6ZT')
-      ..signingKey = (() => key)
-      ..dial = (() => dial)
-      ..size = (() => '500MB')
-      ..place = (() => (pos: '38.7,-9.1', acc: 10000))
-      ..conditions = (() => cond);
-    final wire = await a.tick(nowMs: 1765000000000, force: true);
-    return XprsPacket.parse(wire!)!;
-  }
+  void wire({String? dial}) => a
+    ..debugReset()
+    ..isPublic = (() => true)
+    ..entries = (() => const [])
+    ..count = (() => 54275)
+    ..selfCallsign = (() => 'X3W6ZT')
+    ..signingKey = (() => key)
+    ..dial = (() => dial)
+    ..size = (() => '500MB')
+    ..place = (() => (pos: '38.7,-9.1', acc: 10000))
+    ..conditions = (() => cond);
 
-  test('a short announcement carries the place and the conditions', () async {
-    final p = await announce();
-    expect(p.fits, isTrue);
-    expect(p['pos'], '38.7,-9.1');
-    expect(p['acc'], '10000');
-    expect(p['uplink'], 'lan');
-    expect(p['backup'], 'ups');
-    expect(p['source'], isNull, reason: 'the grid is assumed');
-    expect(p['plan'], isNull, reason: 'unlimited is assumed on a line');
+  test('the facts take turns; every announcement is whole and fits',
+      () async {
+    wire(dial: 'x3w6zt.xprs.dev');
+    final got = <XprsPacket>[];
+    var t = 1765000000000;
+    // The first announcement and the slices after it, one per sweep.
+    for (var i = 0; i < 6; i++) {
+      final w = await a.tick(nowMs: t, force: i == 0);
+      t += 10 * 60 * 1000;
+      if (w != null) got.add(XprsPacket.parse(w)!);
+    }
+    expect(got.length, greaterThan(1), reason: 'more than one slice');
+    expect(got.length, lessThan(6), reason: 'then quiet until the hour');
+    for (final p in got) {
+      expect(p.fits, isTrue);
+      expect(p['serve'], 'archive');
+      expect(p['file'], isNotNull);
+      expect(p['dial'], 'x3w6zt.xprs.dev');
+    }
+    final merged = xprsMergeServices(got.reversed.toList());
+    expect(merged['pos'], '38.7,-9.1');
+    expect(merged['acc'], '10000');
+    for (final c in cond) {
+      expect(merged[c.key], c.value, reason: c.key);
+    }
   });
 
-  test('a long one keeps the place and leaves the conditions out', () async {
-    final p = await announce(dial: 'x3w6zt-long.xprs.dev');
-    expect(p.fits, isTrue);
-    expect(p['pos'], '38.7,-9.1');
-    expect(p['backup'], isNull);
+  test('a reader keeps each fact from the newest that carried it', () {
+    XprsPacket s(String extra, String ts) =>
+        XprsPacket.parse('t:service f:X3AAAA serve:archive $extra ts:$ts')!;
+    final merged = xprsMergeServices([
+      s('uplink:cellular', '2026-12-10_12:00:00'),
+      s('pos:38.7,-9.1 acc:10000 uplink:lan', '2026-12-10_11:00:00'),
+      s('pos:40.4,-3.7 backup:ups', '2026-12-10_10:00:00'),
+    ]);
+    expect(merged['uplink'], 'cellular', reason: 'the newest wins');
+    expect(merged['pos'], '38.7,-9.1');
+    expect(merged['acc'], '10000');
+    expect(merged['backup'], 'ups');
   });
 
   XprsKnownArchiver read(String extra) => XprsKnownArchiver.from(

@@ -36,7 +36,7 @@ import 'xprs_id.dart';
 import 'xprs_archive_policy.dart';
 import 'xprs_archiver_access.dart';
 import 'xprs_archive_writer.dart';
-import 'xprs_directory.dart' show XprsDirectoryEntry;
+import 'xprs_directory.dart' show XprsDirectoryEntry, kXprsServiceFragments;
 import 'xprs_packet.dart';
 import 'xprs_parts.dart';
 import 'xprs_presence.dart';
@@ -983,7 +983,11 @@ class XprsArchive {
         _capFollowedPresence(db, c);
       }
       for (final (c, t) in kindCapped) {
-        _capKindPresence(db, c, t);
+        if (t == 'service') {
+          _collapseServices(db, c);
+        } else {
+          _capKindPresence(db, c, t);
+        }
       }
       newest.forEach((c, t) => db.execute(
           'INSERT INTO newest(fromc, pts) VALUES(?, ?) '
@@ -1868,6 +1872,42 @@ class XprsArchive {
   /// Unverified rows are collapsed among themselves the same way. At most four
   /// rows of each kind per station, for ever.
   static const _identityFields = ['k', 'nick', 'file', 'm', 'url', 'pos'];
+
+  /// An archiver's announcements (13.0.5) by the same rule: the newest two
+  /// are kept for what every announcement carries, and an older one only while
+  /// it still has the newest value of a fact that takes turns
+  /// (kXprsServiceFragments: its place, what keeps it going). Strangers'
+  /// shelf only; a followed station keeps its history.
+  void _collapseServices(ZxSqlDb db, String fromc) {
+    if (fromc.isEmpty) return;
+    final rows = db.select(
+        "SELECT id, wire, sig FROM packets WHERE type = 'service' AND fromc = ? "
+        'AND tier = ? ORDER BY pts DESC, ts DESC LIMIT 64',
+        [fromc, Tier.stranger.index]);
+    final coveredVerified = <String>{};
+    final coveredAny = <String>{};
+    var seen = 0;
+    for (final r in rows) {
+      final p = XprsPacket.parse(r['wire'] as String? ?? '');
+      if (p == null) continue;
+      // The newest two are always kept (followedKindPresenceMax), as for
+      // any followed kind: what moves between them, `count:`, is read too.
+      final always = seen++ < followedKindPresenceMax;
+      final fields = <String>{
+        '', // what every announcement carries
+        for (final f in kXprsServiceFragments)
+          if (p.has(f)) f,
+      };
+      final verified = (r['sig'] as int? ?? 0) == XprsSigState.verified.index;
+      final covered = verified ? coveredVerified : coveredAny;
+      if (!always && fields.every(covered.contains)) {
+        _delete(db, 'DELETE FROM packets WHERE id = ?', [r['id']]);
+        continue;
+      }
+      coveredAny.addAll(fields);
+      if (verified) coveredVerified.addAll(fields);
+    }
+  }
 
   void _collapseIdentities(ZxSqlDb db, String fromc) {
     if (fromc.isEmpty) return;

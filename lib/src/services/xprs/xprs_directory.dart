@@ -46,7 +46,6 @@ import 'package:reticulum/reticulum.dart' show MediaRef;
 
 import '../log_service.dart';
 import 'xprs_gossip.dart';
-import 'xprs_conditions.dart' show xprsDefaultPlan;
 import 'xprs_packet.dart';
 import 'xprs_sig.dart';
 import 'xprs_vocab.dart';
@@ -217,6 +216,14 @@ class XprsDirectory {
 /// Publishes this station's directory, looking every ten minutes: when it or
 /// the offer changed, and hourly regardless (13.0.5). Every side effect is a seam, so the decision runs without a
 /// station.
+/// The fields of `t:service` that take turns from one announcement to the
+/// next (an archiver's place and what keeps it going), where a reader keeps
+/// each from the newest announcement that carried it. `acc:` travels with
+/// `pos:`. Everything else is on every announcement and read from the newest.
+const List<String> kXprsServiceFragments = [
+  'pos', 'source', 'backup', 'uplink', 'plan', 'bw',
+];
+
 class XprsDirectoryAnnouncer {
   XprsDirectoryAnnouncer._();
   static final XprsDirectoryAnnouncer instance = XprsDirectoryAnnouncer._();
@@ -257,9 +264,7 @@ class XprsDirectoryAnnouncer {
   ({String pos, int acc})? Function()? place;
 
   /// What keeps it going (13.0.4 `source:`, `backup:`, `uplink:`, `plan:`).
-  /// Beside `file:` and the place there is room for about two: the ones a
-  /// reader would not assume go when they fit, `uplink:` first to stay, and
-  /// the packet is never refused for them.
+  /// These and the place take turns on the announcement (see [tick]).
   List<MapEntry<String, String>> Function()? conditions;
 
   /// An unchanged announcement still goes out this often, so a reader can
@@ -287,6 +292,7 @@ class XprsDirectoryAnnouncer {
   String? _lastSha;
   int _pubMs = 0;
   String? _lastOffer;
+  int _fragNext = 0, _fragsLeft = 0;
   int published = 0, unchanged = 0;
 
   /// The digest of the listing last published, or null.
@@ -329,30 +335,31 @@ class XprsDirectoryAnnouncer {
     final sz = size?.call();
     final at = place?.call();
     final cond = conditions?.call() ?? const <MapEntry<String, String>>[];
-    final offer = '$sv|${d ?? ''}|${r ?? ''}|${sz ?? ''}|${at?.pos ?? ''}|'
-        '${cond.map((e) => e.value).join(',')}';
+    // The facts that take turns (kXprsServiceFragments): each a group of
+    // fields that travel together, the place first.
+    final frags = <List<MapEntry<String, String>>>[
+      if (at != null)
+        [
+          MapEntry('pos', at.pos),
+          if (at.acc > 0) MapEntry('acc', '${at.acc}'),
+        ],
+      for (final c in cond) [c],
+    ];
+    final fragKey = frags.map((f) => f.map((e) => e.value).join(' ')).join('|');
+    final offer = '$sv|${d ?? ''}|${r ?? ''}|${sz ?? ''}|$fragKey';
+    if (offer != _lastOffer) _fragsLeft = frags.length;
+    // A new offer (or a start) sends its facts slice after slice on this
+    // sweep until each went out once; after that, the hourly heartbeat.
     if (!changed &&
         offer == _lastOffer &&
+        _fragsLeft <= 0 &&
         now - _pubMs < heartbeat.inMilliseconds) {
       return null;
     }
 
     final n = count?.call();
     final key = signingKey?.call();
-    // 13.0.4's defaults are what a reader assumes when a key is missing:
-    // the grid, and the plan that goes with the uplink. Left out here, they
-    // cost nothing, and `backup:` with `uplink:` fit beside the place.
-    final up = cond.where((c) => c.key == 'uplink').firstOrNull?.value;
-    final said = [
-      for (final c in cond)
-        if (!(c.key == 'source' && c.value == 'grid') &&
-            !(c.key == 'plan' && up != null && c.value == xprsDefaultPlan(up)))
-          c,
-    ];
-    final upOnly = [for (final c in said) if (c.key == 'uplink') c];
-    XprsPacket build(
-        {required bool withPlace,
-        List<MapEntry<String, String>> withCond = const []}) {
+    XprsPacket build(List<MapEntry<String, String>> extra) {
       var p = XprsPacket.of({
         't': 'service',
         'f': self,
@@ -362,21 +369,33 @@ class XprsDirectoryAnnouncer {
         'dial': d,
         'room': r,
         'size': sz,
-        if (withPlace && at != null) 'pos': at.pos,
-        if (withPlace && at != null && at.acc > 0) 'acc': '${at.acc}',
-        for (final c in withCond) c.key: c.value,
+        for (final e in extra) e.key: e.value,
         'ts': xprsNowTs(now),
       });
       if (key != null) p = xprsSign(p, key);
       return p;
     }
 
-    // Everything when it fits; then the place alone; then neither, as the
-    // announcement always was.
-    var p = build(withPlace: true, withCond: said);
-    if (!p.fits) p = build(withPlace: true, withCond: upOnly);
-    if (!p.fits) p = build(withPlace: true);
-    if (!p.fits) p = build(withPlace: false);
+    // Every announcement is whole; the facts beside it take turns, as many
+    // as fit, from where the last one stopped. A reader keeps each from the
+    // newest announcement that carried it (13.0.5, as 6.3.2 for identities),
+    // so the archiver's profile builds up over a few announcements.
+    var p = build(const []);
+    var sent = 0;
+    if (frags.isNotEmpty) {
+      final start = _fragNext % frags.length;
+      final extra = <MapEntry<String, String>>[];
+      for (var k = 0; k < frags.length; k++) {
+        final f = frags[(start + k) % frags.length];
+        final q = build([...extra, ...f]);
+        if (!q.fits) break;
+        extra.addAll(f);
+        p = q;
+        sent++;
+      }
+      _fragNext = (start + (sent == 0 ? 1 : sent)) % frags.length;
+      _fragsLeft -= sent == 0 ? 1 : sent;
+    }
     if (!p.fits) {
       // Silence here once hid a whole directory: say it.
       LogService.instance.add('XPRS: t:service does not fit 250 bytes, '
@@ -400,6 +419,7 @@ class XprsDirectoryAnnouncer {
     _lastSha = null;
     _pubMs = 0;
     _lastOffer = null;
+    _fragNext = _fragsLeft = 0;
     published = unchanged = 0;
     isPublic = null;
     entries = null;
