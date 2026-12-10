@@ -46,6 +46,7 @@ import 'package:reticulum/reticulum.dart' show MediaRef;
 
 import '../log_service.dart';
 import 'xprs_gossip.dart';
+import 'xprs_conditions.dart' show xprsDefaultPlan;
 import 'xprs_packet.dart';
 import 'xprs_sig.dart';
 import 'xprs_vocab.dart';
@@ -246,9 +247,20 @@ class XprsDirectoryAnnouncer {
   String? Function()? room;
 
   /// `size:`, the free space this archiver still offers others, already
-  /// stepped (13.0.5). What keeps it going (13.0.4, `bw:`) rides its
-  /// observation instead: on this packet, beside `file:`, it would not fit.
+  /// stepped (13.0.5).
   String? Function()? size;
+
+  /// Where the station is (15.1 `pos:`, with `acc:`), cut to what its owner
+  /// shares and with the hidden digits left out, or null when not shared.
+  /// The announcement is what a far station hears of an archiver, so a
+  /// list can say how far each one is (13.0.4).
+  ({String pos, int acc})? Function()? place;
+
+  /// What keeps it going (13.0.4 `source:`, `backup:`, `uplink:`, `plan:`).
+  /// Beside `file:` and the place there is room for about two: the ones a
+  /// reader would not assume go when they fit, `uplink:` first to stay, and
+  /// the packet is never refused for them.
+  List<MapEntry<String, String>> Function()? conditions;
 
   /// An unchanged announcement still goes out this often, so a reader can
   /// tell a quiet archiver from a gone one (13.0.5: stale after three hours).
@@ -315,7 +327,10 @@ class XprsDirectoryAnnouncer {
     final d = dial?.call();
     final r = room?.call();
     final sz = size?.call();
-    final offer = '$sv|${d ?? ''}|${r ?? ''}|${sz ?? ''}';
+    final at = place?.call();
+    final cond = conditions?.call() ?? const <MapEntry<String, String>>[];
+    final offer = '$sv|${d ?? ''}|${r ?? ''}|${sz ?? ''}|${at?.pos ?? ''}|'
+        '${cond.map((e) => e.value).join(',')}';
     if (!changed &&
         offer == _lastOffer &&
         now - _pubMs < heartbeat.inMilliseconds) {
@@ -323,19 +338,45 @@ class XprsDirectoryAnnouncer {
     }
 
     final n = count?.call();
-    var p = XprsPacket.of({
-      't': 'service',
-      'f': self,
-      'serve': sv,
-      'count': n?.toString(),
-      'file': ref,
-      'dial': d,
-      'room': r,
-      'size': sz,
-      'ts': xprsNowTs(now),
-    });
     final key = signingKey?.call();
-    if (key != null) p = xprsSign(p, key);
+    // 13.0.4's defaults are what a reader assumes when a key is missing:
+    // the grid, and the plan that goes with the uplink. Left out here, they
+    // cost nothing, and `backup:` with `uplink:` fit beside the place.
+    final up = cond.where((c) => c.key == 'uplink').firstOrNull?.value;
+    final said = [
+      for (final c in cond)
+        if (!(c.key == 'source' && c.value == 'grid') &&
+            !(c.key == 'plan' && up != null && c.value == xprsDefaultPlan(up)))
+          c,
+    ];
+    final upOnly = [for (final c in said) if (c.key == 'uplink') c];
+    XprsPacket build(
+        {required bool withPlace,
+        List<MapEntry<String, String>> withCond = const []}) {
+      var p = XprsPacket.of({
+        't': 'service',
+        'f': self,
+        'serve': sv,
+        'count': n?.toString(),
+        'file': ref,
+        'dial': d,
+        'room': r,
+        'size': sz,
+        if (withPlace && at != null) 'pos': at.pos,
+        if (withPlace && at != null && at.acc > 0) 'acc': '${at.acc}',
+        for (final c in withCond) c.key: c.value,
+        'ts': xprsNowTs(now),
+      });
+      if (key != null) p = xprsSign(p, key);
+      return p;
+    }
+
+    // Everything when it fits; then the place alone; then neither, as the
+    // announcement always was.
+    var p = build(withPlace: true, withCond: said);
+    if (!p.fits) p = build(withPlace: true, withCond: upOnly);
+    if (!p.fits) p = build(withPlace: true);
+    if (!p.fits) p = build(withPlace: false);
     if (!p.fits) {
       // Silence here once hid a whole directory: say it.
       LogService.instance.add('XPRS: t:service does not fit 250 bytes, '
@@ -370,6 +411,8 @@ class XprsDirectoryAnnouncer {
     dial = null;
     room = null;
     size = null;
+    place = null;
+    conditions = null;
     store = null;
     air = null;
     deposit = null;

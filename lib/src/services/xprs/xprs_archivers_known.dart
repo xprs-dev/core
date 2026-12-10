@@ -23,6 +23,8 @@ import 'xprs_archive.dart';
 import 'xprs_archive_policy.dart';
 import 'xprs_conditions.dart';
 import 'xprs_directory.dart';
+import 'xprs_distance.dart' show xprsMetres, xprsMetresOf;
+import 'xprs_shared_position.dart' show xprsParseLatLon;
 import 'xprs_monitor.dart';
 import 'xprs_packet.dart';
 import 'xprs_presence.dart' show XprsKind, xprsKindOf;
@@ -51,7 +53,42 @@ class XprsKnownArchiver {
     this.bwBytesPerS,
     this.stale = false,
     this.pos,
+    this.accM = 0,
   });
+
+  /// How far [pos] may be off (`acc:`, metres; 0: not said).
+  final int accM;
+
+  /// The place [pos] names, or null.
+  ({double lat, double lon})? get at =>
+      pos == null ? null : xprsParseLatLon(pos!);
+
+  /// Metres from [here] to it, or null when either place is unknown.
+  int? metresFrom(({double lat, double lon})? here) {
+    final a = at;
+    return here == null || a == null ? null : xprsMetres(here, a);
+  }
+
+  /// The three marks a person choosing an archiver reads (13.0.4, 13.0.5):
+  ///
+  /// - power: keeps running through a power cut on something other than a
+  ///   phone's own battery (`backup:ups`, or a source other than the grid);
+  /// - internet: a line that is not metered (`uplink:` lan, wifi or
+  ///   satellite, and a plan other than `limited`);
+  /// - storage: taking new stations and at least [kXprsRoomyBytes] free.
+  ///
+  /// Unknown is not a yes: a mark it did not state is off.
+  ({bool power, bool internet, bool storage}) get marks => (
+        power: backup == 'ups' ||
+            (source != null && source != 'grid' && backup != 'battery'),
+        internet: const {'lan', 'wifi', 'satellite'}.contains(uplink) &&
+            plan != 'limited',
+        storage: room && (sizeBytes ?? 0) >= kXprsRoomyBytes,
+      );
+
+  /// How many of [marks] are on, 0 to 3.
+  int get markCount =>
+      [marks.power, marks.internet, marks.storage].where((b) => b).length;
 
   /// Where it says it is (`pos:` on its observation, 13.0.5), or null.
   final String? pos;
@@ -122,9 +159,13 @@ class XprsKnownArchiver {
     final sMs = xprsParseTs(service['ts']) ?? 0;
     final oMs = obs == null ? 0 : xprsParseTs(obs['ts']) ?? 0;
     final at = sMs > oMs ? sMs : oMs;
+    // The observation first (it is the fuller one), then the announcement,
+    // which is what a station far away hears (13.0.4 on `t:service`).
     String? o(String k) {
-      final v = obs?[k]?.trim();
-      return v == null || v.isEmpty ? null : v;
+      for (final v in [obs?[k]?.trim(), service[k]?.trim()]) {
+        if (v != null && v.isNotEmpty && v != '-') return v;
+      }
+      return null;
     }
 
     return XprsKnownArchiver(
@@ -144,6 +185,7 @@ class XprsKnownArchiver {
       bwBytesPerS: (o('bw') ?? '').endsWith('/s') ? xprsParseBytes(o('bw')) : null,
       stale: nowMs - at > kXprsArchiverStaleAfter.inMilliseconds,
       pos: o('pos') ?? _posOf(identity, call) ?? _heardPos(call),
+      accM: xprsMetresOf(o('acc')) ?? 0,
     );
   }
 }
@@ -160,6 +202,9 @@ String? _posOf(XprsPacket? p, String call) {
   final v = (p['pos'] ?? '').trim();
   return v.isEmpty || v == '-' ? null : v;
 }
+
+/// Free space from which an archiver counts as roomy ([XprsKnownArchiver.marks]).
+const int kXprsRoomyBytes = 1 << 30;
 
 /// The order a station chooses archivers in (13.0.4, 13.0.5), best first:
 /// fresh before stale, room before `room:no`, then surviving an outage, the
@@ -265,23 +310,27 @@ List<XprsArchiverHeard> xprsArchiversHeard() => [
           ),
     ];
 
-/// Where [call] last said it is, and so its country: what this station
-/// heard it say (XprsMonitor), else its newest stored identity or
-/// observation with a `pos:`. One map lookup, then one indexed read; for a
-/// page that opens, not a hot path.
-XprsCountry? xprsCountryOfStation(String call) {
+/// Where [call] last said it is (`pos:`): what this station heard it say
+/// (XprsMonitor), else its newest stored identity or observation with one.
+/// One map lookup, then one indexed read; for a page that opens, not a hot
+/// path.
+String? xprsPosOfStation(String call) {
   final c = call.trim().toUpperCase();
   final heard = _heardPos(c);
-  if (heard != null) return xprsCountryOfPos(heard);
+  if (heard != null) return heard;
   final archive = XprsArchive.instance;
   if (!archive.ready) return null;
   for (final r in archive.query(
       from: c, types: const ['identity', 'observation'], limit: 6)) {
     final pos = _posOf(XprsPacket.parse(r['wire'] as String? ?? ''), c);
-    if (pos != null) return xprsCountryOfPos(pos);
+    if (pos != null) return pos;
   }
   return null;
 }
+
+/// The country [call] said it is in ([xprsPosOfStation]), or null.
+XprsCountry? xprsCountryOfStation(String call) =>
+    xprsCountryOfPos(xprsPosOfStation(call));
 
 /// The stations a world map is asked of (WebChatApi.borrowMaps), in order:
 /// the archivers this device chose ([chosen], `xprsArchivers`), then the

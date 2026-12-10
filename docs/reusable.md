@@ -278,6 +278,17 @@ network. `xprsCountryOfPos` takes a `pos:` value and remembers the answer;
 for anything that needs a country from a place, such as XPRS.md 9.11.2's
 "does this station relay a `scope:PT` packet", rather than a lookup service.
 
+### How good an archiver is for me, and how far — `XprsKnownArchiver.marks` / `metresFrom`
+
+`lib/src/services/xprs/xprs_archivers_known.dart`: `marks` gives three yes/no
+verdicts (power that survives a cut, an unmetered line, room of 1 GB or more),
+`markCount` 0-3, and `metresFrom(here)` the distance from its announced place.
+They read the archiver's observation, then its `t:service`, which now carries
+`pos:`/`acc:` and the conditions a reader would not assume, when they fit
+(`XprsDirectoryAnnouncer.place` / `conditions`). `xprsPosOfStation(call)`
+gives the place of a station that is only heard. Use these for any list of
+archivers rather than re-reading the fields.
+
 ### Which archivers to ask for something — `xprsMapSources` and `DeviceIdentity.asker`
 
 Anything a device did not hear itself is asked of archivers (app

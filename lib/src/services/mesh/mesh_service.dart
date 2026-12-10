@@ -2601,6 +2601,13 @@ class MeshService {
       ..room = (() => _hasRoom() ? null : 'no')
       // 13.0.5: the room still offered to others, messages and files.
       ..size = (() => xprsStepBytes(_freeOffered(mediaArchive)))
+      ..place = (() {
+        final at = XprsSharedPosition.instance.current();
+        if (at == null) return null;
+        final pos = xprsPosStrip(at.pos);
+        return pos.contains(',') ? (pos: pos, acc: at.acc) : null;
+      })
+      ..conditions = _conditions
       // The groups index (12.9.7), recomposed at most every thirty minutes
       // and named on a line of the directory.
       ..indexRef = (() => _groupIndexRef(mediaArchive))
