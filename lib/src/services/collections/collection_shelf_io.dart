@@ -2091,7 +2091,7 @@ class XprsCollectionShelf {
   Future<CollectionDoorAnswer> _atDoor(String from, XprsPacket ask, int offset, int length) async {
     switch (ask['cmd']) {
       case 'history':
-        final c = XprsServedCollection.ofX6(ask['only'] ?? '');
+        final c = await XprsServedCollection.ofX6Started(ask['only'] ?? '');
         if (c == null || !c.private) {
           LogService.instance.add('collections: door: ${ask['only']} is no private collection held here');
           return CollectionDoor.no(404);
@@ -2109,6 +2109,7 @@ class XprsCollectionShelf {
       case 'file':
         final sha = xprsFileSha(ask['file'] ?? '');
         if (sha == null) return CollectionDoor.no(400);
+        await XprsServedCollection.whenStarted();
         for (final c in XprsServedCollection.served) {
           final under = c.private ? _scopeOf(c.path, from) : null;
           if (under == null) continue;

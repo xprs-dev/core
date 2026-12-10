@@ -22,7 +22,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, NostrCrypto, PieceMask;
-import 'package:zx/zxdb.dart' show ZxDbException, ZxDbError;
 
 import '../log_service.dart';
 import '../reticulum/rns_service.dart';
@@ -123,6 +122,20 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   /// The collection served here as [x6], or null.
   static XprsServedCollection? ofX6(String x6) => _byX6[x6.toUpperCase()];
+
+  /// [ofX6], waiting for the collections still being started ([startAll])
+  /// when it is not served yet: a member asking just after it was made or
+  /// the station came up is answered, not told "not here" (the door; the
+  /// open lanes wait the same way in [historyAnswer]).
+  static Future<XprsServedCollection?> ofX6Started(String x6) async {
+    final now = ofX6(x6);
+    if (now != null) return now;
+    await _startingAll;
+    return ofX6(x6);
+  }
+
+  /// Done when every collection being started is served.
+  static Future<void> whenStarted() => _startingAll;
 
   /// Every collection served here (each once).
   static Iterable<XprsServedCollection> get served => {..._byId.values, ..._byX6.values};
@@ -317,9 +330,10 @@ class XprsServedCollection implements AsyncRangedFileSource {
     }
     return _refreshing = _refresh().catchError((Object e) async {
       // The archive went away while it was being read: stop serving it.
-      // (zx says so as its own notFound, the file system as an exception.)
-      final gone = e is FileSystemException || (e is ZxDbException && e.kind == ZxDbError.notFound);
-      if (gone && !await File(path).exists()) {
+      // Whatever the error says (zx's notFound, the file system's, or one
+      // wrapped on the way, as the reader pool does), the file decides.
+      if (_stopped) return;
+      if (!await File(path).exists()) {
         await stop();
         return;
       }
