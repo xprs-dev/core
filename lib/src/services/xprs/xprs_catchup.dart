@@ -1709,7 +1709,13 @@ class XprsCatchup {
       // once. A refusal still stands.
       final urgent = due.where(_urgent.contains).toList();
       final last = math.max(_lastAskMs[a] ?? 0, _followArchiverAtMs[a] ?? 0);
-      if (urgent.isEmpty && last != 0 && now - last < _floorMsFor(a, prefs)) {
+      // Another device of the person is the same station, never metered
+      // (architecture.md "The device and its people"): only the period
+      // above spaces its asks.
+      if (urgent.isEmpty &&
+          last != 0 &&
+          !siblings.contains(a) &&
+          now - last < _floorMsFor(a, prefs)) {
         continue;
       }
       final station = urgent.isNotEmpty ? urgent.first : due.first;
@@ -1801,7 +1807,7 @@ class XprsCatchup {
     if (_followPending.length >= _pendingMax) {
       _followPending.remove(_followPending.keys.first);
     }
-    _followPending[id] = _FollowAsk(archiver, station, now);
+    _followPending[id] = _FollowAsk(archiver, station, now, group || me);
     if (names) _namesAnswered.remove(k);
     _followAskedAtMs[k] = now;
     _followArchiverAtMs[archiver] = now;
@@ -1847,10 +1853,7 @@ class XprsCatchup {
     _followLastResume.remove(k);
     // A group's window at THIS archiver is closed: the next ask of it starts
     // where this one did. Another archiver's window stays its own.
-    if ((_isGroup(ask.station) ||
-            XprsOwnDevices.instance.siblings.isNotEmpty &&
-                _isSelf(ask.station, _selfCallsign)) &&
-        ask.atMs > 0) {
+    if (ask.marked && ask.atMs > 0) {
       _groupMark[k] = ask.atMs;
     }
     final prefs = PreferencesService.instanceSync;
@@ -1950,8 +1953,13 @@ class _Flight {
 
 /// One outstanding fetch of a followed station: which archiver, for whom.
 class _FollowAsk {
-  const _FollowAsk(this.archiver, this.station, [this.atMs = 0]);
+  const _FollowAsk(this.archiver, this.station,
+      [this.atMs = 0, this.marked = false]);
   final String archiver;
   final String station;
   final int atMs;
+
+  /// A group or the person: the next ask of it at this archiver starts
+  /// where this one did (`_groupMark`), once answered.
+  final bool marked;
 }
