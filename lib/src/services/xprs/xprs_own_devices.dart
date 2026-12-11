@@ -65,7 +65,18 @@ class XprsOwnDevices {
   /// Declare our list again (another device does not know this one yet).
   void Function() declare = () {};
 
-  int kept = 0, listsTaken = 0, listsMerged = 0, notSigned = 0;
+  /// Said to the log (LogService.add at start-up; silent in a test).
+  void Function(String line) log = (_) {};
+
+  int kept = 0, listsTaken = 0, listsMerged = 0, notSigned = 0, echoes = 0;
+
+  Map<String, int> counters() => {
+        'kept': kept,
+        'listsTaken': listsTaken,
+        'listsMerged': listsMerged,
+        'notSigned': notSigned,
+        'echoes': echoes,
+      };
 
   /// Identifiers already decided, so a packet heard on three bearers costs
   /// one lookup and at most one signature check.
@@ -85,9 +96,16 @@ class XprsOwnDevices {
     if (_decided.contains(id)) return;
     if (_decided.length >= _decidedMax) _decided.remove(_decided.first);
     _decided.add(id);
-    if (held(id)) return;
+    if (held(id)) {
+      echoes++;
+      return;
+    }
     if (!p.has('sig') || xprsVerify(p, ownKey()) != XprsSigState.verified) {
-      notSigned++;
+      // Somebody using our callsign, or our key not loaded: said once in a
+      // while, not per packet.
+      if (notSigned++ % 50 == 0) {
+        log('XPRS: a $type under our callsign did not verify ($notSigned)');
+      }
       return;
     }
     if (type == 'mailbox') {
@@ -96,6 +114,7 @@ class XprsOwnDevices {
     }
     kept++;
     keep(p, bearer);
+    log('XPRS: kept a $type $id from another of my devices ($bearer)');
   }
 
   void _list(XprsPacket p) {
@@ -131,6 +150,6 @@ class XprsOwnDevices {
   /// Tests only.
   void resetForTest() {
     _decided.clear();
-    kept = listsTaken = listsMerged = notSigned = 0;
+    kept = listsTaken = listsMerged = notSigned = echoes = 0;
   }
 }

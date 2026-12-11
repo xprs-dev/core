@@ -20,6 +20,7 @@ import '../mesh/mesh_bulk_spool.dart';
 import '../mesh/mesh_service.dart';
 import '../preferences_service.dart';
 import '../reticulum/rns_service.dart';
+import 'xprs_own_devices.dart';
 import 'xprs_archive.dart';
 import 'xprs_archiver_access.dart';
 import 'xprs_archivers_known.dart';
@@ -49,6 +50,10 @@ Map<String, dynamic> xprsArchiverStatusMap() {
     // The callsign the archive answers and announces under: the device's X3
     // (DeviceIdentity) where the install has one.
     'archiver': XprsArchive.instance.archiverName,
+    // The person's other devices (XprsOwnDevices): their words kept here,
+    // their archiver lists taken or merged, packets under our callsign that
+    // did not verify, and those not kept because we already held them.
+    'ownDevices': XprsOwnDevices.instance.counters(),
     'public': prefs?.xprsPublicArchiver ?? false,
     'alwaysOn': prefs?.xprsAlwaysOn ?? false,
     'alwaysOnStored': prefs?.xprsAlwaysOnStored ?? false,

@@ -3152,6 +3152,7 @@ class MeshService {
     String? keyNpub;
     Uint8List? key;
     XprsOwnDevices.instance
+      ..log = LogService.instance.add
       ..held = ((id) => XprsArchive.instance.wireById(id) != null)
       ..ownKey = () {
         final npub = ProfileService.instance.activeProfile?.npub ?? '';
