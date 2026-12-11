@@ -333,8 +333,11 @@ class PreferencesService {
 
   /// THIS NODE AS A STATION: answer visitors who ask over Reticulum for what
   /// it shares (its galleries, music and files; private rooms only to their
-  /// members). Off until its owner says so: a phone starts private.
-  bool get xprsHostStation => _prefs.getBool('xprs.hostStation') ?? false;
+  /// members). On unless its owner says no (2026-12-11): every person is
+  /// reached at `xprs.dev/<callsign>` through the X3 on their own device
+  /// (app/docs/plan-homepage.md); a visit reads only what that X3 serves
+  /// anybody, and the owner's explicit choice, either way, stands.
+  bool get xprsHostStation => _prefs.getBool('xprs.hostStation') ?? true;
   Future<void> setXprsHostStation(bool v) => _prefs.setBool('xprs.hostStation', v);
 
   /// Honour the removals of the public rooms' moderators (XPRS.md 10.10.3,
