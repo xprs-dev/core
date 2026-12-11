@@ -11,6 +11,7 @@ import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart';
 import 'package:reticulum/src/util/xprs_station_proof.dart';
 import 'package:test/test.dart';
+import 'package:xprs_core/src/profile/profile_service.dart';
 import 'package:xprs_core/src/services/station/station_api.dart';
 import 'package:xprs_core/src/services/station/station_browse.dart';
 import 'package:xprs_core/src/services/station/station_host.dart';
@@ -365,6 +366,28 @@ void main() {
     expect(stationProofFault(proof('ab12', 'nonce123', _bob), station, 'nonce123', 'ab12'), isNotNull);
     expect(stationProofFault(proof('ab12', 'nonce123'), 'X3OTHR', 'nonce123', 'ab12'), isNotNull);
     expect(stationProofFault(null, station, 'nonce123', 'ab12'), isNotNull);
+  });
+
+  test('a first start serves before the profile exists, and claims once it does', () async {
+    // The app serves at boot; on a fresh install the person is made after
+    // that, so the first claim has no key. Their callsign appearing claims.
+    StationVisitor? who;
+    final host = StationHost.instance
+      ..selfCall = (() => 'X3STAT')
+      ..visitor = (() => who)
+      ..api = api;
+    keys[alice] = XprsCrypto.publicKeyXOnly(_alice);
+    await host.serve(true);
+    final stranger = visit(bob, _bob);
+    final before = await stranger.call('GET', '/api/admin', {'session': (await stranger.session())!});
+    expect(before!.json['admin'], isNull);
+    who = visit(alice, _alice).visitor;
+    ProfileService.instance.wireCallsignNotifier.value = alice;
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final after = await stranger.call('GET', '/api/admin', {'session': (await stranger.session())!});
+    expect(after!.json['admin'], alice);
+    ProfileService.instance.wireCallsignNotifier.value = '';
+    await host.serve(false);
   });
 
   test('a phone is its own station: its owner shares files, a stranger reads the public ones', () async {

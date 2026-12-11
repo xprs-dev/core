@@ -223,6 +223,7 @@ class StationHost {
   WebChatApi? _api;
   bool _wired = false;
   StationVisit? _own;
+  bool _claim = false, _profileHeard = false;
 
   /// Whether visitors are answered over Reticulum links now. The handlers
   /// stay registered either way: off, a visitor is told at once (nil proof,
@@ -384,6 +385,22 @@ class StationHost {
   /// phone). A server is claimed by its operator from a phone in the room
   /// instead, so it passes false.
   Future<void> serve(bool on, {bool claim = true}) async {
+    _claim = on && claim;
+    if (!_profileHeard) {
+      // The person on this device can come later than the station: a first
+      // start serves before the profile is made, and the claim then had no
+      // key to claim with, and the visit kept that keyless visitor. Every
+      // change of who is on the air drops it, and claims again while the
+      // owner is to administer it.
+      _profileHeard = true;
+      ProfileService.instance.wireCallsignNotifier.addListener(() {
+        _own = null;
+        if (_claim && _api != null &&
+            ProfileService.instance.wireCallsignNotifier.value.isNotEmpty) {
+          unawaited(ensureOwner());
+        }
+      });
+    }
     if (on && claim && _api != null) await ensureOwner();
     serving = on && _api != null;
     if (!_wired && _api != null) {
