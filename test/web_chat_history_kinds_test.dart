@@ -61,4 +61,25 @@ void main() {
     expect(none, contains('message'));
     expect(await typesFor('command'), isNot(contains('command')));
   });
+
+  // A person's devices off, a visitor finds where their words are kept
+  // (XPRS.md 12.9): one callsign read answers the archivers that keep it.
+  test('one callsign read says which archivers keep it', () async {
+    final api = WebChatApi(
+      publicRows: ({sinceMs, untilMs, required types, from, visitor, room, required limit}) => [],
+      held: (_) => 0,
+      receive: (_) {},
+      mayAir: (_) => true,
+      selfCallsign: () => 'X3PTZM',
+      keyOf: (_) => null,
+      appPath: () => null,
+      keepersOf: (c) => c == 'X1WATT' ? ['X3N5K5', 'X3ARC1'] : [],
+    );
+    final one = await api.handle('GET', '/api/xprs/history', {'call': 'X1WATT', 'kind': 'status,blog'}, '');
+    expect(one.json['try'], ['X3N5K5', 'X3ARC1']);
+    final none = await api.handle('GET', '/api/xprs/history', {'call': 'X1NONE'}, '');
+    expect(none.json['try'], isEmpty);
+    final all = await api.handle('GET', '/api/xprs/history', const {}, '');
+    expect(all.json.containsKey('try'), isFalse, reason: 'only for one callsign');
+  });
 }

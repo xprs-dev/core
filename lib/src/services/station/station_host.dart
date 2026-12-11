@@ -95,6 +95,7 @@ WebChatApi stationWebChatApi({
       onVisitor: (call, {required local}) =>
           MeshService.instance.visitorHeard(call, local: local),
       holdersOf: XprsArchive.instance.holdersFor,
+      keepersOf: (c) => XprsHistoryServer.tryFor(c, selfBase: StationHost.instance.selfCall()),
       offerMailbox: MeshService.instance.offerMailbox,
       mailFor: MeshService.instance.mailFor,
       mayAir: XprsPublisher.instance.mayAir,

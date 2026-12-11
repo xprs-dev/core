@@ -233,6 +233,13 @@ class WebChatApi {
   /// station serves and who has not declared yet is held here.
   final List<String> Function(String call)? holdersOf;
 
+  /// The archivers that keep a callsign's words, best first (12.9, the
+  /// redirect a `cmd:history` miss names in `m:try`: its declared holders,
+  /// the archivers whose directories list it, where gossip saw it). Never
+  /// this station. A history read for one `call=` answers it as `try`, so a
+  /// visitor finds that person's archivers when their own devices are off.
+  final List<String> Function(String call)? keepersOf;
+
   /// Offer this station as the visitor's mailbox (12.7): the station's
   /// callsign when it is a public archiver with room (13.0.2), else null.
   /// Asked only for a visitor with no holder; the page then declares it with
@@ -408,6 +415,7 @@ class WebChatApi {
     this.receiveFrom,
     this.onVisitor,
     this.holdersOf,
+    this.keepersOf,
     this.offerMailbox,
     this.mailFor,
   })  : now = now ?? DateTime.now,
@@ -1326,6 +1334,8 @@ class WebChatApi {
     final dir = q['dir'];
     if (dir == 'in') rows = [for (final r in rows) if (r['own'] != true) r];
     if (dir == 'out') rows = [for (final r in rows) if (r['own'] == true) r];
+    final one = (q['call'] ?? '').trim();
+    final keepers = one.isEmpty || one.contains(',') ? null : keepersOf?.call(one);
     return WebChatReply(200, {
       'ok': true,
       'count': rows.length,
@@ -1333,6 +1343,7 @@ class WebChatApi {
       'time': 'synced',
       if (mark != null) 'cursor': mark,
       'rows': rows,
+      'try': ?keepers,
       // What a page already showing should take down (XPRS.md 10.10).
       if (mod != null)
         'moderation': {
