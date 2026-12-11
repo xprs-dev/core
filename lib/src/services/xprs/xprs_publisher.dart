@@ -2113,7 +2113,14 @@ class XprsPublisher {
     // say had no way to say it and no way to find out why. A wapp then keeps
     // its own long-message transport, which is precisely the lane this work
     // is closing.
-    if (!p.fits) {
+    final author = (p['f'] ?? '').toUpperCase();
+    final selfSigned = !verbatim &&
+        !datagram &&
+        xprsSignsByDefault(p) &&
+        !p.has('sig') &&
+        XprsSelf.instance.isMine(author) &&
+        xprsProfileScalar() != null;
+    if (needsParts(p, willSign: selfSigned)) {
       final parts = _splitOversize(p, verbatim: verbatim);
       if (parts.isEmpty) {
         LogService.instance.add('XPRS: publishWire rejected (cannot split)');
@@ -2125,6 +2132,16 @@ class XprsPublisher {
       final air = await _fanOut(parts,
           slot: slot ?? '${p.type}:${xprsIdentifier(p)}', ttl: ttl,
           onlyBearers: onlyBearers);
+      // Ours, as a status's parts are: filed whatever carried them (or
+      // nothing did) and handed to the archivers. A long post through
+      // hal_xprs_send was aired and kept nowhere, so the person's own page
+      // never had it (Homepage, 2026-12-11).
+      if (XprsSelf.instance.isMine(author)) {
+        for (final w in parts) {
+          XprsIngest.own(w, bearer: air.carriedBy ?? 'none');
+        }
+        depositArchivers(parts, what: p.type);
+      }
       published++;
       return air.report;
     }
@@ -2345,6 +2362,13 @@ class XprsPublisher {
   /// `verbatim` wire: re-splitting somebody else's packet would recompose it
   /// under our own signature and give it a new §5 identity, which is not a
   /// relay. A relayed oversize packet was already split by its author.
+  /// Whether [p] goes as section 6.6 parts: it does not fit, or it fits only
+  /// without the signature about to be added ([willSign]). Checked unsigned
+  /// alone, a packet a few bytes under the limit went out whole with its
+  /// `sig:` and every lane refused it (a home text, 2026-12-11).
+  static bool needsParts(XprsPacket p, {required bool willSign}) =>
+      !p.fits || (willSign && !p.with_('sig', 'x' * _sigChars).fits);
+
   List<String> _splitOversize(XprsPacket p, {required bool verbatim}) {
     if (verbatim) return const [];
     final body = p['m'];
