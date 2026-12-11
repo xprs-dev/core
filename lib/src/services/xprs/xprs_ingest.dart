@@ -493,7 +493,8 @@ class XprsIngest {
     if (from.isEmpty) return;
     if (from == self) {
       // Our echo, or what another device of ours said (XprsOwnDevices).
-      XprsOwnDevices.instance.heard(p, bearer: bearer);
+      XprsOwnDevices.instance
+          .heard(p, bearer: bearer, answerOn: _archiveBearer(bearer));
       return;
     }
 
@@ -1238,7 +1239,7 @@ class XprsIngest {
     if (fromC.isEmpty) return;
     if (self.isNotEmpty && fromC == self) {
       // Our echo, or another device of ours depositing (XprsOwnDevices).
-      XprsOwnDevices.instance.heard(p, bearer: bearer);
+      XprsOwnDevices.instance.heard(p, bearer: bearer, answerOn: 'rns');
       return;
     }
     // A station reached us over Reticulum: on the list, under that name and

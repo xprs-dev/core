@@ -441,6 +441,12 @@ class PreferencesService {
   /// Said as `since:` on the mailbox declaration, so the person's devices
   /// keep the newest choice (XprsOwnDevices).
   int get xprsArchiversAt => _prefs.getInt('xprs.archiversAt') ?? 0;
+
+  /// The X3s of this person's other devices (XprsOwnDevices.siblings).
+  List<String> get xprsOwnDeviceX3s =>
+      _prefs.getStringList('xprs.ownDeviceX3s') ?? const [];
+  set xprsOwnDeviceX3s(List<String> v) =>
+      _prefs.setStringList('xprs.ownDeviceX3s', v);
   set xprsArchiversAt(int v) => _prefs.setInt('xprs.archiversAt', v);
 
   /// Stations whose own verified `owner:` names this profile (XPRS 11.9),

@@ -21,6 +21,14 @@
 ///   merged when it was never chosen (a fresh install's default). A device
 ///   missing from a list it hears declares again, so each learns the others.
 ///
+/// - **What it said before this device joined.** Each device asks the
+///   person's archivers, its own other `X3`s among them,
+///   `cmd:history only:<X1>`, as the person (XprsCatchup). The ask arrives at another
+///   device of theirs signed with our callsign: an ask addressed to this
+///   device's `X3` and signed by our key is answered (handed to the history
+///   server, which serves the person's words and their mail both ways)
+///   instead of being dropped as our echo.
+///
 /// Nothing on the wire is new: `t:mailbox`, `hold:`, `since:` are 9.12's.
 /// Pure apart from what is injected, so the bench test needs no node.
 library;
@@ -65,10 +73,26 @@ class XprsOwnDevices {
   /// Declare our list again (another device does not know this one yet).
   void Function() declare = () {};
 
+  /// The person's other devices' `X3`s, kept between starts: each names its
+  /// own first in the declarations it signs (XprsCatchup.mailboxHoldCsv),
+  /// and only our key signs those. What the catch-up asks the person's
+  /// words of.
+  List<String> Function() loadSiblings = () => const [];
+  void Function(List<String>) saveSiblings = (_) {};
+  Set<String>? _siblings;
+  Set<String> get siblings => _siblings ??= {
+        for (final c in loadSiblings()) c.trim().toUpperCase()
+      }..removeWhere((c) => c.isEmpty);
+
+  /// Answer an ask another device of ours addressed to this device's `X3`
+  /// (the history server, as for any asker).
+  void Function(XprsPacket p, String bearer) answer = (_, _) {};
+
   /// Said to the log (LogService.add at start-up; silent in a test).
   void Function(String line) log = (_) {};
 
   int kept = 0, listsTaken = 0, listsMerged = 0, notSigned = 0, echoes = 0;
+  int asksAnswered = 0;
 
   Map<String, int> counters() => {
         'kept': kept,
@@ -76,6 +100,7 @@ class XprsOwnDevices {
         'listsMerged': listsMerged,
         'notSigned': notSigned,
         'echoes': echoes,
+        'asksAnswered': asksAnswered,
       };
 
   /// Identifiers already decided, so a packet heard on three bearers costs
@@ -85,13 +110,18 @@ class XprsOwnDevices {
 
   /// A packet signed with our callsign reached a receive door. Ours: either
   /// the echo of what this device said, or what another device of ours said.
-  void heard(XprsPacket p, {required String bearer}) {
+  ///
+  /// [answerOn] is the lane an answer goes back on, as the lane hands it to
+  /// the history server (`rns` for the Reticulum lane); [bearer] by default.
+  void heard(XprsPacket p, {required String bearer, String? answerOn}) {
     final type = p.type;
-    if (type == 'observation' || type == 'request' || type == 'command' ||
-        type == 'result' || type == 'receipt') {
-      return; // presence and conversation with stations, not words to keep
-    }
-    if ((p['d'] ?? '').trim().isNotEmpty) return; // mail has its own path
+    final ask = type == 'request' || type == 'command';
+    final me = deviceX3().trim().toUpperCase();
+    final to = (p['d'] ?? '').trim().toUpperCase();
+    // An ask to this device's X3 from another device of ours; any other ask
+    // or answer under our name is ours to ignore, as is presence.
+    if (ask && (me.isEmpty || to.split('-').first != me)) return;
+    if (type == 'observation' || type == 'result' || type == 'receipt') return;
     final id = xprsIdentifier(p);
     if (_decided.contains(id)) return;
     if (_decided.length >= _decidedMax) _decided.remove(_decided.first);
@@ -106,6 +136,11 @@ class XprsOwnDevices {
       if (notSigned++ % 50 == 0) {
         log('XPRS: a $type under our callsign did not verify ($notSigned)');
       }
+      return;
+    }
+    if (ask) {
+      asksAnswered++;
+      answer(p, answerOn ?? bearer);
       return;
     }
     if (type == 'mailbox') {
@@ -126,6 +161,12 @@ class XprsOwnDevices {
         .where((c) => c.isNotEmpty)
         .toList();
     final theirs = hold.where((c) => c != me).toList();
+    // The X3 the declaring device names first is its own.
+    if (hold.isNotEmpty && hold.first != me && hold.first.startsWith('X3') &&
+        siblings.add(hold.first)) {
+      saveSiblings(siblings.toList()..sort());
+      log('XPRS: ${hold.first} is another device of mine');
+    }
     final before = list();
     final sinceMs = xprsParseTs(p['since']);
     final since = sinceMs == null ? 0 : sinceMs ~/ 1000;
@@ -150,6 +191,7 @@ class XprsOwnDevices {
   /// Tests only.
   void resetForTest() {
     _decided.clear();
-    kept = listsTaken = listsMerged = notSigned = echoes = 0;
+    _siblings = null;
+    kept = listsTaken = listsMerged = notSigned = echoes = asksAnswered = 0;
   }
 }

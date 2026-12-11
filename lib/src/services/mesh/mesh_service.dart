@@ -3153,6 +3153,9 @@ class MeshService {
     Uint8List? key;
     XprsOwnDevices.instance
       ..log = LogService.instance.add
+      ..loadSiblings =
+          (() => PreferencesService.instanceSync?.xprsOwnDeviceX3s ?? const [])
+      ..saveSiblings = ((v) => PreferencesService.instanceSync?.xprsOwnDeviceX3s = v)
       ..held = ((id) => XprsArchive.instance.wireById(id) != null)
       ..ownKey = () {
         final npub = ProfileService.instance.activeProfile?.npub ?? '';
@@ -3184,7 +3187,9 @@ class MeshService {
             '${after.join(",")}${at == null ? " (merged)" : ""}');
         archiversSet(before, after, chosenAt: at);
       }
-      ..declare = (() => unawaited(XprsMailbox.instance.declare()));
+      ..declare = (() => unawaited(XprsMailbox.instance.declare()))
+      ..answer = ((p, bearer) => XprsIngest.onCommand?.call(p,
+          selfBase: NostrCrypto.bareCallsign(tableCallsign), bearer: bearer));
   }
 
   /// The archivers this device leans on went from [before] to [after]: by

@@ -46,6 +46,7 @@ import 'xprs_ingest.dart';
 import 'xprs_monitor.dart';
 import 'xprs_same_station.dart';
 import 'xprs_owned_stations.dart';
+import 'xprs_own_devices.dart';
 import 'xprs_packet.dart';
 import 'xprs_callsign.dart';
 import 'xprs_presence.dart';
@@ -1646,6 +1647,10 @@ class XprsCatchup {
         : <String>[
             ...XprsArchive.instance.followedStations,
             for (final k in XprsIngest.policy.followedKinds) '$_kindTarget$k',
+            // The person themselves: what they said on their other devices,
+            // or before this one was theirs, is kept by those devices' X3s
+            // (XprsOwnDevices.siblings), asked of them alone.
+            if (XprsOwnDevices.instance.siblings.isNotEmpty) _base(self),
           ];
     // A group's talk is where the federation's indexes say it is (12.9.7):
     // the archivers that counted its posts hold them. Asked beside the
@@ -1655,6 +1660,10 @@ class XprsCatchup {
     // and stayed empty while its holder served it to others (XPRS Bugs,
     // 2026-12-10).
     final holders = groups ? _holdersOf(followed, self) : const <String, Set<String>>{};
+    final siblings = XprsOwnDevices.instance.siblings;
+    if (!groups && !names && siblings.isNotEmpty) {
+      archivers = oneNameEach([...archivers, ...siblings]);
+    }
     final chosen = archivers.toSet();
     if (holders.isNotEmpty) {
       archivers = oneNameEach([
@@ -1679,8 +1688,11 @@ class XprsCatchup {
         for (final c in followed)
           // A type is never "in earshot": the air carries what is near, an
           // archiver what was said further away while we were not listening.
-          if ((chosen.contains(a) || (holders[c]?.contains(a) ?? false)) &&
+          if ((_isSelf(c, self)
+                  ? siblings.contains(a)
+                  : chosen.contains(a) || (holders[c]?.contains(a) ?? false)) &&
               (_isKind(c) ||
+                  _isSelf(c, self) ||
                   !XprsMonitor.instance.heardDirectly(c, nowMs: now)) &&
               !_followAsking(_fk(c, a)) &&
               (_followResume.containsKey(_fk(c, a)) ||
@@ -1725,6 +1737,7 @@ class XprsCatchup {
       String self, String archiver, String station, int now) async {
     final kind = _isKind(station) ? station.substring(_kindTarget.length) : null;
     final group = kind == null && _isGroup(station);
+    final me = kind == null && _isSelf(station, self);
     final names = station == namesTarget;
     final k = _fk(station, archiver);
     final namesMark = names
@@ -1733,7 +1746,7 @@ class XprsCatchup {
         : null;
     final held = names
         ? (namesMark == null ? null : namesMark * 1000)
-        : group
+        : group || me
             ? _groupMark[k]
             : kind != null
                 ? XprsArchive.instance.newestPtsOfType(kind)
@@ -1758,21 +1771,27 @@ class XprsCatchup {
     // ([backfillWindow]). The background asks after it keep their week.
     final opened = group && held == null && _urgent.contains(station);
     if (opened) sinceMs = now - backfillWindow.inMilliseconds;
-    if (sinceMs < floorMs && !opened) sinceMs = floorMs;
+    // The person's own words are their page (a home text written a year
+    // ago is still it): never asked before of this archiver, all of them.
+    if (me && held == null) sinceMs = now - selfFirstWindow.inMilliseconds;
+    if (sinceMs < floorMs && !opened && !me) sinceMs = floorMs;
     final untilMs = _followResume[k];
     // A station: identity first, since the observations verify against a key
     // that may ride the same page (the order XprsGossip.askAlwaysOn uses).
     // A closed group's traffic is served to its members, who are people
     // (the X1); stations, names and kinds are public archive work, asked as
     // the device (XPRS.md 12).
-    final asker = group ? self : DeviceIdentity.instance.asker(self);
+    // The person's own words and mail are asked as the person: their mail
+    // is served to its addressee only (12.1).
+    final asker = group || me ? self : DeviceIdentity.instance.asker(self);
     final p = XprsPacket.of({
       't': 'command',
       'f': asker,
       'd': archiver,
       'ts': _ts(now),
       'cmd': 'history',
-      'kind': kind ?? (group ? _groupKinds : 'identity,observation'),
+      // The person: everything they said or were sent (no `kind:`).
+      'kind': me ? null : kind ?? (group ? _groupKinds : 'identity,observation'),
       'only': kind != null ? null : station,
       'since': _ts(sinceMs),
       'until': untilMs == null ? null : _ts(untilMs),
@@ -1828,7 +1847,10 @@ class XprsCatchup {
     _followLastResume.remove(k);
     // A group's window at THIS archiver is closed: the next ask of it starts
     // where this one did. Another archiver's window stays its own.
-    if (_isGroup(ask.station) && ask.atMs > 0) {
+    if ((_isGroup(ask.station) ||
+            XprsOwnDevices.instance.siblings.isNotEmpty &&
+                _isSelf(ask.station, _selfCallsign)) &&
+        ask.atMs > 0) {
       _groupMark[k] = ask.atMs;
     }
     final prefs = PreferencesService.instanceSync;
@@ -1844,6 +1866,12 @@ class XprsCatchup {
   // week again and the archive's dedup absorbs what is already held.
   static const String _groupKinds = 'identity,moderate,message,reaction';
   final Map<String, int> _groupMark = {};
+  /// The person's own callsign as a follow target.
+  static bool _isSelf(String c, String self) => c.isNotEmpty && c == _base(self);
+
+  /// How far back the person's own words are asked the first time.
+  static const Duration selfFirstWindow = Duration(days: 3650);
+
   static bool _isGroup(String c) =>
       c.startsWith('X5') || XprsArchive.instance.followedGroups.contains(c);
 

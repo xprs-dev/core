@@ -67,10 +67,31 @@ void main() {
     expect(o.notSigned, 2);
   });
 
-  test('mail and talk with stations are not words to keep here', () {
+  test('mail I wrote on another device is kept; presence is not', () {
     o.heard(signed({'t': 'message', 'd': 'X1YOU', 'ts': '2026-12-11_10:04:00', 'm': 'hi'}),
         bearer: 'rns');
     o.heard(signed({'t': 'observation', 'ts': '2026-12-11_10:05:00'}), bearer: 'lan');
+    o.heard(signed({'t': 'receipt', 'd': 'X1YOU', 'r': 'abcdef', 's': 'ack'}), bearer: 'lan');
+    expect(kept, ['hi']);
+  });
+
+  test('an ask to this device\'s X3 from another device of mine is answered', () {
+    final answered = <String>[];
+    o.answer = (p, bearer) => answered.add('${p['only']} $bearer');
+    o.heard(
+        signed({'t': 'command', 'd': 'X3PHON', 'ts': '2026-12-11_10:11:00',
+            'cmd': 'history', 'only': call}),
+        bearer: 'lan', answerOn: 'lan');
+    // Asked of somebody else (my own ask's echo), or not signed by me: not mine to answer.
+    o.heard(
+        signed({'t': 'command', 'd': 'X3N5K5', 'ts': '2026-12-11_10:12:00',
+            'cmd': 'history', 'only': call}),
+        bearer: 'lan');
+    o.heard(
+        signed({'t': 'command', 'd': 'X3PHON', 'ts': '2026-12-11_10:13:00',
+            'cmd': 'history', 'only': call}, by: other),
+        bearer: 'lan');
+    expect(answered, ['$call lan']);
     expect(kept, isEmpty);
   });
 
