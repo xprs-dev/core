@@ -24,6 +24,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:hex/hex.dart';
+
 
 import 'package:reticulum/reticulum.dart';
 import '../../profile/profile_service.dart';
@@ -75,6 +77,7 @@ import '../xprs/xprs_station_policy.dart';
 import '../xprs/xprs_archiver_choice.dart';
 import '../xprs/xprs_copy_ledger.dart';
 import '../xprs/xprs_mailbox.dart';
+import '../xprs/xprs_own_devices.dart';
 import '../xprs/xprs_outbox.dart';
 import '../receive/wapp_delivery.dart';
 import '../xprs/xprs_key_wait.dart';
@@ -1288,6 +1291,15 @@ class MeshService {
           ..selfCallsign = (() => NostrCrypto.bareCallsign(tableCallsign))
           ..archivers =
               (() => PreferencesService.instanceSync?.xprsArchivers ?? const [])
+          ..declared = (() => XprsCatchup.instance
+              .mailboxHoldCsv()
+              .split(',')
+              .where((c) => c.isNotEmpty)
+              .toList())
+          ..since = xprsMailboxSince
+          ;
+        _wireOwnDevices();
+        XprsMailbox.instance
           ..outboxState = ((id) => XprsOutbox.instance.stateOf(id))
           ..onDeposited = ((id, a) => XprsOutbox.instance
               .noteKept(id, a, XprsOutbox.keptHanded))
@@ -3134,12 +3146,58 @@ class MeshService {
     archiversSet(before, prefs.xprsArchivers);
   }
 
+  /// The person's other devices (XprsOwnDevices): their words kept here,
+  /// their archiver list taken. Wired once; every hook reads current state.
+  void _wireOwnDevices() {
+    String? keyNpub;
+    Uint8List? key;
+    XprsOwnDevices.instance
+      ..held = ((id) => XprsArchive.instance.wireById(id) != null)
+      ..ownKey = () {
+        final npub = ProfileService.instance.activeProfile?.npub ?? '';
+        if (npub != keyNpub) {
+          keyNpub = npub;
+          try {
+            key = npub.isEmpty
+                ? null
+                : Uint8List.fromList(HEX.decode(NostrCrypto.decodeNpub(npub)));
+          } catch (_) {
+            key = null;
+          }
+        }
+        return key;
+      }
+      ..deviceX3 = () {
+        final dev = DeviceIdentity.instance;
+        return dev.ready && !dev.isDevice(tableCallsign) ? dev.callsign : '';
+      }
+      ..keep = ((p, bearer) =>
+          XprsArchive.instance.admit(p, bearer: bearer, own: true))
+      ..list = (() => PreferencesService.instanceSync?.xprsArchivers ?? const [])
+      ..chosenAt = (() => PreferencesService.instanceSync?.xprsArchiversAt ?? 0)
+      ..setList = (before, after, at) {
+        final prefs = PreferencesService.instanceSync;
+        if (prefs == null) return;
+        prefs.xprsArchivers = after;
+        LogService.instance.add('XPRS: archivers from another of my devices: '
+            '${after.join(",")}${at == null ? " (merged)" : ""}');
+        archiversSet(before, after, chosenAt: at);
+      }
+      ..declare = (() => unawaited(XprsMailbox.instance.declare()));
+  }
+
   /// The archivers this device leans on went from [before] to [after]: by
   /// its own choice (above) or by its owner's (Settings, the API). Says
   /// where its mail should be left, and has everything it holds said again
   /// to the archivers it now leans on, which never heard it (12.9.2: the
   /// archivers index the holders). Nothing when the list did not change.
-  void archiversSet(List<String> before, List<String> after) {
+  ///
+  /// [chosenAt] (epoch seconds) when the person chose the list, here or on
+  /// another of their devices: said as `since:` so their devices keep the
+  /// newest choice (XprsOwnDevices). An adopted volunteer is nobody's choice.
+  void archiversSet(List<String> before, List<String> after, {int? chosenAt}) {
+    final prefs = PreferencesService.instanceSync;
+    if (chosenAt != null && prefs != null) prefs.xprsArchiversAt = chosenAt;
     if (after.join(',') == before.join(',') || after.isEmpty) return;
     // Say where our mail should be left, but only when the answer changed:
     // a declaration is how the far side knows where to send its receipt

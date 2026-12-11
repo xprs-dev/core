@@ -1742,3 +1742,15 @@ name is (station, group, torrent) is the caller's. Use them instead of
 writing or parsing `xprs.dev/...` by hand. The reserved list has three
 twins outside Dart that must stay equal: the site's `404.html` `RESERVED`,
 the chat wapp's `group_link()`, the portal's `groupLink()`.
+
+## Another device of mine, not my echo: `XprsOwnDevices` (2026-12-11)
+
+A packet signed `f:<our X1>` is either our echo or what another device of
+the same person said (XPRS.md 3.1.4). `XprsOwnDevices.heard` tells them
+apart with one keyed read (`XprsArchive.wireById`) and checks the
+signature against our own key only for what is not held. Both receive doors
+hand it every own-callsign packet instead of dropping it. Anything that
+should travel between a person's devices (settings, lists) rides an
+existing signed publication of theirs and is decided there; the archiver
+list is the first (`t:mailbox hold:` with `since:` = when it was chosen,
+`xprsMailboxSince`; newer choice replaces, a default merges).

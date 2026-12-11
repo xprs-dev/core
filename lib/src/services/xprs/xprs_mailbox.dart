@@ -108,6 +108,14 @@ class XprsMailbox {
   /// The archivers this station leans on, in preference order.
   List<String> Function()? archivers;
 
+  /// What the declaration names, when it is more than [archivers]: this
+  /// device's own X3 first (XprsCatchup.mailboxHoldCsv). Null: [archivers].
+  List<String> Function()? declared;
+
+  /// `since:` for the declaration: when the person chose the list
+  /// (xprsMailboxSince), null when they never did.
+  String? Function()? since;
+
   /// A copy of packet [id] was handed to [archiver]: told to whoever keeps
   /// track of where a sent message is (the outbox).
   void Function(String id, String archiver)? onDeposited;
@@ -479,7 +487,8 @@ class XprsMailbox {
   /// only way anybody else can learn where to send a receipt, and a receipt
   /// that never reaches the holder is why an archiver re-airs mail that
   /// arrived days ago.
-  String? declaration({required String self, required List<String> holds}) {
+  String? declaration(
+      {required String self, required List<String> holds, String? since}) {
     final me = self.trim().toUpperCase();
     final list = holds
         .map((c) => c.trim().toUpperCase())
@@ -491,13 +500,16 @@ class XprsMailbox {
       'f': me,
       'ts': xprsNowTs(),
       'hold': list.join(','),
+      'since': since,
     }).encode();
   }
 
   Future<bool> declare() async {
     final self = (selfCallsign?.call() ?? '').trim().toUpperCase();
-    final wire =
-        declaration(self: self, holds: archivers?.call() ?? const <String>[]);
+    final wire = declaration(
+        self: self,
+        holds: (declared ?? archivers)?.call() ?? const <String>[],
+        since: since?.call());
     if (wire == null || publish == null) return false;
     await publish!(wire);
     XprsMailboxCounters.declared++;

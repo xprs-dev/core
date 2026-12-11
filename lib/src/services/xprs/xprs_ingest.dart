@@ -45,6 +45,7 @@ import 'xprs_monitor.dart';
 import 'xprs_id.dart';
 import 'xprs_outbox.dart';
 import 'xprs_owned_stations.dart';
+import 'xprs_own_devices.dart';
 import 'xprs_bots.dart';
 import 'xprs_packet.dart';
 import 'xprs_open_group_mods.dart';
@@ -489,7 +490,12 @@ class XprsIngest {
     // (the asker's mail both ways), and a page of nothing but those must
     // still count as a page.
     dispatchHeard(p);
-    if (from.isEmpty || from == self) return;
+    if (from.isEmpty) return;
+    if (from == self) {
+      // Our echo, or what another device of ours said (XprsOwnDevices).
+      XprsOwnDevices.instance.heard(p, bearer: bearer);
+      return;
+    }
 
     // Somebody on another mesh, written by the gateway that carried them
     // (3.2): a record with no key, until a person says the node is theirs
@@ -1229,7 +1235,12 @@ class XprsIngest {
     );
     final fromC = _base(p['f'] ?? '');
     dispatchHeard(p); // before the echo check, as on the radio lane
-    if (fromC.isEmpty || (self.isNotEmpty && fromC == self)) return;
+    if (fromC.isEmpty) return;
+    if (self.isNotEmpty && fromC == self) {
+      // Our echo, or another device of ours depositing (XprsOwnDevices).
+      XprsOwnDevices.instance.heard(p, bearer: bearer);
+      return;
+    }
     // A station reached us over Reticulum: on the list, under that name and
     // no other (the air is [heard]'s, and stays so).
     // Only when it came from that station, now: a packet somebody else

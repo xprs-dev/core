@@ -680,7 +680,17 @@ class XprsCatchup {
   /// and that list is also where copies of our publications go. Empty when
   /// there is nobody to name (12.3: a valid configuration).
   String mailboxHoldCsv() {
-    final cards = XprsOwnedStations.instance.portable;
+    // This device's own X3 first: it is the archiver the person's X1 uses
+    // by default, and the name their other devices learn it by
+    // (XprsOwnDevices). Not on a headless station whose profile IS its X3.
+    final dev = DeviceIdentity.instance;
+    final own = dev.ready && _selfCallsign.isNotEmpty && !dev.isDevice(_selfCallsign)
+        ? [dev.callsign]
+        : const <String>[];
+    final cards = [
+      ...own,
+      ...XprsOwnedStations.instance.portable.where((c) => !own.contains(c)),
+    ];
     final chosen = PreferencesService.instanceSync?.xprsArchivers ?? const [];
     return [...cards, ...chosen.where((c) => !cards.contains(c))].join(',');
   }

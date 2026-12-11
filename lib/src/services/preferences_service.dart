@@ -436,6 +436,13 @@ class PreferencesService {
   String get xprsMailboxHold => _prefs.getString('xprs.mailboxHold') ?? '';
   set xprsMailboxHold(String v) => _prefs.setString('xprs.mailboxHold', v);
 
+  /// When the person chose [xprsArchivers] (epoch seconds), here or on
+  /// another of their devices; 0 for never (a default, an adopted volunteer).
+  /// Said as `since:` on the mailbox declaration, so the person's devices
+  /// keep the newest choice (XprsOwnDevices).
+  int get xprsArchiversAt => _prefs.getInt('xprs.archiversAt') ?? 0;
+  set xprsArchiversAt(int v) => _prefs.setInt('xprs.archiversAt', v);
+
   /// Stations whose own verified `owner:` names this profile (XPRS 11.9),
   /// kept by `XprsOwnedStations`. Learned, never typed in.
   List<String> get xprsOwnedStations =>

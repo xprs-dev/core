@@ -1195,6 +1195,8 @@ class XprsPublisher {
       // A visitor's packet this station deposits is relayed, and says so.
       final w = relayedBy(wIn);
       for (final call in archivers) {
+        // This device's own X3 keeps it already: it is this archive.
+        if (DeviceIdentity.instance.isDevice(call)) continue;
         final send = depositTo;
         if (send != null) {
           deposited++;
@@ -1698,6 +1700,7 @@ class XprsPublisher {
     if (call.isEmpty || hold.isEmpty) return null;
     final p = XprsPacket.of({
       't': 'mailbox', 'f': call.toUpperCase(), 'ts': xprsNowTs(), 'hold': hold,
+      'since': xprsMailboxSince(),
     });
     final d = xprsProfileScalar();
     if (!p.fits || d == null) return null;
@@ -2641,3 +2644,11 @@ class XprsPublisher {
 /// last part. Signing the others separately gave every part a signature over
 /// itself, which no receiver can verify (the archive files them unverified).
 bool xprsSignsByDefault(XprsPacket p) => !p.has('sig') && !p.has('n');
+
+/// `since:` on this person's mailbox declaration (9.12.1): when they chose
+/// their archivers, here or on another of their devices, or null when they
+/// never did. Their other devices keep the newest choice (XprsOwnDevices).
+String? xprsMailboxSince() {
+  final at = PreferencesService.instanceSync?.xprsArchiversAt ?? 0;
+  return at <= 0 ? null : xprsNowTs(at * 1000);
+}
