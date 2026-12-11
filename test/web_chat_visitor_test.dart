@@ -23,7 +23,7 @@ void main() {
   const lan = '192.168.178.20', internet = '203.0.113.7';
   late Map<String, Uint8List> keys;
   late List<String> received;
-  late List<(String wire, bool local)> heard;
+  late List<(String wire, bool local, String bearer)> heard;
   late List<(String call, bool local)> visitors;
   late List<String> holders;
   late List<String> offered;
@@ -55,7 +55,9 @@ void main() {
         keyOf: (c) => keys[c],
         appPath: () => null,
         now: () => clock = clock.add(const Duration(seconds: 1)),
-        receiveFrom: seams ? (w, {required local}) => heard.add((w, local)) : null,
+        receiveFrom: seams
+            ? (w, {required local, required bearer}) => heard.add((w, local, bearer))
+            : null,
         onVisitor: seams ? (c, {required local}) => visitors.add((c, local)) : null,
         holdersOf: seams ? (_) => holders : null,
         offerMailbox: seams && offers
@@ -142,7 +144,11 @@ void main() {
     const wire = 't:status f:X1ALIC ts:2026-11-08_12:00:00 m:on the page';
     expect((await post(a, wire, _alice, peer: lan)).status, 200);
     expect((await post(a, wire, _alice, peer: internet)).status, 200);
-    expect(heard.map((h) => h.$2), [true, false]);
+    expect((await post(a, wire, _alice, peer: 'rns:0011aabb')).status, 200);
+    expect(heard.map((h) => h.$2), [true, false, false]);
+    // Only this station's own network is the LAN: a browser across the
+    // internet, or over a Reticulum link, is never heard on `lan`.
+    expect(heard.map((h) => h.$3), ['lan', 'internet', 'rns']);
     expect(heard.first.$1, startsWith('t:status f:X1ALIC'));
     expect(received, isEmpty);
     // A host without the seam gets the wire the old way.

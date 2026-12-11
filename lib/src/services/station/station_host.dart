@@ -87,9 +87,14 @@ WebChatApi stationWebChatApi({
       receive: (w) => PacketGateway.instance.receive(
           Uint8List.fromList(utf8.encode(w)),
           bearer: 'lan', lane: RxLane.datagram, viaApi: true),
-      receiveFrom: (w, {required local}) => PacketGateway.instance.receive(
-          Uint8List.fromList(utf8.encode(w)),
-          bearer: 'lan', lane: RxLane.datagram, viaApi: true, localLink: local),
+      // Told where the visitor is, the wire is heard on the network it came
+      // in on: only this station's own network is the LAN.
+      receiveFrom: (w, {required local, required bearer}) =>
+          PacketGateway.instance.receive(Uint8List.fromList(utf8.encode(w)),
+              bearer: bearer,
+              lane: RxLane.datagram,
+              viaApi: true,
+              localLink: local),
       // A visitor who proved their key is at this node's ear (12.8.1), and
       // the node may be their mailbox (12.7, 13.0.2).
       onVisitor: (call, {required local}) =>

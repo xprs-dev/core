@@ -3,6 +3,7 @@
 // no store of its own.
 import 'package:http/http.dart' as http;
 
+import '../log_service.dart';
 import '../preferences_service.dart';
 import '../receive/core_state.dart';
 import 'xprs_archive.dart';
@@ -25,12 +26,26 @@ Future<void> xprsSyncPublicModerators() async {
     askedMs: () => prefs.xprsPublicModeratorsAskedMs,
     keep: prefs.setXprsPublicModerators,
     fetch: (url) async {
-      final r = await http.get(url).timeout(const Duration(seconds: 20));
-      if (r.statusCode != 200) return null;
-      if (r.bodyBytes.length > XprsPublicModerators.maxBytes) return null;
-      return r.body;
+      try {
+        final r = await http.get(url).timeout(const Duration(seconds: 20));
+        if (r.statusCode != 200 ||
+            r.bodyBytes.length > XprsPublicModerators.maxBytes) {
+          LogService.instance.add(
+              'XPRS: moderators list not read (${r.statusCode}, ${r.bodyBytes.length} B)');
+          return null;
+        }
+        return r.body;
+      } catch (e) {
+        LogService.instance.add('XPRS: moderators list not reached: $e');
+        rethrow;
+      }
     },
   );
+  final n = XprsPublicModerators.instance.list.length;
+  if (n != _saidCount) {
+    _saidCount = n;
+    LogService.instance.add('XPRS: public rooms moderators: $n listed');
+  }
 }
 
 /// The operator's switch, from a settings screen: kept, applied at once, and
@@ -47,3 +62,6 @@ Future<void> xprsSetHonourPublicModerators(bool on) async {
 
 /// The archive's record of earlier removals is handed over once per start.
 bool _remembered = false;
+
+/// The count last logged, so the log says a change once.
+int _saidCount = -1;

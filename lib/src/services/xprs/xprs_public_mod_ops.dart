@@ -35,6 +35,7 @@ class XprsPublicModOps {
 
   /// True when this profile's key is on the published list now.
   static bool get listed {
+    XprsPublicModerators.instance.wanted();
     final k = _mine();
     return k != null && XprsPublicModerators.instance.lists(k);
   }

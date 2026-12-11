@@ -215,13 +215,17 @@ class WebChatApi {
   final void Function(String wire) receive;
 
   /// The same door, told where the visitor is: `local` says the browser is
-  /// on this station's own network ([isLocalPeer]). Used instead of
-  /// [receive] when set. The host hands both to the gateway as heard on
-  /// bearer `lan` through the API (`viaApi: true, localLink: local`,
-  /// XprsIngest.heard): the visitor is at the station's ear, and a hearing
-  /// from its own network is radio truth for the gossip's durable layer
-  /// while one from across the internet is a live sighting only (12.9.4).
-  final void Function(String wire, {required bool local})? receiveFrom;
+  /// on this station's own network ([isLocalPeer]), and `bearer` is the
+  /// network the words came in on ([visitorBearer]): `lan` only from this
+  /// station's own network, `rns` from a browser over a Reticulum link,
+  /// `internet` from anywhere else. Used instead of [receive] when set. The
+  /// host hands it to the gateway through the API (`viaApi: true,
+  /// localLink: local`, XprsIngest.heard): a hearing from its own network is
+  /// radio truth for the gossip's durable layer while one from across the
+  /// internet is a live sighting only (12.9.4), and is never filed, shown or
+  /// repeated as heard on the LAN.
+  final void Function(String wire, {required bool local, required String bearer})?
+      receiveFrom;
 
   /// A visitor proved their key (`POST /api/session`): the host hears them
   /// on `lan` through the API without a packet (MeshService.visitorHeard),
@@ -289,6 +293,16 @@ class WebChatApi {
   /// [isPrivateAddress]; a host that knows its own public prefixes (an IPv6
   /// LAN has no private addresses) widens it.
   final bool Function(String peer) isLocalPeer;
+
+  /// The network a visitor at [peer] reached this station on: `lan` for its
+  /// own network, `rns` for a browser over a Reticulum link (the gateway's
+  /// `rns:<link>` peer), `internet` for any other address. A visitor from
+  /// across the internet is never "heard on the LAN".
+  String visitorBearer(String peer) => isLocalPeer(peer)
+      ? 'lan'
+      : peer.startsWith('rns:')
+          ? 'rns'
+          : 'internet';
 
   /// The moderation record (XPRS.md 10.10). Null: no moderation here.
   final XprsGroups? groups;
@@ -1618,7 +1632,7 @@ class WebChatApi {
       final w = p.encode();
       final door = receiveFrom;
       if (door != null) {
-        door(w, local: isLocalPeer(peer));
+        door(w, local: isLocalPeer(peer), bearer: visitorBearer(peer));
       } else {
         receive(w);
       }
@@ -1658,7 +1672,7 @@ class WebChatApi {
         final w = p.encode();
         final door = receiveFrom;
         if (door != null) {
-          door(w, local: isLocalPeer(peer));
+          door(w, local: isLocalPeer(peer), bearer: visitorBearer(peer));
         } else {
           receive(w);
         }
@@ -1675,7 +1689,7 @@ class WebChatApi {
       final w = p.encode();
       final door = receiveFrom;
       if (door != null) {
-        door(w, local: isLocalPeer(peer));
+        door(w, local: isLocalPeer(peer), bearer: visitorBearer(peer));
       } else {
         receive(w);
       }
@@ -1767,7 +1781,7 @@ class WebChatApi {
     final door = receiveFrom;
     for (final w in parts ?? [p.encode()]) {
       if (door != null) {
-        door(w, local: isLocalPeer(peer));
+        door(w, local: isLocalPeer(peer), bearer: visitorBearer(peer));
       } else {
         receive(w);
       }

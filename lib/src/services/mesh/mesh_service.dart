@@ -1451,6 +1451,10 @@ class MeshService {
         // The public rooms' moderators (10.10.3): the list kept, then the
         // published one, asked for when an uplink says the site is reachable.
         unawaited(xprsSyncPublicModerators());
+        // And when a public room asks who may remove there while no list is
+        // held (the ask at start may have found no network).
+        XprsPublicModerators.instance.onWanted =
+            () => unawaited(xprsSyncPublicModerators());
         _publicModsSub?.cancel();
         _publicModsSub = RnsService.instance.uplinkUps
             .listen((_) => unawaited(xprsSyncPublicModerators()));
@@ -2465,10 +2469,13 @@ class MeshService {
     if (c.isEmpty || self.isEmpty || c == self) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     XprsMonitor.instance.noteVisitor(c, nowMs: now, local: local);
+    // Only a browser on this station's own network is at its LAN; one from
+    // across the internet (a Reticulum link included) is not.
+    final bearer = local ? 'lan' : 'internet';
     XprsGossip.instance
-        .noteDirect(c, self, bearer: 'lan', nowMs: now, shortRange: local);
+        .noteDirect(c, self, bearer: bearer, nowMs: now, shortRange: local);
     XprsArchive.instance.touchServed(c, nowMs: now);
-    _onDirectHeard(c, 'lan', viaApi: true);
+    _onDirectHeard(c, bearer, viaApi: true);
   }
 
   /// Offer this station as [call]'s mailbox (12.7): its callsign when it is

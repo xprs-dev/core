@@ -139,6 +139,23 @@ void main() {
       expect(mods.list.length, 1);
     });
 
+    test('a room asking with no list held asks the site again', () {
+      mods.reset();
+      var wants = 0;
+      mods.onWanted = () => wants++;
+      mods.wanted();
+      expect(wants, 1, reason: 'nothing held: the start ask may have failed');
+      expect(mods.refresh(_list(_mod)), isTrue);
+      mods.wanted();
+      expect(wants, 1, reason: 'a list is held: nothing to ask');
+      mods.reset();
+      mods.onWanted = () => wants++;
+      mods.honoured = false;
+      mods.wanted();
+      expect(wants, 1, reason: 'the operator turned the list off');
+      mods.reset();
+    });
+
     test('sync: the kept list first, the site at most every twelve hours', () async {
       var asked = 0, keptAt = 0;
       String? kept;

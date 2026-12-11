@@ -79,6 +79,20 @@ class XprsPublicModerators {
 
   int accepted = 0, refused = 0;
 
+  /// Asks the host to read the site again (its sync, which keeps the ten
+  /// minute pause after a failed ask). Wired by the owner of the fetch;
+  /// nothing when unset.
+  void Function()? onWanted;
+
+  /// Somebody needs the answer now: a public room is on screen and asks who
+  /// may remove there. With no list held, the site is asked again rather
+  /// than waiting for the next uplink: an ask at start that found no network
+  /// left a moderator with Hide alone for as long as the phone stayed on one
+  /// Wi-Fi (2026-12-11).
+  void wanted() {
+    if (_list.isEmpty && honoured) onWanted?.call();
+  }
+
   static final RegExp _idRe = RegExp(r'^[0-9a-f]{6}$');
 
   /// Take a published list. False, and the list held stays, when [text] is
@@ -337,6 +351,7 @@ class XprsPublicModerators {
     _checks.failed = _knownChecks.failed = 0;
     honoured = true;
     accepted = refused = unchecked = 0;
+    onWanted = null;
   }
 }
 
