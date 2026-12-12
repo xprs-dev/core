@@ -1456,7 +1456,7 @@ class WebChatApi {
       final held = member ?? XprsFileServer.instance.heldFile(sha);
       final reader = held?.reader;
       if (held == null || (held.path.isEmpty && reader == null)) {
-        return no(404, 'not held');
+        return WebChatReply(404, _notHeld(sha));
       }
       if (member == null && !_mayFetch(sha, session)) return no(403, 'not a public file');
       if (held.size > fileMax) return no(413, 'larger than this page serves');
@@ -1561,6 +1561,8 @@ class WebChatApi {
   WebChatFile openFile(String ref, {String? session}) {
     WebChatFile no(int status, String why) =>
         WebChatFile._(WebChatReply(status, {'ok': false, 'error': why}), 0, '', const {}, null);
+    WebChatFile notHeld(String sha) =>
+        WebChatFile._(WebChatReply(404, _notHeld(sha)), 0, '', const {}, null);
     final sha = _refSha(ref);
     if (sha == null || fileStore == null) return no(400, 'not a file reference');
     final store = fileStore!();
@@ -1579,7 +1581,7 @@ class WebChatApi {
       final held = member ?? XprsFileServer.instance.heldFile(sha);
       final reader = held?.reader;
       if (held == null || (held.path.isEmpty && reader == null)) {
-        return no(404, 'not held');
+        return notHeld(sha);
       }
       if (member == null && !_mayFetch(sha, session)) return no(403, 'not a public file');
       if (member != null) headers['Cache-Control'] = 'private, max-age=31536000, immutable';
@@ -1590,6 +1592,17 @@ class WebChatApi {
     }
     if (!_mayFetch(sha, session)) return no(403, 'not a public file');
     return WebChatFile._(null, size, type, headers, (o, n) => store.readRange(sha, o, n));
+  }
+
+  /// A file this station does not hold: who does, as a `q:have` miss says
+  /// it (XPRS.md 8.1, 12.9.2, [XprsFileServer.triesFor]: the holders the
+  /// index knows, else a few other archivers) and its size when they said
+  /// it. The asker fetches from them; this station fetches nothing for it.
+  Map<String, Object?> _notHeld(String sha) {
+    final fs = XprsFileServer.instance;
+    final tries = fs.triesFor(sha, asker: '', self: _station);
+    final size = fs.holderSize?.call(sha);
+    return {'ok': false, 'error': 'not held', if (tries.isNotEmpty) 'try': tries, 'size': ?size};
   }
 
   /// The SHA-256 hex a reference names, when it has the 7.7 shape.
