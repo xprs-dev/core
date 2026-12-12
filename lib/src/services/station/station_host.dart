@@ -46,6 +46,7 @@ import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_sig.dart';
 import 'station_api.dart';
+import 'station_visitors.dart';
 import 'station_visits.dart';
 
 /// The key for a callsign: what the core heard, or this node's own. A node
@@ -74,8 +75,14 @@ WebChatApi stationWebChatApi({
   KeyValueStore? store,
   Map<String, bool> hostSwitches = const {},
   bool Function(String peer)? isLocalPeer,
-}) =>
-    WebChatApi(
+}) {
+  // The owner's figures of who visits: kept beside the station's settings;
+  // the owners' own visits are not counted.
+  StationVisitors.instance
+    ..attach(store)
+    ..isOwner = (c) =>
+        DeviceIdentity.instance.ready && DeviceIdentity.instance.owners().contains(c);
+  return WebChatApi(
       devices: () => XprsMonitor.instance.devicesForApi(),
       publicRows: archivePublicRows,
       cursor: () => XprsArchive.instance.cursor,
@@ -99,6 +106,9 @@ WebChatApi stationWebChatApi({
       // the node may be their mailbox (12.7, 13.0.2).
       onVisitor: (call, {required local}) =>
           MeshService.instance.visitorHeard(call, local: local),
+      // Who visits the page, and how often: the owner's figures.
+      onPeer: StationVisitors.instance.request,
+      onProven: StationVisitors.instance.proven,
       holdersOf: XprsArchive.instance.holdersFor,
       keepersOf: (c) => XprsHistoryServer.tryFor(c, selfBase: StationHost.instance.selfCall()),
       offerMailbox: MeshService.instance.offerMailbox,
@@ -221,6 +231,7 @@ WebChatApi stationWebChatApi({
           LogService.instance.add('station: advertising a kept file failed: $e');
         }
       };
+}
 
 class StationHost {
   StationHost._();

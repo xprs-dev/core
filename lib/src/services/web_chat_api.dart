@@ -232,6 +232,11 @@ class WebChatApi {
   /// so they are in `hears:` and a holder of their mail learns where they are.
   final void Function(String call, {required bool local})? onVisitor;
 
+  /// Every request at this door, by peer (StationVisitors counts visits),
+  /// and a peer's proof of who it is.
+  final void Function(String peer)? onPeer;
+  final void Function(String peer, String call)? onProven;
+
   /// Who holds mail for a callsign, in preference order (13.12,
   /// XprsArchive.holdersFor): the session reply's `holders`. A visitor this
   /// station serves and who has not declared yet is held here.
@@ -428,6 +433,8 @@ class WebChatApi {
     this.staffFileMax = defaultStaffFileMax,
     this.receiveFrom,
     this.onVisitor,
+    this.onPeer,
+    this.onProven,
     this.holdersOf,
     this.keepersOf,
     this.offerMailbox,
@@ -610,6 +617,7 @@ class WebChatApi {
       String method, String path, Map<String, String> query, String body,
       {String peer = '', Uint8List? raw, String? range}) async {
     if (peer.isNotEmpty && visitors.add(peer)) onVisitors?.call(visitors.length);
+    onPeer?.call(peer);
     if (method == 'GET' && path == '/api/services') {
       await borrowMaps();
       return _services();
@@ -1014,6 +1022,7 @@ class WebChatApi {
     _sessions[token] = (call: call, until: t.add(sessionLife));
     // The visitor is at this station's ear now, through the page.
     onVisitor?.call(call, local: isLocalPeer(peer));
+    onProven?.call(peer, call);
     // Where their mail is kept (13.12), and the offer to keep it here when
     // nobody does yet (12.7): the page answers the offer with a signed
     // declaration, and the next session sees the holder, not the offer.
