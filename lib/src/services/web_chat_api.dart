@@ -3075,6 +3075,11 @@ class WebChatApi {
     return WebChatReply(200, {
       'ok': true,
       'admin': admin,
+      // The people this station belongs to (11.9, as its `s:policy` answer
+      // says on the air): a person's page opened through one of their
+      // devices checks it is theirs here. A phone has them from its first
+      // start; an administrator only once somebody claimed it on the page.
+      'owners': stationOwners(),
       'you': you,
       'local': local,
       // Who could claim now: nobody holds it and the asker is on the network.

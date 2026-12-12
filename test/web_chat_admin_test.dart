@@ -93,6 +93,14 @@ void main() {
     expect((r.json['page'] as Map)['tabs'], contains('station'));
   });
 
+  test('anyone reads who the station belongs to, with no admin claimed', () async {
+    final r = await make(owners: ['X1ALIC']).handle('GET', '/api/admin', {}, '', peer: internet);
+    expect(r.json['admin'], isNull);
+    expect(r.json['owners'], ['X1ALIC']);
+    final none = await make().handle('GET', '/api/admin', {}, '', peer: internet);
+    expect(none.json['owners'], isEmpty);
+  });
+
   test('with no admin, a proven visitor on the network claims it', () async {
     final a = make();
     final s = await session(a, 'X1ALIC', _alice, lan);
