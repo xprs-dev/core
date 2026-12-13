@@ -38,7 +38,7 @@ import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_files.dart';
 import '../xprs/xprs_history_server.dart';
-import '../xprs/xprs_folder.dart' show xprsFileRefOf;
+import '../xprs/xprs_folder.dart' show xprsFileRefOf, xprsFileShaOf;
 import '../xprs/xprs_id.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_packet.dart';
@@ -60,6 +60,7 @@ import 'collection_job_io.dart';
 import 'collection_state_io.dart';
 import 'collection_stats_io.dart';
 import 'collection_names.dart';
+import 'collection_thumb.dart';
 import 'collection_ref.dart';
 import 'collection_served_io.dart';
 import '../xprs/xprs_web_link.dart';
@@ -303,6 +304,14 @@ class XprsCollectionShelf {
   /// at its door and was not let in (callsign -> when). A collection in
   /// [_members] is private, with no members or many.
   final Map<String, Map<String, int>> _members = {};
+
+  /// Own collections made public again: their roster, asks and links are
+  /// kept for when they are made private once more, and nothing of them is
+  /// checked meanwhile.
+  final Set<String> _public = {};
+
+  /// Whether own collection [p] (its absolute path) is private now.
+  bool _priv(String p) => _members.containsKey(p) && !_public.contains(p);
   final Map<String, Map<String, int>> _askedToSee = {};
 
   /// The folder a member of an own private collection was let into
@@ -389,6 +398,7 @@ class XprsCollectionShelf {
         for (final e in (priv['members'] as Map? ?? const {}).entries) {
           _members['${e.key}'] = Map<String, int>.from(e.value as Map);
         }
+        _public.addAll([for (final x in (priv['public'] as List? ?? const [])) '$x']);
         for (final e in (priv['asked'] as Map? ?? const {}).entries) {
           _askedToSee['${e.key}'] = Map<String, int>.from(e.value as Map);
         }
@@ -610,7 +620,7 @@ class XprsCollectionShelf {
           role: 'own',
           name: s?.name ?? p.split('/').last,
           news: _submissions[s?.id ?? '']?.length ?? 0,
-          private: _members.containsKey(p),
+          private: _priv(p),
           members: _members[p]?.length ?? 0,
           askedToSee: _askedToSee[p]?.length ?? 0,
           job: _jobs[File(p).absolute.path]?.toJson(),
@@ -966,6 +976,51 @@ class XprsCollectionShelf {
             _worker?.send('stop');
           }
         }());
+      case 'gone':
+        final id = m[1];
+        final paths = [for (final p in m[2] as List) p as String];
+        unawaited(() async {
+          try {
+            final n = await CollectionBookPool.instance.use(zxPath, (b) => b.removeRefs(paths, signKey: key));
+            job.removed += n;
+            _worker?.send(['ack', id]);
+          } catch (e) {
+            job.error = '$e';
+            _worker?.send('stop');
+          }
+        }());
+      case 'previews':
+        job.phase = 'previews';
+        job.thumbs = m[1] as int;
+        job.current = m[3] as String;
+        // Decoding pictures costs the battery like reading them does.
+        final decoded = m[2] as int;
+        if (!PowerState.instance.isPowered && decoded > job.thumbBytes) {
+          _batteryRead += decoded - job.thumbBytes;
+          if (_batteryRead >= batteryBytes && !job.cancelled) _pause(job);
+        }
+        job.thumbBytes = decoded;
+        _told(zxPath, job);
+      case 'thumbs':
+        final id = m[1];
+        final thumbs = [
+          for (final t in m[2] as List)
+            (
+              shaHex: (t as List)[0] as String,
+              width: t[1] as int,
+              height: t[2] as int,
+              jpg: t[3] as Uint8List,
+            ),
+        ];
+        unawaited(() async {
+          try {
+            await CollectionBookPool.instance.use(zxPath, (b) => b.addThumbs(thumbs, signKey: key));
+            _worker?.send(['ack', id]);
+          } catch (e) {
+            job.error = '$e';
+            _worker?.send('stop');
+          }
+        }());
       case 'left':
         // A source looked at whole: what it left out replaces what the
         // same source left out before (renamed since, or not).
@@ -983,6 +1038,7 @@ class XprsCollectionShelf {
       case 'end':
         job.failed = m[2] as int;
         _lastPerf = Map<String, int>.from(m[4] as Map);
+        job.added = _lastPerf['read'] ?? 0;
         _addPerf(_lastPerf);
         if (m[2] as int > 0) {
           LogService.instance.add('collections: ${job.name}: ${m[2]} files could not be read '
@@ -1113,7 +1169,7 @@ class XprsCollectionShelf {
   /// device (and its size and time when it was read), or null.
   ({String path, String disk, int size, int mtime})? _byRef(String shaHex) =>
       // A private collection's files are for its door alone.
-      _byRefIn(shaHex, (zx, _) => !_members.containsKey(zx));
+      _byRefIn(shaHex, (zx, _) => !_priv(zx));
 
   /// Where the file at [collectionPath] of own collection [zxPath] is on
   /// this device, or null: the file index's row for it (each file's own
@@ -1224,7 +1280,13 @@ class XprsCollectionShelf {
           final path = pathOf(id);
           final all = <({String path, int size, String ref, String? title})>[];
           if (path != null) {
-            _answer(req, _flagged(await CollectionBookPool.instance.use(path, (b) => b.level(prefix, max: pageMax))));
+            _answer(
+                req,
+                _flagged(await CollectionBookPool.instance.use(path, (b) async {
+                  final level = await b.level(prefix, max: pageMax);
+                  await _thumbsOf(b, level);
+                  return level;
+                })));
             return;
           } else {
             for (final f in XprsCollectionFollows.instance.follows) {
@@ -1241,6 +1303,40 @@ class XprsCollectionShelf {
           _fail(req, e);
         }
       }());
+
+  /// Each picture of [level] that has a thumbnail in its catalog gets
+  /// `"thumb"`: the thumbnail, taken out of the catalog once into
+  /// [thumbDir] (by its picture's hash), for a screen to draw.
+  Future<void> _thumbsOf(XprsCollectionBook b, Map<String, Object?> level) async {
+    final rows = [
+      for (final e in (level['files'] as List? ?? const []))
+        if (e is Map && collectionThumbable('${e['name']}')) e,
+    ];
+    if (rows.isEmpty) return;
+    final dir = Directory(thumbDir);
+    for (final e in rows) {
+      final sha = xprsFileShaOf('${e['ref']}');
+      if (sha == null) continue;
+      final f = File('${dir.path}/$sha.jpg');
+      if (await f.exists()) {
+        e['thumb'] = f.path;
+        continue;
+      }
+      final jpg = await b.thumbOf(sha);
+      if (jpg == null) continue;
+      try {
+        await dir.create(recursive: true);
+        final part = File('${f.path}.part');
+        await part.writeAsBytes(jpg, flush: true);
+        await part.rename(f.path);
+        e['thumb'] = f.path;
+      } catch (_) {}
+    }
+  }
+
+  /// Where thumbnails taken out of catalogs are kept for screens: a cache,
+  /// the catalogs keep them.
+  String get thumbDir => '$dir/thumbs';
 
   /// A level as [browse] answers it, each name this device does not accept
   /// in a torrent (collection_names.dart: somebody else's, or made before
@@ -1725,7 +1821,7 @@ class XprsCollectionShelf {
     if (keyOf(c).isEmpty) return 'the key of $c is not on this device';
     // A grant is said in the open (10.3): it would name the collection and
     // its people. Private collections get moderators with sealed grants.
-    if (_ownPathOf(c) case final p? when _members.containsKey(p)) {
+    if (_ownPathOf(c) case final p? when _priv(p)) {
       return 'a private collection has no moderators yet';
     }
     final k = keyFor(w.split('-').first);
@@ -1901,6 +1997,7 @@ class XprsCollectionShelf {
     _scopes.remove(p);
     _links.remove(p);
     _byLink.remove(p);
+    _public.remove(p);
     final wasPrivate = _members.remove(p) != null;
     final hadAsks = _askedToSee.remove(p) != null;
     if (wasPrivate || hadAsks) await _savePrivate();
@@ -1937,7 +2034,7 @@ class XprsCollectionShelf {
   /// nobody: its roster is its owner's).
   bool isPrivate(String zxPath) {
     final p = File(zxPath).absolute.path;
-    if (_members.containsKey(p)) return true;
+    if (_priv(p)) return true;
     for (final f in XprsCollectionFollows.instance.follows) {
       final k = f.keepPath;
       if (f.private && k != null && File(k).absolute.path == p) return true;
@@ -1953,7 +2050,7 @@ class XprsCollectionShelf {
   Future<void> _savePrivate() async {
     await CollectionState.at(dir).open();
     CollectionState.at(dir)
-        .put('private', {'members': _members, 'asked': _askedToSee, 'scopes': _scopes, 'links': _links, 'bylink': _byLink});
+        .put('private', {'members': _members, 'public': _public.toList(), 'asked': _askedToSee, 'scopes': _scopes, 'links': _links, 'bylink': _byLink});
   }
 
   static String _call(String c) => c.trim().toUpperCase().split('-').first;
@@ -2035,7 +2132,7 @@ class XprsCollectionShelf {
     final p = _ownPathOf(id);
     final w = rosterCall(who) ?? '';
     if (p == null) return 'not a collection made here';
-    if (!_members.containsKey(p)) return 'only a private collection is shared with people';
+    if (!_priv(p)) return 'only a private collection is shared with people';
     if (w.isEmpty) return '"${who.trim()}" is not a callsign, a group or an npub';
     if (w == _call(self())) return 'that is you';
     final group = w.startsWith('X5');
@@ -2102,20 +2199,18 @@ class XprsCollectionShelf {
   /// it is shared with) or public (anybody finds it, follows it and opens
   /// it in a browser). Made private: it is not announced again and its
   /// files are for its door alone; who fetched it before keeps what they
-  /// fetched. Made public: its roster, asks and invitation links go.
+  /// fetched. Made public: its roster, asks and invitation links are kept,
+  /// unused, and apply again when it is made private once more.
   /// Answers an error, or null.
   Future<String?> setPrivate(String id, bool private) async {
     final p = _ownPathOf(id);
     if (p == null) return 'not a collection made here';
-    if (private == _members.containsKey(p)) return null;
+    if (private == _priv(p)) return null;
     if (private) {
-      _members[p] = {};
+      _members[p] ??= {};
+      _public.remove(p);
     } else {
-      _members.remove(p);
-      _askedToSee.remove(p);
-      _scopes.remove(p);
-      _links.remove(p);
-      _byLink.remove(p);
+      _public.add(p);
     }
     await _savePrivate();
     for (final c in XprsServedCollection.served) {
@@ -2159,7 +2254,7 @@ class XprsCollectionShelf {
   Future<String> makeLink(String id, {String under = ''}) async {
     final p = _ownPathOf(id);
     if (p == null) throw StateError('not a collection made here');
-    if (!_members.containsKey(p)) throw StateError('only a private collection is shared with people');
+    if (!_priv(p)) throw StateError('only a private collection is shared with people');
     final folder = _folder(under) ?? (throw StateError('not a folder of it'));
     final r = Random.secure();
     final secret = base64Url.encode(List<int>.generate(16, (_) => r.nextInt(256))).replaceAll('=', '');
@@ -2420,8 +2515,15 @@ class CollectionJob {
   /// done (read, or known already).
   int files = 0, done = 0, failed = 0, bytes = 0, bytesDone = 0;
 
+  /// Files taken out (gone from their folder), thumbnails made, and the
+  /// bytes of pictures decoded whole for them.
+  int removed = 0, thumbs = 0, thumbBytes = 0;
+
+  /// Files read (new or changed), known when it ends.
+  int added = 0;
+
   /// While running: `looking` at the folder (how much is not known yet),
-  /// then `reading` what is new.
+  /// then `reading` what is new, then `previews` (thumbnails).
   String phase = '';
 
   /// The path in the collection of the file read last.
@@ -2447,6 +2549,7 @@ class CollectionJob {
   /// of files.
   double get fraction {
     if (phase == 'looking') return 0;
+    if (phase == 'previews') return 1;
     final f = files == 0 ? 1.0 : done / files;
     final b = bytes <= 0 ? f : bytesDone / bytes;
     return (f + b) / 2;
@@ -2464,6 +2567,9 @@ class CollectionJob {
         'bytesDone': bytesDone,
         'percent': (fraction * 100).floor().clamp(0, 100),
         if (current.isNotEmpty) 'current': current,
+        if (removed > 0) 'removed': removed,
+        if (added > 0) 'added': added,
+        if (thumbs > 0) 'thumbs': thumbs,
         if (error != null) 'error': error,
       };
 }

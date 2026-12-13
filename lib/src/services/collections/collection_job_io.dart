@@ -35,6 +35,7 @@ import 'package:crypto/crypto.dart' show Digest, sha256;
 
 import '../../storage/store_db.dart';
 import 'collection_names.dart';
+import 'collection_thumb.dart';
 
 /// What a job is asked to do: the collection, and each source (a folder or
 /// a file on disk, and the path in the collection it goes to).
@@ -54,6 +55,12 @@ void collectionFilesSchema(dynamic db) {
       'path TEXT, size INTEGER, mtime INTEGER, PRIMARY KEY (zx, seq))');
   db.execute('CREATE TABLE IF NOT EXISTS walks (zx TEXT PRIMARY KEY, walked INTEGER, '
       'files INTEGER, bytes INTEGER, known INTEGER, knownBytes INTEGER, readTo INTEGER)');
+  // What a walk found, so a file listed before and not found again is taken
+  // out once the walk is whole.
+  db.execute('CREATE TABLE IF NOT EXISTS seen (zx TEXT, path TEXT, PRIMARY KEY (zx, path))');
+  // The pictures whose thumbnail is in the collection (ok 1) or could not be
+  // made here (ok 0), so neither is made again.
+  db.execute('CREATE TABLE IF NOT EXISTS thumbs (zx TEXT, sha BLOB, ok INTEGER, PRIMARY KEY (zx, sha))');
 }
 
 /// Starts a job's worker. [onMessage] gets what it says (see [_work]);
@@ -108,6 +115,13 @@ Future<({Isolate iso, SendPort to})> collectionJobSpawn(
 /// - `['hash', id, [disk, ...]]` (with [hostHash]), answered with
 ///   `['hashed', id, [shaHex or null, ...]]`, or `['hashed', id, null]`
 ///   when the host cannot (this worker hashes from then on)
+/// - `['gone', id, [path, ...]]` once every source was looked at whole: files
+///   listed before under a source that was read and not found again,
+///   answered with `['ack', id]` once they are out of the collection
+/// - `['previews', done, bytes, current]` while it makes thumbnails (pictures
+///   done, bytes of pictures decoded whole)
+/// - `['thumbs', id, [[shaHex, width, height, jpg], ...]]`, answered with
+///   `['ack', id]` once they are in the collection
 /// - `['left', from, count, [why, ...]]` once a source is looked at whole:
 ///   how many names in it the torrent does not accept (collection_names.dart)
 ///   and why, for the first twenty
@@ -218,6 +232,133 @@ Future<void> _work(List a) async {
       return true;
     }
 
+    // ── thumbnails, a batch at a time (at most 100 or 4 MiB), written into
+    // the collection by the main isolate before they are noted here ──
+    Future<void> makeThumbs() async {
+      final known = db.prepare('SELECT COUNT(*) AS n FROM thumbs WHERE zx = ? AND sha = ?');
+      final made = <(String, int, int, Uint8List)>[];
+      final failedShas = <String>[];
+      var madeBytes = 0, decoded = 0, doneN = 0;
+      Future<bool> send() async {
+        if (made.isEmpty && failedShas.isEmpty) return true;
+        if (made.isNotEmpty) {
+          final id = ++batchId;
+          final done = Completer<void>();
+          acks[id] = done;
+          to.send(['thumbs', id, [for (final m in made) [m.$1, m.$2, m.$3, m.$4]]]);
+          try {
+            await done.future;
+          } catch (_) {
+            made.clear();
+            failedShas.clear();
+            return false;
+          }
+        }
+        db.transaction(() {
+          for (final m in made) {
+            db.execute('INSERT OR REPLACE INTO thumbs (zx, sha, ok) VALUES (?, ?, 1)', [zx, _bytesOf(m.$1)]);
+          }
+          for (final h in failedShas) {
+            db.execute('INSERT OR REPLACE INTO thumbs (zx, sha, ok) VALUES (?, ?, 0)', [zx, _bytesOf(h)]);
+          }
+        });
+        made.clear();
+        failedShas.clear();
+        madeBytes = 0;
+        return true;
+      }
+
+      var last = '';
+      final asked = <String>{};
+      try {
+        while (!stop) {
+          final page = db.select(
+              'SELECT path, disk, size, sha FROM files WHERE zx = ? AND path > ? ORDER BY path LIMIT 200',
+              [zx, last]);
+          if (page.isEmpty) break;
+          for (final r in page) {
+            if (stop) break;
+            last = r['path'] as String;
+            if (!collectionThumbable(last)) continue;
+            final shaHex = _hexOf(r['sha']);
+            if (shaHex.isEmpty || !asked.add(shaHex)) continue;
+            if ((known.select([zx, r['sha']]).first['n'] as num) > 0) continue;
+            final t = _thumbOfFile(r['disk'] as String, r['size'] as int, (n) => decoded += n);
+            if (t == null) {
+              failedShas.add(shaHex);
+            } else {
+              made.add((shaHex, t.width, t.height, t.jpg));
+              madeBytes += t.jpg.length;
+            }
+            doneN++;
+            if (time()) {
+              to.send(['previews', doneN, decoded, last]);
+              await Future<void>.delayed(Duration.zero);
+            }
+            if ((made.length >= 100 || madeBytes >= 4 << 20) && !await send()) return;
+          }
+        }
+        to.send(['previews', doneN, decoded, last]);
+        await send();
+      } finally {
+        known.dispose();
+      }
+    }
+
+    // ── what is gone: listed before, under a source that was read, not
+    // found again (a source that is not there, a card taken out, takes
+    // nothing out) ──
+    final readRoots = <String>[];
+    Future<void> takeOutGone() async {
+      bool underRead(String disk) =>
+          readRoots.any((r) => disk == r || disk.startsWith(r.endsWith('/') ? r : '$r/'));
+      final seenQ = db.prepare('SELECT COUNT(*) AS n FROM seen WHERE zx = ? AND path = ?');
+      var last = '';
+      final gone = <(String, Object?)>[];
+      Future<bool> send() async {
+        if (gone.isEmpty) return true;
+        final id = ++batchId;
+        final done = Completer<void>();
+        acks[id] = done;
+        to.send(['gone', id, [for (final g in gone) g.$1]]);
+        try {
+          await done.future;
+        } catch (_) {
+          gone.clear();
+          return false;
+        }
+        db.transaction(() {
+          for (final g in gone) {
+            db.execute('DELETE FROM files WHERE zx = ? AND path = ?', [zx, g.$1]);
+            final other = db.select('SELECT 1 AS one FROM files WHERE zx = ? AND sha = ? LIMIT 1', [zx, g.$2]);
+            if (other.isEmpty) db.execute('DELETE FROM thumbs WHERE zx = ? AND sha = ?', [zx, g.$2]);
+          }
+        });
+        gone.clear();
+        return true;
+      }
+
+      try {
+        while (!stop) {
+          final page = db.select(
+              'SELECT path, disk, sha FROM files WHERE zx = ? AND path > ? ORDER BY path LIMIT 500', [zx, last]);
+          if (page.isEmpty) break;
+          for (final r in page) {
+            last = r['path'] as String;
+            if (!underRead(r['disk'] as String)) continue;
+            if ((seenQ.select([zx, last]).first['n'] as num) > 0) continue;
+            gone.add((last, r['sha']));
+          }
+          if (gone.length >= 500 && !await send()) return;
+          await Future<void>.delayed(Duration.zero);
+        }
+        if (!stop) await send();
+      } finally {
+        seenQ.dispose();
+        db.execute('DELETE FROM seen WHERE zx = ?', [zx]);
+      }
+    }
+
     // ── looking ──
     final walk = db.select('SELECT walked, files, bytes, known, knownBytes, readTo FROM walks WHERE zx = ? LIMIT 1', [zx]);
     var after = walk.isEmpty ? -1 : (walk.first['readTo'] as int? ?? -1);
@@ -241,6 +382,23 @@ Future<void> _work(List a) async {
       to.send(['looking', 0, 0, 0]);
       // Nothing listed by reference on this device yet: nothing to compare.
       final empty = db.select('SELECT 1 AS one FROM files LIMIT 1').firstOrNull == null;
+      // Listed here before: what the walk does not find again is taken out.
+      final listedBefore =
+          db.select('SELECT 1 AS one FROM files WHERE zx = ? LIMIT 1', [zx]).firstOrNull != null;
+      db.execute('DELETE FROM seen WHERE zx = ?', [zx]);
+      final seen = <String>[];
+      void writeSeen() {
+        if (seen.isEmpty) return;
+        db.transaction(() {
+          for (var i = 0; i < seen.length; i += 100) {
+            final rows = seen.skip(i).take(100).toList();
+            db.execute('INSERT OR IGNORE INTO seen (zx, path) VALUES '
+                '${List.filled(rows.length, '(?, ?)').join(', ')}', [for (final p in rows) ...[zx, p]]);
+          }
+        });
+        seen.clear();
+      }
+
       final mineQ = db.prepare('SELECT size, mtime FROM files WHERE zx = ? AND path = ? LIMIT 1');
       final beforeQ = db.prepare('SELECT size, mtime, sha FROM files WHERE disk = ? LIMIT 1');
       var yieldAt = DateTime.now().millisecondsSinceEpoch;
@@ -253,10 +411,14 @@ Future<void> _work(List a) async {
           if (leftOut++ < 20) leftSome.add('$rel: $why');
         }
 
+        if (FileSystemEntity.typeSync(from, followLinks: false) != FileSystemEntityType.notFound) {
+          readRoots.add(File(from).absolute.path);
+        }
         for (final chunk in _walk(from, at, fail, left)) {
           if (stop) break;
           for (final f in chunk) {
             found++;
+            if (listedBefore) seen.add(f.path);
             bytes += f.size;
             // Two keyed reads, prepared once: listed here already, or read
             // before under another name. (zx reads an `IN (...)` list as a
@@ -285,6 +447,7 @@ Future<void> _work(List a) async {
             }
           }
           if (todo.length >= 2000) writeTodo();
+          if (seen.length >= 2000) writeSeen();
           if (batchFull()) {
             writeTodo();
             await flush();
@@ -300,8 +463,10 @@ Future<void> _work(List a) async {
         if (!stop) to.send(['left', from, leftOut, leftSome]);
       }
       writeTodo();
+      writeSeen();
       mineQ.dispose();
       beforeQ.dispose();
+      if (!stop && listedBefore) await takeOutGone();
       perf['looked'] = found;
       perf['lookMs'] = ms() - lookAt - perf['ackMs']!;
       if (!stop) {
@@ -400,6 +565,9 @@ Future<void> _work(List a) async {
       to.send(['reading', done, found, bytesDone, bytes, current]);
     }
     await flush();
+
+    // ── thumbnails: each picture listed by reference that has none yet ──
+    if (!stop) await makeThumbs();
     if (pause) {
       // Paused (waiting for a charger): what was read is listed, and what
       // is left stays in `todo` for the next job to read on from.
@@ -522,6 +690,28 @@ Future<String?> _hash(String disk, void Function(int) bytes, void Function(Strin
     return sink.value.toString();
   } catch (e) {
     fail('$disk: $e');
+    return null;
+  } finally {
+    raf?.closeSync();
+  }
+}
+
+/// The thumbnail of the picture at [disk] ([size] bytes): its EXIF one when
+/// it has a good one (its first bytes read), else the whole picture decoded
+/// ([decoded] told how many bytes); null when neither works.
+CollectionThumb? _thumbOfFile(String disk, int size, void Function(int) decoded) {
+  RandomAccessFile? raf;
+  try {
+    raf = File(disk).openSync();
+    final head = raf.readSync(size < collectionThumbHead ? size : collectionThumbHead);
+    final exif = collectionThumbFromExif(head);
+    if (exif != null) return exif;
+    if (size > collectionThumbSourceMax) return null;
+    raf.setPositionSync(0);
+    final all = raf.readSync(size);
+    decoded(size);
+    return collectionThumbOf(all);
+  } catch (_) {
     return null;
   } finally {
     raf?.closeSync();

@@ -1785,3 +1785,26 @@ known is skipped. Unasked (an open, `PowerState.addForegroundListener`) it
 looks only past `rescanAfter` and up to `rescanFilesMax` files; Refresh asks
 regardless. Removed files are not taken out (the catalog has no removal of
 listed references yet).
+
+## A picture's thumbnail: `collection_thumb.dart` + the catalog's `zx_media` (2026-12-13)
+
+`collectionThumbFromExif(head)` takes the JPEG thumbnail a camera already put
+in EXIF (first 128 KiB of the file, no decode of the photo) when it is at
+least 150 px and of the photo's shape; `collectionThumbOf(bytes)` decodes and
+scales to 320 px (package:image, orientation baked in). Both are pure and run
+on a worker (the collection job's `previews` phase). Thumbnails live in the
+torrent's own catalog, zx's `zx_media` table, kind `thumbnail`, keyed by the
+picture's SHA-256 (`XprsCollectionBook.addThumbs` / `thumbOf` / `thumbedAll`),
+signed in a version like everything else, so followers get them with the
+catalog. Screens get a file path (`XprsCollectionShelf._thumbsOf`, a cache
+under `<collections>/thumbs/`); browsers get `?thumb=1` on the file API
+(`XprsServedCollection.thumbFor`). Reuse for any file list that should show
+pictures small: never a new thumbnail store.
+
+## Taking files out of a catalog: `XprsCollectionBook.removeRefs` (2026-12-13)
+
+Removes paths in one signed version, notes each in `xprs_gone` (so
+`changesSince` reports them `deleted` to followers), drops a thumbnail no
+other path shares and shrinks `xprs_dirs` up the tree. A refresh calls it for
+files gone from a source folder that is still there (a missing card removes
+nothing: `rescan` skips sources that are not on disk).

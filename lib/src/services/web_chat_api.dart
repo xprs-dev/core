@@ -716,6 +716,9 @@ class WebChatApi {
     }
     if (path.startsWith(filePath) && fileStore != null) {
       final ref = path.substring(filePath.length);
+      if ((method == 'GET' || method == 'HEAD') && query['thumb'] == '1') {
+        return _thumbGet(ref, query['session']);
+      }
       if (method == 'GET' || method == 'HEAD') return _fileGet(ref, query['session']);
       if (method == 'POST') return _filePut(ref, raw, peer, query);
     }
@@ -1276,12 +1279,14 @@ class WebChatApi {
     // `t:file` with its title and description in `m:`; only on rows this
     // reader was given.
     final about = await XprsHistoryServer.instance.collectionAbout?.call(x6) ?? const {};
+    final thumbed = await XprsHistoryServer.instance.collectionThumbed?.call(x6) ?? const <String>{};
     final rows = [
       for (final p in lines.take(torrentLinesMax))
         {
           'type': p.type,
           'wire': p.encode(),
           if (about[xprsFileShaOf(p['file'] ?? '') ?? ''] case final a?) 'about': a.encode(),
+          if (thumbed.contains(xprsFileShaOf(p['file'] ?? '') ?? '-')) 'thumb': 1,
         },
     ];
     return WebChatReply(200, {
@@ -1460,6 +1465,22 @@ class WebChatApi {
   }
 
   /// The bytes of a held file, to whoever may have them ([_mayFetch]).
+  /// A picture's thumbnail (`?thumb=1`), from the catalog of a torrent held
+  /// here: to whoever may fetch the picture itself (a private torrent's to
+  /// its members' sessions).
+  Future<WebChatReply> _thumbGet(String ref, String? session) async {
+    final sha = _refSha(ref);
+    if (sha == null) return const WebChatReply(400, {'ok': false, 'error': 'not a file reference'});
+    final thumb = XprsHistoryServer.instance.collectionThumb;
+    final member = _memberFile(sha, session) != null;
+    final jpg = thumb == null ? null : await thumb(sha, private: member);
+    if (jpg == null) return const WebChatReply(404, {'ok': false, 'error': 'no thumbnail here'});
+    return WebChatReply.bytes(200, jpg, 'image/jpeg', headers: {
+      'Cache-Control': member ? 'private, max-age=86400' : 'public, max-age=86400',
+      'X-Content-Type-Options': 'nosniff',
+    });
+  }
+
   Future<WebChatReply> _fileGet(String ref, String? session) async {
     WebChatReply no(int status, String why) =>
         WebChatReply(status, {'ok': false, 'error': why});

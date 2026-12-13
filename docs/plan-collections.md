@@ -570,6 +570,27 @@ asked of the archivers; (3) holders' observations and the ranking;
 (4) piece lists in the catalog and the multi-holder fetch; (5) partial
 holders seed; (6) the wapp shows the sources; (7) the bench again.
 
+## 2f. Thumbnails and metadata travel in the catalog (owner, 2026-12-13)
+
+A torrent's .zx catalog is where everything about its files is kept:
+titles, descriptions, tags (`zx_meta`) and thumbnails (`zx_media`, kind
+`thumbnail`, one 320 px JPEG per picture keyed by its SHA-256). Nothing about
+a file lives beside the catalog.
+
+- **Made once, on the job's worker**, after reading: the EXIF thumbnail a
+  camera wrote when it is good enough, else the picture decoded and scaled
+  (`collection_thumb.dart`). Same battery budget as hashing. A refresh makes
+  the missing ones, so older torrents get them too.
+- **Signed in a version**, so followers and keepers have them with the
+  catalog and draw them without fetching a picture.
+- **Screens** get a file path (a cache taken out of the catalog); **browsers**
+  get `GET /api/xprs/file/<ref>?thumb=1` under the picture's own access
+  check. A grid loads thumbnails; the picture itself only in the viewer.
+- **A refresh also removes** what left its source folder (`xprs_gone`, told
+  to followers as deleted); a source folder that is not there removes nothing.
+- **Making a torrent public keeps its access list**, unused, for when it is
+  made private again.
+
 ## 3. On the wire: existing XPRS words only
 
 No new word and no new value is needed (owner, 2026-11-30). Each need below

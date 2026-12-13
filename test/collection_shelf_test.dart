@@ -34,6 +34,9 @@ import 'package:xprs_core/src/services/collections/collection_served_io.dart' sh
 import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsNowTs;
 import 'package:reticulum/reticulum.dart' show XprsCrypto;
 import 'dart:math' show Random;
+import 'package:image/image.dart' as img;
+import 'package:xprs_core/src/services/collections/collection_pool_io.dart';
+import 'package:xprs_core/src/services/collections/collection.dart';
 import 'package:xprs_core/src/storage/store_db.dart' show openStoreDb;
 
 void main() {
@@ -1011,11 +1014,19 @@ void main() {
     expect(await shelf.setPrivate(x6, false), isNull);
     expect(shelf.list().single.private, isFalse);
     expect(await XprsServedCollection.historyAnswer(x6, '', null), isNotNull);
+    expect(shelf.members(x6)['members'], hasLength(2), reason: 'kept while it is public');
     expect(await shelf.setPrivate(x6, true), isNull);
     expect(shelf.list().single.private, isTrue);
-    expect(shelf.members(x6)['members'], isEmpty, reason: 'a fresh roster');
     expect(await XprsServedCollection.historyAnswer(x6, '', null), isNull);
-    expect(await door(member, 'X1MEMB'), 404);
+    expect(await door(member, 'X1MEMB'), 200, reason: 'the same people as before');
+    expect(await door(stranger, 'X1STRG'), 404);
+    // Kept across a restart, public or not.
+    expect(await shelf.setPrivate(x6, false), isNull);
+    await shelf.stopForTest();
+    await shelf.start(dir: '${dir.path}/collections');
+    expect(shelf.list().single.private, isFalse);
+    expect(await shelf.setPrivate(x6, true), isNull);
+    expect(shelf.members(x6)['members'], hasLength(2));
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('two folders at the top of one torrent: both kept as its sources, each '
@@ -1072,4 +1083,81 @@ void main() {
     expect(about[sha]!['tag'], 'radio');
     expect(about[sha]!.type, 'file');
   });
+
+  test('Refresh takes out what was deleted from its folder, and followers are told', () async {
+    final src = Directory('${dir.path}/event')..createSync();
+    File('${src.path}/Day1/a.txt')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('first');
+    File('${src.path}/Day1/b.txt').writeAsStringSync('second');
+    File('${src.path}/Day2/c.txt')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('third');
+    shelf.create('c1', 'Event', src.path);
+    final id = (await result('c1'))['id'] as String;
+    await settled();
+    expect(shelf.list().single.files, 3);
+    final zx = shelf.list().single.path!;
+    final before = shelf.list().single.version;
+
+    File('${src.path}/Day1/b.txt').deleteSync();
+    Directory('${src.path}/Day2').deleteSync(recursive: true);
+    expect(await shelf.rescan(id, asked: true), isTrue);
+    await settled();
+    expect(shelf.list().single.files, 1);
+    shelf.browse('b1', id, '');
+    final top = await result('b1');
+    expect([for (final f in top['folders'] as List) (f as Map)['name']], ['Day1'],
+        reason: 'an emptied folder goes');
+    final changes = await CollectionBookPool.instance
+        .use(zx, (b) async => b.changesSince(before));
+    expect({for (final c in changes) if (c.kind == CollectionChangeKind.deleted) c.path},
+        {'Day1/b.txt', 'Day2/c.txt'});
+
+    // A source that is not there (a card taken out) takes nothing out.
+    final moved = Directory('${dir.path}/event-away');
+    src.renameSync(moved.path);
+    expect(await shelf.rescan(id, asked: true), isFalse, reason: 'nothing there to look at');
+    expect(shelf.list().single.files, 1);
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('each picture gets a thumbnail in the catalog: the owner draws it, a '
+      'browser gets it beside its row, a private one only with a session', () async {
+    final src = Directory('${dir.path}/photos')..createSync();
+    final big = img.Image(width: 1200, height: 800);
+    img.fill(big, color: img.ColorRgb8(30, 90, 140));
+    File('${src.path}/Trip/one.jpg')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(img.encodeJpg(big, quality: 80));
+    File('${src.path}/Trip/two.png').writeAsBytesSync(img.encodePng(img.Image(width: 600, height: 900)));
+    File('${src.path}/Trip/notes.txt').writeAsStringSync('not a picture');
+    shelf.create('c1', 'Photos', src.path);
+    final id = (await result('c1'))['id'] as String;
+    await settled();
+    final zx = shelf.list().single.path!;
+    final shaOne = sha256.convert(File('${src.path}/Trip/one.jpg').readAsBytesSync()).toString();
+    final t = await CollectionBookPool.instance.use(zx, (b) => b.thumbOf(shaOne));
+    expect(t, isNotNull);
+    final small = img.decodeJpg(t!)!;
+    expect([small.width, small.height], [320, 213]);
+    expect(await CollectionBookPool.instance.use(zx, (b) => b.thumbedAll()), hasLength(2));
+
+    shelf.browse('b1', id, 'Trip/');
+    final rows = {for (final f in (await result('b1'))['files'] as List) (f as Map)['name']: f};
+    expect(File(rows['one.jpg']!['thumb'] as String).readAsBytesSync(), t);
+    expect(rows['two.png']!['thumb'], isNotNull);
+    expect(rows['notes.txt']!['thumb'], isNull);
+
+    // Refreshed with nothing new: no thumbnail made twice.
+    final v = shelf.list().single.version;
+    await shelf.rescan(id, asked: true);
+    await settled();
+    expect(shelf.list().single.version, v);
+
+    // Served from the catalog, public: anybody; private: nobody anonymous.
+    expect(await XprsServedCollection.thumbFor(shaOne), t);
+    await shelf.setPrivate(id, true);
+    expect(await XprsServedCollection.thumbFor(shaOne), isNull);
+    expect(await XprsServedCollection.thumbFor(shaOne, private: true), t);
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }

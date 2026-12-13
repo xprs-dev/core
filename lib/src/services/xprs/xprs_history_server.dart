@@ -113,6 +113,15 @@ class XprsHistoryServer {
   /// collections.
   Future<Map<String, XprsPacket>> Function(String x6)? collectionAbout;
 
+  /// The pictures of torrent X6 that have a thumbnail in its catalog (their
+  /// SHA-256, hex), for the station API to say so beside their rows.
+  Future<Set<String>> Function(String x6)? collectionThumbed;
+
+  /// The thumbnail of the picture with SHA-256 [shaHex] from the catalog of
+  /// a torrent held here that lists it: public ones only unless
+  /// [private] (the asker was let in already), else null.
+  Future<Uint8List?> Function(String shaHex, {bool private})? collectionThumb;
+
   /// When a `q:identity` was last answered (once a minute at most).
   int _identityAnsweredMs = 0;
 

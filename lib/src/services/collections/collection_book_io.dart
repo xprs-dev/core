@@ -492,6 +492,138 @@ class XprsCollectionBook {
         await _afterWrite();
       });
 
+  /// Removed files listed by reference: what each version took out, so a
+  /// follower's [changesSince] says so (the rows themselves are gone).
+  static const String _goneTable = 'CREATE TABLE IF NOT EXISTS xprs_gone ('
+      'path TEXT PRIMARY KEY, generation INTEGER, sha256 BLOB, size INTEGER)';
+
+  /// Takes [paths] (files listed by reference) out of the catalog, in one
+  /// version signed by [signKey]: their rows, what was said of them, their
+  /// thumbnails when no other path has the same content, and their share of
+  /// every folder's count and weight. A path not listed is ignored.
+  Future<int> removeRefs(List<String> paths, {required String signKey}) =>
+      _serial(() async {
+        if (paths.isEmpty || !await _refs() || !await _dirs()) return 0;
+        final db = await ZxDatabaseAsync.open(path,
+            options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+        var removed = 0;
+        try {
+          final g = generation + 1;
+          await db.execute('BEGIN');
+          await db.execute(_goneTable);
+          final shrank = <String, ({int files, int bytes})>{};
+          for (final p in paths.toSet()) {
+            final r = (await db.execute(
+                    'SELECT size, sha256 FROM xprs_refs WHERE path = ? LIMIT 1', [p]))
+                .rows;
+            if (r.isEmpty) continue;
+            final size = (r.first[0] as num?)?.toInt() ?? 0;
+            final sha = r.first[1];
+            await db.execute('DELETE FROM xprs_refs WHERE path = ?', [p]);
+            await db.execute(
+                'INSERT OR REPLACE INTO xprs_gone (path, generation, sha256, size) VALUES (?, ?, ?, ?)',
+                [p, g, sha, size]);
+            // The same content elsewhere keeps its description and thumbnail.
+            final still = (await db.execute(
+                    'SELECT path FROM xprs_refs WHERE sha256 = ? LIMIT 1', [sha]))
+                .rows;
+            if (still.isEmpty) {
+              await db.execute('DELETE FROM zx_meta WHERE sha256 = ?', [sha]);
+              await db.execute("DELETE FROM zx_media WHERE sha256 = ? AND kind = 'thumbnail'", [sha]);
+            }
+            removed++;
+            var d = _dirOf(p);
+            while (true) {
+              final w = shrank[d];
+              shrank[d] = (files: (w?.files ?? 0) + 1, bytes: (w?.bytes ?? 0) + size);
+              if (d.isEmpty) break;
+              d = _dirOf(d.substring(0, d.length - 1));
+            }
+          }
+          for (final MapEntry(key: d, value: n) in shrank.entries) {
+            await db.execute(
+                'UPDATE xprs_dirs SET files = files - ?, bytes = coalesce(bytes, 0) - ? WHERE dir = ?',
+                [n.files, n.bytes, d]);
+            // A folder left empty is no folder (the top stays).
+            if (d.isNotEmpty) {
+              await db.execute('DELETE FROM xprs_dirs WHERE dir = ? AND files <= 0', [d]);
+            }
+          }
+          if (removed == 0) {
+            await db.execute('ROLLBACK');
+            return 0;
+          }
+          await db.execute('COMMIT');
+        } finally {
+          await db.close();
+        }
+        await _afterWrite();
+        return removed;
+      });
+
+  /// Keeps [thumbs] (by the picture's SHA-256, hex) in the catalog's
+  /// `zx_media` as kind `thumbnail`, in one version signed by [signKey].
+  Future<void> addThumbs(List<({String shaHex, Uint8List jpg, int width, int height})> thumbs,
+          {required String signKey}) =>
+      _serial(() async {
+        if (thumbs.isEmpty) return;
+        final db = await ZxDatabaseAsync.open(path,
+            options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+        try {
+          await db.execute('BEGIN');
+          for (final t in thumbs) {
+            await db.execute(
+                'INSERT OR REPLACE INTO zx_media (sha256, kind, n, width, height, mime, data) '
+                "VALUES (?, 'thumbnail', 0, ?, ?, 'image/jpeg', ?)",
+                [_bytesOfHex(t.shaHex), t.width, t.height, t.jpg]);
+          }
+          await db.execute('COMMIT');
+        } finally {
+          await db.close();
+        }
+        await _afterWrite();
+      });
+
+  /// The thumbnail of the picture with SHA-256 [shaHex], or null.
+  Future<Uint8List?> thumbOf(String shaHex) async {
+    try {
+      final r = await (await _db()).execute(
+          "SELECT data FROM zx_media WHERE sha256 = ? AND kind = 'thumbnail' AND n = 0 LIMIT 1",
+          [_bytesOfHex(shaHex)]);
+      final v = r.rows.firstOrNull?.first;
+      return v is Uint8List ? v : (v is List<int> ? Uint8List.fromList(v) : null);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The pictures that have a thumbnail (SHA-256, hex), at most [max].
+  Future<Set<String>> thumbedAll({int max = 5000}) async {
+    try {
+      final r = await (await _db()).execute(
+          "SELECT sha256 FROM zx_media WHERE kind = 'thumbnail' LIMIT ?", [max]);
+      return {for (final row in r.rows) _hexOf(row[0])};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// Which of [shas] (hex) have a thumbnail: one keyed read each.
+  Future<Set<String>> thumbed(Iterable<String> shas) async {
+    final out = <String>{};
+    try {
+      final db = await _db();
+      for (final s in shas) {
+        if (s.isEmpty) continue;
+        final r = await db.execute(
+            "SELECT 1 FROM zx_media WHERE sha256 = ? AND kind = 'thumbnail' AND n = 0 LIMIT 1",
+            [_bytesOfHex(s)]);
+        if (r.rows.isNotEmpty) out.add(s);
+      }
+    } catch (_) {}
+    return out;
+  }
+
   /// Adds and removes maintainers (npubs); only the admin's key may.
   /// Maintainers sign edits of their own (the write rule `maintainers`).
   Future<void> setMaintainers(
@@ -981,9 +1113,39 @@ class XprsCollectionBook {
           kind: CollectionChangeKind.added,
         ));
       }
+      if (await _hasGone()) {
+        final gone = await db.execute(
+            'SELECT x.path, x.generation, g.time, x.sha256, x.size FROM xprs_gone x '
+            'LEFT JOIN zx_generations g ON g.number = x.generation '
+            'WHERE x.generation > ?',
+            [generation]);
+        for (final row in gone.rows) {
+          final p = row[0] as String;
+          if (!collectionPathUnder(p, prefix)) continue;
+          out.add(CollectionChange(
+            path: p,
+            generation: (row[1] as num).toInt(),
+            time: _timeOf(row[2]),
+            shaHex: _hexOf(row[3]),
+            size: (row[4] as num?)?.toInt(),
+            kind: CollectionChangeKind.deleted,
+          ));
+        }
+      }
       out.sort((a, b) => a.generation.compareTo(b.generation));
     }
     return out;
+  }
+
+  /// Whether the catalog has the removals table (one that never removed a
+  /// file listed by reference has none).
+  Future<bool> _hasGone() async {
+    try {
+      await (await _db()).execute('SELECT path FROM xprs_gone LIMIT 1');
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// The files version [generation] wrote (added or changed), with their

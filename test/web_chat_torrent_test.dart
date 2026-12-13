@@ -72,6 +72,32 @@ void main() {
     expect(rows.last.containsKey('about'), isFalse);
   });
 
+  test('a picture with a thumbnail says so, and the thumbnail is served by its ref', () async {
+    final sha = List.filled(32, 'cd').join();
+    final ref = xprsFileRefOf(sha, 'jpg');
+    XprsHistoryServer.instance.collectionHistory = (r, only, since) async => [
+          XprsPacket.parse('t:file size:10 file:$ref m:Photos/one.jpg')!,
+          XprsPacket.parse('t:file size:183 file:DeF m:Notes.md')!,
+        ];
+    XprsHistoryServer.instance.collectionThumbed = (x6) async => {sha};
+    XprsHistoryServer.instance.collectionThumb =
+        (s, {bool private = false}) async => s == sha && !private ? Uint8List.fromList([0xFF, 0xD8, 1]) : null;
+    addTearDown(() {
+      XprsHistoryServer.instance.collectionThumbed = null;
+      XprsHistoryServer.instance.collectionThumb = null;
+    });
+    final a = make();
+    final r = await a.handle('GET', '/api/xprs/history', {'room': 'X6M9Q8'}, '');
+    final rows = (r.json['rows'] as List).cast<Map>();
+    expect(rows.first['thumb'], 1);
+    expect(rows.last.containsKey('thumb'), isFalse);
+    final t = await a.handle('GET', '/api/xprs/file/$ref', {'thumb': '1'}, '');
+    expect(t.status, 200);
+    expect(t.bytes, [0xFF, 0xD8, 1]);
+    final none = await a.handle('GET', '/api/xprs/file/${xprsFileRefOf(List.filled(32, 'ee').join(), 'jpg')}', {'thumb': '1'}, '');
+    expect(none.status, 404);
+  });
+
   test('one not held here is a 404', () async {
     final r = await make().handle('GET', '/api/xprs/history', {'room': 'X6ZZZZ'}, '');
     expect(r.status, 404);

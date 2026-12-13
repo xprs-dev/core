@@ -338,6 +338,8 @@ class XprsServedCollection implements AsyncRangedFileSource {
   static Future<List<XprsServedCollection>> startAll(List<String> paths) {
     XprsHistoryServer.instance.collectionHistory ??= historyAnswer;
     XprsHistoryServer.instance.collectionAbout ??= aboutFiles;
+    XprsHistoryServer.instance.collectionThumbed ??= thumbedFiles;
+    XprsHistoryServer.instance.collectionThumb ??= thumbFor;
     _archiversSub ??= MeshService.instance.archiversChanged
         .listen((_) => unawaited(reconfirmAll(force: true)));
     _learnedSub ??= RnsService.instance.peerLearned.listen(tellWhenReachable);
@@ -368,6 +370,27 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// collection [x6] held here as [_aboutFile] says it (7.7.1), by hash.
   /// Who may read which of them is the caller's: it adds one only to a row
   /// its reader was already given.
+  /// [XprsHistoryServer.collectionThumbed]: the pictures of torrent [x6]
+  /// with a thumbnail in its catalog.
+  static Future<Set<String>> thumbedFiles(String x6) async {
+    await _startingAll;
+    final c = _byX6[x6.toUpperCase()];
+    if (c == null || c._stopped) return const {};
+    return CollectionBookPool.instance.use(c.path, (b) => b.thumbedAll());
+  }
+
+  /// [XprsHistoryServer.collectionThumb]: the thumbnail of picture
+  /// [shaHex] from a torrent held here (a private one only when [private]).
+  static Future<Uint8List?> thumbFor(String shaHex, {bool private = false}) async {
+    await _startingAll;
+    for (final c in served) {
+      if (c._stopped || (c.private && !private)) continue;
+      final t = await CollectionBookPool.instance.use(c.path, (b) => b.thumbOf(shaHex));
+      if (t != null) return t;
+    }
+    return null;
+  }
+
   static Future<Map<String, XprsPacket>> aboutFiles(String x6) async {
     await _startingAll;
     final c = _byX6[x6.toUpperCase()];
@@ -396,6 +419,8 @@ class XprsServedCollection implements AsyncRangedFileSource {
   Future<void> start() async {
     XprsHistoryServer.instance.collectionHistory ??= historyAnswer;
     XprsHistoryServer.instance.collectionAbout ??= aboutFiles;
+    XprsHistoryServer.instance.collectionThumbed ??= thumbedFiles;
+    XprsHistoryServer.instance.collectionThumb ??= thumbFor;
     _onVersion = XprsCollectionBook.versions
         .where((v) => v.path == path)
         .listen((_) => unawaited(refresh()));
