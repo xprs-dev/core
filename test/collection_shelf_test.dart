@@ -24,7 +24,8 @@ import 'package:xprs_core/src/services/log_service.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
-import 'package:reticulum/reticulum.dart' show NostrCrypto;
+import 'package:reticulum/reticulum.dart' show NostrCrypto, NostrKeyGenerator;
+import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
 import 'dart:typed_data';
 import 'package:xprs_core/src/services/power_state.dart';
 import 'package:xprs_core/src/services/xprs/xprs_files.dart';
@@ -927,5 +928,148 @@ void main() {
     await shelf.stopForTest();
     expect(rows(), 0);
     await shelf.start(dir: '${dir.path}/collections');
+  });
+
+  test('shared by npub or with a group (its members let in by its record); '
+      'a cut npub or a word is refused; who sees it changes after it was made', () async {
+    BigInt key(int seed) {
+      final r = Random(seed);
+      var d = BigInt.zero;
+      for (var i = 0; i < 31; i++) {
+        d = (d << 8) | BigInt.from(r.nextInt(256));
+      }
+      return d + BigInt.one;
+    }
+
+    String hex(Uint8List b) => [for (final x in b) x.toRadixString(16).padLeft(2, '0')].join();
+    final friend = key(21), member = key(22), stranger = key(23), group = key(24);
+    final friendNpub = NostrCrypto.encodeNpub(hex(XprsCrypto.publicKeyXOnly(friend)));
+    final friendCall = NostrKeyGenerator.deriveCallsign(friendNpub);
+    final keys = {
+      friendCall: XprsCrypto.publicKeyXOnly(friend),
+      'X1MEMB': XprsCrypto.publicKeyXOnly(member),
+      'X1STRG': XprsCrypto.publicKeyXOnly(stranger),
+      'X5CLUB': XprsCrypto.publicKeyXOnly(group),
+    };
+    shelf.keyFor = (c) => keys[c];
+    shelf.self = () => 'X1OWNR';
+    final sealed = <String>[];
+    shelf.sendPrivate = (to, text) {
+      sealed.add(to);
+      return 'x';
+    };
+    final groups = XprsGroups.instance
+      ..clear()
+      ..keyResolver = (c) => keys[c];
+    addTearDown(() {
+      groups.clear();
+      groups.keyResolver = null;
+    });
+
+    final src = Directory('${dir.path}/club')..createSync();
+    File('${src.path}/one.jpg').writeAsStringSync('picture one');
+    shelf.create('c1', 'Club', src.path, private: true);
+    final x6 = (await result('c1'))['id'] as String;
+    await settled();
+
+    // What the field could not hold, and words, are nobody.
+    expect(await shelf.invite(x6, 'NPUB1HETMYG566TKSPTJ'), contains('not a callsign'));
+    expect(await shelf.invite(x6, 'hello there'), contains('not a callsign'));
+    expect(await shelf.invite(x6, 'X1OWNR'), 'that is you');
+    expect(sealed, isEmpty);
+
+    // A whole npub: the callsign its key derives, sent the line sealed.
+    expect(await shelf.invite(x6, friendNpub.toUpperCase()), isNull);
+    expect(sealed, [friendCall]);
+    expect([for (final m in shelf.members(x6)['members'] as List) (m as Map)['call']], [friendCall]);
+
+    // A group this device has no record of cannot be checked: refused.
+    expect(await shelf.invite(x6, 'X5CLUB'), contains('not known'));
+    final ts = xprsNowTs();
+    final grant = xprsSign(XprsPacket.parse('t:moderate f:X5CLUB d:X5CLUB ts:$ts grant:X1MEMB')!, group);
+    groups.offer(grant);
+    groups.offer(xprsSign(
+        XprsPacket.parse('t:moderate f:X1MEMB d:X5CLUB ts:$ts r:${xprsIdentifier(grant)} accept:member')!,
+        member));
+    expect(await shelf.invite(x6, 'x5club'), isNull);
+    expect(sealed, [friendCall], reason: 'a group is sent nothing');
+    final rows = {for (final m in shelf.members(x6)['members'] as List) (m as Map)['call']: m};
+    expect(rows['X5CLUB']?['group'], isTrue);
+
+    Future<int> door(BigInt d, String from) async => (await CollectionDoor.handle([
+          xprsSign(XprsPacket.of({'t': 'command', 'f': from, 'd': 'X1OWNR', 'ts': xprsNowTs(),
+                    'cmd': 'history', 'only': x6}), d)
+              .encode(),
+          0,
+          0,
+        ]))['s'] as int;
+    expect(await door(member, 'X1MEMB'), 200, reason: 'in the group');
+    expect(await door(friend, friendCall), 200, reason: 'named by npub');
+    expect(await door(stranger, 'X1STRG'), 404);
+
+    // Everyone now: on the open lanes, the roster gone. Private again: off.
+    expect(await shelf.setPrivate(x6, false), isNull);
+    expect(shelf.list().single.private, isFalse);
+    expect(await XprsServedCollection.historyAnswer(x6, '', null), isNotNull);
+    expect(await shelf.setPrivate(x6, true), isNull);
+    expect(shelf.list().single.private, isTrue);
+    expect(shelf.members(x6)['members'], isEmpty, reason: 'a fresh roster');
+    expect(await XprsServedCollection.historyAnswer(x6, '', null), isNull);
+    expect(await door(member, 'X1MEMB'), 404);
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('two folders at the top of one torrent: both kept as its sources, each '
+      "file opened from its own; Refresh lists what is new in either", () async {
+    final a = Directory('${dir.path}/trips')..createSync();
+    File('${a.path}/Lake/l1.jpg')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('lake one');
+    final b = Directory('${dir.path}/more')..createSync();
+    File('${b.path}/Hike/h1.jpg')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('hike one');
+    shelf.create('c1', 'Trips', a.path);
+    final id = (await result('c1'))['id'] as String;
+    await settled();
+    shelf.add('a1', id, b.path);
+    await result('a1');
+    await settled();
+    expect(shelf.list().single.files, 2);
+    expect({for (final s in shelf.sources(id)) s['disk']}, {a.absolute.path, b.absolute.path},
+        reason: 'the second folder at the top does not replace the first');
+    final zx = shelf.list().single.path!;
+    expect(shelf.diskOf(zx, 'Lake/l1.jpg'), File('${a.path}/Lake/l1.jpg').absolute.path);
+    expect(shelf.diskOf(zx, 'Hike/h1.jpg'), File('${b.path}/Hike/h1.jpg').absolute.path);
+
+    // Just looked at: an open does not look again; Refresh does.
+    expect(await shelf.rescan(id), isFalse);
+    File('${a.path}/Lake/l2.jpg').writeAsStringSync('lake two');
+    File('${b.path}/Hike/h2.jpg').writeAsStringSync('hike two');
+    expect(await shelf.rescan(id, asked: true), isTrue);
+    await settled();
+    expect(shelf.list().single.files, 4);
+
+    // Kept across a restart, under the new shape.
+    await shelf.stopForTest();
+    await shelf.start(dir: '${dir.path}/collections');
+    expect(shelf.sources(id).length, 2);
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('what its owner says a picture is reaches a browser beside its row (7.7.1)', () async {
+    final src = Directory('${dir.path}/day')..createSync();
+    File('${src.path}/a.jpg').writeAsStringSync('picture a');
+    File('${src.path}/b.jpg').writeAsStringSync('picture b');
+    shelf.create('c1', 'Day', src.path);
+    final id = (await result('c1'))['id'] as String;
+    await settled();
+    shelf.describeAs('d1', id, 'a.jpg', title: 'Morning at the antenna', tags: ['radio']);
+    await result('d1');
+    final x6 = XprsServedCollection.served.firstWhere((c) => c.path == shelf.list().single.path).x6!;
+    final about = await XprsServedCollection.aboutFiles(x6);
+    final sha = sha256.convert(utf8.encode('picture a')).toString();
+    expect(about.keys, [sha], reason: 'only the described file');
+    expect(about[sha]!['m'], 'Morning at the antenna');
+    expect(about[sha]!['tag'], 'radio');
+    expect(about[sha]!.type, 'file');
   });
 }

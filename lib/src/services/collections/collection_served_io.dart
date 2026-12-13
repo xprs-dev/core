@@ -337,6 +337,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// answered once it is done.
   static Future<List<XprsServedCollection>> startAll(List<String> paths) {
     XprsHistoryServer.instance.collectionHistory ??= historyAnswer;
+    XprsHistoryServer.instance.collectionAbout ??= aboutFiles;
     _archiversSub ??= MeshService.instance.archiversChanged
         .listen((_) => unawaited(reconfirmAll(force: true)));
     _learnedSub ??= RnsService.instance.peerLearned.listen(tellWhenReachable);
@@ -363,8 +364,38 @@ class XprsServedCollection implements AsyncRangedFileSource {
     return run;
   }
 
+  /// [XprsHistoryServer.collectionAbout]: each described file of the
+  /// collection [x6] held here as [_aboutFile] says it (7.7.1), by hash.
+  /// Who may read which of them is the caller's: it adds one only to a row
+  /// its reader was already given.
+  static Future<Map<String, XprsPacket>> aboutFiles(String x6) async {
+    await _startingAll;
+    final c = _byX6[x6.toUpperCase()];
+    if (c == null || c._stopped) return const {};
+    return CollectionBookPool.instance.use(c.path, (b) async {
+      final out = <String, XprsPacket>{};
+      for (final d in await b.described()) {
+        final f = d.meta;
+        final about = [
+          if ((f.title ?? '').trim().isNotEmpty) f.title!.trim(),
+          if ((f.description ?? '').trim().isNotEmpty) f.description!.trim(),
+        ].join(': ');
+        if (about.isEmpty) continue;
+        final tags = [for (final t in f.tags) _label(t)].where((t) => t.isNotEmpty);
+        out[d.shaHex] = XprsPacket.of({
+          't': 'file',
+          'file': xprsFileRefOf(d.shaHex, _ext(d.path)),
+          if (tags.isNotEmpty) 'tag': tags.join(','),
+          'm': about.replaceAll(RegExp(r'\s+'), ' '),
+        });
+      }
+      return out;
+    });
+  }
+
   Future<void> start() async {
     XprsHistoryServer.instance.collectionHistory ??= historyAnswer;
+    XprsHistoryServer.instance.collectionAbout ??= aboutFiles;
     _onVersion = XprsCollectionBook.versions
         .where((v) => v.path == path)
         .listen((_) => unawaited(refresh()));

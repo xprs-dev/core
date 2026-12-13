@@ -1754,3 +1754,34 @@ should travel between a person's devices (settings, lists) rides an
 existing signed publication of theirs and is decided there; the archiver
 list is the first (`t:mailbox hold:` with `since:` = when it was chosen,
 `xprsMailboxSince`; newer choice replaces, a default merges).
+
+## Who a roster names: `XprsCollectionShelf.rosterCall` (2026-12-13)
+
+A person typed into a "share with" field arrives as a callsign, a whole npub
+(any case) or a group's `X5`. `rosterCall` turns it into the callsign a
+roster keeps: the callsign as written (letters and digits, both, 3 to 12),
+the one `XprsPeople` knows the npub by, else the one its key derives; null
+for a word or a cut npub, so the field says what is wrong instead of saving
+a name nobody has. A roster entry that is an `X5` lets in each member of the
+group by its verified record (`XprsGroups.rosterOf`): access does not fail
+open as display does (`mayPost`). Reuse it for any list of people a device
+keeps (an archiver's `first:`, a bot's allow list).
+
+## A file's description beside a listing: `XprsCollectionBook.described` + `XprsServedCollection.aboutFiles` (2026-12-13)
+
+`described(prefix:)` reads every described file (zx_meta, title or
+description) in one keyed range; `aboutFiles(x6)` turns them into the 7.7.1
+`t:file … tag: m:<title: description>` by hash. The station API adds one to
+each torrent row its reader was already given (`about`), so a browser shows
+a picture's title. The follower's protocol rows are not changed (`m:` is
+their path there).
+
+## Look at a torrent's folders again: `XprsCollectionShelf.rescan` (2026-12-13)
+
+A torrent's sources are kept as `{folder on disk: place in it}` (several
+folders may share a place, the top included) and `rescan(id, asked:)`
+queues one job over all of them: new and changed files are listed, what is
+known is skipped. Unasked (an open, `PowerState.addForegroundListener`) it
+looks only past `rescanAfter` and up to `rescanFilesMax` files; Refresh asks
+regardless. Removed files are not taken out (the catalog has no removal of
+listed references yet).

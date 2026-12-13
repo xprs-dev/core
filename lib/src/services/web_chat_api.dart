@@ -64,7 +64,7 @@ import 'xprs/xprs_group_index.dart';
 import 'xprs/xprs_archive.dart' show XprsArchive;
 import 'xprs/xprs_file_acl.dart' show XprsFileAcl, XprsFileScope;
 import 'xprs/xprs_files.dart' show XprsFileServer, XprsHeldFile, xprsFileSha, xprsFileExt;
-import 'xprs/xprs_folder.dart' show xprsFileRefOf;
+import 'xprs/xprs_folder.dart' show xprsFileRefOf, xprsFileShaOf;
 import 'xprs/xprs_group_mirror.dart';
 import 'xprs/xprs_groups.dart';
 import 'xprs/xprs_id.dart';
@@ -1272,8 +1272,17 @@ class WebChatApi {
     if (lines == null) {
       return const WebChatReply(404, {'ok': false, 'error': 'that torrent is not here'});
     }
+    // A described file's row also carries what it is (7.7.1): `about`, a
+    // `t:file` with its title and description in `m:`; only on rows this
+    // reader was given.
+    final about = await XprsHistoryServer.instance.collectionAbout?.call(x6) ?? const {};
     final rows = [
-      for (final p in lines.take(torrentLinesMax)) {'type': p.type, 'wire': p.encode()},
+      for (final p in lines.take(torrentLinesMax))
+        {
+          'type': p.type,
+          'wire': p.encode(),
+          if (about[xprsFileShaOf(p['file'] ?? '') ?? ''] case final a?) 'about': a.encode(),
+        },
     ];
     return WebChatReply(200, {
       'ok': true,

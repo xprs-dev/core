@@ -24,7 +24,9 @@ import 'dart:typed_data';
 
 import '../../platform/core_host.dart';
 import '../../platform/off_thread.dart';
-import 'package:reticulum/reticulum.dart' show NostrCrypto;
+import 'package:reticulum/reticulum.dart' show NostrCrypto, NostrKeyGenerator;
+import '../people/xprs_people.dart';
+import '../xprs/xprs_groups.dart';
 
 import '../../profile/profile_service.dart';
 import '../../profile/storage_paths.dart';
@@ -224,11 +226,18 @@ class XprsCollectionShelf {
   final Map<String, ({String name, int version, int files, int? bytes, String id, int changed})> _seen = {};
   final Map<String, String> _results = {};
 
-  /// Where the files an own collection lists by reference are on this
-  /// device: archive -> path in the collection ('' the top, a folder, or
-  /// one file) -> its place on disk. Kept on the device only; the archive
+  /// Where the files an own collection lists by reference come from on
+  /// this device: archive -> each source on disk (a folder or one file) ->
+  /// its place in the collection ('' the top, a folder, or the file's own
+  /// path). Keyed by the source, so two folders may fill the same place.
+  /// What a rescan looks at again; kept on the device only, the archive
   /// never says (plan-collections §2c).
   final Map<String, Map<String, String>> _roots = {};
+
+  /// When each own collection's sources were last looked at whole (ms,
+  /// this run only): an open or a return to the app looks again only past
+  /// [rescanAfter].
+  final Map<String, int> _scannedMs = {};
 
   /// The work running now, by archive (absolute path).
   final Map<String, CollectionJob> _jobs = {};
@@ -339,8 +348,12 @@ class XprsCollectionShelf {
         if (p is String && await File(p).exists()) _own.add(p);
       }
       if (j is Map) {
-        for (final e in (j['roots'] as Map? ?? const {}).entries) {
-          _roots['${e.key}'] = Map<String, String>.from(e.value as Map);
+        final sources = j['sources'] as Map?;
+        for (final e in (sources ?? j['roots'] as Map? ?? const {}).entries) {
+          final m = Map<String, String>.from(e.value as Map);
+          // Saved before 2026-12-13 as place -> source, which kept one
+          // source per place: the same, turned round.
+          _roots['${e.key}'] = sources != null ? m : {for (final x in m.entries) x.value: x.key};
         }
         _pending.addAll([
           for (final x in (j['jobs'] as List? ?? const []))
@@ -418,6 +431,7 @@ class XprsCollectionShelf {
       await _look(p);
     }
     PowerState.instance.powered.addListener(_onPower);
+    PowerState.instance.addForegroundListener(_onForeground);
     _subs
       ..add(follows.changes.listen((_) => _listChanged()))
       ..add(XprsCollectionBook.versions.listen((v) async {
@@ -508,6 +522,7 @@ class XprsCollectionShelf {
   Future<void> stopForTest() async {
     CollectionStats.instance.flush();
     PowerState.instance.powered.removeListener(_onPower);
+    PowerState.instance.removeForegroundListener(_onForeground);
     _worker?.send('stop');
     _workerIso?.kill(priority: Isolate.immediate);
     _worker = null;
@@ -737,7 +752,7 @@ class XprsCollectionShelf {
             await _savePrivate();
           }
           _own.add(path);
-          _roots[path] = {'': File(folder).absolute.path};
+          _roots[path] = {File(folder).absolute.path: ''};
           await _look(path);
           // On the shelf, with its job, before the answer and before it is
           // served: whoever asks next sees it looking at the folder, before
@@ -765,7 +780,7 @@ class XprsCollectionShelf {
           final key = isDir
               ? base
               : (base.isEmpty ? from.split('/').last : '$base/${from.split('/').last}');
-          (_roots[path] ??= {})[key] = File(from).absolute.path;
+          (_roots[path] ??= {})[File(from).absolute.path] = key;
           _start(path, {'from': from, 'at': at, 'kind': 'add'});
           _answer(req, {'queued': _jobs[path]?.state == 'queued'});
         } catch (e) {
@@ -866,7 +881,7 @@ class XprsCollectionShelf {
       final w = await collectionJobSpawn(
           store: store,
           secret: storeSecretFor(store),
-          spec: CollectionJobSpec(zxPath, [(spec['from'] ?? '', spec['at'] ?? '')]),
+          spec: CollectionJobSpec(zxPath, _sourcesOfSpec(spec)),
           batchMax: batchMax,
           batchMs: batchMs,
           hostHash: CoreHost.hashFiles != null,
@@ -877,6 +892,20 @@ class XprsCollectionShelf {
     } catch (e) {
       _end(zxPath, job, 'failed', '$e');
     }
+  }
+
+  /// The sources a saved job looks at: a rescan's list, else its one
+  /// `from` at `at`.
+  static List<(String, String)> _sourcesOfSpec(Map<String, String> spec) {
+    final many = spec['sources'];
+    if (many != null) {
+      try {
+        return [
+          for (final x in jsonDecode(many) as List) ('${(x as List)[0]}', '${x[1]}'),
+        ];
+      } catch (_) {}
+    }
+    return [(spec['from'] ?? '', spec['at'] ?? '')];
   }
 
   /// What the worker of [job] says (see collection_job_io.dart).
@@ -1029,6 +1058,7 @@ class XprsCollectionShelf {
   Map<String, int> _lastPerf = {};
 
   void _end(String zxPath, CollectionJob job, String state, String? error) => unawaited(() async {
+        if (state == 'done') _scannedMs[File(zxPath).absolute.path] = DateTime.now().millisecondsSinceEpoch;
         if (state == 'paused') {
           // Waits for the charger, on the shelf: saved so a restart waits
           // too, and listed as it is so far.
@@ -1086,19 +1116,90 @@ class XprsCollectionShelf {
       _byRefIn(shaHex, (zx, _) => !_members.containsKey(zx));
 
   /// Where the file at [collectionPath] of own collection [zxPath] is on
-  /// this device, or null: the deepest place [_roots] knows for it.
+  /// this device, or null: the file index's row for it (each file's own
+  /// place, whichever folder it came from), else the deepest source whose
+  /// place holds it.
   String? diskOf(String zxPath, String collectionPath) {
-    final roots = _roots[File(zxPath).absolute.path];
+    final zx = File(zxPath).absolute.path;
+    try {
+      final db = _index ??= openStoreDb('$dir/$indexFile', pageSize: 4096);
+      final r = db.select('SELECT disk FROM files WHERE zx = ? AND path = ? LIMIT 1', [zx, collectionPath]);
+      if (r.isNotEmpty) return r.first['disk'] as String;
+    } catch (_) {}
+    final roots = _roots[zx];
     if (roots == null) return null;
-    String? best;
-    for (final k in roots.keys) {
+    String? best, bestAt;
+    for (final e in roots.entries) {
+      final k = e.value;
       final hit = k.isEmpty || collectionPath == k || collectionPath.startsWith('$k/');
-      if (hit && (best == null || k.length > best.length)) best = k;
+      if (hit && (bestAt == null || k.length > bestAt.length)) {
+        bestAt = k;
+        best = e.key;
+      }
     }
-    if (best == null) return null;
-    final at = roots[best]!;
-    if (collectionPath == best) return at;
-    return '$at/${best.isEmpty ? collectionPath : collectionPath.substring(best.length + 1)}';
+    if (best == null || bestAt == null) return null;
+    if (collectionPath == bestAt) return best;
+    return '$best/${bestAt.isEmpty ? collectionPath : collectionPath.substring(bestAt.length + 1)}';
+  }
+
+  /// The sources of own collection [id] on this device: `[{disk, at}]`,
+  /// what its Details show and a rescan looks at.
+  List<Map<String, String>> sources(String id) {
+    final p = _ownPathOf(id);
+    final roots = p == null ? null : _roots[File(p).absolute.path];
+    if (roots == null) return const [];
+    return [
+      for (final e in roots.entries) {'disk': e.key, 'at': e.value},
+    ]..sort((a, b) => '${a['at']}${a['disk']}'.compareTo('${b['at']}${b['disk']}'));
+  }
+
+  /// How long after a look an open or a return to the app looks again.
+  static const Duration rescanAfter = Duration(minutes: 15);
+
+  /// The most files an own collection may list for an open or a return to
+  /// the app to look at it by itself; a bigger one (a whole memory card)
+  /// is looked at when its owner asks (Refresh).
+  static const int rescanFilesMax = 20000;
+
+  /// Looks at every source of own collection [id] again: files added or
+  /// changed since are listed in a new version, as an Add would (the job
+  /// reads only what it has not read). [asked]: its owner tapped Refresh,
+  /// so it looks whatever its size and however recently it looked.
+  /// Answers whether a look was queued (false: one is running, nothing to
+  /// look at, or not due).
+  Future<bool> rescan(String id, {bool asked = false}) async {
+    final p = _ownPathOf(id);
+    if (p == null) return false;
+    final zx = File(p).absolute.path;
+    if (_jobs.containsKey(zx) || keyOf(id).isEmpty) return false;
+    if (!asked) {
+      final last = _scannedMs[zx] ?? 0;
+      if (DateTime.now().millisecondsSinceEpoch - last < rescanAfter.inMilliseconds) return false;
+      if ((_seen[zx]?.files ?? 0) > rescanFilesMax) return false;
+    }
+    final out = <List<String>>[];
+    for (final e in (_roots[zx] ?? const <String, String>{}).entries) {
+      final type = await FileSystemEntity.type(e.key);
+      if (type == FileSystemEntityType.directory) {
+        out.add([e.key, e.value]);
+      } else if (type == FileSystemEntityType.file) {
+        final at = e.value.contains('/') ? e.value.substring(0, e.value.lastIndexOf('/')) : '';
+        out.add([e.key, at]);
+      }
+    }
+    if (out.isEmpty) return false;
+    _scannedMs[zx] = DateTime.now().millisecondsSinceEpoch;
+    _start(zx, {'from': out.first[0], 'at': out.first[1], 'sources': jsonEncode(out), 'kind': 'rescan'});
+    return true;
+  }
+
+  /// The owner is back in the app: own collections not looked at lately
+  /// are looked at again ([rescan]), one job after another.
+  void _onForeground() {
+    for (final p in [..._own]) {
+      final id = _seen[File(p).absolute.path]?.id ?? '';
+      if (id.isNotEmpty) unawaited(rescan(id));
+    }
   }
 
   int _toldMs = 0;
@@ -1796,6 +1897,7 @@ class XprsCollectionShelf {
     if (p == null || !_own.contains(p)) return;
     _own.remove(p);
     _left.remove(File(p).absolute.path);
+    _roots.remove(File(p).absolute.path);
     _scopes.remove(p);
     _links.remove(p);
     _byLink.remove(p);
@@ -1856,6 +1958,42 @@ class XprsCollectionShelf {
 
   static String _call(String c) => c.trim().toUpperCase().split('-').first;
 
+  /// A callsign as a roster keeps it: letters and digits, both, 3 to 12.
+  static final RegExp _callShape = RegExp(r'^(?=.*[0-9])(?=.*[A-Z])[A-Z0-9]{3,12}$');
+
+  /// [who] as a roster names them: a callsign as written, or the one an
+  /// npub is known by here (the people's identities, XprsPeople), else the
+  /// one its key derives. Null when it is neither (a word, a cut npub).
+  static String? rosterCall(String who) {
+    final t = who.trim();
+    if (t.toLowerCase().startsWith('npub1')) {
+      final npub = t.toLowerCase();
+      try {
+        NostrCrypto.decodeNpub(npub);
+      } catch (_) {
+        return null;
+      }
+      for (final c in XprsPeople.instance.valuesOf(npub, XprsIdType.callsign)) {
+        final u = _call(c);
+        if (_callShape.hasMatch(u)) return u;
+      }
+      return NostrKeyGenerator.deriveCallsign(npub);
+    }
+    final c = _call(t);
+    return _callShape.hasMatch(c) ? c : null;
+  }
+
+  /// Whether [call] is a member of group [group] (an `X5`) by its verified
+  /// record here: a member, a moderator or its admin. A group whose record
+  /// this device cannot check lets nobody in (access is not display: it
+  /// does not fail open as [XprsGroups.mayPost] does).
+  static bool _inGroup(String group, String call) {
+    final r = XprsGroups.instance.rosterOf(group);
+    if (!r.verified) return false;
+    final role = r.roles[call] ?? XprsRole.none;
+    return role == XprsRole.member || role == XprsRole.mod || role == XprsRole.admin;
+  }
+
   /// Who own private collection [id] is shared with, and who asked to see
   /// it: `{"members":[{call,since}],"asked":[{call,at}]}`.
   Map<String, Object?> members(String id) {
@@ -1872,6 +2010,7 @@ class XprsCollectionShelf {
             ...r,
             if (under[r['call']] != null) 'under': under[r['call']],
             if (_byLink[p]?.containsKey(r['call']) ?? false) 'by': 'link',
+            if ('${r['call']}'.startsWith('X5')) 'group': true,
           },
       ],
       'asked': rows(_askedToSee[p] ?? const {}, 'at'),
@@ -1894,16 +2033,24 @@ class XprsCollectionShelf {
   /// '' the whole of it.
   Future<String?> invite(String id, String who, {String under = ''}) async {
     final p = _ownPathOf(id);
-    final w = _call(who);
+    final w = rosterCall(who) ?? '';
     if (p == null) return 'not a collection made here';
     if (!_members.containsKey(p)) return 'only a private collection is shared with people';
-    if (w.isEmpty || w == _call(self())) return 'whose callsign?';
+    if (w.isEmpty) return '"${who.trim()}" is not a callsign, a group or an npub';
+    if (w == _call(self())) return 'that is you';
+    final group = w.startsWith('X5');
+    if (group && !XprsGroups.instance.rosterOf(w).verified) {
+      return 'group $w is not known on this device: follow it first, so who is in it can be checked';
+    }
     final folder = _folder(under);
     if (folder == null) return 'not a folder of it';
     _let(p, w, folder);
     _byLink[p]?.remove(w);
     await _savePrivate();
     _listChanged();
+    // A group is not sent anything: its members open the torrent's link
+    // wherever they find it, and the door lets them in.
+    if (group) return null;
     final name = _seen[p]?.name ?? '';
     // The reference to what they may open: the torrent, or the folder.
     final ref = folder.isEmpty
@@ -1923,7 +2070,7 @@ class XprsCollectionShelf {
   /// them at once (what they fetched before stays theirs).
   Future<bool> removeMember(String id, String who) async {
     final p = _ownPathOf(id);
-    final w = _call(who);
+    final w = rosterCall(who) ?? _call(who);
     if (p == null) return false;
     final wasIn = _members[p]?.remove(w) != null;
     _scopes[p]?.remove(w);
@@ -1938,10 +2085,44 @@ class XprsCollectionShelf {
 
   /// What of private collection [zxPath] [from] may see: '' the whole of
   /// it, a folder (`Photos/Saturday/`), null nothing.
+  /// A group on the roster (`X5`) lets in each of its members, with the
+  /// folder the group was let into.
   String? _scopeOf(String zxPath, String from) {
     if (from == _call(self())) return '';
-    if (!(_members[zxPath]?.containsKey(from) ?? false)) return null;
-    return _scopes[zxPath]?[from] ?? '';
+    final roster = _members[zxPath];
+    if (roster == null) return null;
+    if (roster.containsKey(from)) return _scopes[zxPath]?[from] ?? '';
+    for (final g in roster.keys) {
+      if (g.startsWith('X5') && _inGroup(g, from)) return _scopes[zxPath]?[g] ?? '';
+    }
+    return null;
+  }
+
+  /// Makes own collection [id] private (seen only by the people and groups
+  /// it is shared with) or public (anybody finds it, follows it and opens
+  /// it in a browser). Made private: it is not announced again and its
+  /// files are for its door alone; who fetched it before keeps what they
+  /// fetched. Made public: its roster, asks and invitation links go.
+  /// Answers an error, or null.
+  Future<String?> setPrivate(String id, bool private) async {
+    final p = _ownPathOf(id);
+    if (p == null) return 'not a collection made here';
+    if (private == _members.containsKey(p)) return null;
+    if (private) {
+      _members[p] = {};
+    } else {
+      _members.remove(p);
+      _askedToSee.remove(p);
+      _scopes.remove(p);
+      _links.remove(p);
+      _byLink.remove(p);
+    }
+    await _savePrivate();
+    for (final c in XprsServedCollection.served) {
+      if (c.path == File(p).absolute.path) await c.refresh();
+    }
+    _listChanged();
+    return null;
   }
 
   /// Lets [who] into private collection [zxPath], the whole of it or
@@ -2166,7 +2347,7 @@ class XprsCollectionShelf {
 
   Future<void> _saveShelf() async {
     await CollectionState.at(dir).open();
-    CollectionState.at(dir).put('shelf', {'own': _own, 'roots': _roots, 'jobs': _pending, 'left': _left});
+    CollectionState.at(dir).put('shelf', {'own': _own, 'sources': _roots, 'jobs': _pending, 'left': _left});
   }
 
   static Map<String, Object?> _entryJson(CollectionEntry e) => {

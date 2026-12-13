@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:reticulum/reticulum.dart' show XprsCrypto;
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'package:xprs_core/src/services/web_chat_api.dart';
 import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
 import 'package:xprs_core/src/services/xprs/xprs_files.dart';
@@ -52,6 +53,23 @@ void main() {
     expect(rows.first['type'], 'file');
     expect('${rows.first['wire']}', contains('m:Photos/one.jpg'));
     expect(r.json['room'], 'X6M9Q8');
+  });
+
+  test('a described picture\'s row carries what it is (7.7.1), the others do not', () async {
+    final sha = List.filled(32, 'ab').join();
+    final ref = xprsFileRefOf(sha, 'jpg');
+    XprsHistoryServer.instance.collectionHistory = (r, only, since) async => [
+          XprsPacket.parse('t:file size:10 file:$ref m:Photos/one.jpg')!,
+          XprsPacket.parse('t:file size:183 file:DeF m:Notes.md')!,
+        ];
+    XprsHistoryServer.instance.collectionAbout = (x6) async => {
+          sha: XprsPacket.parse('t:file file:$ref tag:radio m:Morning at the antenna')!,
+        };
+    addTearDown(() => XprsHistoryServer.instance.collectionAbout = null);
+    final r = await make().handle('GET', '/api/xprs/history', {'room': 'X6M9Q8'}, '');
+    final rows = (r.json['rows'] as List).cast<Map>();
+    expect('${rows.first['about']}', contains('m:Morning at the antenna'));
+    expect(rows.last.containsKey('about'), isFalse);
   });
 
   test('one not held here is a 404', () async {

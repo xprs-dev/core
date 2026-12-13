@@ -236,6 +236,9 @@ class PowerState {
   void addForegroundListener(void Function() listener) =>
       _onForeground.add(listener);
 
+  void removeForegroundListener(void Function() listener) =>
+      _onForeground.remove(listener);
+
   /// Treat the device as `active` while [reason] holds — delivery in flight.
   void holdActive(String reason) {
     if (_active.add(reason)) _recompute();

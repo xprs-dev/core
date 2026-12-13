@@ -106,6 +106,13 @@ class XprsHistoryServer {
   Future<List<XprsPacket>?> Function(String x6, String who, int? sinceMs, {String invite})?
       memberCollectionHistory;
 
+  /// What the described files of collection [x6] are (XPRS.md 7.7.1): by
+  /// file hash (hex), a `t:file` with the title and description in `m:`
+  /// and its tags. What the station API adds to a torrent's rows, so a
+  /// browser shows a picture's title, not its filename. Set by the
+  /// collections.
+  Future<Map<String, XprsPacket>> Function(String x6)? collectionAbout;
+
   /// When a `q:identity` was last answered (once a minute at most).
   int _identityAnsweredMs = 0;
 

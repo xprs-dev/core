@@ -538,6 +538,32 @@ class XprsCollectionBook {
     ];
   }
 
+  /// What the described files under [prefix] are said to be (zx_meta,
+  /// what [setMeta] wrote): each with a title or a description, by hash
+  /// (hex), at most [max]. One keyed range read; a collection nobody
+  /// described answers nothing.
+  Future<List<({String shaHex, String path, CollectionMeta meta})>> described(
+      {String prefix = '', int max = 5000}) async {
+    final db = await _db();
+    try {
+      final r = await db.execute(
+          'SELECT sha256, path, title, description, tags FROM zx_meta '
+          'WHERE path >= ? AND path < ? AND (title IS NOT NULL OR description IS NOT NULL) LIMIT ?',
+          [prefix, '$prefix\u{10FFFF}', max]);
+      return [
+        for (final row in r.rows)
+          (
+            shaHex: _hexOf(row[0]),
+            path: '${row[1] ?? ''}',
+            meta: CollectionMeta(
+                title: row[2] as String?, description: row[3] as String?, tags: _tagsOf(row[4])),
+          ),
+      ];
+    } catch (_) {
+      return const []; // no zx_meta yet: nothing was described
+    }
+  }
+
   /// One folder level under [prefix] ('' or a folder ending in '/'): the
   /// folders directly in it with how many files each holds and what they
   /// weigh (`bytes`, all levels under it; absent while a catalog from
