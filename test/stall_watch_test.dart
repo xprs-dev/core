@@ -60,9 +60,9 @@ void main() {
     expect(w.slow, greaterThanOrEqualTo(3), reason: "five slow tasks, an outer run never counted twice");
   });
 
-  test('a slow timer is named by where it was created', () async {
+  test('a slow timer is named by where it was created (while recording)', () async {
     final lines = <String>[];
-    final w = StallWatch(report: lines.add, thresholdMs: 40);
+    final w = StallWatch(report: lines.add, recordEvery: 1, recordAtStart: const Duration(minutes: 2), thresholdMs: 40);
     await runZoned(() async {
       final done = Completer<void>();
       Timer(Duration.zero, () {
@@ -79,7 +79,7 @@ void main() {
   test('an unnamed slow callback turns on recording, and the next is named', () async {
     final lines = <String>[];
     final w = StallWatch(
-        report: lines.add, thresholdMs: 40, recordAtStart: Duration.zero);
+        report: lines.add, thresholdMs: 40, recordAtStart: Duration.zero, recordEvery: 1);
     await runZoned(() async {
       final c = StreamController<int>();
       final sub = c.stream.listen((_) => _busy(60)); // anonymous: no name
@@ -99,7 +99,7 @@ void main() {
 
   test('a listener registered at start is named when it is slow later', () async {
     final lines = <String>[];
-    final w = StallWatch(report: lines.add, thresholdMs: 40);
+    final w = StallWatch(report: lines.add, recordEvery: 1, recordAtStart: const Duration(minutes: 2), thresholdMs: 40);
     await runZoned(() async {
       final c = StreamController<int>();
       final sub = c.stream.listen((_) => _busy(60)); // registered at start
@@ -114,7 +114,7 @@ void main() {
 
   test('the minute says how busy it was and the biggest place', () async {
     final lines = <String>[];
-    final w = StallWatch(report: lines.add, thresholdMs: 1000);
+    final w = StallWatch(report: lines.add, recordEvery: 1, recordAtStart: const Duration(minutes: 2), thresholdMs: 1000);
     await runZoned(() async {
       final c = StreamController<int>();
       var n = 0;

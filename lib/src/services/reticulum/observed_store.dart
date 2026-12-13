@@ -278,6 +278,32 @@ class ObservedStore {
     }
   }
 
+  /// [op] answered on the store's thread when it runs, [here] otherwise:
+  /// the reads made at every start went through every node ever heard
+  /// (16,555 on TANK2), about 1.7 s of the main isolate in the seconds the
+  /// launcher appears (2026-12-13, performance.md 8.41).
+  Future<Object?> _soon(String op, Object? arg, Object? Function() here) async {
+    final w = _worker;
+    if (w != null && w.alive) return w.call(op, arg);
+    return here();
+  }
+
+  /// [loadFirstSeen] on the store's thread.
+  Future<Map<String, int>> loadFirstSeenSoon() async =>
+      ((await _soon('firstSeen', null, loadFirstSeen)) as Map? ?? const {}).cast<String, int>();
+
+  /// [namedPeers] on the store's thread.
+  Future<List<Map<String, Object?>>> namedPeersSoon({int limit = 256}) async => [
+        for (final r in (await _soon('namedPeers', limit, () => namedPeers(limit: limit))) as List? ?? const [])
+          (r as Map).cast<String, Object?>(),
+      ];
+
+  /// [topXprsPeers] on the store's thread.
+  Future<List<Map<String, Object?>>> topXprsPeersSoon({int limit = 64}) async => [
+        for (final r in (await _soon('topXprsPeers', limit, () => topXprsPeers(limit: limit))) as List? ?? const [])
+          (r as Map).cast<String, Object?>(),
+      ];
+
   /// [stats], counted on the store's thread when it runs (three of its five
   /// counts read every row), here otherwise.
   Future<Map<String, dynamic>> statsSoon() async {
@@ -350,6 +376,12 @@ class _ObservedTarget implements StoreWorkerTarget {
         return null;
       case 'stats':
         return st.stats();
+      case 'firstSeen':
+        return st.loadFirstSeen();
+      case 'namedPeers':
+        return st.namedPeers(limit: arg as int? ?? 256);
+      case 'topXprsPeers':
+        return st.topXprsPeers(limit: arg as int? ?? 64);
     }
     return null;
   }

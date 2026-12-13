@@ -38,6 +38,7 @@ import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_history_server.dart';
 import 'collection.dart';
 import 'collection_stats_io.dart';
+import '../../platform/off_thread.dart';
 import '../../profile/device_identity.dart';
 import 'collection_book_io.dart';
 import 'collection_pool_io.dart';
@@ -227,6 +228,23 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// hundreds of collections again. Null: announced at every start.
   static String? stateDir;
 
+  /// When each collection was last announced with `force` (ms).
+  static final Map<String, int> _forcedAtMs = {};
+
+  /// The device's key binding and Reticulum identity, signed once for ten
+  /// minutes: every collection's deposit carries them, and signing them
+  /// again for each one cost two signatures a collection.
+  static ({int at, List<String> wires})? _deviceWiresKept;
+  static List<String> _deviceWires() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final kept = _deviceWiresKept;
+    if (kept != null && now - kept.at < 600000) return kept.wires;
+    final pub = XprsPublisher.instance;
+    final w = [?pub.deviceIdentityWire(), ?pub.deviceReticulumWire()];
+    _deviceWiresKept = (at: now, wires: w);
+    return w;
+  }
+
   /// Says what the collection is, once per new version: one signed
   /// `t:file` naming it by its id, its size and file count, its name and
   /// `tag:collection`, aired and left with the archivers (12.3) as a
@@ -250,6 +268,10 @@ class XprsServedCollection implements AsyncRangedFileSource {
     final dev = DeviceIdentity.instance;
     final key = dev.ready ? dev.scalar : xprsProfileScalar();
     if (key == null) return;
+    // Forced again within two minutes (the archivers learned at start, then
+    // one of them reachable): the first one said it already.
+    final t0 = DateTime.now().millisecondsSinceEpoch;
+    if (force && t0 - (_forcedAtMs[myId] ?? -1 << 40) < 120000) force = false;
     final state = stateDir == null ? null : File('$stateDir/collections-announced.json');
     Map<String, dynamic> done = {};
     try {
@@ -275,14 +297,34 @@ class XprsServedCollection implements AsyncRangedFileSource {
     // no name. Only where its key is (made here).
     final c6 = x6;
     final keyFile = collectionKeyFileOf(path);
-    final whoWire = c6 == null ? null : collectionIdentity(c6, closed ? '' : about.name, keyFile: keyFile);
-    final holdWire = c6 == null ? null : collectionHolderDeclaration(c6, self, keyFile: keyFile);
+    // Every signature of it on a worker, in one go (pure-Dart Schnorr, about
+    // a tenth of a second each on a phone, five per announcement: it held
+    // the main isolate for seconds at every start, performance.md 8.38).
+    final k = c6 == null ? null : await _collectionKeyAsync(c6, keyFile);
+    final wires = await offThread(_announcementWires, {
+      'x6': c6,
+      'd': k?.d,
+      'npub': k?.npub,
+      'nick': closed ? '' : about.name,
+      'holder': self,
+      'closed': closed,
+      'self': self,
+      'id': myId,
+      'size': size,
+      'count': _count,
+      'name': about.name,
+      'description': about.description,
+      'key': key,
+      'ts': xprsNowTs(),
+    }, debugLabel: 'collection-announce');
+    final whoWire = wires[0], holdWire = wires[1];
     final declared = [?whoWire, ?holdWire];
+    _forcedAtMs[myId] = t0;
     if (closed) {
       if (holdWire == null) return;
       final pub = XprsPublisher.instance;
       pub.depositArchivers([
-        if (dev.ready) ...[?pub.deviceIdentityWire(), ?pub.deviceReticulumWire()],
+        if (dev.ready) ..._deviceWires(),
         ...declared,
       ], what: 'collection');
       done[myId] = {'g': 0, 'at': nowMs};
@@ -295,15 +337,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
       LogService.instance.add('collection $c6: its holder declared to the archivers');
       return;
     }
-    final wire = collectionAnnouncement(
-        self: self,
-        id: myId,
-        size: size,
-        count: _count,
-        name: about.name,
-        description: about.description,
-        ts: xprsNowTs(),
-        key: key);
+    final wire = wires[2];
     if (wire == null) return;
     await XprsPublisher.instance.publishWire(wire, verbatim: true);
     // The key goes first: an archiver checks the announcement against the
@@ -312,9 +346,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
     // heard on Bluetooth or the LAN); its Reticulum identity besides, so
     // the archivers it reaches the device through can reach it back.
     final pub = XprsPublisher.instance;
-    final keyFirst = dev.ready
-        ? [?pub.deviceIdentityWire(), ?pub.deviceReticulumWire()]
-        : const <String>[];
+    final keyFirst = dev.ready ? _deviceWires() : const <String>[];
     pub.depositArchivers([...keyFirst, ...declared, wire], what: 'collection');
     done[myId] = {'g': generation, 'at': nowMs};
     try {
@@ -889,9 +921,76 @@ String? collectionHolderDeclaration(String x6, String holder, {String? keyFile})
   return w.fits ? w.encode() : null;
 }
 
+/// Collection keys already worked out, by X6: reading a key file and
+/// deriving its public key is a curve multiplication, done once.
+final Map<String, ({BigInt d, String npub})> _collectionKeys = {};
+
+/// [_collectionKey] without blocking: the key file read and its public key
+/// derived on a worker, the first time only.
+Future<({BigInt d, String npub})?> _collectionKeyAsync(String x6, String? keyFile) async {
+  final kept = _collectionKeys[x6];
+  if (kept != null) return kept;
+  final keys = XprsGroupKeys.instance;
+  final d = keys.scalarFor(x6), npub = keys.npubFor(x6);
+  if (d != null && npub != null && npub.isNotEmpty) return _collectionKeys[x6] = (d: d, npub: npub);
+  if (keyFile == null) return null;
+  final r = await offThread(_keyOfFile, [x6, keyFile], debugLabel: 'collection-key');
+  if (r == null) return null;
+  return _collectionKeys[x6] = (d: BigInt.parse(r[0], radix: 16), npub: r[1]);
+}
+
+/// A collection's key file (an nsec) read: its secret (hex) and npub when
+/// it is the key of [a] = [x6, keyFile]; null otherwise. Runs on a worker.
+List<String>? _keyOfFile(List<String> a) {
+  try {
+    final f = File(a[1]);
+    if (!f.existsSync()) return null;
+    final hex = NostrCrypto.decodeNsec(f.readAsStringSync().trim());
+    final pub = NostrCrypto.derivePublicKey(hex);
+    if (collectionCallsignOf(pub) != a[0]) return null;
+    return [hex, NostrCrypto.encodeNpub(pub)];
+  } catch (_) {
+    return null;
+  }
+}
+
+/// What a collection's announcement signs, on a worker: its identity, its
+/// holder declaration (both with the collection's key, when here) and the
+/// `t:file` that says what it is ([collectionAnnouncement], the device's
+/// key; not for a private one). Plain values in, wires (or null) out.
+List<String?> _announcementWires(Map<String, Object?> a) {
+  final x6 = a['x6'] as String?, d = a['d'] as BigInt?, npub = a['npub'] as String?;
+  String? who, hold;
+  if (x6 != null && d != null && npub != null) {
+    final nick = (a['nick'] as String).trim().replaceAll(RegExp(r'\s+'), '_').replaceAll(':', '');
+    final w = xprsSign(
+        XprsPacket.of({'t': 'identity', 'f': x6, 'ts': a['ts'] as String, 'k': npub, if (nick.isNotEmpty) 'nick': nick}), d);
+    who = w.fits ? w.encode() : null;
+    final h = (a['holder'] as String).trim().toUpperCase();
+    if (h.isNotEmpty) {
+      final m = xprsSign(XprsPacket.of({'t': 'mailbox', 'f': x6, 'ts': a['ts'] as String, 'hold': h}), d);
+      hold = m.fits ? m.encode() : null;
+    }
+  }
+  final file = a['closed'] == true
+      ? null
+      : collectionAnnouncement(
+          self: a['self'] as String,
+          id: a['id'] as String,
+          size: a['size'] as int,
+          count: a['count'] as int,
+          name: a['name'] as String,
+          description: a['description'] as String,
+          ts: a['ts'] as String,
+          key: a['key'] as BigInt);
+  return [who, hold, file];
+}
+
 /// The key of collection [x6] when this device holds it: the group key
 /// store's (the app) or [keyFile]'s (a station).
 ({BigInt d, String npub})? _collectionKey(String x6, String? keyFile) {
+  final kept = _collectionKeys[x6];
+  if (kept != null) return kept;
   final keys = XprsGroupKeys.instance;
   var d = keys.scalarFor(x6);
   var npub = keys.npubFor(x6);
@@ -909,7 +1008,7 @@ String? collectionHolderDeclaration(String x6, String holder, {String? keyFile})
     } catch (_) {}
   }
   if (d == null || npub == null || npub.isEmpty) return null;
-  return (d: d, npub: npub);
+  return _collectionKeys[x6] = (d: d, npub: npub);
 }
 
 /// The signed `t:file` that says what a collection is (XPRS.md 7.7.1):

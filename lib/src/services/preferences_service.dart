@@ -1198,6 +1198,12 @@ class PreferencesService {
   void setWappFields(String wappId, String json) =>
       _prefs.setString('wapp.fields.$wappId', json);
 
+  // What the launcher listed at its last scan, per profile (JSON): drawn at
+  // once on the next start while the scan runs again.
+  String? launcherSnapshot(String profile) => _prefs.getString('launcher.snapshot.$profile');
+  void setLauncherSnapshot(String profile, String json) =>
+      _prefs.setString('launcher.snapshot.$profile', json);
+
   // Small per-wapp UI preferences (e.g. the Activity feed's All/Following/Saved
   // tab choice), keyed by wapp id so each wapp remembers its own.
   String? getWappUiPref(String wappId, String key) =>

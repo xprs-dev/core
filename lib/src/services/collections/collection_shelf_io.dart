@@ -1051,6 +1051,12 @@ class XprsCollectionShelf {
         _finished = null;
         _worker = null;
         _workerIso = null;
+        // Thumbnails were written without a version each: one now.
+        if (job.thumbs > 0) {
+          unawaited(CollectionBookPool.instance
+              .use(zxPath, (b) => b.reload())
+              .catchError((Object _) {}));
+        }
         _end(zxPath, job, state, error);
     }
   }

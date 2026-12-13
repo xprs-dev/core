@@ -2411,6 +2411,8 @@ class RnsService {
   String? observedStorePath;
   ObservedStore? _obStore;
   final Map<String, int> _firstSeenByHex = {}; // durable first-seen per id
+  /// The observed store's thread starting (null before the store opens).
+  Future<void>? _obWorkerUp;
   final Set<String> _obDirty = {}; // ids changed since the last flush
   Timer? _obFlushTimer;
   bool _obWroteSinceCount = false;
@@ -2501,8 +2503,10 @@ class RnsService {
     final st = _obStore;
     final f = _files;
     if (st == null || f == null || !_up) return;
-    final rows = st.topXprsPeers(limit: 64);
-    if (rows.isEmpty) return;
+    // On the store's thread, once it is up (performance.md 8.41).
+    await _obWorkerUp?.catchError((Object _) {});
+    final rows = await st.topXprsPeersSoon(limit: 64);
+    if (rows.isEmpty || !_up) return;
     final pubs = <Uint8List>[];
     for (final r in rows) {
       final pub = _bytesFromHex((r['pubkey'] as String?) ?? '');
@@ -2547,15 +2551,26 @@ class RnsService {
 
   /// Which service destination this announce is, or null if it's none we know.
   String? _classifyAnnounce(RnsIdentity id, Uint8List destHash) {
-    for (final (label, app, aspects) in _serviceTuples) {
-      if (RnsCrypto.constantTimeEquals(
-        destHash,
-        RnsDestination.hash(id, app, aspects),
-      )) {
-        return label;
-      }
+    final hashes = _serviceHashesOf(id);
+    for (var i = 0; i < hashes.length; i++) {
+      if (RnsCrypto.constantTimeEquals(destHash, hashes[i])) return _serviceTuples[i].$1;
     }
     return null;
+  }
+
+  /// Each service destination of an identity, in [_serviceTuples]' order,
+  /// worked out once per identity: nine hashes per announce, and the same
+  /// identities announce again and again (4% of the main isolate on TANK2,
+  /// 2026-12-13). Bounded, the oldest dropped first.
+  static final Map<String, List<Uint8List>> _serviceHashes = {};
+  static List<Uint8List> _serviceHashesOf(RnsIdentity id) {
+    final k = id.hexHash;
+    final kept = _serviceHashes[k];
+    if (kept != null) return kept;
+    if (_serviceHashes.length >= 2048) _serviceHashes.remove(_serviceHashes.keys.first);
+    return _serviceHashes[k] = [
+      for (final (_, app, aspects) in _serviceTuples) RnsDestination.hash(id, app, aspects),
+    ];
   }
 
   /// Fold one inbound announce into the observed registry. [wireHops] is the
@@ -5166,19 +5181,28 @@ class RnsService {
           final st = ObservedStore(observedStorePath!);
           if (st.open()) {
             _obStore = st;
-            _firstSeenByHex.addAll(st.loadFirstSeen());
-            // Known peers at once, without waiting for their announces.
-            _seedPeersFromStore();
-            // The batch write and the counts on the store's own thread.
-            unawaited(st.startWorker());
+            // The known peers (without waiting for their announces), the
+            // batch write, the counts and the first-seen map on the
+            // store's own thread, once it is up: started before them, or
+            // both were read here (performance.md 8.41).
             _obCountedMs = DateTime.now().millisecondsSinceEpoch;
-            unawaited(st.statsSoon().then((s) => _obStats = s));
+            unawaited((_obWorkerUp = st.startWorker()).then((_) async {
+              await _seedPeersFromStore();
+              // A node heard meanwhile was given "now"; the stored first
+              // sighting is older and wins.
+              (await st.loadFirstSeenSoon()).forEach((id, seen) {
+                final had = _firstSeenByHex[id];
+                if (had == null || seen < had) _firstSeenByHex[id] = seen;
+              });
+              LogService.instance.add('RNS: observed cache: ${_firstSeenByHex.length} known');
+              _obStats = await st.statsSoon();
+            }).catchError((Object _) {}));
             _obFlushTimer = Timer.periodic(
               const Duration(seconds: 20),
               (_) => _flushObserved(),
             );
             LogService.instance.add(
-              'RNS: observed cache at $observedStorePath (${_firstSeenByHex.length} known)',
+              'RNS: observed cache at $observedStorePath',
             );
           }
         }
@@ -6139,11 +6163,18 @@ class RnsService {
     _requests?.register(path, handler);
   }
 
+  /// The identity [_requests] was made for.
+  RnsIdentity? _requestsFor;
+
   RnsRequestServer? _ensureRequests() {
     final me = _id;
     if (me == null || _requestHandlers.isEmpty) return null;
-    final dest = RnsDestination.hash(me, _app, _aspectsWapp);
     final have = _requests;
+    // The same identity: the same destination, without hashing it again for
+    // every inbound packet (5% of the main isolate on TANK2, 2026-12-13).
+    if (have != null && identical(_requestsFor, me)) return have;
+    final dest = RnsDestination.hash(me, _app, _aspectsWapp);
+    _requestsFor = me;
     if (have != null && RnsCrypto.constantTimeEquals(have.destHash, dest)) return have;
     final r = RnsRequestServer(
       identity: me,
@@ -8767,11 +8798,11 @@ class RnsService {
   /// The XPRS peers the stored node list names, newest first: their keys
   /// into the cache and who they are into the people record, so a returning
   /// node can ask known posters at once instead of waiting for announces.
-  void _seedPeersFromStore() {
+  Future<void> _seedPeersFromStore() async {
     final st = _obStore;
     if (st == null) return;
     var n = 0;
-    for (final r in st.namedPeers(limit: _peerIdsMax ~/ 2).reversed) {
+    for (final r in (await st.namedPeersSoon(limit: _peerIdsMax ~/ 2)).reversed) {
       final pub = _hexToBytes('${r['pubkey'] ?? ''}');
       final call = '${r['callsign'] ?? ''}'.trim();
       if (pub == null || pub.isEmpty || call.isEmpty) continue;

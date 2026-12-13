@@ -946,16 +946,27 @@ class XprsIngest {
   /// raising "XPRS isn't responding". The work is the same; between items the
   /// event loop gets the isolate back, so the UI answers while it runs
   /// (architecture.md 2: nothing heavy on the UI isolate).
+  ///
+  /// Each batch's signatures are checked on the crypto worker first
+  /// ([xprsWarmVerdict]), so the re-bind's own check is a lookup: sliced
+  /// alone, the checks still kept the main isolate 45 to 55% busy for four
+  /// seconds of every start on TANK2, the seconds the launcher appears in
+  /// (2026-12-13, performance.md 8.41).
   static Future<int> rebindFromArchiveSliced(
-      {int limit = 200, int sliceMs = 10}) async {
+      {int limit = 200, int sliceMs = 10, int batch = 64}) async {
     var n = 0;
     try {
       final slice = Stopwatch()..start();
-      for (final r in _identityRowsOldestFirst(limit)) {
-        if (_rebindRow(r)) n++;
-        if (slice.elapsedMilliseconds >= sliceMs) {
-          await Future<void>.delayed(Duration.zero);
-          slice.reset();
+      final rows = _identityRowsOldestFirst(limit);
+      for (var i = 0; i < rows.length; i += batch) {
+        final part = rows.skip(i).take(batch).toList();
+        await Future.wait([for (final r in part) ?_warmRow(r)]);
+        for (final r in part) {
+          if (_rebindRow(r)) n++;
+          if (slice.elapsedMilliseconds >= sliceMs) {
+            await Future<void>.delayed(Duration.zero);
+            slice.reset();
+          }
         }
       }
     } catch (e) {
@@ -976,6 +987,28 @@ class XprsIngest {
           .query(types: const ['identity'], limit: limit)
           .reversed
           .toList();
+
+  /// The signature check [_rebindRow] would make, started on the crypto
+  /// worker; null when there is none to make (not an identity, bound
+  /// already, its verdict known).
+  static Future<void>? _warmRow(Map<String, dynamic> r) {
+    final wire = r['wire'];
+    if (wire is! String) return null;
+    final p = XprsPacket.parse(wire);
+    if (p == null || p.type != 'identity') return null;
+    final from = p['f'], npub = p['k'];
+    if (from == null || npub == null || !npub.startsWith('npub1')) return null;
+    if (_bound.contains('$from|$npub')) return null;
+    try {
+      final hex = NostrCrypto.decodeNpub(npub);
+      if (hex.length != 64) return null;
+      final pub = Uint8List.fromList(HEX.decode(hex));
+      if (xprsVerdictKnown(p, pub)) return null;
+      return xprsWarmVerdict(p, pub);
+    } catch (_) {
+      return null;
+    }
+  }
 
   static bool _rebindRow(Map<String, dynamic> r) {
     final wire = r['wire'];

@@ -18,10 +18,12 @@
  * obfuscated.
  *
  * An anonymous closure prints no name in a release (AOT) build, only its
- * type, and most timers are anonymous closures. So a timer also records
- * where it was created (a stack trace, at creation: timers are made rarely
- * enough for that to cost nothing that shows) and a slow timer is named by
- * that place: `timer from MeshService._startSweep (mesh_service.dart:1104)`.
+ * type, and most timers are anonymous closures. So a periodic timer records
+ * where it was created (a stack trace, at creation) and a slow one is named
+ * by that place: `timer from MeshService._startSweep (mesh_service.dart:1104)`.
+ * A one-shot timer does so only while recording (below): some are made per
+ * packet, and a stack trace each was 17% of the main isolate on TANK2
+ * (2026-12-13, performance.md 8.38).
  *
  * Anything else (a `then`, a stream listener, an await) has no creation of
  * its own to record, and recording where every callback is registered would
@@ -57,7 +59,8 @@ class StallWatch {
     this.label = 'main isolate',
     this.thresholdMs = 250,
     this.maxPerMinute = 20,
-    Duration recordAtStart = const Duration(minutes: 2),
+    Duration recordAtStart = Duration.zero,
+    this.recordEvery = 16,
   }) : _deepUntilMs = recordAtStart.inMilliseconds;
 
   /// Where a line goes (LogService.instance.add).
@@ -79,15 +82,27 @@ class StallWatch {
   /// callback, and how seldom that may start.
   final Duration deepFor = const Duration(minutes: 5);
   final Duration deepEvery = const Duration(minutes: 30);
-  /// Where callbacks come from is also recorded for the first minutes of
-  /// the process: a stream listener is registered once, at start, and a
-  /// slow one would otherwise never be named (seen on the C61 with beta.9:
-  /// `held 820ms by Closure: (dynamic) => Null`, every minute and a half).
+  /// Where callbacks come from can also be recorded for the first minutes
+  /// of the process ([recordAtStart]): a stream listener is registered once,
+  /// at start, and a slow one would otherwise never be named (seen on the
+  /// C61 with beta.9: `held 820ms by Closure: (dynamic) => Null`). Off by
+  /// default since 2026-12-13: a stack trace per await during start was 17%
+  /// of the main isolate's first minute on TANK2, while the app was at its
+  /// busiest and least responsive (performance.md 8.38). A debugging build
+  /// passes a duration.
   int _deepUntilMs;
   int _deepLastMs = -1 << 40;
   final Expando<StackTrace> _sites = Expando<StackTrace>('stall-watch-site');
 
   bool get _deep => _clock.elapsedMilliseconds < _deepUntilMs;
+
+  /// While recording, one registration in [recordEvery] is recorded: a
+  /// stack trace each was 17 to 19% of the main isolate on TANK2 (one per
+  /// await, one per packet's timer), and a callback slow enough to matter
+  /// comes back often enough to be among the recorded ones.
+  final int recordEvery;
+  int _recordTurn = 0;
+  bool get _record => _deep && (++_recordTurn % recordEvery) == 0;
 
   /// Callbacks timed, and how many crossed the threshold (status).
   int timed = 0;
@@ -104,7 +119,11 @@ class StallWatch {
   ZoneSpecification get spec => ZoneSpecification(
         createTimer: (Zone self, ZoneDelegate parent, Zone zone, Duration d,
             void Function() f) {
-          final site = StackTrace.current;
+          // Only while recording: a one-shot timer is made per packet in
+          // places (RnsService._onInbound), and a stack trace each was most
+          // of the watch's cost (performance.md 8.38). A slow timer that
+          // goes unnamed turns recording on, and the next one is named.
+          final site = _record ? StackTrace.current : null;
           return parent.createTimer(zone, d, () {
             // The callback Dart passes here already runs itself through the
             // zone (run, below): hand it the place, and let it report.
@@ -131,19 +150,19 @@ class StallWatch {
         registerCallback: <R>(Zone self, ZoneDelegate parent, Zone zone,
             R Function() f) {
           final r = parent.registerCallback<R>(zone, f);
-          if (_deep) _sites[r] = StackTrace.current;
+          if (_record) _sites[r] = StackTrace.current;
           return r;
         },
         registerUnaryCallback: <R, T>(Zone self, ZoneDelegate parent,
             Zone zone, R Function(T) f) {
           final r = parent.registerUnaryCallback<R, T>(zone, f);
-          if (_deep) _sites[r] = StackTrace.current;
+          if (_record) _sites[r] = StackTrace.current;
           return r;
         },
         registerBinaryCallback: <R, T1, T2>(Zone self, ZoneDelegate parent,
             Zone zone, R Function(T1, T2) f) {
           final r = parent.registerBinaryCallback<R, T1, T2>(zone, f);
-          if (_deep) _sites[r] = StackTrace.current;
+          if (_record) _sites[r] = StackTrace.current;
           return r;
         },
         run: <R>(Zone self, ZoneDelegate parent, Zone zone, R Function() f) {

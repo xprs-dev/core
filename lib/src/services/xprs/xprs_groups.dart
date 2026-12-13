@@ -451,18 +451,35 @@ class XprsGroups {
     return n;
   }
 
-  /// [hydrate] a slice at a time: each act is a signature check, so a few
-  /// hundred of them in one go froze the app at launch. The event loop gets
-  /// the isolate back between items.
-  Future<int> hydrateSliced(List<String> wires, {int sliceMs = 10}) async {
+  /// [hydrate] without checking signatures on this isolate: each batch's
+  /// verdicts are worked out on the crypto worker first ([xprsWarmVerdict]),
+  /// so [offer]'s check is a lookup. Sliced as well, for a verdict the worker
+  /// shed. Checked here, a few hundred acts held the main isolate for
+  /// seconds at every launch (17% of its first half minute on TANK2,
+  /// 2026-12-13, performance.md 8.41).
+  Future<int> hydrateSliced(List<String> wires, {int sliceMs = 10, int batch = 64}) async {
     var n = 0;
     final slice = Stopwatch()..start();
-    for (final w in wires) {
-      final p = XprsPacket.parse(w);
-      if (p != null && p.type == 'moderate' && offer(p)) n++;
-      if (slice.elapsedMilliseconds >= sliceMs) {
-        await Future<void>.delayed(Duration.zero);
-        slice.reset();
+    for (var i = 0; i < wires.length; i += batch) {
+      final acts = <XprsPacket>[
+        for (final w in wires.skip(i).take(batch))
+          if (XprsPacket.parse(w) case final p? when p.type == 'moderate') p,
+      ];
+      final resolve = keyResolver;
+      if (resolve != null) {
+        await Future.wait([
+          for (final p in acts)
+            if (resolve((p['f'] ?? '').trim().toUpperCase()) case final k
+                when !xprsVerdictKnown(p, k))
+              xprsWarmVerdict(p, k),
+        ]);
+      }
+      for (final p in acts) {
+        if (offer(p)) n++;
+        if (slice.elapsedMilliseconds >= sliceMs) {
+          await Future<void>.delayed(Duration.zero);
+          slice.reset();
+        }
       }
     }
     return n;

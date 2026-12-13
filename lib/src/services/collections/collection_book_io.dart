@@ -581,7 +581,10 @@ class XprsCollectionBook {
         } finally {
           await db.close();
         }
-        await _afterWrite();
+        // Not told as a new version per batch: each would be announced
+        // (signed, deposited). The job tells once when it ends (the shelf's
+        // `reload`).
+        await _afterWrite(tell: false);
       });
 
   /// The thumbnail of the picture with SHA-256 [shaHex], or null.

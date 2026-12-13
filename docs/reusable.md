@@ -1808,3 +1808,20 @@ Removes paths in one signed version, notes each in `xprs_gone` (so
 other path shares and shrinks `xprs_dirs` up the tree. A refresh calls it for
 files gone from a source folder that is still there (a missing card removes
 nothing: `rescan` skips sources that are not on disk).
+
+## A bulk replay of signed records: warm the verdicts first (2026-12-13)
+
+`XprsGroups.hydrateSliced` and `XprsIngest.rebindFromArchiveSliced` show the
+shape: take a batch (64, under the 512-entry verdict cache), start
+`xprsWarmVerdict` for each record whose `xprsVerdictKnown` is false, await
+them together, then replay the batch as before; the replay's `xprsVerify` is
+a lookup. Keep the slicing for verdicts the worker shed. Use it for any
+start-up or catch-up pass that re-reads stored signed packets
+(performance.md 8.41).
+
+## A store read at start: on the store's worker once it is up: `ObservedStore._soon` (2026-12-13)
+
+`_soon(op, arg, here)` answers on the store's thread when it runs and here
+otherwise; the caller awaits the worker's start first (`RnsService._obWorkerUp`)
+so the read is not made on main because it came too early. Add the op to the
+store's `StoreWorkerTarget.handle`.
