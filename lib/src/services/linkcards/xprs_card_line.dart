@@ -1,7 +1,9 @@
 /*
  * xprs_card_line — the one line of words a link card adds to a message:
- * "Title — summary", the page's own line breaks made spaces, a summary the
- * title already says left out, cut to [kCardLineMax] at a word.
+ * "> Title — summary", the page's own line breaks made spaces, a summary the
+ * title already says left out, cut to [kCardLineMax] at a word. It is a
+ * Markdown quote (2026-12-13), so every reader draws the page's words apart
+ * from the sender's own; a reader without Markdown still shows "> ".
  *
  * The one place that line is built: the app's chat box (LinkCards.withCard)
  * and a station answering the web chat page (WebChatApi /api/linkcard,
@@ -9,8 +11,11 @@
  * message. The message is then the sender's words, a blank line, this line.
  */
 
-/// The longest a card's line may be.
+/// The longest a card's line may be, its quote mark included.
 const int kCardLineMax = 200;
+
+/// What starts the line: a Markdown quote.
+const String kCardQuote = '> ';
 
 /// The card's line for [title] and [summary], or '' when there is nothing to
 /// say or it cannot be made to fit.
@@ -27,9 +32,11 @@ String xprsCardLine(String title, String summary) {
     s = '';
   }
   String build() => [if (t.isNotEmpty) t, if (s.isNotEmpty) s].join(' — ');
+  const max = kCardLineMax - kCardQuote.length;
   var line = build();
-  while (line.length > kCardLineMax && s.isNotEmpty) {
-    final cut = s.length - (line.length - kCardLineMax) - 1;
+  if (line.isEmpty) return '';
+  while (line.length > max && s.isNotEmpty) {
+    final cut = s.length - (line.length - max) - 1;
     if (cut < 20) {
       s = '';
     } else {
@@ -38,5 +45,5 @@ String xprsCardLine(String title, String summary) {
     }
     line = build();
   }
-  return line.length > kCardLineMax ? '' : line;
+  return line.length > max ? '' : '$kCardQuote$line';
 }
