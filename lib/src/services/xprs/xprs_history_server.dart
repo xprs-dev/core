@@ -1086,6 +1086,27 @@ class XprsHistoryServer {
         ..sort((a, b) =>
             ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
     }
+    // Where somebody says their mail is left (9.12) is served to whoever
+    // asks, private station or not: it is the routing fact a 404's `m:try`
+    // already names to anybody (holdersFor), and a station asking to join a
+    // group, or answering somebody, needs it from the one station that
+    // signed it -- a group's key holder is a private phone. Only the
+    // declarations of the callsign asked about.
+    if (ownOnly && kinds.contains('mailbox') && onlyBase.isNotEmpty) {
+      final have = {for (final r in raw) r['id']};
+      raw
+        ..addAll([
+          for (final r in archive.query(
+              sinceMs: sinceMs,
+              untilMs: untilMs,
+              from: onlyBase,
+              types: const ['mailbox'],
+              limit: 4))
+            if (have.add(r['id'])) r
+        ])
+        ..sort((a, b) =>
+            ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
+    }
     final more = raw.length > size;
     final covered = raw.take(size).toList();
     String? until;

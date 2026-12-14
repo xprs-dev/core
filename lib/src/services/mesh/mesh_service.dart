@@ -1215,6 +1215,8 @@ class MeshService {
           // the admin).
           ..stale = ((g) {
             if (!XprsGroupKeys.instance.holdsKey(g)) return false;
+            // Its mailbox does not name where this device pulls from now.
+            if (_groupMailboxIfCurrent(g) == null) return true;
             final lx = (XprsGroupAct.ownLx?.call() ?? '').toLowerCase();
             if (lx.length != 32) return false;
             return !XprsArchive.instance
@@ -1274,6 +1276,11 @@ class MeshService {
                   XprsArchive.instance.admit(fresh, bearer: 'local', own: true);
                 }
               }
+            }
+            // Where the key holder pulls from (9.12), signed afresh when no
+            // declaration on record names the archivers it uses now.
+            if (XprsGroupKeys.instance.holdsKey(g)) {
+              add(_groupMailboxIfCurrent(g) ?? _signGroupMailbox(g));
             }
             final acts = XprsGroupKeys.instance.actsFor(g);
             for (final w in acts.length > 96
@@ -3131,6 +3138,43 @@ class MeshService {
           selfBase: NostrCrypto.bareCallsign(tableCallsign), nowMs: now))
         if (!o.offGrid) o.callsign.trim().toUpperCase(),
     ];
+  }
+
+  /// The archivers a group this device holds the key of names in its
+  /// mailbox (9.12): the ones this device declares for itself (its own X3
+  /// first), then where the group's record is handed. Four at most.
+  List<String> _groupHolds() => [
+        ...XprsCatchup.instance.mailboxHoldCsv().split(','),
+        ...XprsGroupDeposit.instance.targets(),
+      ]
+          .map((c) => c.trim().toUpperCase())
+          .where((c) => c.isNotEmpty)
+          .toSet()
+          .take(4)
+          .toList();
+
+  /// The newest `t:mailbox` of [g] on record when it names [_groupHolds],
+  /// else null. One indexed read.
+  String? _groupMailboxIfCurrent(String g) {
+    final want = _groupHolds().join(',');
+    if (want.isEmpty) return '';
+    final rows = XprsArchive.instance
+        .query(types: const ['mailbox'], from: g, limit: 1);
+    if (rows.isEmpty) return null;
+    final w = '${rows.first['wire']}';
+    return XprsPacket.parse(w)?['hold'] == want ? w : null;
+  }
+
+  /// [g]'s mailbox signed now as the group, kept here and returned; null
+  /// without its key or anything to name.
+  String? _signGroupMailbox(String g) {
+    final scalar = XprsGroupKeys.instance.scalarFor(g);
+    if (scalar == null) return null;
+    final p = XprsGroupAct.mailbox(group: g, hold: _groupHolds(), scalar: scalar);
+    if (p == null) return null;
+    XprsArchive.instance.admit(p, bearer: 'local', own: true);
+    XprsArchive.instance.recordMailboxDecl(p);
+    return p.encode();
   }
 
   /// Where one spare copy may go: [_nearbyArchivers], unless the person

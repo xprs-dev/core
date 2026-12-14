@@ -94,6 +94,10 @@ class XprsGroupDeposit {
   int? _startedMs;
   /// An act was made since the last full look ([changed]).
   bool _hurry = false;
+  /// The groups [changed] named, looked at before the rest: a group made a
+  /// minute ago waited behind thirty others a turn each, and a request to
+  /// join it found no archiver that knew where it is read (2026-12-14).
+  final List<String> _first = [];
   bool _busy = false;
 
   /// How long the groups are left alone after a look that found nothing due.
@@ -152,7 +156,8 @@ class XprsGroupDeposit {
     _busy = true;
     try {
       final turn = Stopwatch()..start();
-      for (final g in groups?.call() ?? const <String>[]) {
+      final all = groups?.call() ?? const <String>[];
+      for (final g in <String>{..._first.where(all.contains), ...all}) {
         // The cheap test first (performance.md 8.26): a key read per
         // archiver, in memory.
         // Asked again on later looks until it has been handed over: the
@@ -192,6 +197,9 @@ class XprsGroupDeposit {
           LogService.instance.add(
               'XPRS: record of $g handed to archiver $a ($sent packet(s), 10.9.2)');
         }
+        if (due.every((a) => _fresh(st.getInt(_key(g, a)) ?? 0, t))) {
+          _first.remove(g);
+        }
         if (total > 0) return total;
       }
       _nextLookMs = t + idleLook.inMilliseconds;
@@ -209,6 +217,11 @@ class XprsGroupDeposit {
     if (st == null) return;
     _nextLookMs = 0;
     _hurry = true;
+    final g = group.trim().toUpperCase();
+    _first
+      ..remove(g)
+      ..insert(0, g);
+    if (_first.length > 16) _first.removeLast();
     for (final a in targets()) {
       st.setInt(_key(group.trim().toUpperCase(), a), 0);
     }
@@ -231,6 +244,7 @@ class XprsGroupDeposit {
     vouches = null;
     stale = null;
     _staleAsked.clear();
+    _first.clear();
     archivers = null;
     spares = null;
     canName = null;

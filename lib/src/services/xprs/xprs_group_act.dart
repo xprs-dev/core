@@ -46,6 +46,31 @@ class XprsGroupAct {
     return xprsSign(p, scalar);
   }
 
+  /// Where to leave what is said to the group (9.12): `t:mailbox f:X5…
+  /// hold:`, signed as the group by whoever holds its key, naming the
+  /// archivers that device pulls from. A request to join (10.3) from a
+  /// station that never met the admin is left there, and an archiver holding
+  /// mail for the group routes it there (12.8.1), as a collection's
+  /// declaration names its holder. Null with nothing to name.
+  static XprsPacket? mailbox({
+    required String group,
+    required List<String> hold,
+    required BigInt scalar,
+    int? nowMs,
+  }) {
+    final g = group.trim().toUpperCase();
+    final h = <String>{
+      for (final c in hold)
+        if (c.trim().isNotEmpty && c.trim().toUpperCase() != g)
+          c.trim().toUpperCase(),
+    }.take(4).toList();
+    if (g.isEmpty || h.isEmpty) return null;
+    final p = XprsPacket.of(
+        {'t': 'mailbox', 'f': g, 'ts': xprsNowTs(nowMs), 'hold': h.join(',')});
+    if (!p.fits) return null;
+    return xprsSign(p, scalar);
+  }
+
   /// `grant:` -- admit members, appoint a moderator, or list a subgroup.
   ///
   /// One packet takes a LIST, "so admitting a dozen people is one packet rather

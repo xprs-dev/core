@@ -58,6 +58,21 @@ void main() {
         reason: 'to both archivers on the next sweep');
   });
 
+  test('a group made just now goes before the ones already waiting', () async {
+    // 2026-12-14: after an update every group was due at a new spare, one a
+    // turn, and a group created a minute later waited behind them all while
+    // its first request to join looked for where it is read.
+    await d.tick();
+    d.changed('X5FOLD');
+    clock += 60000;
+    await d.tick();
+    expect({for (final s in sent) s.$2.split(' ')[1]}, {'f:X5FOLD'},
+        reason: 'the changed group first, though X5ROOT is listed before it');
+    await minutes(1);
+    expect(sent.where((s) => s.$2.contains('f:X5ROOT')), hasLength(4),
+        reason: 'then the rest as before');
+  });
+
   test('every group to every archiver, one group a turn, then quiet for a week',
       () async {
     await d.tick();

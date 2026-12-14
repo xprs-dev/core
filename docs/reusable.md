@@ -1892,3 +1892,17 @@ store's `StoreWorkerTarget.handle`.
   `/api/xprs/archiver`: targets, spares (named or not), handed counts.
 - `MeshService._spareArchivers`: the one rule for a spare copy (respects
   "Only with the archivers I chose"); letters and group records share it.
+- Where somebody reads, for leaving them something
+  (`XprsPublisher.whereToLeave(call)`): their own `t:mailbox hold:` (9.12),
+  then live gossip sightings, then the archivers whose directories list them.
+  Empty means ask: `XprsFetch.requestMailbox(call, first:)`
+  (`cmd:history kind:mailbox only:<call>`, one page, completes when the fetch
+  closes), then read `whereToLeave` again.
+- `XprsPublisher.foundThrough(group)`: the archivers a group reached this
+  station through (`via:` of its own rows, the ranking's holders, directory
+  keepers). `cameThrough(group, author)`: the way somebody's words to the
+  group came, so the answer goes back the same way.
+- `XprsGroupAct.mailbox(group:, hold:, scalar:)`: a group's own `t:mailbox`,
+  signed as the group by its key holder (`MeshService._signGroupMailbox`,
+  kept current in the group's deposited record, `_groupMailboxIfCurrent`).
+  The same shape as a collection's holder declaration.

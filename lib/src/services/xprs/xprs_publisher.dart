@@ -59,7 +59,12 @@ import 'xprs_archiver_push.dart';
 import 'xprs_packet.dart';
 import 'xprs_qos.dart';
 import 'xprs_sig.dart';
+import 'xprs_catchup.dart';
+import 'xprs_fetch.dart';
+import 'xprs_gossip.dart';
+import 'xprs_group_index.dart' show XprsGroupRanking;
 import 'xprs_groups.dart';
+import 'xprs_presence.dart' show XprsKind, xprsKindOf;
 import 'xprs_bots.dart';
 import '../receive/packet_gateway.dart';
 import 'xprs_vocab.dart';
@@ -425,11 +430,64 @@ class _ReticulumBearer implements XprsBearer {
     // Somebody outside the group writing to it is asking to join (10.3):
     // passed on a few times a day per person and group, never a stream.
     final author = NostrCrypto.bareCallsign(_fromOf(bytes)).toUpperCase();
-    if (author.isNotEmpty && !_mayPostTo(group, author) && !_requestAllowed(group, author)) {
+    final asking = author.isNotEmpty && !_mayPostTo(group, author);
+    if (asking && !_requestAllowed(group, author)) {
       LogService.instance.add(
           'XPRS: request to join $group from $author not passed on: over $requestsPerDay today');
       return XprsSendResult.refused;
     }
+    // Left where it is read (9.12): a request with the archivers the
+    // group's key holder and its moderators pull from, a grant with the
+    // ones its invitee pulls from. The requester and the admin seldom share
+    // an archiver, and a copy left only with the sender's own waited where
+    // nobody on the other side ever asked (2026-12-14).
+    // Where each one reads is looked up in what this station keeps
+    // ([whereToLeave]); somebody it cannot place is asked of the archivers
+    // below, and the copy follows the answer. And always where the thing
+    // came from: the archivers the group was found through, and those that
+    // brought the request being answered.
+    final holders = <String>{};
+    final unplaced = <String>[];
+    void leaveFor(String c) {
+      final declared = XprsArchive.instance.holdersFor(c);
+      if (declared.isNotEmpty) {
+        holders.addAll(declared.take(4));
+      } else {
+        // Not declared here: asked of the archivers (below), and left
+        // meanwhile where it was last seen.
+        unplaced.add(c);
+        holders.addAll(whereToLeave(c).take(2));
+      }
+    }
+
+    // Only for what this station says, as itself or as a group whose key it
+    // holds: a copy of somebody else's act passed on (26.8) was left where
+    // its author chose.
+    final ours = author == me || XprsGroupKeys.instance.holdsKey(author);
+    if (ours && asking) {
+      leaveFor(group);
+      holders.addAll(foundThrough(group).take(3));
+      for (final e in XprsGroups.instance.rosterOf(group).roles.entries) {
+        if (e.value == XprsRole.mod || e.value == XprsRole.admin) {
+          leaveFor(e.key);
+        }
+      }
+    }
+    for (final n in ours ? named : const <String>[]) {
+      // An act naming this station (its own appointment) is read here.
+      if (n == me || DeviceIdentity.instance.isDevice(n)) continue;
+      leaveFor(n);
+      holders.addAll(cameThrough(group, n).take(2));
+    }
+    bool notUs(String c) => c != me && !DeviceIdentity.instance.isDevice(c);
+    holders.removeWhere((c) => !notUs(c));
+    targets.addAll(holders);
+    // And the requester's own declaration with the request, so the grant
+    // that answers it can be left where the requester reads (above, for
+    // [named]): the admin's station seldom heard it otherwise.
+    final ownDecl = asking && author == me
+        ? XprsPublisher.instance.mailboxWire(XprsCatchup.instance.mailboxHoldCsv())
+        : null;
     // The people an act NAMES may never have heard the group announce itself:
     // a `t:identity` is undirected, so over Reticulum it is an announce, and
     // the hubs drop those between their own clients (see [send]). Without the
@@ -487,23 +545,122 @@ class _ReticulumBearer implements XprsBearer {
     final sends = <Future<bool>>[];
     final own = (RnsService.instance.lxmfDeliveryHex ?? '').toLowerCase();
     final sentTo = <String>{};
+    final wire = utf8.decode(bytes, allowMalformed: true);
     for (final call in targets) {
+      // The archivers it is left with go their own way, below.
+      if (holders.contains(call) && !named.contains(call)) continue;
       final hex = RnsService.instance.lxmfDestForCallsign(call);
       if (hex.isEmpty) continue; // never observed; the radios still carry it
       // One copy per address: the group's address is its admin's, who may
       // also be on the roster; and never to this device itself.
       if (hex.toLowerCase() == own || !sentTo.add(hex.toLowerCase())) continue;
-      if (named.contains(call)) {
-        for (final b in bundle) {
+      void out(Uint8List b) =>
           sends.add(RnsService.instance.wappSendTo('xprs', hex, b));
-        }
-      }
-      sends.add(RnsService.instance.wappSendTo('xprs', hex, bytes));
+
+      if (named.contains(call)) bundle.forEach(out);
+      if (ownDecl != null) out(Uint8List.fromList(utf8.encode(ownDecl)));
+      out(bytes);
     }
-    if (sends.isEmpty) return XprsSendResult.refused;
+    // Left with the archivers where the other side reads, on the lane a
+    // group's record takes to an archiver (sockets, the station lane a
+    // board has instead of LXMF, then the LXMF router), and not waited for:
+    // the post's outcome is the people's lanes above. The record goes with
+    // an act, so the archiver can verify it; the requester's declaration
+    // with a request.
+    final leftWith = <String>[];
+    final leave = [
+      if (named.isNotEmpty) ...bundle.map((b) => utf8.decode(b, allowMalformed: true)),
+      ?ownDecl,
+      wire,
+    ];
+    void leaveWith(String a) {
+      if (named.contains(a) || leftWith.contains(a)) return;
+      final hex = RnsService.instance.lxmfDestForCallsign(a).toLowerCase();
+      if (hex.isNotEmpty && (hex == own || !sentTo.add(hex))) return;
+      if (hex.isEmpty && !XprsPublisher.instance.canHandTo(a)) return;
+      leftWith.add(a);
+      for (final w in leave) {
+        unawaited(XprsPublisher.instance.handToOrHold(a, w).catchError((_) => false));
+      }
+    }
+
+    holders.forEach(leaveWith);
+    if (leftWith.isNotEmpty) {
+      LogService.instance.add(asking
+          ? 'XPRS: request to join $group left with ${leftWith.join(",")} '
+              '(where the group and its moderators read, 9.12)'
+          : 'XPRS: $group act for ${named.join(",")} left with '
+              '${leftWith.join(",")} (where they read, 9.12)');
+    }
+    // Nobody known to say where they read: the archivers are asked
+    // (`kind:mailbox`, the ones the group came through first), and the copy
+    // is left wherever the answer names. Once per request or act, never a
+    // poll: XprsFetch keeps one fetch per callsign and an interval.
+    for (final c in unplaced) {
+      unawaited(XprsFetch.instance
+          .requestMailbox(c, reason: 'to leave $group with', first: holders.toList())
+          .then((_) {
+        final before = leftWith.length;
+        whereToLeave(c).where(notUs).take(4).forEach(leaveWith);
+        if (leftWith.length > before) {
+          LogService.instance.add('XPRS: $group, where $c reads: '
+              '${leftWith.skip(before).join(",")} (asked, 9.12)');
+        }
+      }));
+    }
+    if (sends.isEmpty) {
+      return sentTo.isEmpty && leftWith.isEmpty
+          ? XprsSendResult.refused
+          : XprsSendResult.queued;
+    }
     final ok = await Future.wait(sends);
     return ok.any((v) => v) ? XprsSendResult.sent : XprsSendResult.queued;
   }
+
+  /// Where [call] reads what is left for it, from what this station keeps:
+  /// its own declaration first (9.12, L1), then the stations that heard it
+  /// lately (12.9.4, L3), then the archivers whose directories list it
+  /// (12.9). Empty when nothing places it; [XprsFetch.requestMailbox] asks.
+  /// Only a declaration names anything else; the rest must be stations
+  /// (`X3`): a person's phone that heard somebody is no place to leave
+  /// their mail.
+  static List<String> whereToLeave(String call) => <String>{
+        ...XprsArchive.instance.holdersFor(call).take(3),
+        for (final c in [
+          for (final s in XprsGossip.instance.whereIs(call, max: 4))
+            if (s.live) s.gateway,
+          ...XprsGossip.instance.keepersOf(call, max: 2),
+        ])
+          if (_isStation(c)) c.trim().toUpperCase(),
+      }.toList();
+
+  static bool _isStation(String c) =>
+      xprsKindOf(c.trim().toUpperCase()) == XprsKind.station;
+
+  /// The archivers [group] reached this station through: the `via:` of its
+  /// record as kept here, and the holders the federation names for it
+  /// (12.9.7, 12.9). A request goes back there even when the group declared
+  /// nothing, or what it declared is out of reach.
+  static List<String> foundThrough(String group) => <String>{
+        for (final r in XprsArchive.instance.query(
+            from: group,
+            types: const ['identity', 'mailbox', 'moderate'],
+            limit: 12))
+          ...xprsVia(XprsPacket.parse('${r['wire']}') ?? XprsPacket.of({}))
+              .map((c) => c.trim().toUpperCase()),
+        ...XprsGroupRanking.instance.othersHolding(group),
+        ...XprsGossip.instance.keepersOf(group, max: 2),
+      }.where((c) => c != group && _isStation(c)).toList();
+
+  /// The archivers [author]'s words to [group] came through (`via:`): an
+  /// answer goes back the way the request came.
+  static List<String> cameThrough(String group, String author) => <String>{
+        for (final r in XprsArchive.instance
+            .query(from: author, types: const ['message'], limit: 12))
+          if (XprsPacket.parse('${r['wire']}') case final p?
+              when (p['d'] ?? '').trim().toUpperCase() == group)
+            ...xprsVia(p).map((c) => c.trim().toUpperCase()),
+      }.where((c) => c != author && _isStation(c)).toList();
 
   /// Requests to join passed on per person and group a day (10.3).
   static const int requestsPerDay = 3;

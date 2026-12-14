@@ -142,22 +142,31 @@ class XprsFetch {
   /// for (a file's holder an archiver named, XprsFileFetch.holderNamed) and
   /// should act the moment it lands, not on a timer.
   Future<bool> requestKeys(String call,
-      {String reason = '', List<String> first = const []}) {
-    final key = _keyOf(_kIdentity, _base(call));
-    final open = _open[key];
-    if (open != null) return open.done.future;
-    if (!_request(call, _kIdentity, reason: reason, first: first)) {
-      return Future.value(false);
-    }
-    return _open[key]?.done.future ?? Future.value(false);
-  }
+          {String reason = '', List<String> first = const []}) =>
+      _requestDone(call, _kIdentity, reason: reason, first: first);
 
   Future<bool> requestFiles(String publisher,
+          {String reason = '', List<String> first = const []}) =>
+      _requestDone(publisher, _kFile, reason: reason, first: first);
+
+  /// Where [call] says its mail is left (`t:mailbox hold:`, 9.12), asked of
+  /// the archivers (`kind:mailbox only:<call>`): for a station this one
+  /// must leave something with and cannot place (a request to join for a
+  /// group's moderator, a grant for its invitee). Completes when the fetch
+  /// closes; the declaration lands where every one does
+  /// (XprsArchive.holdersFor).
+  Future<bool> requestMailbox(String call,
+          {String reason = '', List<String> first = const []}) =>
+      _requestDone(call, _kMailbox, reason: reason, first: first);
+
+  /// [_request], completing when the fetch closes: true when any archiver
+  /// brought rows. A fetch already open is joined.
+  Future<bool> _requestDone(String call, String kind,
       {String reason = '', List<String> first = const []}) {
-    final key = _keyOf(_kFile, _base(publisher));
+    final key = _keyOf(kind, _base(call));
     final open = _open[key];
     if (open != null) return open.done.future;
-    if (!_request(publisher, _kFile, reason: reason, first: first)) {
+    if (!_request(call, kind, reason: reason, first: first)) {
       return Future.value(false);
     }
     return _open[key]?.done.future ?? Future.value(false);
@@ -170,6 +179,7 @@ class XprsFetch {
   static const String _kMessage = 'message';
   static const String _kIdentity = 'identity';
   static const String _kFile = 'file';
+  static const String _kMailbox = 'mailbox';
   static String _keyOf(String kind, String call) =>
       kind == _kMessage ? call : '$kind:$call';
 
@@ -177,7 +187,12 @@ class XprsFetch {
       {String reason = '', List<String> first = const []}) {
     final c = _base(call);
     final self = _base(selfCallsign?.call() ?? XprsArchive.instance.selfCallsign);
-    if (c.isEmpty || self.isEmpty || c == self || !xprsAddressesStation(c)) {
+    // A group declares where its key holder reads too (9.12), so a mailbox
+    // is asked for a group as for a station.
+    if (c.isEmpty ||
+        self.isEmpty ||
+        c == self ||
+        (!xprsAddressesStation(c) && kind != _kMailbox)) {
       return false;
     }
     requested++;
@@ -298,7 +313,9 @@ class XprsFetch {
     final since = f.sinceMs ??= () {
       // A key binding is re-announced, never revised by an older one: ask far
       // back, and the newest-first page brings the one that counts.
-      if (f.kind == _kIdentity) return now - identityWindow.inMilliseconds;
+      if (f.kind == _kIdentity || f.kind == _kMailbox) {
+        return now - identityWindow.inMilliseconds;
+      }
       // A publisher's files: what is newer than the newest description held,
       // else a year (a release can be months old and still the newest).
       if (f.kind == _kFile) {
@@ -382,7 +399,8 @@ class XprsFetch {
         }
         if (code == 206 &&
             f.rowsThisAsk > 0 &&
-            f.pages + 1 < (f.kind == _kIdentity ? 1 : maxPages)) {
+            f.pages + 1 <
+                (f.kind == _kIdentity || f.kind == _kMailbox ? 1 : maxPages)) {
           // More held than served: continue before the oldest row this page
           // brought (11.2.1), and only if that is progress.
           final oldest = f.oldestMs;
@@ -440,7 +458,9 @@ class XprsFetch {
 
   _Fetch? _owner(XprsPacket p) {
     final talk = XprsArchive.kXprsTalk.contains(p.type);
-    if (!talk && p.type != _kIdentity && p.type != _kFile) return null;
+    if (!talk && p.type != _kIdentity && p.type != _kFile && p.type != _kMailbox) {
+      return null;
+    }
     final now = nowMs();
     final from = _base(p['f'] ?? '');
     final to = _base(p['d'] ?? '');
@@ -450,8 +470,9 @@ class XprsFetch {
       }
       // A key fetch owns the station's own t:identity and nothing else; a
       // file fetch the publisher's own t:file (undirected: a description).
-      if (f.kind == _kIdentity) {
-        if (p.type == _kIdentity && from == f.call) return f;
+      // A mailbox fetch, the station's own declarations.
+      if (f.kind == _kIdentity || f.kind == _kMailbox) {
+        if (p.type == f.kind && from == f.call) return f;
         continue;
       }
       if (f.kind == _kFile) {

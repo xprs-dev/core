@@ -1874,7 +1874,9 @@ class XprsCatchup {
   // who serve them to a fellow member (XprsHistoryServer._fellowMember). The
   // mark is the last answered ask; in memory, so a restart reaches back a
   // week again and the archive's dedup absorbs what is already held.
-  static const String _groupKinds = 'identity,moderate,message,reaction';
+  // `mailbox`: where the group's key holder pulls from (9.12), so a
+  // request or a reply can be left where it is read (10.3).
+  static const String _groupKinds = 'identity,mailbox,moderate,message,reaction';
   final Map<String, int> _groupMark = {};
   /// The person's own callsign as a follow target.
   static bool _isSelf(String c, String self) => c.isNotEmpty && c == _base(self);
@@ -1894,7 +1896,11 @@ class XprsCatchup {
     for (final g in followed) {
       if (!_isGroup(g)) continue;
       final h = {
-        for (final c in XprsGroupRanking.instance.othersHolding(g))
+        for (final c in [
+          ...XprsGroupRanking.instance.othersHolding(g),
+          // The archivers the group's key holder said it pulls from.
+          ...XprsArchive.instance.holdersFor(g),
+        ])
           if (_base(c).isNotEmpty && _base(c) != me && _base(c) != device) _base(c)
       };
       if (h.isNotEmpty) out[g] = h;
