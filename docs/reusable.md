@@ -1882,3 +1882,6 @@ store's `StoreWorkerTarget.handle`.
   is the one caller in the core.
 - `LxmfRouter.onUnverified` + `XprsLxmfBridge.holdUnverified`: keep a message
   until its sender's key is heard, then verify and deliver.
+- One-off store repair: `XprsArchive._repairVia` — bounded per start in the
+  once-per-session housekeeping, remembered by name in the `fixes` table so
+  no later start scans again. Copy it for the next data fix-up.
