@@ -5739,24 +5739,38 @@ class RnsService {
   Future<void> _announceLxmfDests() async {
     if (!_up || _id == null || _transport == null) return;
     _applyPropagationNode();
-    final lx = await RnsAnnounceBuilder.build(
-      _id!,
-      kLxmfApp,
-      kLxmfDeliveryAspects,
-      appData: Uint8List.fromList(utf8.encode(lxmfAnnounceName)),
-    );
-    _transport!.sendAnnounce(lx.pack(), lx.destHash);
-    final lp = await RnsAnnounceBuilder.build(
-      _id!,
-      kLxmfApp,
-      kLxmfPropagationAspects,
-      appData: _lxmf?.propagationAnnounceData(),
-      // Python RNS 1.6.2 (Sideband, NomadNet) drops an unstamped announce;
-      // nothing of ours reads this one's app_data, so it is stamped now,
-      // ahead of the fleet switch (RnsStamps.stampAnnounces).
-      forceStamp: _lxmf?.propagationNode != null,
-    );
-    _transport!.sendAnnounce(lp.pack(), lp.destHash);
+    // Aired when built, never awaited: both are stamped, and a destination's
+    // first stamp (2^25 hashes, kept per identity after) took a fresh
+    // server's start past a minute at random, with no hub attached and
+    // nothing announced until it was done (2026-12-14, tool/lxmf).
+    unawaited(_lxmfAnnounces((pkt) => _transport?.sendAnnounce(pkt.pack(), pkt.destHash)));
+  }
+
+  /// Build the two LXMF announces (delivery, propagation) and hand each to
+  /// [send] as soon as it is built.
+  Future<void> _lxmfAnnounces(void Function(RnsPacket pkt) send) async {
+    try {
+      final id = _id;
+      if (id == null) return;
+      send(await RnsAnnounceBuilder.build(
+        id,
+        kLxmfApp,
+        kLxmfDeliveryAspects,
+        appData: Uint8List.fromList(utf8.encode(lxmfAnnounceName)),
+      ));
+      send(await RnsAnnounceBuilder.build(
+        id,
+        kLxmfApp,
+        kLxmfPropagationAspects,
+        appData: _lxmf?.propagationAnnounceData(),
+        // Python RNS 1.6.2 (Sideband, NomadNet) drops an unstamped announce;
+        // nothing of ours reads this one's app_data, so it is stamped now,
+        // ahead of the fleet switch (RnsStamps.stampAnnounces).
+        forceStamp: _lxmf?.propagationNode != null,
+      ));
+    } catch (e) {
+      LogService.instance.add('RNS: LXMF announce failed: $e');
+    }
   }
 
   /// The LXMF destinations, aired on ONE interface instead of every one.
@@ -5770,24 +5784,7 @@ class RnsService {
   Future<void> _announceServiceDestsOn(RnsInterface iface) async {
     if (!_up || _id == null) return;
     _applyPropagationNode();
-    final lx = await RnsAnnounceBuilder.build(
-      _id!,
-      kLxmfApp,
-      kLxmfDeliveryAspects,
-      appData: Uint8List.fromList(utf8.encode(lxmfAnnounceName)),
-    );
-    iface.send(lx.pack());
-    final lp = await RnsAnnounceBuilder.build(
-      _id!,
-      kLxmfApp,
-      kLxmfPropagationAspects,
-      appData: _lxmf?.propagationAnnounceData(),
-      // Python RNS 1.6.2 (Sideband, NomadNet) drops an unstamped announce;
-      // nothing of ours reads this one's app_data, so it is stamped now,
-      // ahead of the fleet switch (RnsStamps.stampAnnounces).
-      forceStamp: _lxmf?.propagationNode != null,
-    );
-    iface.send(lp.pack());
+    unawaited(_lxmfAnnounces((pkt) => iface.send(pkt.pack())));
   }
 
   /// Announce the relay destination carrying our role/capacity/interest summary
