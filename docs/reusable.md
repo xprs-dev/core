@@ -1865,3 +1865,9 @@ store's `StoreWorkerTarget.handle`.
   packed message; `LxmfRouter.standardSinglePacket` picks the form to send.
 - server `tool/lxmf/visitor_send.dart`: post a signed wire as a throwaway
   page visitor (identity first); `chat_interop.sh` uses it for the way back.
+- `LxmfRouter.propagate(message, node, cost)` + `lxmfPropagationEntry`
+  (reticulum-dart): leave a message with any LXMF propagation node.
+  `XprsLxmfBridge.noteNode` / `nodeFor` keep the nodes heard and pick one.
+- server `tool/lxmf/prop_away.sh` + `away_peer.py`: upstream `lxmd` and an
+  LXMF user who goes away and fetches later; the pattern for any
+  propagation-node check.
