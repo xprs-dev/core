@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/people/xprs_people.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_lxmf_bridge.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_presence.dart';
@@ -17,11 +18,13 @@ void main() {
   late RnsIdentity alice;
   late Uint8List addr;
   final door = <(String, String)>[];
-  final sent = <(String, String)>[];
+  final sent = <(String, String, Map<int, Object?>?)>[];
+  var nextHash = 0;
   final ticks = <(String, String)>[];
   var deliver = true;
 
   setUp(() async {
+    nextHash = 0;
     door.clear();
     sent.clear();
     ticks.clear();
@@ -32,8 +35,9 @@ void main() {
       ..selfFor = ((_) => 'X1TEST')
       ..gateway = (() => 'X3GATE')
       ..toDoor = ((from, w) => door.add((from, utf8.decode(w))))
-      ..sendLxmf = ((a, c) async {
-        sent.add((a, c));
+      ..sendLxmf = ((a, c, f, onHash) async {
+        sent.add((a, c, f));
+        onHash(Uint8List(32)..fillRange(0, 32, 0xa0 + nextHash++));
         return deliver;
       })
       ..delivered = ((id, peer) => ticks.add((id, peer)));
@@ -129,23 +133,98 @@ void main() {
     expect(cold.identityFor(addr), isNull);
   });
 
+  XprsPacket ours(Map<String, String> f) => XprsPacket.of(
+      {'t': 'message', 'f': 'X1TEST', 'd': short(), 'ts': '2026-12-14_12:00:00', ...f});
+
   test('sending: to the full address, line breaks back, the tick on proof',
       () async {
     bridge.noteAnnounce(addr, alice.getPublicKey(), 'Alice');
-    expect(await bridge.send(short(), 'one\u2028two\u2029three', 'abc123'),
-        isTrue);
-    expect(sent.single, (_hex(addr), 'one\ntwo\n\nthree'));
+    final p = ours({'m': 'one two three'});
+    expect(await bridge.sendPacket(short(), p, 'abc123'), isTrue);
+    expect(sent.single.$1, _hex(addr));
+    expect(sent.single.$2, 'one\ntwo\n\nthree');
+    expect(sent.single.$3, isNull);
     expect(ticks.single, ('abc123', short()));
 
     deliver = false;
-    await bridge.send(short(), 'again', 'def456');
+    await bridge.sendPacket(short(), ours({'m': 'again'}), 'def456');
     expect(ticks, hasLength(1), reason: 'no proof, no tick');
   });
 
   test('a name nobody announced sends nothing', () async {
-    expect(await bridge.send('LX00000000', 'hi', 'abc123'), isFalse);
+    expect(await bridge.sendPacket('LX00000000', ours({'m': 'hi'}), 'abc123'),
+        isFalse);
     expect(sent, isEmpty);
     expect(bridge.noAddress, 1);
+  });
+
+  test('replies both ways: LXMF reply_to <-> r:', () async {
+    bridge.noteAnnounce(addr, alice.getPublicKey(), 'Alice');
+    // Theirs, then our reply to it carries their LXMF hash.
+    final theirHash = Uint8List(32)..fillRange(0, 32, 7);
+    final w = bridge.inbound(
+        source: addr, title: '', content: 'question?', timestamp: 10,
+        hash: theirHash)!;
+    final theirId = xprsIdentifier(XprsPacket.parse(w)!);
+    await bridge.sendPacket(short(), ours({'r': theirId, 'm': 'answer'}), 'aaa111');
+    expect(sent.single.$3, {XprsLxmfBridge.fieldReplyTo: theirHash});
+    // Their reply to ours names the hash we made: it comes in as r:aaa111.
+    final ourHash = Uint8List(32)..fillRange(0, 32, 0xa0);
+    final r = XprsPacket.parse(bridge.inbound(
+        source: addr, title: '', content: 'thanks', timestamp: 11,
+        hash: Uint8List(32)..fillRange(0, 32, 8),
+        fields: {XprsLxmfBridge.fieldReplyTo: ourHash})!)!;
+    expect(r['r'], 'aaa111');
+  });
+
+  test('reactions both ways: an emoji is a like, a like is an emoji', () async {
+    bridge.noteAnnounce(addr, alice.getPublicKey(), 'Alice');
+    await bridge.sendPacket(short(), ours({'m': 'look'}), 'bbb222');
+    final ourHash = Uint8List(32)..fillRange(0, 32, 0xa0);
+    final w = bridge.inbound(
+        source: addr, title: '', content: '', timestamp: 12,
+        hash: Uint8List(32)..fillRange(0, 32, 9),
+        fields: {
+          XprsLxmfBridge.fieldReaction: {
+            XprsLxmfBridge.reactionTo: ourHash,
+            XprsLxmfBridge.reactionContent: utf8.encode('❤'),
+          },
+        })!;
+    final p = XprsPacket.parse(w)!;
+    expect(p['t'], 'reaction');
+    expect(p['r'], 'bbb222');
+    expect(p['add'], 'like');
+    expect(p.has('m'), isFalse);
+
+    // Ours on their message.
+    final theirHash = Uint8List(32)..fillRange(0, 32, 5);
+    final m = bridge.inbound(
+        source: addr, title: '', content: 'news', timestamp: 13, hash: theirHash)!;
+    final theirId = xprsIdentifier(XprsPacket.parse(m)!);
+    sent.clear();
+    final like = XprsPacket.of({'t': 'reaction', 'f': 'X1TEST', 'd': short(),
+        'r': theirId, 'add': 'like'});
+    expect(await bridge.sendPacket(short(), like, 'ccc333'), isTrue);
+    final f = sent.single.$3![XprsLxmfBridge.fieldReaction] as Map;
+    expect(f[XprsLxmfBridge.reactionTo], theirHash);
+    expect(utf8.decode(f[XprsLxmfBridge.reactionContent] as List<int>),
+        XprsLxmfBridge.likeEmoji);
+  });
+
+  test('what LXMF has no form for stays here', () async {
+    bridge.noteAnnounce(addr, alice.getPublicKey(), 'Alice');
+    expect(await bridge.sendPacket(short(),
+        ours({'r': 'abc123', 'remove': 'message'}), 'ddd444'), isFalse);
+    final unlike = XprsPacket.of({'t': 'reaction', 'f': 'X1TEST', 'd': short(),
+        'r': 'abc123', 'remove': 'like'});
+    expect(await bridge.sendPacket(short(), unlike, 'eee555'), isFalse);
+    expect(sent, isEmpty);
+    // A reaction to a message we cannot match is dropped, not shown.
+    expect(bridge.inbound(source: addr, title: '', content: '', timestamp: 1,
+        hash: Uint8List(32), fields: {
+          XprsLxmfBridge.fieldReaction: {XprsLxmfBridge.reactionTo: Uint8List(32)},
+        }), isNull);
+    expect(bridge.unmatched, 1);
   });
 
   test('the announce table is bounded', () async {

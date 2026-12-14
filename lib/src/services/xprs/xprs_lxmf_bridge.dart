@@ -30,6 +30,7 @@ import 'package:reticulum/reticulum.dart';
 
 import '../log_service.dart';
 import '../people/xprs_people.dart';
+import 'xprs_id.dart';
 import 'xprs_packet.dart';
 
 /// What we know of one LXMF delivery address.
@@ -65,7 +66,7 @@ Uint8List? _unhex(String h) {
 }
 
 class XprsLxmfBridge {
-  XprsLxmfBridge({this.heardCap = 4096});
+  XprsLxmfBridge({this.heardCap = 4096, this.idCap = 4096});
 
   static final XprsLxmfBridge instance = XprsLxmfBridge();
 
@@ -87,13 +88,57 @@ class XprsLxmfBridge {
 
   /// Send words as LXMF to a full address; true once the recipient's device
   /// proved delivery (RnsService.sendLxmf).
-  Future<bool> Function(String addressHex, String content) sendLxmf =
-      (_, _) async => false;
+  /// [fields] are LXMF's (a reply, a reaction); [onHash] is told the LXMF
+  /// message hash once it is made, so a later reply to it can be matched.
+  Future<bool> Function(String addressHex, String content,
+          Map<int, Object?>? fields, void Function(Uint8List hash) onHash)
+      sendLxmf = (_, _, _, _) async => false;
 
   /// The tick: XprsOutbox.noteReceipt(id, state: 'ack', peer:).
   void Function(String id, String peer) delivered = (_, _) {};
 
   int translatedIn = 0, sentOut = 0, deliveredOut = 0, noAddress = 0;
+  int reactionsIn = 0, unmatched = 0, notCarried = 0;
+
+  /// LXMF field ids (LXMF.py).
+  static const int fieldReplyTo = 0x30;
+  static const int fieldReaction = 0x40;
+  static const int reactionTo = 0x00;
+  static const int reactionContent = 0x01;
+
+  /// What a like is on LXMF: a reaction of one emoji.
+  static const String likeEmoji = '\u{1F44D}';
+
+  /// LXMF message hash (hex) <-> XPRS identifier, both ways, for replies and
+  /// reactions. In memory and bounded: after a restart a reply to an older
+  /// message arrives as a plain message, nothing is lost.
+  final int idCap;
+  final LinkedHashMap<String, String> _xidOf = LinkedHashMap();
+  final Map<String, String> _lxOf = {};
+
+  void _link(List<int> lxHash, String xid) {
+    final h = _hex(lxHash);
+    _xidOf.remove(h);
+    _xidOf[h] = xid;
+    _lxOf[xid] = h;
+    while (_xidOf.length > idCap) {
+      final old = _xidOf.keys.first;
+      final x = _xidOf.remove(old);
+      if (x != null && _lxOf[x] == old) _lxOf.remove(x);
+    }
+  }
+
+  String? _xidFor(Object? lxHash) {
+    final b = _bytes(lxHash);
+    return b == null ? null : _xidOf[_hex(b)];
+  }
+
+  static Uint8List? _bytes(Object? v) {
+    if (v is Uint8List) return v;
+    if (v is List<int>) return Uint8List.fromList(v);
+    if (v is String) return Uint8List.fromList(utf8.encode(v));
+    return null;
+  }
 
   // short name -> the newest address heard under it, and address -> peer.
   final LinkedHashMap<String, LxmfPeer> _heard = LinkedHashMap();
@@ -194,47 +239,101 @@ class XprsLxmfBridge {
     required String content,
     required double timestamp,
     required Uint8List hash,
+    Map<Object?, Object?> fields = const {},
   }) {
     if (source.length != 16) return null;
     final short = shortName(source);
     final self = selfFor(short);
-    final words = _words(title, content);
-    if (self.isEmpty || words.isEmpty) return null;
+    if (self.isEmpty) return null;
     final ah = _hex(source);
-    _keep(_heard[ah] ?? LxmfPeer(Uint8List.fromList(source), null, ''));
     final via = gateway();
-    final p = XprsPacket.of({
-      't': 'message',
-      'f': short,
-      'd': self,
-      'ts': _iso(timestamp),
-      // The other network's own identifier (9.11.5): a copy fetched from a
-      // propagation node and one delivered directly are one message.
-      'zmid': _hex(hash.sublist(0, 8)),
-      'm': words,
-      if (via.isNotEmpty) 'via': via,
-    });
+    final XprsPacket p;
+    final reaction = fields[fieldReaction];
+    if (reaction is Map) {
+      // A reaction (any emoji) is a like (XPRS.md 7.5), on a message both
+      // sides know; one we cannot match says nothing we could show.
+      final to = _xidFor(reaction[reactionTo]);
+      if (to == null) {
+        unmatched++;
+        return null;
+      }
+      p = XprsPacket.of({
+        't': 'reaction',
+        'f': short,
+        'd': self,
+        'r': to,
+        'add': 'like',
+        'ts': _iso(timestamp),
+        'zmid': _hex(hash.sublist(0, 8)),
+        if (via.isNotEmpty) 'via': via,
+      });
+      reactionsIn++;
+    } else {
+      final words = _words(title, content);
+      if (words.isEmpty) return null;
+      final parent = fields.containsKey(fieldReplyTo)
+          ? _xidFor(fields[fieldReplyTo])
+          : null;
+      p = XprsPacket.of({
+        't': 'message',
+        'f': short,
+        'd': self,
+        'ts': _iso(timestamp),
+        if (parent != null) 'r': parent,
+        // The other network's own identifier (9.11.5): a copy fetched from
+        // a propagation node and one delivered directly are one message.
+        'zmid': _hex(hash.sublist(0, 8)),
+        'm': words,
+        if (via.isNotEmpty) 'via': via,
+      });
+      translatedIn++;
+    }
+    _keep(_heard[ah] ?? LxmfPeer(Uint8List.fromList(source), null, ''));
+    _link(hash, xprsIdentifier(p));
     final wire = p.encode();
-    translatedIn++;
     toDoor(ah, Uint8List.fromList(utf8.encode(wire)));
     return wire;
   }
 
-  /// Send [text] (the `m:` of message [id]) to [call] as LXMF. False when no
-  /// address is known for that name (nothing went out).
-  Future<bool> send(String call, String text, String id) async {
-    final peer = peerFor(call);
+  /// Send packet [p] (identifier [id]) of ours to [call] as LXMF: a
+  /// message as its words (a reply with LXMF's reply field when the parent
+  /// is known), a like as a reaction. A withdrawal, an edit and the other
+  /// reactions have no LXMF form and stay here. False when nothing went.
+  Future<bool> sendPacket(String call, XprsPacket p, String id) async {
+    final to = call.trim().toUpperCase();
+    String content;
+    Map<int, Object?>? fields;
+    final parent = _lxOf[(p['r'] ?? '').trim().toLowerCase()];
+    if (p.type == 'message' && !p.has('remove') && !p.has('edit')) {
+      content = _lines(p['m'] ?? '');
+      if (parent != null) fields = {fieldReplyTo: _unhex(parent)};
+    } else if (p.type == 'reaction' && p['add'] == 'like' && parent != null) {
+      content = '';
+      fields = {
+        fieldReaction: {
+          reactionTo: _unhex(parent),
+          reactionContent: Uint8List.fromList(utf8.encode(likeEmoji)),
+        },
+      };
+    } else {
+      notCarried++;
+      LogService.instance.add('LXMF: ${p.type} to $to has no LXMF form, '
+          'kept here only');
+      return false;
+    }
+    final peer = peerFor(to);
     if (peer == null) {
       noAddress++;
-      LogService.instance.add('LXMF: no address known for $call yet');
+      LogService.instance.add('LXMF: no address known for $to yet');
       return false;
     }
     _keep(peer);
     sentOut++;
-    final ok = await sendLxmf(peer.addressHex, _lines(text));
+    final ok = await sendLxmf(
+        peer.addressHex, content, fields, (h) => _link(h, id));
     if (ok) {
       deliveredOut++;
-      delivered(id, call.trim().toUpperCase());
+      delivered(id, to);
     }
     return true;
   }
@@ -245,6 +344,9 @@ class XprsLxmfBridge {
         'out': sentOut,
         'delivered': deliveredOut,
         'noAddress': noAddress,
+        'reactionsIn': reactionsIn,
+        'unmatched': unmatched,
+        'notCarried': notCarried,
       };
 
   /// LXMF text as `m:` (XPRS.md 7.6 "Lines"): a paragraph break is U+2029,

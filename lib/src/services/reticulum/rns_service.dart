@@ -4634,18 +4634,21 @@ class RnsService {
             // A person on LXMF (Sideband, NomadNet), not one of our
             // stations: their words become a t:message from LX… through the
             // receive door, like every other message (app/docs/lxmf.md 4).
-            if (!_isXprsLxmfSender(_hex(m.sourceHash)) &&
-                XprsLxmfBridge.instance.inbound(
-                      source: m.sourceHash,
-                      title: m.titleString,
-                      content: m.contentString,
-                      timestamp: m.timestamp,
-                      hash: m.hash,
-                    ) !=
-                    null) {
+            if (!_isXprsLxmfSender(_hex(m.sourceHash))) {
+              final w = XprsLxmfBridge.instance.inbound(
+                source: m.sourceHash,
+                title: m.titleString,
+                content: m.contentString,
+                timestamp: m.timestamp,
+                hash: m.hash,
+                fields: m.fields,
+              );
+              // Who and how much, never what (no-content-in-log). Nothing
+              // from a person falls through to the old LXMF inbox.
               LogService.instance.add('LXMF: from '
                   '${XprsLxmfBridge.shortName(m.sourceHash)} '
-                  '(${m.contentString.length} chars), translated');
+                  '(${m.contentString.length} chars), '
+                  '${w == null ? 'nothing to show' : w.startsWith('t:reaction') ? 'translated, a reaction' : w.contains(' r:') ? 'translated, a reply' : 'translated'}');
               return;
             }
             _admitToInbox({
@@ -4698,7 +4701,8 @@ class RnsService {
           ..gateway = (() => XprsArchive.instance.archiverName)
           ..toDoor = ((from, w) =>
               PacketGateway.instance.receiveInternet(from, w))
-          ..sendLxmf = ((a, c) => sendLxmf(destHex: a, content: c, arm: false))
+          ..sendLxmf = ((a, c, f, onHash) => sendLxmf(
+              destHex: a, content: c, fields: f, arm: false, onCreated: onHash))
           ..delivered = ((id, peer) => XprsOutbox.instance
               .noteReceipt(id, state: 'ack', peer: peer));
         _restoreOutboundQueue();
@@ -8182,6 +8186,9 @@ class RnsService {
     /// Return true for a message handed to the radio unacknowledged, too
     /// (see [wappSendTo]). The retry ladder is the same either way.
     bool sentIsEnough = false,
+    /// Told the LXMF message hash once the message is made (the bridge
+    /// matches a later reply or reaction to it).
+    void Function(Uint8List hash)? onCreated,
   }) async {
     final r = _lxmf;
     if (!_up || r == null || _id == null) return false;
@@ -8244,6 +8251,7 @@ class RnsService {
       content: content,
       fields: fields,
     );
+    onCreated?.call(msg.hash);
     // Say which of the two things actually happened. The router logs "stored
     // message for relay" BEFORE it tries the direct link (deliberately — see
     // LxmfRouter.send_), so that line alone reads as failure even when the

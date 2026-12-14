@@ -332,7 +332,7 @@ class XprsSend {
       final id = xprsIdentifier(whole);
       XprsIngest.own(whole.encode(), bearer: 'lxmf');
       XprsOutbox.instance.noteSent(id, dest);
-      unawaited(XprsLxmfBridge.instance.send(dest, whole['m'] ?? body, id));
+      unawaited(XprsLxmfBridge.instance.sendPacket(dest, whole, id));
       sent++;
       return XprsSendOutcome(form: 'x', id: id, parts: 1, foreign: true);
     }
@@ -429,6 +429,7 @@ class XprsSend {
           form: '', id: '', parts: 0, refusal: built.refusal);
     }
     final wid = xprsIdentifier(built.packets.first);
+    if (XprsLxmfBridge.isLx(dest)) return _toLxmf(dest, built, wid);
     unawaited(airDirect(built.packets, dest: dest, id: wid));
     sent++;
     return XprsSendOutcome(form: 'm', id: wid, parts: 1);
@@ -579,7 +580,7 @@ class XprsSend {
       // A repost passes the original on unchanged (7.5.1): its own wire,
       // f:, ts: and sig: untouched, re-aired like a history replay. Only a
       // packet that fits as it is; parts are not re-cut under another sig.
-      if (out.ok && what == 'repost' && !undo) {
+      if (out.ok && what == 'repost' && !undo && !XprsLxmfBridge.isLx(dest)) {
         final w = repostWireOf(parent);
         final p = w == null ? null : XprsPacket.parse(w);
         if (w != null && p != null && p.fits) unawaited(XprsPublisher.instance.publishWire(w));
@@ -655,6 +656,16 @@ class XprsSend {
   /// with no [dest], to everybody in reach under [reach]; [extra] its fields
   /// after `ts:` and [text] its words. Signed, split and aired by the
   /// publisher, which refuses a closed group's post from a non-member.
+  /// A packet of ours to a person on LXMF (app/docs/lxmf.md 4): filed as
+  /// ours, handed to the bridge, never aired.
+  XprsSendOutcome _toLxmf(String dest, XprsBodyResult built, String id) {
+    final whole = built.rejoined ?? built.packets.first;
+    XprsIngest.own(whole.encode(), bearer: 'lxmf');
+    unawaited(XprsLxmfBridge.instance.sendPacket(dest, whole, id));
+    sent++;
+    return XprsSendOutcome(form: 'm', id: id, parts: 1, foreign: true);
+  }
+
   XprsSendOutcome _plain(String type, String dest, String reach,
       Map<String, String?> extra, String text) {
     final self = dest.isNotEmpty
@@ -691,6 +702,7 @@ class XprsSend {
           form: '', id: '', parts: 0, refusal: built.refusal);
     }
     final id = xprsIdentifier(built.rejoined ?? built.packets.first);
+    if (XprsLxmfBridge.isLx(dest)) return _toLxmf(dest, built, id);
     for (final part in built.packets) {
       unawaited(XprsPublisher.instance.publishWire(part.encode()));
     }
