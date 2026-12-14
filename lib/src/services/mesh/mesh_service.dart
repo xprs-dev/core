@@ -3153,16 +3153,37 @@ class MeshService {
           .take(4)
           .toList();
 
-  /// The newest `t:mailbox` of [g] on record when it names [_groupHolds],
-  /// else null. One indexed read.
+  /// The newest `t:mailbox` of [g] on record while it still names every
+  /// archiver this device keeps ([_groupHoldsKept]: its own X3 and the
+  /// chosen ones), else null. The spare in it is not compared: it rotates
+  /// with whoever is in reach, and every rotation signed the declaration
+  /// afresh and sent the whole record to every archiver again (n5's log,
+  /// three signatures of one group in forty minutes, 2026-12-14). One
+  /// indexed read.
   String? _groupMailboxIfCurrent(String g) {
-    final want = _groupHolds().join(',');
-    if (want.isEmpty) return '';
+    final kept = _groupHoldsKept();
+    if (kept.isEmpty) return _groupHolds().isEmpty ? '' : null;
     final rows = XprsArchive.instance
         .query(types: const ['mailbox'], from: g, limit: 1);
     if (rows.isEmpty) return null;
     final w = '${rows.first['wire']}';
-    return XprsPacket.parse(w)?['hold'] == want ? w : null;
+    final named = (XprsPacket.parse(w)?['hold'] ?? '')
+        .split(',')
+        .map((c) => c.trim().toUpperCase())
+        .toSet();
+    return named.containsAll(kept) ? w : null;
+  }
+
+  /// The archivers of [_groupHolds] that do not rotate: the device's own X3
+  /// and the ones the person chose, as [_groupHolds] would name them.
+  List<String> _groupHoldsKept() {
+    final chosen = {
+      for (final c in XprsCatchup.instance.mailboxHoldCsv().split(','))
+        c.trim().toUpperCase(),
+      for (final c in XprsGroupDeposit.instance.archivers?.call() ?? const <String>[])
+        c.trim().toUpperCase(),
+    };
+    return [for (final c in _groupHolds()) if (chosen.contains(c)) c];
   }
 
   /// [g]'s mailbox signed now as the group, kept here and returned; null
