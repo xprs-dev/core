@@ -1947,6 +1947,7 @@ class RnsService {
     _ifaces.add(c);
     onUplinkUp?.call();
     _uplinkUps.add(null);
+    unawaited(fetchLxmfFromNodes());
     return c;
   }
 
@@ -4563,6 +4564,7 @@ class RnsService {
             _wantPathOverBle(h);
             _transport?.requestPath(h);
           },
+          onUnverified: XprsLxmfBridge.instance.holdUnverified,
           onMessage: (m) {
             // Wapp datagrams ride LXMF too — route them to the wapp inbox instead
             // of surfacing them as chat messages.
@@ -4705,6 +4707,10 @@ class RnsService {
           ..gateway = (() => XprsArchive.instance.archiverName)
           ..toDoor = ((from, w) =>
               PacketGateway.instance.receiveInternet(from, w))
+          // A held message from a sender whose key just arrived.
+          ..deliverVerified = ((m) => _lxmf?.onMessage?.call(m))
+          // Mail an LXMF client left for us on a node we just heard of.
+          ..onNodeHeard = ((n) => unawaited(fetchLxmfFromNodes(only: n)))
           ..sendLxmf = ((a, c, f, onHash, cost) => sendLxmf(
               destHex: a,
               content: c,
@@ -8310,6 +8316,61 @@ class RnsService {
           .armLxmf(destHex: destHex, text: content, private: private);
     }
     return ok || (sentIsEnough && outcome == LxmfDelivery.sentUnconfirmed);
+  }
+
+  Future<int>? _nodeFetch;
+
+  /// Fetch the mail LXMF clients left for us on the nearest propagation
+  /// nodes heard (app/docs/lxmf.md 4), or on [only] when it is one of them.
+  /// One fetch at a time; each node's link is closed after. Our own node
+  /// needs no fetch: what it takes for us is delivered at once.
+  Future<int> fetchLxmfFromNodes({LxmfNode? only}) {
+    final running = _nodeFetch;
+    if (running != null) return running;
+    final f = _nodeFetch = _fetchNodes(only).whenComplete(() => _nodeFetch = null);
+    return f;
+  }
+
+  Future<int> _fetchNodes(LxmfNode? only) async {
+    final r = _lxmf;
+    final me = _id;
+    final t = _transport;
+    if (!_up || r == null || me == null || t == null) return 0;
+    var nodes = XprsLxmfBridge.instance.nearestNodes(except: r.propagationDestHash);
+    if (only != null) nodes = [for (final n in nodes) if (n.destHex == only.destHex) n];
+    var got = 0;
+    for (final n in nodes) {
+      final key = 'lxmf-node:${n.destHex}';
+      final c = _apiClients[key] = RnsRequestClient(
+        peer: RnsIdentity.fromPublicKey(n.publicKey),
+        appName: kLxmfApp,
+        aspects: kLxmfPropagationAspects,
+        send: (raw) => _transport?.sendLinkAware(raw),
+        nextHopForDest: (h) => _transport?.pathFor(h)?.nextHop,
+        hasPathForDest: (h) => _transport?.hasPath(h) ?? false,
+        nextHopMtuForDest: (h) => _transport?.nextHopInterfaceHwMtu(h) ?? kRnsMtu,
+        awaitPathForDest: _awaitPathFor,
+        requestPath: (h) => _transport?.requestPath(h, force: true),
+        log: (m) => LogService.instance.add('RNS/lxmf-node: $m'),
+      );
+      try {
+        final msgs = await lxmfFetchFromNode(c, me);
+        for (final m in msgs) {
+          await r.deliverPropagated(m);
+        }
+        got += msgs.length;
+        if (msgs.isNotEmpty) {
+          LogService.instance.add('LXMF: fetched ${msgs.length} message(s) from '
+              'node ${n.name.isEmpty ? n.destHex.substring(0, 8) : n.name}');
+        }
+      } catch (e) {
+        LogService.instance.add('LXMF: fetch from a node failed ($e)');
+      } finally {
+        c.close();
+        _apiClients.remove(key);
+      }
+    }
+    return got;
   }
 
   /// Leave [msg] with the nearest propagation node heard, or with our own

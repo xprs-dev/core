@@ -22,6 +22,7 @@
  *
  * The sends and the door are injected, so the whole loop runs in a test.
  */
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -145,11 +146,63 @@ class XprsLxmfBridge {
       LogService.instance.add('LXMF: propagation node ${a.name.isEmpty ? h.substring(0, 8) : a.name} '
           'heard ($hops hops, stamp cost ${a.stampCost})');
     }
-    _nodes[h] = LxmfNode(Uint8List.fromList(dest), Uint8List.fromList(publicKey),
-        a.stampCost.ceil(), hops, a.name);
+    final node = _nodes[h] = LxmfNode(Uint8List.fromList(dest),
+        Uint8List.fromList(publicKey), a.stampCost.ceil(), hops, a.name);
+    if (!known) onNodeHeard?.call(node);
     while (_nodes.length > nodeCap) {
       _nodes.remove(_nodes.keys.first);
     }
+  }
+
+  /// Messages from senders whose key we do not have yet, by sender address:
+  /// verified and handed to [deliverVerified] when their announce arrives.
+  /// Bounded both ways; the oldest sender goes first.
+  final LinkedHashMap<String, List<LxmfMessage>> _unverified = LinkedHashMap();
+  static const int unverifiedSenders = 64, unverifiedEach = 8;
+  int heldUnverified = 0, releasedVerified = 0, forgedHeld = 0;
+
+  /// Where a held message goes once it verifies (the router's onMessage).
+  void Function(LxmfMessage m) deliverVerified = (_) {};
+
+  void holdUnverified(LxmfMessage m) {
+    final h = _hex(m.sourceHash);
+    final list = _unverified.remove(h) ?? <LxmfMessage>[];
+    if (list.any((x) => _hex(x.hash) == _hex(m.hash))) {
+      _unverified[h] = list;
+      return;
+    }
+    list.add(m);
+    if (list.length > unverifiedEach) list.removeAt(0);
+    _unverified[h] = list;
+    heldUnverified++;
+    while (_unverified.length > unverifiedSenders) {
+      _unverified.remove(_unverified.keys.first);
+    }
+  }
+
+  Future<void> _release(List<LxmfMessage> held, Uint8List publicKey) async {
+    final id = RnsIdentity.fromPublicKey(publicKey);
+    for (final m in held) {
+      if (await m.verify(id)) {
+        releasedVerified++;
+        deliverVerified(m);
+      } else {
+        forgedHeld++;
+      }
+    }
+  }
+
+  /// Told when a propagation node is heard for the first time (mail for us
+  /// may be waiting there).
+  void Function(LxmfNode node)? onNodeHeard;
+
+  /// The [n] nearest nodes, never [except] (our own): where mail left for
+  /// us by an LXMF client is most likely (each sender picks its own node).
+  List<LxmfNode> nearestNodes({List<int>? except, int n = 3}) {
+    final skip = except == null ? null : _hex(except);
+    final all = [for (final x in _nodes.values) if (x.destHex != skip) x]
+      ..sort((a, b) => a.hops.compareTo(b.hops));
+    return all.take(n).toList();
   }
 
   /// The node to leave a message with: the fewest hops away, the most
@@ -226,6 +279,8 @@ class XprsLxmfBridge {
     final peer = LxmfPeer(Uint8List.fromList(address),
         Uint8List.fromList(publicKey), name,
         stampCost: appData == null ? 0 : stampCostOf(appData));
+    final waiting = _unverified.remove(_hex(address));
+    if (waiting != null) unawaited(_release(waiting, peer.publicKey!));
     final ah = peer.addressHex;
     _heard.remove(ah);
     _heard[ah] = peer;
@@ -442,6 +497,9 @@ class XprsLxmfBridge {
         'notCarried': notCarried,
         'nodes': _nodes.length,
         'leftWithNode': leftWithNode,
+        'heldUnverified': heldUnverified,
+        'releasedVerified': releasedVerified,
+        'forgedHeld': forgedHeld,
       };
 
   /// LXMF text as `m:` (XPRS.md 7.6 "Lines"): a paragraph break is U+2029,

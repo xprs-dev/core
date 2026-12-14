@@ -281,6 +281,29 @@ void main() {
     expect(bridge.nodeFor(except: ours.$1)!.name, 'far');
   });
 
+  test('a message from an unknown sender is held until their key is heard',
+      () async {
+    final out = <LxmfMessage>[];
+    bridge.deliverVerified = out.add;
+    final me = await RnsIdentity.generate();
+    final to = RnsDestination.hash(me, kLxmfApp, kLxmfDeliveryAspects);
+    final m = await LxmfMessage.create(
+        destinationHash: to, source: alice, content: 'from the node');
+    bridge.holdUnverified(m);
+    bridge.holdUnverified(m); // the same message twice is held once
+    expect(out, isEmpty);
+    // Somebody else's key announced for that address verifies nothing.
+    final mallory = await RnsIdentity.generate();
+    final forged = await LxmfMessage.create(
+        destinationHash: to, source: mallory, content: 'not alice');
+    bridge.holdUnverified(LxmfMessage.unpack(Uint8List.fromList(
+        [...forged.packed.sublist(0, 16), ...addr, ...forged.packed.sublist(32)]))!);
+    bridge.noteAnnounce(addr, alice.getPublicKey(), 'Alice');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(out.map((x) => x.contentString), ['from the node']);
+    expect(bridge.forgedHeld, 1);
+  });
+
   test('the announce table is bounded', () async {
     for (var i = 0; i < 20; i++) {
       final id = await RnsIdentity.generate();
