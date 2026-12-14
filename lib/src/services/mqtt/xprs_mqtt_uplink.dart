@@ -12,11 +12,16 @@
  * A gateway onto something that is not XPRS treats `scope:` as binding
  * (XPRS.md 9.11.3): only global packets go up, never Local or Regional, and
  * nothing that came from Meshtastic goes back (9.11.5: an MT callsign or a
- * `zmid:`). Only what is worth delivering later crosses -- words, receipts,
- * reactions, commands and their results, warnings and calls for help --
- * never presence, which is true only while fresh (12.8.3 step 2). Each
- * packet once (by its section 5 identity, so relays' copies are one), and
- * at most [perHour] an hour: the broker is everybody's.
+ * `zmid:`). Only what people say crosses: words, receipts,
+ * reactions, warnings and calls for help. Never presence, and never the
+ * stations' own machinery (commands and their results: history asks, file
+ * asks, settings), which is between two stations that already reach each
+ * other. Never what this archiver itself signed: it is the gateway, not a
+ * speaker. And old news does not cross (9.11.5): half an hour for a
+ * broadcast, six hours for a direct message, so a replay from an archive is
+ * not uploaded as new. Each packet once (by its section 5 identity, so
+ * relays' copies are one), and at most [perHour] an hour: the broker is
+ * everybody's.
  *
  * Pure: a heard packet in, an envelope or null out. The socket is
  * mqtt_client_io.dart; the wiring is xprs_mqtt_listener_io.dart.
@@ -34,21 +39,26 @@ import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 /// firmware's MT_MQTT_ONE_FRAME).
 const int kMtOneFrameWire = 232;
 
-/// The packet types that cross: worth delivering later. Presence
-/// (observation, identity, service, track, ping, pong, status) never does.
+/// The packet types that cross: what people say. Presence (observation,
+/// identity, service, track, ping, pong, status) and the stations' own
+/// machinery (command, result) never do.
 const Set<String> kUplinkTypes = {
   'message',
   'receipt',
   'reaction',
-  'command',
-  'result',
   'warning',
   'sos',
 };
 
+/// How old a packet may be when it crosses (XPRS.md 9.11.5).
+const Duration kUplinkMaxAgeBroadcast = Duration(minutes: 30);
+const Duration kUplinkMaxAgeDirect = Duration(hours: 6);
+
 enum UplinkVerdict {
   sent,
   notForUplink,
+  own,
+  stale,
   scope,
   fromMeshtastic,
   tooBig,
@@ -61,7 +71,9 @@ class XprsMqttUplink {
     required String gatewayCall,
     this.perHour = 60,
     int Function()? nowMs,
+    Set<String> Function()? selfCalls,
   })  : gatewayNode = mtNodeOfCall(gatewayCall),
+        _self = selfCalls ?? (() => {gatewayCall}),
         _now = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   /// This archiver's own node: the `!xxxxxxxx` a stock gateway puts in the
@@ -71,6 +83,9 @@ class XprsMqttUplink {
 
   final int perHour;
   final int Function() _now;
+
+  /// Every callsign this station signs as (its table callsign and aliases).
+  final Set<String> Function() _self;
 
   int _hourStart = 0, _inHour = 0;
   final Set<String> _seen = <String>{};
@@ -115,6 +130,14 @@ class XprsMqttUplink {
     if (p.has('zmid') || isMtCallsign(from)) {
       return UplinkVerdict.fromMeshtastic;
     }
+    final bare = _bare(from);
+    if (_self().any((c) => _bare(c) == bare)) return UplinkVerdict.own;
+    final ts = parseXprsTs(p['ts'] ?? '');
+    final maxAge = p.has('d') ? kUplinkMaxAgeDirect : kUplinkMaxAgeBroadcast;
+    if (ts == null ||
+        _now() - ts.millisecondsSinceEpoch > maxAge.inMilliseconds) {
+      return UplinkVerdict.stale;
+    }
     final scope = (p['scope'] ?? '').trim().toLowerCase();
     if (scope.isNotEmpty && scope != 'global') return UplinkVerdict.scope;
     if (utf8.encode(wire).length > kMtOneFrameWire) return UplinkVerdict.tooBig;
@@ -144,3 +167,14 @@ class XprsMqttUplink {
 /// `MT` and eight hex digits: a Meshtastic node written as a callsign.
 bool isMtCallsign(String call) =>
     RegExp(r'^MT[0-9A-F]{8}$').hasMatch(call.toUpperCase());
+
+String _bare(String call) => call.trim().toUpperCase().split('-').first;
+
+/// `YYYY-MM-DD_HH:MM:SS` (UTC, XPRS.md 4.8), or null.
+DateTime? parseXprsTs(String ts) {
+  final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})_(\d{2}):(\d{2}):(\d{2})$')
+      .firstMatch(ts.trim());
+  if (m == null) return null;
+  int g(int i) => int.parse(m.group(i)!);
+  return DateTime.utc(g(1), g(2), g(3), g(4), g(5), g(6));
+}

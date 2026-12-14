@@ -22,6 +22,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:xprs_core/src/services/log_service.dart';
+import 'package:xprs_core/src/services/mesh/mesh_service.dart';
 import 'package:xprs_core/src/services/mqtt/meshtastic_inbox.dart';
 import 'package:xprs_core/src/services/mqtt/mqtt_client_io.dart';
 import 'package:xprs_core/src/services/mqtt/xprs_mqtt_uplink.dart';
@@ -79,7 +80,14 @@ class XprsMqttListener {
     if (regions.isEmpty || _client != null) return;
     this.regions = List.unmodifiable(regions);
     if (gatewayCall != null && gatewayCall.isNotEmpty) {
-      final up = uplink = XprsMqttUplink(gatewayCall: gatewayCall);
+      final up = uplink = XprsMqttUplink(
+        gatewayCall: gatewayCall,
+        selfCalls: () => {
+          MeshService.instance.tableCallsign,
+          ...MeshService.instance.tableAliases,
+          gatewayCall,
+        },
+      );
       PacketGateway.onHeardForGateway = (p, bearer, wire) => offer(p, wire);
       LogService.instance.add('mqtt: uploading as ${up.gatewayId}');
     }
