@@ -1204,6 +1204,10 @@ class MeshService {
           ..store = PreferencesService.instanceSync?.store
           ..archivers =
               (() => PreferencesService.instanceSync?.xprsArchivers ?? const [])
+          ..spares = _groupSpareArchivers
+          ..canName = ((c) =>
+              XprsPublisher.instance.canHandTo(c) ||
+              RnsService.instance.lxmfDestForCallsign(c).isNotEmpty)
           ..groups = (() => XprsGroups.instance.known.toList())
           // Once per start, a group this device holds the key of whose
           // record does not yet say where its admin is now: handed over
@@ -1285,11 +1289,21 @@ class MeshService {
             return out;
           })
           ..send = ((call, wire) async {
+            // Spaced, so a record is not one burst.
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+            // The lanes with a route now first (a socket, the station
+            // lane): LXMF alone named no server or board known only by its
+            // station destination, and the record stayed here.
+            if (await XprsPublisher.instance
+                .handTo(call, wire)
+                .catchError((_) => false)) {
+              return true;
+            }
+            // Else left with the LXMF router, not awaited: it may wait for
+            // a delivery proof for minutes, and the sweep waited with it
+            // (C61 to X3N5K5, 2026-12-14).
             final hex = RnsService.instance.lxmfDestForCallsign(call);
             if (hex.isEmpty) return false;
-            // Handed to the lane, not awaited to a confirmation: a datagram
-            // has none to give. Spaced, so a record is not one burst.
-            await Future<void>.delayed(const Duration(milliseconds: 200));
             unawaited(RnsService.instance
                 .wappSendTo('xprs', hex, Uint8List.fromList(utf8.encode(wire)))
                 .catchError((_) => false));
@@ -1315,11 +1329,7 @@ class MeshService {
           ..canHand = XprsPublisher.instance.canHandTo
           // A person who keeps their words only with the archivers they
           // chose leaves no spare copy with whoever is in reach.
-          ..nearbyArchivers = (() =>
-              (PreferencesService.instanceSync?.xprsOnlyChosenArchivers ??
-                      false)
-                  ? const <String>[]
-                  : _nearbyArchivers());
+          ..nearbyArchivers = _spareArchivers;
         MeshStore.instance.mayMule = _mayMule;
         MeshStore.instance.handedTo = XprsCopyLedger.instance.has;
         XprsMailbox.instance
@@ -3121,6 +3131,37 @@ class MeshService {
           selfBase: NostrCrypto.bareCallsign(tableCallsign), nowMs: now))
         if (!o.offGrid) o.callsign.trim().toUpperCase(),
     ];
+  }
+
+  /// Where one spare copy may go: [_nearbyArchivers], unless the person
+  /// keeps their words only with the archivers they chose, who then leaves
+  /// no spare copy with whoever is in reach. A letter's (XprsMailbox) and a
+  /// group record's (XprsGroupDeposit) spare alike.
+  List<String> _spareArchivers() =>
+      (PreferencesService.instanceSync?.xprsOnlyChosenArchivers ?? false)
+          ? const <String>[]
+          : _nearbyArchivers();
+
+  /// A group record's spare: an archiver in reach first, then the ones the
+  /// announcements name (13.0.5), best kept first. A phone hears few
+  /// archivers in reach (the C61 heard only a Bluetooth board), and a
+  /// group nobody on the internet holds cannot be found by a request from
+  /// elsewhere (10.3, 12.9). [XprsGroupDeposit.canName] skips the ones this
+  /// station cannot address.
+  List<String> _groupSpareArchivers() {
+    final near = _spareArchivers();
+    if (PreferencesService.instanceSync?.xprsOnlyChosenArchivers ?? false) {
+      return near;
+    }
+    final known = _knownArchivers(DateTime.now().millisecondsSinceEpoch)
+        .values
+        .where((k) =>
+            !k.stale &&
+            k.room &&
+            !DeviceIdentity.instance.isDevice(k.callsign))
+        .toList()
+      ..sort((a, b) => b.rank.compareTo(a.rank));
+    return [...near, for (final k in known) k.callsign.trim().toUpperCase()];
   }
 
   void _reconsiderArchiver() {

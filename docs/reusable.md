@@ -1885,3 +1885,10 @@ store's `StoreWorkerTarget.handle`.
 - One-off store repair: `XprsArchive._repairVia` — bounded per start in the
   once-per-session housekeeping, remembered by name in the `fixes` table so
   no later start scans again. Copy it for the next data fix-up.
+- `XprsGroupDeposit.spares` + `canName`: one spare archiver for a group's
+  record beside the chosen ones, the first the station can address
+  (`MeshService._groupSpareArchivers`: in reach first, then the announced
+  archivers by rank). `statusJson()` is `groupDeposit` in
+  `/api/xprs/archiver`: targets, spares (named or not), handed counts.
+- `MeshService._spareArchivers`: the one rule for a spare copy (respects
+  "Only with the archivers I chose"); letters and group records share it.

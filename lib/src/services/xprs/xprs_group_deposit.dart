@@ -62,6 +62,20 @@ class XprsGroupDeposit {
   /// This station's archivers, in preference order.
   List<String> Function()? archivers;
 
+  /// Archivers in reach past the room, best first: the first one not among
+  /// [archivers] gets the record too, as a letter's one extra copy does
+  /// (XprsMailbox.nearbyArchivers). A phone whose chosen archiver is a
+  /// Bluetooth-only board left its group with nobody on the internet, and a
+  /// request from elsewhere found no record (C61 and X3SQS6, 2026-12-14).
+  /// Empty when the person keeps their words with the archivers they chose.
+  List<String> Function()? spares;
+
+  /// Whether this station can address [call] now (a socket, the station
+  /// lane, an LXMF address). The spare is the first one it can: the best
+  /// ranked was often an archiver heard announcing whose address was never
+  /// learned, and the record waited for it for good (C61, 2026-12-14).
+  bool Function(String call)? canName;
+
   /// The record of [group] as this station holds it: the wires of its
   /// identity rows and of its acts, oldest first.
   List<String> Function(String group)? record;
@@ -96,10 +110,20 @@ class XprsGroupDeposit {
       'xprs.groupDeposit2.$archiver.$group';
 
   /// The archivers a group's traffic is also addressed to.
-  List<String> targets() => [
-        for (final a in (archivers?.call() ?? const <String>[]))
-          if (a.trim().isNotEmpty) a.trim().toUpperCase(),
-      ].take(maxArchivers).toList();
+  List<String> targets() {
+    final out = [
+      for (final a in (archivers?.call() ?? const <String>[]))
+        if (a.trim().isNotEmpty) a.trim().toUpperCase(),
+    ].take(maxArchivers).toList();
+    for (final s in spares?.call() ?? const <String>[]) {
+      final c = s.trim().toUpperCase();
+      if (c.isEmpty || out.contains(c)) continue;
+      if (!(canName?.call(c) ?? true)) continue;
+      out.add(c);
+      break;
+    }
+    return out;
+  }
 
   /// One turn: the first group and archiver that are due, if any. Returns
   /// how many packets were handed over.
@@ -190,12 +214,26 @@ class XprsGroupDeposit {
     }
   }
 
+  /// For `/api/xprs/archiver`: a silent deposit looks like success from
+  /// inside, so what it aims at and what it handed over are shown.
+  Map<String, Object?> statusJson() => {
+        'targets': targets(),
+        'spares': [
+          for (final c in spares?.call() ?? const <String>[])
+            {'call': c, 'named': canName?.call(c) ?? true},
+        ].take(8).toList(),
+        'deposits': deposits,
+        'packets': packets,
+      };
+
   void debugReset() {
     groups = null;
     vouches = null;
     stale = null;
     _staleAsked.clear();
     archivers = null;
+    spares = null;
+    canName = null;
     record = null;
     send = null;
     store = null;

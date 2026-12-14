@@ -122,6 +122,26 @@ void main() {
     expect(d.targets(), ['A', 'B', 'C']);
   });
 
+  // C61, 2026-12-14: its one chosen archiver was a Bluetooth-only board, and
+  // a group it made reached nobody on the internet.
+  test('one archiver in reach past the room gets the record too', () async {
+    d.archivers = () => ['X3BLE'];
+    d.spares = () => ['x3ble', 'X3NET', 'X3MORE'];
+    expect(d.targets(), ['X3BLE', 'X3NET'],
+        reason: 'one spare, never one already chosen');
+    named = {'X3NET'};
+    d.changed('X5ROOT');
+    clock += 60000;
+    await d.tick();
+    expect({for (final s in sent) s.$1}, {'X3NET'},
+        reason: 'the board cannot be named; the spare takes it');
+    d.canName = (c) => c != 'X3NET';
+    expect(d.targets(), ['X3BLE', 'X3MORE'],
+        reason: 'the first spare this station can address');
+    d.spares = () => const [];
+    expect(d.targets(), ['X3BLE'], reason: 'only the chosen ones, when asked');
+  });
+
   test('a group whose record is stale is handed over again at once', () async {
     await d.tick();
     await minutes(5);

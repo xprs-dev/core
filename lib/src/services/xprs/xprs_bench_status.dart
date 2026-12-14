@@ -33,6 +33,7 @@ import 'xprs_catchup.dart';
 import 'xprs_files.dart';
 import 'xprs_forwarder.dart';
 import 'xprs_gossip.dart';
+import 'xprs_group_deposit.dart';
 import 'xprs_line_io.dart';
 import 'xprs_publisher.dart';
 import 'xprs_tcp.dart';
@@ -98,6 +99,9 @@ Map<String, dynamic> xprsArchiverStatusMap() {
     // it could not, which is what a silent deposit looks like.
     'deposited': XprsPublisher.instance.deposited,
     'depositNoDest': XprsPublisher.instance.depositNoDest,
+    // A group's record (10.9.2): where it goes now, the spares in reach it
+    // could go to, and what was handed over since start.
+    'groupDeposit': XprsGroupDeposit.instance.statusJson(),
     'bytes': XprsArchive.instance.spoolBytes,
     // The asking side (12.10) and gossip (12.9.4), as counters.
     'catchup': {
