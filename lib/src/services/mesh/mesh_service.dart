@@ -2357,6 +2357,9 @@ class MeshService {
       lx: ourLxmfDest?.call(),
       uptimeS: upSec,
       lifetimeS: _lifeBaseSec >= 0 ? _lifeBaseSec + upSec : null,
+      // What machine this is belongs to the device: on its X3's observation
+      // when there is one, else here (the profile IS the device).
+      machine: _deviceIsSeparate ? null : _ownMachine(),
       serve: arch?.serve,
       dial: arch?.dial,
       room: arch?.room,
@@ -2394,6 +2397,7 @@ class MeshService {
       lx: ourLxmfDest?.call(),
       uptimeS: upSec,
       lifetimeS: _lifeBaseSec >= 0 ? _lifeBaseSec + upSec : null,
+      machine: _ownMachine(),
       serve: arch.serve,
       dial: arch.dial,
       room: arch.room,
@@ -2406,6 +2410,10 @@ class MeshService {
       ts: stamped ? xprsNowTs() : null,
     );
   }
+
+  /// What machine this device is (15.5 `kind:`), for its own observation.
+  String _ownMachine() => xprsOwnMachine(
+      os: platform.platformName(), edition: CoreHost.edition);
 
   /// What keeps this device going (13.0.4): stated in Settings > Hardware,
   /// defaulted where not. It belongs to the device, so it rides the device's

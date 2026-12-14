@@ -114,6 +114,13 @@ class CoreHost {
   /// has none until the person opens the app. Default: no.
   static bool Function() hasView = () => false;
 
+  /// Which program runs the core: `app` (phones and desktops) or `server`
+  /// (the Linux server edition). A device says what machine it is on its
+  /// own observation (XPRS.md 15.5 `kind:`), and a desktop and a server on
+  /// the same Linux are told apart only by this. Default: `server`, the
+  /// program with no host to say otherwise; the app sets `app`.
+  static String edition = 'server';
+
   /// May the program read and write anywhere on shared storage (Android's
   /// "all files access", needed to keep an identity backup outside the app's
   /// own folder)? Default: yes — a program with no such gate.

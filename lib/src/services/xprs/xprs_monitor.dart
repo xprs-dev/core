@@ -30,6 +30,7 @@ import 'xprs_profiles.dart';
 import 'xprs_distance.dart' show xprsMetresOf;
 import 'xprs_shared_position.dart'
     show XprsPosUnlock, xprsPosCell, xprsPosStrip;
+import 'xprs_observation.dart' show xprsMachineWord;
 import 'xprs_sig.dart';
 import 'xprs_vocab.dart';
 
@@ -207,6 +208,11 @@ class XprsStation {
   /// The firmware it runs (`fw:`, 11.8), verbatim; null until it said.
   String? fw;
 
+  /// What machine it says it is (`kind:` on its own `t:observation`, 15.5):
+  /// a board's catalogue id or what runs the program ([xprsMachineWord]).
+  /// Null until it said; a packet without it never erases it, like `fw:`.
+  String? machine;
+
   /// 13.0.2: where this station answers a TCP connection (`host` or
   /// `host:port`), and whether it takes new stations (`room:no` is the only
   /// value that says anything). Announcement fields, kept like `serve:`.
@@ -244,6 +250,12 @@ class XprsStation {
   /// Who it says it hears directly (section 10.6.3). Finding our own callsign
   /// in here is this station telling us, on the air, that it can hear us.
   List<String> hears = const [];
+
+  /// Who it says it hears on each of its radios: the `hears:` of its own
+  /// observation, filed under that observation's `link:` (15.6.1: a reading
+  /// belongs to the bearer it names). How a relay reached the station whose
+  /// packet it passed on is read here ([XprsMonitor.routeOf]).
+  final Map<String, List<String>> hearsOn = {};
 
   /// The name another network gives one of its nodes, as a gateway relayed
   /// it (XPRS.md 6.3.1): only ever set for a foreign callsign (3.2), whose
@@ -283,6 +295,10 @@ class XprsStation {
   /// of them, the one this station heard. What `/api/xprs/devices` answers.
   int lastHops = 0;
   String lastVia = '';
+
+  /// Every station of that `via:`, in the order they carried it (the one
+  /// this station heard is last).
+  List<String> lastViaPath = const [];
 
   /// Whether the FRESHEST hearing came through the station's HTTP API (a
   /// browser on the web chat page) rather than off a radio or the LAN
@@ -549,6 +565,12 @@ class XprsMonitor {
       st.count = int.tryParse(p['count'] ?? '');
     }
     if (p.has('hears')) st.hears = xprsHears(p);
+    if (p.type == 'observation') {
+      final link = (p['link'] ?? '').trim().toLowerCase();
+      if (link.isNotEmpty && p.has('hears')) st.hearsOn[link] = st.hears;
+      final m = xprsMachineWord(p['kind']);
+      if (m != null) st.machine = m;
+    }
     // `fw:` rides the service announcement (11.8) and a station's answers;
     // the same rule as `serve:`, a message never erases it.
     if (p.has('fw')) st.fw = p['fw'];
@@ -582,6 +604,7 @@ class XprsMonitor {
     final carried = xprsVia(p);
     st.lastHops = carried.length;
     st.lastVia = carried.isEmpty ? '' : carried.last;
+    st.lastViaPath = carried;
 
     _bump();
     return firstHand;
@@ -1091,6 +1114,8 @@ class XprsMonitor {
       if (s.lifetime != null) 'lifetime': s.lifetime,
       ..._posJson(s, forOwner),
       if (s.fw != null) 'fw': s.fw,
+      if (s.machine != null) 'machine': s.machine,
+      if (s.lastViaPath.isNotEmpty) 'route': routeOf(s),
       if (s.count != null) 'count': s.count,
       if (s.services.isNotEmpty) 'serve': s.services,
       if (s.hears.isNotEmpty) 'hears': s.hears,
@@ -1098,6 +1123,43 @@ class XprsMonitor {
       if (s.readings.isNotEmpty) 'readings': s.readings,
       if (npubOf?.call(s.callsign) case final npub?) 'npub': npub,
     };
+  }
+
+  /// How the newest packet from [s] reached this station, one leg per
+  /// station from here outwards: first the relay we heard, over the bearer
+  /// its copy arrived on, then each station before it, over the radio its
+  /// carrier says it hears that station on (its observation's `link:` and
+  /// `hears:`), ending at [s] itself. `over` is '' where the carrier never
+  /// said. `machine` is each station's own `kind:`, when it said one.
+  List<Map<String, String>> routeOf(XprsStation s) {
+    final hops = s.lastViaPath.reversed.toList(); // nearest first
+    final out = <Map<String, String>>[];
+    var over = s.bearer;
+    for (var i = 0; i < hops.length; i++) {
+      final call = hops[i].trim().toUpperCase();
+      final m = _stations[call]?.machine;
+      out.add({'call': call, 'over': over, if (m != null) 'machine': m});
+      over = _linkHeard(call, i + 1 < hops.length ? hops[i + 1] : s.callsign);
+    }
+    out.add({
+      'call': s.callsign,
+      'over': over,
+      if (s.machine != null) 'machine': s.machine!,
+    });
+    return out;
+  }
+
+  /// The radio [carrier] says it hears [heard] on, '' when it never said.
+  String _linkHeard(String carrier, String heard) {
+    final st = _stations[carrier.trim().toUpperCase()];
+    if (st == null) return '';
+    final h = heard.trim().toUpperCase().split('-').first;
+    for (final e in st.hearsOn.entries) {
+      if (e.value.any((c) => c.trim().toUpperCase().split('-').first == h)) {
+        return e.key;
+      }
+    }
+    return '';
   }
 
   /// The name another network gave a node of its own (a Meshtastic long

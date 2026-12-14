@@ -36,6 +36,25 @@ import 'xprs_packet.dart';
 import 'xprs_sig.dart';
 import 'xprs_vocab.dart';
 
+/// What machine a station is, as `kind:` on its own `t:observation` says it
+/// (XPRS.md 15.5): a board's catalogue id (`heltec-v3`, `sensecap-p1-pro`)
+/// or what runs the XPRS program (`android`, `ios`, `linux`, `windows`,
+/// `macos`, `server`). Lowercase letters, digits and `-`, at most 24; null
+/// for anything else, so a value nobody can show is never kept or sent.
+String? xprsMachineWord(String? v) {
+  final w = (v ?? '').trim().toLowerCase();
+  if (w.isEmpty || w.length > 24) return null;
+  if (!RegExp(r'^[a-z0-9][a-z0-9-]*$').hasMatch(w)) return null;
+  return w;
+}
+
+/// The `kind:` this program states for its own device: the phone's system,
+/// the desktop's, or `server` for the server edition.
+String xprsOwnMachine({required String os, required String edition}) {
+  if (os == 'android' || os == 'ios' || os == 'web') return os;
+  return edition == 'app' ? os : 'server';
+}
+
 /// Build this station's observation about one radio.
 ///
 /// [heard] is who was heard directly on [link], most relevant first; the
@@ -52,6 +71,9 @@ XprsPacket? xprsComposeObservation({
   String? lx,
   int? uptimeS,
   int? lifetimeS,
+  /// `kind:` (15.5): what machine this is, [xprsMachineWord]'s vocabulary.
+  /// Only the device's own observation says it.
+  String? machine,
   String? serve,
   String? dial,
   String? room,
@@ -75,6 +97,8 @@ XprsPacket? xprsComposeObservation({
   if (lifetimeS != null) {
     envelope = envelope.with_('lifetime', xprsFmtDuration(lifetimeS));
   }
+  final m = xprsMachineWord(machine);
+  if (m != null) envelope = envelope.with_('kind', m);
   if (serve != null && serve.isNotEmpty) envelope = envelope.with_('serve', serve);
   // 13.0.2: where this station answers a TCP connection, and whether it has
   // room for new stations. Both ride the same announcement as `serve:`.
