@@ -45,6 +45,19 @@ void main() {
     expect(sent, isEmpty);
   });
 
+  test('a group made just now is handed over without waiting to settle',
+      () async {
+    // Join test B, 2026-12-14: the admin created a group and closed the app
+    // half a minute later; the record reached no archiver, so nobody could
+    // ask to join it.
+    await d.tick();
+    d.changed('X5ROOT');
+    clock += 60000;
+    await d.tick();
+    expect(sent.where((s) => s.$2.contains('X5ROOT')), hasLength(4),
+        reason: 'to both archivers on the next sweep');
+  });
+
   test('every group to every archiver, one group a turn, then quiet for a week',
       () async {
     await d.tick();

@@ -80,6 +80,7 @@ import '../xprs/xprs_mailbox.dart';
 import '../xprs/xprs_own_devices.dart';
 import '../xprs/xprs_outbox.dart';
 import '../receive/wapp_delivery.dart';
+import '../xprs/xprs_body.dart' show XprsSealRefusal;
 import '../xprs/xprs_key_wait.dart';
 import '../xprs/xprs_receipt.dart';
 import '../xprs/xprs_bridge.dart';
@@ -615,8 +616,12 @@ class MeshService {
           })
           ..onKey = ((g) => XprsKeyWait.instance.keyLearned(g));
         _groupReadSub?.cancel();
-        _groupReadSub = XprsGroups.instance.changes
-            .listen((_) => XprsGroupRead.instance.poke());
+        _groupReadSub = XprsGroups.instance.changes.listen((_) {
+          XprsGroupRead.instance.poke();
+          // A post that waited for a group's record: it goes now, or, from
+          // somebody the record does not list, is handed back (10.3).
+          XprsKeyWait.instance.groupsChanged();
+        });
         XprsGroupRead.instance.poke();
         // Who may fetch the BYTES behind a shared file: the audience of the
         // message that carried it (§11.2). The hash is public; this gates the
@@ -651,6 +656,9 @@ class MeshService {
             // A post to a PUBLIC group leaves in the clear once the group has
             // said it is public (10.7.1): that is its form, not a downgrade.
             final group = dest.trim().toUpperCase().startsWith('X5');
+            if (group && r.refusal == XprsSealRefusal.notMember) {
+              return XprsKeyWait.notMember;
+            }
             return r.form == 'x' || (group && r.form == 'm') ? r.id : '';
           })
           ..report = ((held, peer, state, {String newId = ''}) =>

@@ -6,6 +6,7 @@
  * message by every other reader.
  */
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/xprs/xprs_key_wait.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
 import 'package:xprs_core/src/services/xprs/xprs_send.dart';
@@ -59,6 +60,17 @@ void main() {
         expect(r.ok, isFalse);
         expect(r.code, 0);
       }
+    });
+
+    test('a held group post taken back airs nothing', () {
+      // TANK2, 2026-12-14: taking back a group post that waited for its key
+      // aired "remove:message" for a message nobody ever had.
+      XprsKeyWait.instance.debugReset();
+      final id = XprsKeyWait.instance.hold('X5ROOM', 'please add me');
+      final r = XprsSend.instance.post(to: 'X5ROOM', withdraw: id);
+      expect(r.ok, isTrue);
+      expect(XprsKeyWait.instance.isHeld(id), isFalse);
+      XprsKeyWait.instance.debugReset();
     });
 
     test('a like names a section 5 id, and only like or unlike', () {

@@ -350,13 +350,23 @@ class XprsGroupOps {
     }
     // A new member's room is empty until what was said arrives: asked now.
     XprsCatchup.instance.askNow(group);
+    // Never dated before the offer it answers: a clock a second ahead of the
+    // admin's, and an acceptance made the moment the grant arrived (a request
+    // answered, 10.3), dated it before the grant, and every roster dropped it
+    // as an answer to nothing (26.4; TANK2, 2026-12-14).
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final offered = XprsGroups.instance
+            .rosterOf(group)
+            .offerTs[me.trim().toUpperCase().split('-').first] ??
+        0;
     return _selfAct(
         (scalar) => XprsGroupAct.accept(
             group: group,
             member: me,
             grantId: grantId,
             scalar: scalar,
-            role: role));
+            role: role,
+            nowMs: offered > now ? offered : now));
   }
 
   static XprsGroupOpResult leave(String group, String me) => _selfAct(

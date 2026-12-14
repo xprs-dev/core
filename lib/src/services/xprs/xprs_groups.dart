@@ -141,7 +141,13 @@ class XprsRoster {
       this.moderation = const [],
       this.away = const {},
       this.offerRoles = const {},
-      this.closedSince = 0]);
+      this.closedSince = 0,
+      this.offerTs = const {}]);
+
+  /// callsign → the `ts:` (epoch ms) of the pending offer in [offers]. An
+  /// acceptance dated before its grant answers nothing (26.4), so it is
+  /// never stamped earlier than this, whatever this device's clock says.
+  final Map<String, int> offerTs;
 
   /// The `ts:` (epoch ms) of the act that closed the group to new posts, or
   /// 0 while it is open (XPRS.md 10.4.2): only its admin and its moderators
@@ -837,7 +843,8 @@ class XprsGroups {
         moderation,
         away,
         {for (final e in offered.entries) e.key: e.value.role},
-        closedSince);
+        closedSince,
+        {for (final e in offered.entries) e.key: e.value.ts});
   }
 
   /// The tree the `role:sub` listings make (26.2): each listed group mapped

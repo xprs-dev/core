@@ -74,6 +74,30 @@ void main() {
     expect(sealed, hasLength(1));
   });
 
+  test('a group post from somebody the record does not list is handed back',
+      () {
+    // Join test B, 2026-12-14: written before the group's record arrived,
+    // the post waited for a key a non-member never gets.
+    final id = w.hold('X5ROOM', 'please add me');
+    w.seal = (dest, text, replyTo) => XprsKeyWait.notMember;
+    w.groupsChanged();
+    expect(reports, ['$id|X5ROOM|notmember|']);
+    expect(w.isHeld(id), isFalse);
+  });
+
+  test('a changed group record retries only what waits for a group', () {
+    w.hold('X1BOA3', 'hello');
+    final g = w.hold('X5ROOM', 'words');
+    final tried = <String>[];
+    w.seal = (dest, text, replyTo) {
+      tried.add(dest);
+      return 'abc123';
+    };
+    w.groupsChanged();
+    expect(tried, ['X5ROOM']);
+    expect(reports, ['$g|X5ROOM|sent|abc123']);
+  });
+
   test('a key for somebody else releases nothing', () {
     final id = w.hold('X1BOA3', 'hello');
     keys['X1RD89'] = 'ff' * 32;

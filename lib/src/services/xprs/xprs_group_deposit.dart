@@ -78,6 +78,8 @@ class XprsGroupDeposit {
   int packets = 0;
 
   int? _startedMs;
+  /// An act was made since the last full look ([changed]).
+  bool _hurry = false;
   bool _busy = false;
 
   /// How long the groups are left alone after a look that found nothing due.
@@ -106,7 +108,11 @@ class XprsGroupDeposit {
     if (_busy || st == null || rec == null || out == null) return 0;
     final t = now();
     _startedMs ??= t;
-    if (t - _startedMs! < settle.inMilliseconds) return 0;
+    // A group made or changed just now is handed over on the next sweep, not
+    // after the settle: an admin who created a group and closed the app half
+    // a minute later left it with no archiver, and nobody could ask to join
+    // it (Join test B, 2026-12-14).
+    if (!_hurry && t - _startedMs! < settle.inMilliseconds) return 0;
     // Nothing was due on the last full look: the answer cannot change until
     // a record is a week old or an act is made ([changed]), so the groups
     // are not walked again every minute for the life of the process
@@ -165,6 +171,7 @@ class XprsGroupDeposit {
         if (total > 0) return total;
       }
       _nextLookMs = t + idleLook.inMilliseconds;
+      _hurry = false;
       return 0;
     } finally {
       _busy = false;
@@ -177,6 +184,7 @@ class XprsGroupDeposit {
     final st = store;
     if (st == null) return;
     _nextLookMs = 0;
+    _hurry = true;
     for (final a in targets()) {
       st.setInt(_key(group.trim().toUpperCase(), a), 0);
     }
@@ -195,6 +203,7 @@ class XprsGroupDeposit {
     deposits = 0;
     packets = 0;
     _startedMs = null;
+    _hurry = false;
     _busy = false;
     _nextLookMs = 0;
   }

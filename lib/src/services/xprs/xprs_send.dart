@@ -53,6 +53,7 @@ import 'xprs_lxmf_bridge.dart';
 import 'xprs_packet.dart';
 import 'xprs_group_index.dart';
 import 'xprs_group_read.dart';
+import 'xprs_groups.dart';
 import 'xprs_presence.dart';
 import 'xprs_fetch.dart';
 import 'xprs_publisher.dart';
@@ -249,7 +250,12 @@ class XprsSend {
       // message to it -- in the clear, past the membership door, and shown
       // only to the group's admin and moderators.
       if (joinRequest) {
-        if (XprsPublisher.instance.mayAir(head)) {
+        // Refused only when the group's record is HERE and lists us: a
+        // record that has not arrived yet fails open for posting (10.7), and
+        // read that way it refused every request to a group whose acts this
+        // device had never fetched (Join test B, 2026-12-14).
+        if (XprsGroups.instance.rosterOf(dest).verified &&
+            XprsPublisher.instance.mayAir(head)) {
           refused++;
           return XprsSendOutcome.malformed; // already a member
         }
@@ -592,6 +598,12 @@ class XprsSend {
       // A person's copy is carried and receipted like mail ([this.withdraw]);
       // a group's or a room's is posted where the original was.
       if (dest.isNotEmpty && !group && !open) return this.withdraw(dest, gone);
+      // A group post still waiting for its key never left either: dropped
+      // from the outbox, nothing aired. It aired a withdrawal of a message
+      // nobody had (TANK2, 2026-12-14).
+      if (XprsKeyWait.instance.release(gone)) {
+        return XprsSendOutcome(form: 'm', id: gone, parts: 0);
+      }
       if (!_isId(gone)) {
         refused++;
         return XprsSendOutcome.malformed;

@@ -209,10 +209,40 @@ class XprsKeyWait {
       if (_base(r.dest) != b) continue;
       final newId = send(r.dest, r.text, r.replyTo);
       if (newId.isEmpty) continue; // still not sealable; keep it
+      if (newId == notMember) {
+        // A group post written before its record arrived, by somebody the
+        // record does not list (26.7): it will never go as a post. The wapp
+        // is told, so the words can become a request to join (10.3) instead
+        // of waiting here for a month.
+        _drop(r.id);
+        withdrawn++;
+        LogService.instance.add('XPRS: message to $b waited for a group it is not a member of');
+        report?.call(r.id, r.dest, 'notmember');
+        continue;
+      }
       _drop(r.id);
       released++;
       LogService.instance.add('XPRS: key for $b arrived, waiting message sent');
       report?.call(r.id, r.dest, 'sent', newId: newId);
+    }
+  }
+
+  /// What [seal] returns for a group post whose author the group's record,
+  /// now verified, does not list as a member.
+  static const String notMember = '!member';
+
+  /// The groups' records changed (an act arrived, a roster became
+  /// verifiable): every group that has a post waiting is tried again, so a
+  /// post that can go goes and one that never will is reported. Told by
+  /// [XprsGroups.changes], never on a clock; at most [maxRows] rows.
+  void groupsChanged() {
+    if (_rows.isEmpty) return;
+    final groups = {
+      for (final r in _rows.values)
+        if (_base(r.dest).startsWith('X5')) _base(r.dest),
+    };
+    for (final g in groups) {
+      keyLearned(g);
     }
   }
 

@@ -1693,6 +1693,13 @@ class XprsCatchup {
                   : chosen.contains(a) || (holders[c]?.contains(a) ?? false)) &&
               (_isKind(c) ||
                   _isSelf(c, self) ||
+                  // Nor is a group: what is heard "from" it is its record
+                  // relayed by a station nearby, while its acts are addressed
+                  // to its members, so an invitation for somebody who is not
+                  // one yet (26.3.1) is with the archivers, not on the air.
+                  // Skipped while a neighbour relayed its identity, a request
+                  // to join was never answered (TANK2, 2026-12-14).
+                  (groups && _isGroup(c)) ||
                   !XprsMonitor.instance.heardDirectly(c, nowMs: now)) &&
               !_followAsking(_fk(c, a)) &&
               (_followResume.containsKey(_fk(c, a)) ||

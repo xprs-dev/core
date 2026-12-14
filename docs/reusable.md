@@ -208,6 +208,10 @@ bounded and expiring; the core looks for the key (`ask`: `q:identity` and
 (`report`, which becomes `xprs.status.tx` with `newId`). Every seam injected
 (`test/xprs_key_wait_test.dart`). The pattern for any send blocked on a fact
 the core learns later.
+A held group post is retried when the groups' records change
+(`groupsChanged`, wired to `XprsGroups.changes`); a seal that answers
+`XprsKeyWait.notMember` drops it and reports `notmember`, so the wapp can turn
+the words into a request to join instead of waiting for ever.
 
 ### `XprsGatewayDedup` — one message, however many gateways
 
@@ -587,7 +591,8 @@ topic to the wapp that shows it (`routeCoreNotification`,
 - `XprsGroupRead.modeOf/isPublic/setPrivate` — a closed group public
   (anyone reads, members post; members told `nsec:-`) or private (sealed to
   the reading key). `XprsSend.message(..., joinRequest: true)` sends a
-  non-member's request to join; `WappDelivery.mayAcceptFor(group)` says
+  non-member's request to join (refused as "already a member" only when
+  the group's record is held and lists us); `WappDelivery.mayAcceptFor(group)` says
   whether this station (admin or moderator) sees and answers requests;
   `XprsGroupOps.grant/revoke` sign as a moderator when this station is one.
 - `XprsGroupOps.grant(g, [c], role: 'mod')` appoints (an offer answered
@@ -971,7 +976,8 @@ its holder" need.
   there instead of polling.
 - `XprsGroupDeposit` (`xprs_group_deposit.dart`): a group's record handed to
   this station's archivers (10.9.2), one group and one archiver a turn, each
-  pair once a week, due again after a new act. The pattern for anything that
+  pair once a week, due again after a new act (and then without waiting
+  out the start-up settle, so a group made just now reaches them at once). The pattern for anything that
   must reach a station that is not an addressee: injected seams, driven from
   the minute sweep, a per-pair mark in the key-value store.
 - `XprsArchive.query` keeps the answer to a standing question (the newest
