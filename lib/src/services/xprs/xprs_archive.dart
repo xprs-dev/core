@@ -445,6 +445,8 @@ class XprsArchive {
           ts    INTEGER NOT NULL,
           PRIMARY KEY(id, fromc)
         )''');
+      // One-off repairs already done to this store, by name ([_repairVia]).
+      db.execute('CREATE TABLE IF NOT EXISTS fixes(k TEXT PRIMARY KEY)');
       _db = db;
       _loadCounts(db);
       _prunedThisSession = false;
@@ -2112,6 +2114,65 @@ class XprsArchive {
     return to == _selfBase.toUpperCase() || selfAlsoKnownAs.contains(to);
   }
 
+  /// Copies stored before the codec put damaged `via:` back together
+  /// (2026-12-14, xprs_packet.dart): a `via:` an old relay wrote ahead of
+  /// `m:` beside the new one at the end, `via:` runs inside the words, a
+  /// `via:` cut after the signature. Each was kept under an identifier of
+  /// its own. Read again, each is the copy its author signed: dropped where
+  /// that copy is held, else rewritten to it. Bounded per start; once a pass
+  /// finds fewer than [viaRepairBatch], `fixes` remembers it and no start
+  /// scans again. Returns the rows changed.
+  static const int viaRepairBatch = 5000;
+  static const String _viaFix = 'via-2026-12-14';
+
+  int _repairVia(ZxSqlDb db) {
+    try {
+      if (storeExists(db, 'SELECT 1 FROM fixes WHERE k = ?', [_viaFix])) return 0;
+      final rows = db.select(
+          "SELECT id, wire FROM packets WHERE wire LIKE '% via:% m:%' "
+          "OR wire LIKE '% via:% via:%' OR wire LIKE '% sig:% v' "
+          "OR wire LIKE '% sig:% vi' OR wire LIKE '% sig:% via' "
+          'LIMIT $viaRepairBatch');
+      var dropped = 0, rewritten = 0;
+      db.transaction(() {
+        for (final r in rows) {
+          final id = r['id'] as String, wire = r['wire'] as String;
+          final p = XprsPacket.parse(wire);
+          if (p == null) continue;
+          final fixed = p.encode(), fid = xprsIdentifier(p);
+          if (fid == id && fixed == wire) continue;
+          if (fid != id &&
+              storeExists(db, 'SELECT 1 FROM packets WHERE id = ?', [fid])) {
+            dropped += _delete(db, 'DELETE FROM packets WHERE id = ?', [id]);
+          } else {
+            db.execute('UPDATE packets SET id = ?, wire = ? WHERE id = ?',
+                [fid, fixed, id]);
+            rewritten++;
+          }
+        }
+        if (rows.length < viaRepairBatch) {
+          db.execute('INSERT INTO fixes(k) VALUES(?) ON CONFLICT(k) DO NOTHING',
+              [_viaFix]);
+        }
+        _saveCounts(db);
+      });
+      if (dropped + rewritten > 0) {
+        LogService.instance.add('XPRS archive: damaged via: copies put right: '
+            '$dropped dropped (the signed copy is held), $rewritten rewritten');
+      }
+      return dropped + rewritten;
+    } catch (e) {
+      LogService.instance.add('XPRS archive: via: repair failed: $e');
+      return 0;
+    }
+  }
+
+  /// [_repairVia] now, for a test.
+  int repairViaNow() {
+    final db = _db;
+    return db == null ? 0 : _repairVia(db);
+  }
+
   void _prune(ZxSqlDb db, {int? nowMs}) {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     // Age, once per session. Our own side of the conversation is exempt, the
@@ -2153,6 +2214,7 @@ class XprsArchive {
       } catch (e) {
         LogService.instance.add('XPRS archive: age prune failed: $e');
       }
+      _repairVia(db);
       // What [_delete] took, here and since the last start, is no longer
       // heard by anybody. Seconds on a large spool (9 s for 360,000 lines on
       // a Pi): once a start, apart from the prune's own transaction.
