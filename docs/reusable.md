@@ -1825,3 +1825,21 @@ start-up or catch-up pass that re-reads stored signed packets
 otherwise; the caller awaits the worker's start first (`RnsService._obWorkerUp`)
 so the read is not made on main because it came too early. Add the op to the
 store's `StoreWorkerTarget.handle`.
+
+## LXMF propagation node (app/docs/lxmf.md 3)
+
+- `LxmfPropagationNode` (reticulum-dart `lxmf/lxmf_propagation.dart`): the
+  standard node logic (announce app data, stamped upload ingest, `/get`),
+  storage behind `LxmfPropagationStore`. Reuse it for any host that keeps
+  LXMF mail for others; the board port follows the same wire.
+- `LxmfPropZxStore` (core `services/reticulum/lxmf_prop_store.dart`): the zx
+  implementation, keyed reads, running byte total, oldest out past the cap.
+  `LxmfMemoryPropagationStore` for tests and hosts without a disk.
+- `lxmfStampValid` / `lxmfMakeStamp` (reticulum-dart `lxmf/lxmf_stamp.dart`):
+  LXMF proof-of-work stamps, checked against upstream RNS vectors.
+- `RnsAnnounceBuilder.build(forceStamp: true)`: stamp one destination's
+  announce ahead of the fleet switch, for destinations only Python reads.
+- `RnsLink.handleIdentify` / `identifyPacket` / `provePacket`: link identify
+  and packet proofs, as Python RNS does them.
+- reticulum-dart `tool/lxmf_prop_interop.dart`: the live check against
+  upstream LXMF clients over a local rnsd.

@@ -91,6 +91,7 @@ import '../preferences_service.dart';
 import '../../util/nostr_imeta.dart';
 import 'observed_store.dart';
 import 'wapp_mailbox.dart';
+import 'lxmf_prop_store.dart';
 import '../../platform/fs.dart';
 import 'package:xprs_core/src/platform/os.dart' as platform;
 import 'package:meta/meta.dart';
@@ -2342,6 +2343,7 @@ class RnsService {
     },
     // The station lane, both ways: raw XPRS wires in single packets on the
     // xprs/wapp destination, the only addressed form an ESP32 station speaks.
+    'lxmfProp': lxmfPropStats,
     'stationLane': {
       'stations': _wappStation.length,
       'names': _wappStation.keys.take(16).toList(),
@@ -5090,6 +5092,8 @@ class RnsService {
               powered: p.unlimited || p.servingAllowed,
             );
             _relayRole?.applyCapacity(p);
+            // An archiver keeps sealed LXMF mail for others too (lxmf.md 3).
+            _applyPropagationNode();
             // The same gate promotes this node to a transport hub for its
             // neighbours (and demotes it when the charger goes).
             unawaited(_applyHubRole(p.unlimited).catchError((Object e) {
@@ -5606,6 +5610,7 @@ class RnsService {
   /// request, and the normal 30s–5min service-announce cadence is too slow.
   Future<void> _announceLxmfDests() async {
     if (!_up || _id == null || _transport == null) return;
+    _applyPropagationNode();
     final lx = await RnsAnnounceBuilder.build(
       _id!,
       kLxmfApp,
@@ -5617,6 +5622,11 @@ class RnsService {
       _id!,
       kLxmfApp,
       kLxmfPropagationAspects,
+      appData: _lxmf?.propagationAnnounceData(),
+      // Python RNS 1.6.2 (Sideband, NomadNet) drops an unstamped announce;
+      // nothing of ours reads this one's app_data, so it is stamped now,
+      // ahead of the fleet switch (RnsStamps.stampAnnounces).
+      forceStamp: _lxmf?.propagationNode != null,
     );
     _transport!.sendAnnounce(lp.pack(), lp.destHash);
   }
@@ -5631,6 +5641,7 @@ class RnsService {
   /// cadence, and they never touch a hub uplink.
   Future<void> _announceServiceDestsOn(RnsInterface iface) async {
     if (!_up || _id == null) return;
+    _applyPropagationNode();
     final lx = await RnsAnnounceBuilder.build(
       _id!,
       kLxmfApp,
@@ -5642,6 +5653,11 @@ class RnsService {
       _id!,
       kLxmfApp,
       kLxmfPropagationAspects,
+      appData: _lxmf?.propagationAnnounceData(),
+      // Python RNS 1.6.2 (Sideband, NomadNet) drops an unstamped announce;
+      // nothing of ours reads this one's app_data, so it is stamped now,
+      // ahead of the fleet switch (RnsStamps.stampAnnounces).
+      forceStamp: _lxmf?.propagationNode != null,
     );
     iface.send(lp.pack());
   }
@@ -7102,6 +7118,55 @@ class RnsService {
   /// uplink), never from a wish — a phone on battery is a leaf, and leaves are
   /// left alone.
   bool get isArchiver => _isArchiverHost();
+
+  // ── The LXMF propagation node an archiver runs (app/docs/lxmf.md 3) ─────
+  LxmfPropZxStore? _propStore;
+
+  /// What the node keeps and serves, for /api/rns/status `lxmfProp`; null
+  /// while this host is not an archiver.
+  Map<String, Object?>? get lxmfPropStats {
+    final n = _lxmf?.propagationNode;
+    if (n == null) return null;
+    return {...n.stats(), ...?_propStore?.stats()};
+  }
+
+  /// Run the standard LXMF propagation node while this host is an archiver,
+  /// and stop it when it no longer is. Called on a capacity change and
+  /// before the propagation destination is announced; cheap when nothing
+  /// changed.
+  void _applyPropagationNode() {
+    final lx = _lxmf;
+    final id = _id;
+    if (lx == null || id == null) return;
+    if (!_isArchiverHost()) {
+      if (lx.propagationNode != null) {
+        lx.propagationNode = null;
+        _propStore?.close();
+        LogService.instance.add('LXMF: propagation node off (not an archiver)');
+      }
+      return;
+    }
+    if (lx.propagationNode != null) return;
+    // Beside the service's other stores; in memory when it has none (tests).
+    final p = serveStatsPath;
+    final slash = p?.lastIndexOf('/') ?? -1;
+    final LxmfPropagationStore store = p != null && slash > 0
+        ? (_propStore ??= LxmfPropZxStore(p.substring(0, slash)))
+        : LxmfMemoryPropagationStore();
+    // Named for the station that keeps it: the X3, as everywhere else
+    // the archiver is named (architecture.md, "The device and its people").
+    final name = XprsArchive.instance.archiverName;
+    lx.propagationNode = LxmfPropagationNode(
+      identity: id,
+      store: store,
+      name: name,
+      version: 'xprs',
+      onForUs: lx.deliverPropagated,
+      log: (m) => LogService.instance.add('LXMF prop: $m'),
+    );
+    LogService.instance.add('LXMF: propagation node on'
+        '${name.isEmpty ? '' : ' as $name'}');
+  }
 
   /// A pointer another Archiver told us about. It is already VERIFIED against the
   /// provider that signed it (PointerSyncClient does that before we ever see it),
