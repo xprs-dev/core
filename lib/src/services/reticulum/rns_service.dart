@@ -5609,6 +5609,38 @@ class RnsService {
     if (w != null && !w.isCompleted) w.complete(false);
   }
 
+  /// The name our `lxmf.delivery` announce carries, what Sideband and
+  /// NomadNet show (2026-12-14). The Bridges page sets it ("nick CALLSIGN"
+  /// from the profile, or the owner's own); unset, the callsign as before.
+  /// Only this announce: the XPRS announce keeps the bare callsign, which
+  /// readers take only without a space. The callsign is always the last
+  /// word, so every reader finds it (lxmfCallOf).
+  String Function()? lxmfDisplayName;
+
+  /// The name [lxmfDisplayName] gives, ending in our callsign; the callsign
+  /// alone when there is none.
+  String get lxmfAnnounceName =>
+      lxmfNameWith(_announceText, lxmfDisplayName?.call());
+
+  /// [name] ending in [callsign] (appended when its last word is another),
+  /// whitespace folded; [callsign] alone when [name] is empty.
+  static String lxmfNameWith(String callsign, String? name) {
+    final call = callsign.trim();
+    final n = (name ?? '').trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (n.isEmpty) return call;
+    if (!xprsIsCallsignShaped(call) ||
+        lxmfCallOf(n).toUpperCase() == call.toUpperCase()) {
+      return n;
+    }
+    return '$n $call';
+  }
+
+  /// [lxmfDisplayName] now gives another name: announced again, paced like
+  /// every requested announce ([announce]).
+  void lxmfNameChanged() {
+    if (_up) unawaited(announce(_announceText));
+  }
+
   /// Announce our destination carrying [text] as app_data — a one-to-many
   /// "chat" message. One transmission per interface; peers reassemble + record.
   Future<void> announce(String text) async {
@@ -5711,7 +5743,7 @@ class RnsService {
       _id!,
       kLxmfApp,
       kLxmfDeliveryAspects,
-      appData: Uint8List.fromList(utf8.encode(_announceText)),
+      appData: Uint8List.fromList(utf8.encode(lxmfAnnounceName)),
     );
     _transport!.sendAnnounce(lx.pack(), lx.destHash);
     final lp = await RnsAnnounceBuilder.build(
@@ -5742,7 +5774,7 @@ class RnsService {
       _id!,
       kLxmfApp,
       kLxmfDeliveryAspects,
-      appData: Uint8List.fromList(utf8.encode(_announceText)),
+      appData: Uint8List.fromList(utf8.encode(lxmfAnnounceName)),
     );
     iface.send(lx.pack());
     final lp = await RnsAnnounceBuilder.build(

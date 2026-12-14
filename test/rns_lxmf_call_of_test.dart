@@ -22,4 +22,16 @@ void main() {
     expect(RnsService.lxmfCallOf(''), '');
     expect(RnsService.lxmfCallOf(null), '');
   });
+
+  test('the announced name always ends in our callsign', () {
+    expect(RnsService.lxmfNameWith('X1WATT', null), 'X1WATT');
+    expect(RnsService.lxmfNameWith('X1WATT', '  '), 'X1WATT');
+    expect(RnsService.lxmfNameWith('X1WATT', 'Max X1WATT'), 'Max X1WATT');
+    expect(RnsService.lxmfNameWith('X1WATT', 'Max  x1watt'), 'Max x1watt');
+    expect(RnsService.lxmfNameWith('X1WATT', 'Max'), 'Max X1WATT');
+    expect(RnsService.lxmfNameWith('X1WATT', 'Max X1ABCD'), 'Max X1ABCD X1WATT');
+    for (final n in ['Max', 'Max X1ABCD', 'Rádio do Porto']) {
+      expect(RnsService.lxmfCallOf(RnsService.lxmfNameWith('X1WATT', n)), 'X1WATT');
+    }
+  });
 }
