@@ -104,10 +104,46 @@ class XprsPacket {
       // the message. A packet from before this order (`sig:` and `via:`
       // ahead of `m:`) reads as it always did.
       if (wire.startsWith('m:', i)) {
-        old = out.any((f) => f.key == 'sig' || f.key == 'via');
+        // The old order is `sig:` ahead of `m:`; a `via:` there alone is a
+        // relay from before 2026-12-08 that put its name in front.
+        old = out.any((f) => f.key == 'sig');
         final (text, tail) = _trailer(wire.substring(i + 2));
-        out.add(MapEntry('m', text));
-        out.addAll(tail);
+        // Every `via:` is one path, at the end: one written ahead of `m:` by
+        // an old relay, the runs an old receiver left inside the words when
+        // it rejoined parts whose `via:` was at the end, and the trailer.
+        // None of them is signed or in the identifier, so the copy that is
+        // put back together is the one its author signed (XPRS.md 5, 9.1).
+        final path = <String>[];
+        void take(String v) {
+          for (final c in v.split(',')) {
+            if (c.isNotEmpty && !path.contains(c)) path.add(c);
+          }
+        }
+
+        for (final f in out) {
+          if (f.key == 'via') take(f.value);
+        }
+        out.removeWhere((f) => f.key == 'via');
+        final words = text.replaceAllMapped(_viaInside, (v) {
+          take(v.group(1)!);
+          return '';
+        });
+        out.add(MapEntry('m', words));
+        for (final f in tail) {
+          if (f.key == 'via') {
+            take(f.value);
+          } else {
+            out.add(f);
+          }
+        }
+        if (path.isNotEmpty) {
+          final via = MapEntry('via', path.join(','));
+          if (old) {
+            out.insert(out.indexWhere((f) => f.key == 'm'), via);
+          } else {
+            out.add(via);
+          }
+        }
         break;
       }
 
@@ -132,13 +168,19 @@ class XprsPacket {
   /// comma list of callsigns), so a message that merely mentions them is
   /// left whole. (message, trailing fields in wire order)
   static (String, List<MapEntry<String, String>>) _trailer(String rest) {
-    var text = rest;
+    // A line ending or padding after the last field hid both trailing
+    // fields, and the next relay then added a second `via:`.
+    var text = rest.replaceFirst(_lineEnd, '');
     MapEntry<String, String>? via, sig;
-    final v = _viaTail.firstMatch(text);
-    if (v != null) {
-      via = MapEntry('via', v.group(1)!);
+    final calls = <String>[];
+    for (var v = _viaTail.firstMatch(text); v != null; v = _viaTail.firstMatch(text)) {
+      calls.insert(0, v.group(1)!);
       text = text.substring(0, v.start);
     }
+    if (calls.isNotEmpty) via = MapEntry('via', calls.join(','));
+    // What an old relay cut at 200 bytes left after the signature: the start
+    // of its own `via:` (` vi`, ` via`, ` via:X3S`). Unsigned, so dropped.
+    text = text.replaceFirstMapped(_cutVia, (g) => g.group(1)!);
     final g = _sigTail.firstMatch(text);
     if (g != null) {
       sig = MapEntry('sig', g.group(1)!);
@@ -148,6 +190,19 @@ class XprsPacket {
   }
 
   static final RegExp _viaTail = RegExp(r' via:([A-Za-z0-9/-]+(?:,[A-Za-z0-9/-]+)*)$');
+
+  /// A `via:` list of callsigns inside the words, as a word of its own.
+  /// XPRS callsigns only (X, a digit, four more), so words a person wrote
+  /// are left alone.
+  static final RegExp _viaInside = RegExp(
+      r' via:(X[0-9][A-Z0-9]{4}(?:-[A-Za-z0-9]{1,4})?(?:,X[0-9][A-Z0-9]{4}(?:-[A-Za-z0-9]{1,4})?)*)(?= |$)');
+
+  /// A cut `via:` straight after a signature, at the very end.
+  static final RegExp _cutVia =
+      RegExp(r'( sig:\S{40,}) v(?:i(?:a(?::[A-Za-z0-9,/-]*)?)?)?$');
+
+  /// Line ends and padding after the last field.
+  static final RegExp _lineEnd = RegExp(r'[\r\n\x00]+$');
   static final RegExp _sigTail = RegExp(r' sig:(\S{40,})$');
 
   /// Fields that come after `m:`, in this order (section 4).
