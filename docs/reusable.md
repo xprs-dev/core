@@ -1855,3 +1855,13 @@ store's `StoreWorkerTarget.handle`.
   implicit proof for a packet to a SINGLE destination.
 - server `tool/lxmf/chat_interop.sh`: an upstream LXMF user writing to an
   isolated test server over a local rnsd.
+- `XprsLxmfBridge.sendPacket(call, packet, id)`: the one way anything of
+  ours (or a page visitor's) reaches an `LX…` person; message, reply, like.
+  `XprsSend` and the station API both hand it over, never the air.
+- `XprsLxmfBridge.stampCostOf(appData)`: the stamp cost an `lxmf.delivery`
+  announce asks for; `LxmfMessage.create(stampCost:)` makes the stamp.
+- `lxmfOpportunisticToPacked` (reticulum-dart `lxmf_router.dart`): a single
+  packet's plaintext in either form (LXMF's, or the old XPRS one) as the
+  packed message; `LxmfRouter.standardSinglePacket` picks the form to send.
+- server `tool/lxmf/visitor_send.dart`: post a signed wire as a throwaway
+  page visitor (identity first); `chat_interop.sh` uses it for the way back.
