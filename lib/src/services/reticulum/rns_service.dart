@@ -2344,6 +2344,7 @@ class RnsService {
     // The station lane, both ways: raw XPRS wires in single packets on the
     // xprs/wapp destination, the only addressed form an ESP32 station speaks.
     'lxmfProp': lxmfPropStats,
+    'stamped': stampedServices,
     'stationLane': {
       'stations': _wappStation.length,
       'names': _wappStation.keys.take(16).toList(),
@@ -4247,6 +4248,7 @@ class RnsService {
       // bootstrap is unreachable, and a reconnect never rebuilds or re-scans. ──
       if (!_localReady) {
         _id = await _loadOrCreateIdentity();
+        _applyStampTargets();
         _destHash = RnsDestination.hash(_id!, _app, _aspects);
         // LEAF node (no transportId): like a reference RNS client with
         // enable_transport=False. A phone must NOT act as a transport node —
@@ -7118,6 +7120,42 @@ class RnsService {
   /// uplink), never from a wish — a phone on battery is a leaf, and leaves are
   /// left alone.
   bool get isArchiver => _isArchiverHost();
+
+  /// Our services whose announces are stamped (the owner's choice, empty by
+  /// default; the propagation node's is stamped whenever it runs).
+  List<String> get stampedServices =>
+      PreferencesService.instanceSync?.rnsStampServices ?? const [];
+
+  /// Stamp the announces of these services only, for a bridge to Sideband
+  /// or NomadNet users (Python RNS 1.6.2 drops unstamped announces). An XPRS
+  /// release before 1.17 reads the stamp as part of the name, so this is
+  /// for the services that need it, not a default. Unknown labels are
+  /// dropped; returns what was kept.
+  List<String> setStampedServices(List<String> labels) {
+    final known = {for (final t in _serviceTuples) t.$1};
+    final keep = [
+      for (final l in labels.map((e) => e.trim().toLowerCase()).toSet())
+        if (known.contains(l)) l,
+    ];
+    PreferencesService.instanceSync?.rnsStampServices = keep;
+    _applyStampTargets();
+    return keep;
+  }
+
+  void _applyStampTargets() {
+    RnsStamps.stampDestinations.clear();
+    final id = _id;
+    if (id == null) return;
+    final want = stampedServices.toSet();
+    if (want.isEmpty) return;
+    final hashes = _serviceHashesOf(id);
+    for (var i = 0; i < _serviceTuples.length; i++) {
+      if (want.contains(_serviceTuples[i].$1)) {
+        RnsStamps.stampDestinations.add(_hex(hashes[i]));
+      }
+    }
+    LogService.instance.add('RNS: stamping announces of ${want.join(',')}');
+  }
 
   // ── The LXMF propagation node an archiver runs (app/docs/lxmf.md 3) ─────
   LxmfPropZxStore? _propStore;

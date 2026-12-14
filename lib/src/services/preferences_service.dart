@@ -424,6 +424,14 @@ class PreferencesService {
   set xprsFollowedGroups(List<String> v) =>
       _prefs.setStringList('xprs.followGroups', v);
 
+  /// Our Reticulum services whose announces are stamped for Python RNS 1.6
+  /// (labels of RnsService's service table: `lxmf`, `chat`, ...). Empty by
+  /// default: XPRS releases before 1.17 read a stamp as part of the name.
+  List<String> get rnsStampServices =>
+      _prefs.getStringList('rns.stampServices') ?? const [];
+  set rnsStampServices(List<String> v) =>
+      _prefs.setStringList('rns.stampServices', v);
+
   int get xprsArchiveMaxMb => _prefs.getInt('xprs.archiveMaxMb') ?? 500;
   set xprsArchiveMaxMb(int v) => _prefs.setInt('xprs.archiveMaxMb', v);
 
