@@ -258,6 +258,29 @@ void main() {
     expect(sent.single.$2, 'plain');
   });
 
+  test('propagation nodes: the nearest one, never our own, a disabled one gone',
+      () async {
+    Future<(Uint8List, Uint8List, Uint8List)> node(String name,
+        {bool on = true}) async {
+      final id = await RnsIdentity.generate();
+      final n = LxmfPropagationNode(
+          identity: id, store: LxmfMemoryPropagationStore(), name: name);
+      return (n.destHash, id.getPublicKey(), n.appData(enabled: on));
+    }
+
+    final far = await node('far');
+    final near = await node('near');
+    final ours = await node('ours');
+    bridge.noteNode(far.$1, far.$2, far.$3, hops: 4);
+    bridge.noteNode(near.$1, near.$2, near.$3, hops: 1);
+    bridge.noteNode(ours.$1, ours.$2, ours.$3, hops: 0);
+    expect(bridge.nodeFor(except: ours.$1)!.name, 'near');
+    expect(bridge.nodeFor(except: ours.$1)!.stampCost, 16);
+    final off = await node('near', on: false);
+    bridge.noteNode(near.$1, near.$2, off.$3, hops: 1);
+    expect(bridge.nodeFor(except: ours.$1)!.name, 'far');
+  });
+
   test('the announce table is bounded', () async {
     for (var i = 0; i < 20; i++) {
       final id = await RnsIdentity.generate();

@@ -2659,6 +2659,10 @@ class RnsService {
         if (nm.isNotEmpty) n.lxmfName = nm;
         XprsLxmfBridge.instance.noteAnnounce(ann.destHash, ann.publicKey, nm,
             appData: ann.appData);
+      } else if (svc == 'lxmf-prop') {
+        // Where a message for an LXMF person who is away can be left.
+        XprsLxmfBridge.instance.noteNode(ann.destHash, ann.publicKey, ann.appData,
+            hops: n.hops);
       } else if (svc == 'relay') {
         // The relay announce carries the peer's advertised uptime (warm-start
         // ranking) and its NOSTR pubkey (for the npub shown per device).
@@ -8292,6 +8296,13 @@ class RnsService {
     // exactly the case that needs it; the recipient drops the duplicate if the
     // first copy did land (LxmfRouter dedups on the envelope hash).
     if (!ok) _queueLxmfRetry(destHex, msg.packed, title, content, fields);
+    // A person on LXMF who is away fetches from a propagation node: leave a
+    // copy with one, as their own client would (app/docs/lxmf.md 4). The
+    // direct ladder goes on; whichever arrives first, the other is dropped
+    // on the message hash.
+    if (!ok && (r.standardSinglePacket?.call(dh) ?? false)) {
+      unawaited(_leaveWithNode(r, msg));
+    }
     // Whether this needed a carrier is not knowable yet — MeshCourier asks the
     // retry queue twenty seconds from now, when "did it arrive" has an answer.
     if (arm) {
@@ -8299,6 +8310,41 @@ class RnsService {
           .armLxmf(destHex: destHex, text: content, private: private);
     }
     return ok || (sentIsEnough && outcome == LxmfDelivery.sentUnconfirmed);
+  }
+
+  /// Leave [msg] with the nearest propagation node heard, or with our own
+  /// when we run one and hear no other.
+  Future<void> _leaveWithNode(LxmfRouter r, LxmfMessage msg) async {
+    final bridge = XprsLxmfBridge.instance;
+    final node = bridge.nodeFor(except: r.propagationDestHash);
+    try {
+      if (node != null) {
+        final ok = await r.propagate(msg, RnsIdentity.fromPublicKey(node.publicKey),
+            node.stampCost,
+            hop: _transport?.pathFor(node.dest)?.nextHop);
+        if (ok) bridge.leftWithNode++;
+        return;
+      }
+      final own = r.propagationNode;
+      final rid = r.identityForDest?.call(msg.destinationHash);
+      if (own == null || rid == null) {
+        LogService.instance.add('LXMF: no propagation node heard to leave a '
+            'message with');
+        return;
+      }
+      final entry = await lxmfPropagationEntry(msg, rid, own.stampCost);
+      final got = await own.ingest([
+        DateTime.now().millisecondsSinceEpoch / 1000.0,
+        [entry],
+      ]);
+      if ((got?.accepted ?? 0) > 0) {
+        bridge.leftWithNode++;
+        LogService.instance.add('LXMF: kept a message for '
+            '${XprsLxmfBridge.shortName(msg.destinationHash)} on our own node');
+      }
+    } catch (e) {
+      LogService.instance.add('LXMF: leaving a message with a node failed ($e)');
+    }
   }
 
   /// This node's LXMF propagation (cooperative mailbox) destination hash, hex.

@@ -102,7 +102,7 @@ class XprsLxmfBridge {
   void Function(String id, String peer) delivered = (_, _) {};
 
   int translatedIn = 0, sentOut = 0, deliveredOut = 0, noAddress = 0;
-  int reactionsIn = 0, unmatched = 0, notCarried = 0;
+  int reactionsIn = 0, unmatched = 0, notCarried = 0, leftWithNode = 0;
 
   /// LXMF field ids (LXMF.py).
   static const int fieldReplyTo = 0x30;
@@ -124,6 +124,45 @@ class XprsLxmfBridge {
   /// reply is addressed to them. In memory, bounded like [_heard]; after a
   /// restart a reply comes to the station itself.
   final LinkedHashMap<String, String> _writer = LinkedHashMap();
+
+  /// Propagation nodes heard announcing (lxmf.propagation), by destination:
+  /// where a message for somebody away is left (app/docs/lxmf.md 4). In
+  /// memory and bounded; a node that announces itself disabled is dropped.
+  final LinkedHashMap<String, LxmfNode> _nodes = LinkedHashMap();
+  static const int nodeCap = 64;
+
+  void noteNode(Uint8List dest, Uint8List publicKey, Uint8List appData,
+      {int hops = 0}) {
+    if (dest.length != 16 || publicKey.length != 64) return;
+    final h = _hex(dest);
+    LxmfPropAnnounce? a;
+    try {
+      a = LxmfPropAnnounce.parse(msgpackDecode(appData));
+    } catch (_) {}
+    final known = _nodes.remove(h) != null;
+    if (a == null || !a.enabled) return;
+    if (!known) {
+      LogService.instance.add('LXMF: propagation node ${a.name.isEmpty ? h.substring(0, 8) : a.name} '
+          'heard ($hops hops, stamp cost ${a.stampCost})');
+    }
+    _nodes[h] = LxmfNode(Uint8List.fromList(dest), Uint8List.fromList(publicKey),
+        a.stampCost.ceil(), hops, a.name);
+    while (_nodes.length > nodeCap) {
+      _nodes.remove(_nodes.keys.first);
+    }
+  }
+
+  /// The node to leave a message with: the fewest hops away, the most
+  /// recently heard among those; never [except] (our own).
+  LxmfNode? nodeFor({List<int>? except}) {
+    final skip = except == null ? null : _hex(except);
+    LxmfNode? best;
+    for (final n in _nodes.values) {
+      if (n.destHex == skip) continue;
+      if (best == null || n.hops <= best.hops) best = n;
+    }
+    return best;
+  }
 
   /// Addresses this bridge wrote to: LXMF clients, never an XPRS install,
   /// so they get LXMF's own single-packet form. Bounded by [_heard]'s cap.
@@ -401,6 +440,8 @@ class XprsLxmfBridge {
         'reactionsIn': reactionsIn,
         'unmatched': unmatched,
         'notCarried': notCarried,
+        'nodes': _nodes.length,
+        'leftWithNode': leftWithNode,
       };
 
   /// LXMF text as `m:` (XPRS.md 7.6 "Lines"): a paragraph break is U+2029,
@@ -432,4 +473,16 @@ class XprsLxmfBridge {
     return '${t.year}-${two(t.month)}-${two(t.day)}_'
         '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
   }
+}
+
+/// A propagation node heard announcing: its key, the stamp it asks for, how
+/// far it is and its name.
+class LxmfNode {
+  LxmfNode(this.dest, this.publicKey, this.stampCost, this.hops, this.name);
+  final Uint8List dest;
+  final Uint8List publicKey;
+  final int stampCost;
+  final int hops;
+  final String name;
+  String get destHex => _hex(dest);
 }
