@@ -1871,3 +1871,8 @@ store's `StoreWorkerTarget.handle`.
 - server `tool/lxmf/prop_away.sh` + `away_peer.py`: upstream `lxmd` and an
   LXMF user who goes away and fetches later; the pattern for any
   propagation-node check.
+- `lxmfFetchFromNode(client, me)` (reticulum-dart) + `RnsRequestClient.identify`:
+  any `/get` from an LXMF propagation node; `RnsService.fetchLxmfFromNodes`
+  is the one caller in the core.
+- `LxmfRouter.onUnverified` + `XprsLxmfBridge.holdUnverified`: keep a message
+  until its sender's key is heard, then verify and deliver.
