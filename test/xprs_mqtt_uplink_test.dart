@@ -103,6 +103,21 @@ void main() {
       expect(up.take(_p(noTs), noTs), isNull);
     });
 
+    test('a group: no read receipts, and its posts age as broadcasts', () {
+      final up = XprsMqttUplink(gatewayCall: 'X3N5K5', nowMs: _now);
+      const rc = 't:receipt f:X1EPZ2 d:X5PD2X r:75ee73 '
+          'ts:2026-12-14_17:19:00 s:ack sig:abcdefghij';
+      expect(up.take(_p(rc), rc), isNull);
+      expect(up.last, UplinkVerdict.notForUplink);
+      const old = 't:message f:X1EPZ2 d:X5PD2X ts:2026-12-14_16:00:00 '
+          'sig:abcdefghij m:hi';
+      expect(up.take(_p(old), old), isNull);
+      expect(up.last, UplinkVerdict.stale);
+      const now = 't:message f:X1EPZ2 d:X5PD2X ts:2026-12-14_17:15:00 '
+          'sig:abcdefghij m:hi';
+      expect(up.take(_p(now), now), isNotNull);
+    });
+
     test('too long for one frame is not cut', () {
       final up = XprsMqttUplink(gatewayCall: 'X3N5K5', nowMs: _now);
       final w = _msg.replaceFirst('m:MQTT', 'm:${'x' * 200}');

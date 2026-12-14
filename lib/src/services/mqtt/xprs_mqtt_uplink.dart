@@ -132,8 +132,14 @@ class XprsMqttUplink {
     }
     final bare = _bare(from);
     if (_self().any((c) => _bare(c) == bare)) return UplinkVerdict.own;
+    // A group (`X5`, XPRS.md 3) is an address many read: its posts age as
+    // broadcasts, and a read receipt in a group is chatter, not mail.
+    final toGroup = _bare(p['d'] ?? '').startsWith('X5');
+    if (toGroup && p.type == 'receipt') return UplinkVerdict.notForUplink;
     final ts = parseXprsTs(p['ts'] ?? '');
-    final maxAge = p.has('d') ? kUplinkMaxAgeDirect : kUplinkMaxAgeBroadcast;
+    final maxAge = p.has('d') && !toGroup
+        ? kUplinkMaxAgeDirect
+        : kUplinkMaxAgeBroadcast;
     if (ts == null ||
         _now() - ts.millisecondsSinceEpoch > maxAge.inMilliseconds) {
       return UplinkVerdict.stale;
