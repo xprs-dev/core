@@ -1069,6 +1069,10 @@ class RnsService {
   /// timer and the native heartbeat cannot double-announce.
   int _lastAnnounceMs = 0;
 
+  /// When this install last announced itself (ms since epoch, 0 = not yet).
+  /// Read-only, for a page that shows it.
+  int get lastAnnounceMs => _lastAnnounceMs;
+
   void _announceNow() {
     _lastAnnounceMs = DateTime.now().millisecondsSinceEpoch;
     announce(_announceText);
@@ -1565,7 +1569,7 @@ class RnsService {
       if (hubIds.contains(n.identityHex)) continue;
       if (!_isFreshNode(n, now)) continue;
       final d = classifyXprs(XprsCandidate(
-        announcedCallsign: n.callsign ?? n.lxmfName ?? '',
+        announcedCallsign: n.callsign ?? n.lxmfCall,
         pairedCallsign: _lxmfCallsign[n.identityHex] ?? '',
         derivedCallsign: _derivedCallsign(n.nostrPubHex),
         nostrPubHex: n.nostrPubHex ?? '',
@@ -2453,7 +2457,7 @@ class RnsService {
           // how Settings came to claim 715 XPRS devices while the map drew
           // six. Now both ask `classifyXprs`.
           'xprs': classifyXprs(XprsCandidate(
-                    announcedCallsign: n.callsign ?? n.lxmfName ?? '',
+                    announcedCallsign: n.callsign ?? n.lxmfCall,
                     derivedCallsign: _derivedCallsign(n.nostrPubHex),
                     nostrPubHex: n.nostrPubHex ?? '',
                     identityHex: n.identityHex,
@@ -2695,7 +2699,7 @@ class RnsService {
     {
       final cs = (n.callsign ?? '').trim().isNotEmpty
           ? n.callsign!.trim()
-          : (n.lxmfName ?? '').trim();
+          : n.lxmfCall.trim();
       if (cs.isNotEmpty) {
         final dh = _lxmfDestHexForPub(n.publicKeyHex);
         if (dh.isNotEmpty) rememberLxmfIdentity(dh, cs);
@@ -3141,7 +3145,7 @@ class RnsService {
     for (final n in _observed.values) {
       if (_lxmfDestHexForPub(n.publicKeyHex).toLowerCase() != want) continue;
       found = (n.callsign ?? '').trim();
-      if (found.isEmpty) found = (n.lxmfName ?? '').trim();
+      if (found.isEmpty) found = n.lxmfCall.trim();
       if (found.isNotEmpty) break;
     }
     if (found.isEmpty) {
@@ -3198,7 +3202,7 @@ class RnsService {
       // either field names the same person. Requiring `callsign` alone made
       // every peer we know only through its LXMF announce unaddressable.
       call = (n.callsign ?? '').trim();
-      if (call.isEmpty) call = (n.lxmfName ?? '').trim();
+      if (call.isEmpty) call = n.lxmfCall.trim();
       if (call.isNotEmpty) break;
     }
     if (call.isEmpty && matched == 0) {
@@ -3327,6 +3331,22 @@ class RnsService {
   /// halves of one person's traffic must resolve to one address.
   static String _bareUpper(String s) =>
       NostrCrypto.bareCallsign(s.trim()).toUpperCase();
+
+  /// The callsign inside an LXMF display name. An XPRS install announces its
+  /// callsign there; from a later release it announces "nick CALLSIGN"
+  /// (docs/lxmf.md), so the callsign is the last word when that word has the
+  /// callsign shape and a numeral, else the name as it is. Readers that take
+  /// the name as a callsign go through this, so the switch breaks nobody.
+  static String lxmfCallOf(String? name) {
+    final s = (name ?? '').trim();
+    if (s.isEmpty) return '';
+    final sp = s.lastIndexOf(RegExp(r'\s'));
+    if (sp < 0) return s;
+    final last = s.substring(sp + 1);
+    return xprsIsCallsignShaped(last) && last.contains(RegExp(r'[0-9]'))
+        ? xprsNormaliseCallsign(last)
+        : s;
+  }
 
   /// The callsign an observed node's key implies (section 3.1: in XPRS the
   /// callsign is npub-derived). Shared with [_nodeJson], which shows the same
@@ -3554,7 +3574,7 @@ class RnsService {
       // the other field. The spec warns about precisely this: a resolver must
       // read every name the transport offers, and the two directions grow
       // apart when they are written separately (12.12.2).
-      for (final raw in [n.callsign ?? '', n.lxmfName ?? '']) {
+      for (final raw in [n.callsign ?? '', n.lxmfCall]) {
         final call = _bareUpper(raw);
         if (call.isEmpty) continue;
         if (prefix.isNotEmpty && !call.startsWith(prefix)) continue;
@@ -6978,7 +6998,7 @@ class RnsService {
     n.peopleAtMs = nowP;
     final people = XprsPeople.instance;
     final call = _bareUpper(
-        (n.callsign ?? '').trim().isNotEmpty ? n.callsign! : (n.lxmfName ?? ''));
+        (n.callsign ?? '').trim().isNotEmpty ? n.callsign! : n.lxmfCall);
     final pubHex = (n.nostrPubHex ?? '').trim().toLowerCase();
     final lx = _lxmfDestHexForPub(n.publicKeyHex);
     if (pubHex.length == 64) {
@@ -13804,10 +13824,13 @@ class _ObservedNode {
   String? get lxmfName => _lxmfName;
   set lxmfName(String? v) {
     _lxmfName = v;
-    bareLxmf = RnsService._bareUpper(v ?? '');
+    lxmfCall = RnsService.lxmfCallOf(v);
+    bareLxmf = RnsService._bareUpper(lxmfCall);
   }
 
   String? _lxmfName;
+  /// The callsign in [lxmfName] ([RnsService.lxmfCallOf]); '' without one.
+  String lxmfCall = '';
   String bareLxmf = '';
   // Liveness this run (NOT persisted): how many announces we've heard and when
   // the first arrived. Used to separate a genuine re-announcing peer from a
