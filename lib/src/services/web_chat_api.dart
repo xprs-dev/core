@@ -58,6 +58,7 @@ import '../platform/key_value_store.dart';
 import '../util/observable.dart';
 import 'folders/disk_folder.dart' show readFileRange;
 
+import 'xprs/xprs_lxmf_bridge.dart';
 import 'xprs/xprs_profiles.dart';
 import 'xprs/xprs_group_act.dart' show xprsGroupNickShown;
 import 'xprs/xprs_group_index.dart';
@@ -1831,6 +1832,9 @@ class WebChatApi {
       }
     }
     final door = receiveFrom;
+    // To a person on LXMF (app/docs/lxmf.md 7): this station translates and
+    // sends; nobody on the air could read it.
+    final lx = parts == null && XprsLxmfBridge.isLx(p['d'] ?? '');
     for (final w in parts ?? [p.encode()]) {
       if (door != null) {
         door(w, local: isLocalPeer(peer), bearer: visitorBearer(peer));
@@ -1839,7 +1843,11 @@ class WebChatApi {
       }
       // A part of a split post (7.6) is aired as given by the door's own
       // rule; a whole signed packet goes out once, now.
-      if (parts == null) airVerbatim?.call(w);
+      if (parts == null && !lx) airVerbatim?.call(w);
+    }
+    if (lx) {
+      unawaited(XprsLxmfBridge.instance
+          .sendPacket(p['d']!.trim().toUpperCase(), judged, _idOf(judged)));
     }
     return WebChatReply(200, {
       'ok': true,

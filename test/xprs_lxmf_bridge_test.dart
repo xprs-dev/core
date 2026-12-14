@@ -242,6 +242,22 @@ void main() {
     expect(costs.single, 12);
   });
 
+  test('a visitor of this station: words say who, the reply goes to them',
+      () async {
+    bridge.noteAnnounce(addr, alice.getPublicKey(), 'Alice');
+    final v = XprsPacket.of({'t': 'message', 'f': 'X1VISIT', 'd': short(),
+        'ts': '2026-12-14_12:00:00', 'm': 'hello from the page'});
+    await bridge.sendPacket(short(), v, 'abc999');
+    expect(sent.single.$2, 'X1VISIT: hello from the page');
+    final r = XprsPacket.parse(bridge.inbound(source: addr, title: '',
+        content: 'hi visitor', timestamp: 20, hash: Uint8List(32)..[0] = 3)!)!;
+    expect(r['d'], 'X1VISIT');
+    // Ours are sent as they are.
+    sent.clear();
+    await bridge.sendPacket(short(), ours({'m': 'plain'}), 'abc998');
+    expect(sent.single.$2, 'plain');
+  });
+
   test('the announce table is bounded', () async {
     for (var i = 0; i < 20; i++) {
       final id = await RnsIdentity.generate();

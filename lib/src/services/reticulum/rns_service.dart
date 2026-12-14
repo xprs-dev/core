@@ -4744,6 +4744,9 @@ class RnsService {
           // One connectionless packet to a delivery dest — how a message
           // crosses Bluetooth, where a link handshake mostly times out.
           ..sendDataTo = ((h, d) => _transport?.sendDataTo(h, d))
+          // LXMF's own single-packet form for the people the bridge writes
+          // to; XPRS installs before 1.18 read only the old one.
+          ..standardSinglePacket = XprsLxmfBridge.instance.sendsStandard
           // What one frame toward this peer holds — the BLE advert cap on a
           // Bluetooth path. Anything larger takes the link, where Reticulum
           // fragments with acknowledged Resources.

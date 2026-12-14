@@ -21,6 +21,7 @@ import 'package:reticulum/reticulum.dart';
 import '../../profile/device_identity.dart';
 import '../log_service.dart';
 import '../reticulum/rns_service.dart';
+import '../xprs/xprs_lxmf_bridge.dart';
 import '../xprs/xprs_airtime.dart';
 import '../xprs/xprs_copy_ledger.dart';
 import '../xprs/xprs_packet.dart';
@@ -682,6 +683,10 @@ class MeshCustodyDelegate implements MeshSessionDelegate {
     // for the bearers in range now, and parking it would air it somewhere it
     // asked not to go. Refused at admission rather than at transmission,
     // because a copy parked now and aired later is a leak either way.
+    // A person on LXMF is reached by LXMF (direct, or through a propagation
+    // node; app/docs/lxmf.md 4), never by a station carrying it in XPRS: no
+    // XPRS device can hand it over.
+    if (XprsLxmfBridge.isLx(to)) return false;
     if (!_mayCarry(wire)) {
       LogService.instance
           .add('Mesh: refused custody of a scope:local packet $from -> $to');

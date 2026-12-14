@@ -120,6 +120,27 @@ class XprsLxmfBridge {
   final LinkedHashMap<String, String> _xidOf = LinkedHashMap();
   final Map<String, String> _lxOf = {};
 
+  /// Who of this station's visitors wrote to an LXMF address last: their
+  /// reply is addressed to them. In memory, bounded like [_heard]; after a
+  /// restart a reply comes to the station itself.
+  final LinkedHashMap<String, String> _writer = LinkedHashMap();
+
+  /// Addresses this bridge wrote to: LXMF clients, never an XPRS install,
+  /// so they get LXMF's own single-packet form. Bounded by [_heard]'s cap.
+  final Set<String> _standard = {};
+
+  /// [address] reads LXMF's single-packet form (we wrote to it as an LX…).
+  bool sendsStandard(List<int> address) =>
+      _standard.isNotEmpty && _standard.contains(_hex(address));
+
+  void _setWriter(String addrHex, String call) {
+    _writer.remove(addrHex);
+    _writer[addrHex] = call;
+    while (_writer.length > heardCap) {
+      _writer.remove(_writer.keys.first);
+    }
+  }
+
   void _link(List<int> lxHash, String xid) {
     final h = _hex(lxHash);
     _xidOf.remove(h);
@@ -266,9 +287,9 @@ class XprsLxmfBridge {
   }) {
     if (source.length != 16) return null;
     final short = shortName(source);
-    final self = selfFor(short);
-    if (self.isEmpty) return null;
     final ah = _hex(source);
+    final self = _writer[ah] ?? selfFor(short);
+    if (self.isEmpty) return null;
     final via = gateway();
     final XprsPacket p;
     final reaction = fields[fieldReaction];
@@ -344,6 +365,13 @@ class XprsLxmfBridge {
           'kept here only');
       return false;
     }
+    // Somebody else's words through this station (a visitor of its page):
+    // the LXMF person sees one address, this station's, so the words say
+    // who wrote them, and their reply goes back to that writer.
+    final from = (p['f'] ?? '').trim().toUpperCase().split('-').first;
+    final self = selfFor(to).split('-').first;
+    final visitor = from.isNotEmpty && self.isNotEmpty && from != self;
+    if (visitor && content.isNotEmpty) content = '$from: $content';
     final peer = peerFor(to);
     if (peer == null) {
       noAddress++;
@@ -351,6 +379,9 @@ class XprsLxmfBridge {
       return false;
     }
     _keep(peer);
+    _standard.add(peer.addressHex);
+    if (_standard.length > heardCap) _standard.remove(_standard.first);
+    if (visitor) _setWriter(peer.addressHex, from);
     sentOut++;
     final ok = await sendLxmf(peer.addressHex, content, fields,
         (h) => _link(h, id), peer.stampCost);
