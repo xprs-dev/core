@@ -1843,3 +1843,15 @@ store's `StoreWorkerTarget.handle`.
   and packet proofs, as Python RNS does them.
 - reticulum-dart `tool/lxmf_prop_interop.dart`: the live check against
   upstream LXMF clients over a local rnsd.
+- `XprsLxmfBridge` (core `services/xprs/xprs_lxmf_bridge.dart`): people on
+  LXMF as `LX…` names, their full address and key kept in XprsPeople
+  (`~lxmf:<address>`: `lxmf`, `lxshort`, `rnskey`, `name`), LXMF text <->
+  `t:message`, the delivery proof as the tick. Its sends are injected; reuse
+  the shape for the next network bridged in the core.
+- `XprsIdType.rnskey`: a Reticulum public key kept for a device, so a reply
+  is encrypted to it after a restart (`XprsLxmfBridge.identityFor`, wired as
+  the router's `identityForDest` fallback).
+- `lxmfSinglePacketProof` (reticulum-dart `lxmf_router.dart`): Reticulum's
+  implicit proof for a packet to a SINGLE destination.
+- server `tool/lxmf/chat_interop.sh`: an upstream LXMF user writing to an
+  isolated test server over a local rnsd.

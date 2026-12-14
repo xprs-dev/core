@@ -59,7 +59,7 @@ final RegExp _charset = RegExp(r'^[A-Z0-9/-]+$');
 /// eight uppercase hexadecimal digits, matched WHOLE and with no suffix,
 /// exactly as `xprsNetworkOf` does. No key derives it and nobody can sign as
 /// it, so it is never a callsign an operator may claim.
-final RegExp _foreign = RegExp(r'^M[TC][0-9A-F]{8}$');
+final RegExp _foreign = RegExp(r'^(M[TC]|LX)[0-9A-F]{8}$');
 
 /// The body every amateur callsign has: a prefix, a separating numeral, then a
 /// letter suffix. Used only for the SOFT warning, because XPRS.md 228-235

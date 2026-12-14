@@ -199,17 +199,19 @@ XprsKind? xprsKindOf(String callsign) {
 }
 
 /// The other network a foreign callsign (XPRS.md 3.2) belongs to:
-/// `meshtastic` for `MT`, `meshcore` for `MC`, null for anything else. Matched
+/// `meshtastic` for `MT`, `meshcore` for `MC`, `lxmf` for `LX` (a person on
+/// LXMF, app/docs/lxmf.md 1), null for anything else. Matched
 /// whole, exactly as the firmware's `xprs_is_foreign_call` does: the prefix
 /// and exactly eight uppercase hexadecimal digits, with no device suffix,
 /// because a node number is not a person's callsign and has no devices.
 String? xprsNetworkOf(String callsign) {
   final c = callsign.trim();
   if (!_foreign.hasMatch(c)) return null;
+  if (c.startsWith('LX')) return 'lxmf';
   return c.startsWith('MT') ? 'meshtastic' : 'meshcore';
 }
 
-final RegExp _foreign = RegExp(r'^M[TC][0-9A-F]{8}$');
+final RegExp _foreign = RegExp(r'^(M[TC]|LX)[0-9A-F]{8}$');
 
 /// What an ADDRESS names, for a wapp that has to file a conversation under
 /// it: the one rule, so no wapp tests a prefix of its own (the chat wapp did,

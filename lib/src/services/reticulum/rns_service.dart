@@ -41,6 +41,8 @@ import '../xprs/xprs_station_policy.dart';
 import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_groups.dart';
 import '../xprs/xprs_self.dart';
+import '../xprs/xprs_lxmf_bridge.dart';
+import '../xprs/xprs_outbox.dart';
 import '../xprs/xprs_sig.dart'
     show
         xprsAlternateKeys,
@@ -2344,6 +2346,7 @@ class RnsService {
     // The station lane, both ways: raw XPRS wires in single packets on the
     // xprs/wapp destination, the only addressed form an ESP32 station speaks.
     'lxmfProp': lxmfPropStats,
+    'lxmfBridge': XprsLxmfBridge.instance.stats(),
     'stamped': stampedServices,
     'stationLane': {
       'stations': _wappStation.length,
@@ -2654,6 +2657,8 @@ class RnsService {
         // string in any UI that wants to offer "message this person".
         final nm = _lxmfAnnounceName(ann.appData);
         if (nm.isNotEmpty) n.lxmfName = nm;
+        XprsLxmfBridge.instance
+            .noteAnnounce(ann.destHash, ann.publicKey, nm);
       } else if (svc == 'relay') {
         // The relay announce carries the peer's advertised uptime (warm-start
         // ranking) and its NOSTR pubkey (for the npub shown per device).
@@ -3145,6 +3150,19 @@ class RnsService {
     if (found.isNotEmpty) noteLxmfCallsign(want, found);
     return found;
   }
+  /// Is [destHex] the LXMF address of one of our stations? Only a callsign
+  /// its identity announced on an XPRS service counts; an LXMF display name
+  /// does not (a Sideband user is named whatever they like, "CT1ABC" too),
+  /// which is why [callsignForLxmfDest] cannot answer this.
+  bool _isXprsLxmfSender(String destHex) {
+    final want = destHex.trim().toLowerCase();
+    for (final n in _observed.values) {
+      if ((n.callsign ?? '').trim().isEmpty) continue;
+      if (_lxmfDestHexForPub(n.publicKeyHex).toLowerCase() == want) return true;
+    }
+    return false;
+  }
+
   String _lxmfDestHexForPub(String pubkeyHex) {
     final hit = _lxmfDestCache[pubkeyHex];
     if (hit != null) return hit;
@@ -4528,7 +4546,12 @@ class RnsService {
           identity: _id!,
           send: (raw) => _transport?.sendLinkAware(raw),
           nextHopFor: (peer) => _transport?.nextHopForIdentity(peer),
-          identityForDest: (h) => _transport?.pathFor(h)?.identity,
+          // The live path first; then the key kept for a person on LXMF, so
+          // a reply after a restart is encrypted to the right device and a
+          // message from them still verifies (app/docs/lxmf.md 1).
+          identityForDest: (h) =>
+              _transport?.pathFor(h)?.identity ??
+              XprsLxmfBridge.instance.identityFor(h),
           // A message is waiting on this one, so it jumps the BLE radio's
           // path-request trickle — see [_wantPathOverBle].
           awaitPathForDest: _awaitPathFor,
@@ -4608,6 +4631,23 @@ class RnsService {
               }
               return;
             }
+            // A person on LXMF (Sideband, NomadNet), not one of our
+            // stations: their words become a t:message from LX… through the
+            // receive door, like every other message (app/docs/lxmf.md 4).
+            if (!_isXprsLxmfSender(_hex(m.sourceHash)) &&
+                XprsLxmfBridge.instance.inbound(
+                      source: m.sourceHash,
+                      title: m.titleString,
+                      content: m.contentString,
+                      timestamp: m.timestamp,
+                      hash: m.hash,
+                    ) !=
+                    null) {
+              LogService.instance.add('LXMF: from '
+                  '${XprsLxmfBridge.shortName(m.sourceHash)} '
+                  '(${m.contentString.length} chars), translated');
+              return;
+            }
             _admitToInbox({
               'from': _hex(m.sourceHash),
               'title': m.titleString,
@@ -4649,6 +4689,18 @@ class RnsService {
         // any receipt or 1:1 that had not confirmed delivery resumes its ladder
         // now, instead of being lost to a restart. Runs once _lxmf exists and
         // the store is open.
+        XprsLxmfBridge.instance
+          // Our name toward them; a headless server's own name is its X3.
+          ..selfFor = ((peer) {
+            final s = XprsSelf.instance.forPeer(peer);
+            return s.isNotEmpty ? s : XprsArchive.instance.selfCallsign;
+          })
+          ..gateway = (() => XprsArchive.instance.archiverName)
+          ..toDoor = ((from, w) =>
+              PacketGateway.instance.receiveInternet(from, w))
+          ..sendLxmf = ((a, c) => sendLxmf(destHex: a, content: c, arm: false))
+          ..delivered = ((id, peer) => XprsOutbox.instance
+              .noteReceipt(id, state: 'ack', peer: peer));
         _restoreOutboundQueue();
         // Route LXMF link requests by the DELIVERY DEST's own path — the
         // legacy per-identity hop picked an arbitrary destination's next hop

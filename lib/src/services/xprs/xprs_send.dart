@@ -48,6 +48,8 @@ import 'xprs_file_lift.dart';
 import 'xprs_id.dart';
 import 'xprs_key_wait.dart';
 import 'xprs_outbox.dart';
+import 'xprs_ingest.dart';
+import 'xprs_lxmf_bridge.dart';
 import 'xprs_packet.dart';
 import 'xprs_group_index.dart';
 import 'xprs_group_read.dart';
@@ -314,6 +316,25 @@ class XprsSend {
         id: id,
         parts: built.packets.length,
       );
+    }
+
+    // A person on LXMF (app/docs/lxmf.md 4): the words leave as an LXMF
+    // message to their full address, which LXMF encrypts end to end, and
+    // never go on the air. Our copy is filed as ours like any other.
+    if (XprsLxmfBridge.isLx(dest)) {
+      final lb = xprsBuildWithFile(
+          head: head, lift: lift, text: body, private: false);
+      if (!lb.ok) {
+        refused++;
+        return XprsSendOutcome(form: '', id: '', parts: 0, refusal: lb.refusal);
+      }
+      final whole = lb.rejoined ?? lb.packets.first;
+      final id = xprsIdentifier(whole);
+      XprsIngest.own(whole.encode(), bearer: 'lxmf');
+      XprsOutbox.instance.noteSent(id, dest);
+      unawaited(XprsLxmfBridge.instance.send(dest, whole['m'] ?? body, id));
+      sent++;
+      return XprsSendOutcome(form: 'x', id: id, parts: 1, foreign: true);
     }
 
     final built = xprsBuildWithFile(

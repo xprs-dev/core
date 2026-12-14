@@ -70,6 +70,19 @@ abstract final class XprsIdType {
 
   static const String email = 'email';
 
+  /// A person on LXMF as XPRS names them: `LX` + the first eight hex digits
+  /// of their delivery address (app/docs/lxmf.md 1). A name, never the
+  /// address a message goes to; that is their [lxmf].
+  static const String lxshort = 'lxshort';
+
+  /// A Reticulum identity's public key (128 hex): what a message to that
+  /// device is encrypted to, kept so a reply needs no fresh announce.
+  static const String rnskey = 'rnskey';
+
+  /// The name a record goes by on its own network (an LXMF announce's
+  /// display name).
+  static const String name = 'name';
+
   /// The kinds a person may state of themselves (XPRS.md 6.3.3), in the
   /// order a form offers them. Issued callsigns are stated from the
   /// profile's own list and are not entered here. Any other word is a kind
@@ -138,6 +151,12 @@ abstract final class XprsIdType {
                 up.startsWith(type == meshtastic ? 'MT' : 'MC')
             ? up
             : '';
+      case lxshort:
+        final up = v.toUpperCase();
+        return _lxShort.hasMatch(up) ? up : '';
+      case rnskey:
+        final hex = v.toLowerCase();
+        return _key.hasMatch(hex) ? hex : '';
       case email:
         final e = v.toLowerCase();
         return e.contains('@') && !e.contains(' ') ? e : '';
@@ -150,6 +169,8 @@ abstract final class XprsIdType {
   static final RegExp _macDigits = RegExp(r'^[0-9A-F]{12}$');
   static final RegExp _nodeDigits = RegExp(r'^[0-9A-F]{8}$');
   static final RegExp _foreign = RegExp(r'^M[TC][0-9A-F]{8}$');
+  static final RegExp _lxShort = RegExp(r'^LX[0-9A-F]{8}$');
+  static final RegExp _key = RegExp(r'^[0-9a-f]{128}$');
 }
 
 /// How an identity was learned, weakest first. A reader asks for a minimum.
