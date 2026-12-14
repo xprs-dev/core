@@ -19,12 +19,14 @@ void main() {
   late Uint8List addr;
   final door = <(String, String)>[];
   final sent = <(String, String, Map<int, Object?>?)>[];
+  final costs = <int>[];
   var nextHash = 0;
   final ticks = <(String, String)>[];
   var deliver = true;
 
   setUp(() async {
     nextHash = 0;
+    costs.clear();
     door.clear();
     sent.clear();
     ticks.clear();
@@ -35,8 +37,9 @@ void main() {
       ..selfFor = ((_) => 'X1TEST')
       ..gateway = (() => 'X3GATE')
       ..toDoor = ((from, w) => door.add((from, utf8.decode(w))))
-      ..sendLxmf = ((a, c, f, onHash) async {
+      ..sendLxmf = ((a, c, f, onHash, cost) async {
         sent.add((a, c, f));
+        costs.add(cost);
         onHash(Uint8List(32)..fillRange(0, 32, 0xa0 + nextHash++));
         return deliver;
       })
@@ -225,6 +228,18 @@ void main() {
           XprsLxmfBridge.fieldReaction: {XprsLxmfBridge.reactionTo: Uint8List(32)},
         }), isNull);
     expect(bridge.unmatched, 1);
+  });
+
+  test('the stamp cost their announce asks for goes with the message',
+      () async {
+    final ad = msgpackEncode(['Alice', 12]);
+    expect(XprsLxmfBridge.stampCostOf(ad), 12);
+    expect(XprsLxmfBridge.stampCostOf(msgpackEncode(['Alice', null])), 0);
+    expect(XprsLxmfBridge.stampCostOf(msgpackEncode(['Alice', 99])), 0);
+    expect(XprsLxmfBridge.stampCostOf(Uint8List.fromList(utf8.encode('raw'))), 0);
+    bridge.noteAnnounce(addr, alice.getPublicKey(), 'Alice', appData: ad);
+    await bridge.sendPacket(short(), ours({'m': 'hi'}), 'fff666');
+    expect(costs.single, 12);
   });
 
   test('the announce table is bounded', () async {

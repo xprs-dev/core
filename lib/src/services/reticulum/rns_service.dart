@@ -2657,8 +2657,8 @@ class RnsService {
         // string in any UI that wants to offer "message this person".
         final nm = _lxmfAnnounceName(ann.appData);
         if (nm.isNotEmpty) n.lxmfName = nm;
-        XprsLxmfBridge.instance
-            .noteAnnounce(ann.destHash, ann.publicKey, nm);
+        XprsLxmfBridge.instance.noteAnnounce(ann.destHash, ann.publicKey, nm,
+            appData: ann.appData);
       } else if (svc == 'relay') {
         // The relay announce carries the peer's advertised uptime (warm-start
         // ranking) and its NOSTR pubkey (for the npub shown per device).
@@ -4701,8 +4701,13 @@ class RnsService {
           ..gateway = (() => XprsArchive.instance.archiverName)
           ..toDoor = ((from, w) =>
               PacketGateway.instance.receiveInternet(from, w))
-          ..sendLxmf = ((a, c, f, onHash) => sendLxmf(
-              destHex: a, content: c, fields: f, arm: false, onCreated: onHash))
+          ..sendLxmf = ((a, c, f, onHash, cost) => sendLxmf(
+              destHex: a,
+              content: c,
+              fields: f,
+              arm: false,
+              onCreated: onHash,
+              stampCost: cost))
           ..delivered = ((id, peer) => XprsOutbox.instance
               .noteReceipt(id, state: 'ack', peer: peer));
         _restoreOutboundQueue();
@@ -8189,6 +8194,8 @@ class RnsService {
     /// Told the LXMF message hash once the message is made (the bridge
     /// matches a later reply or reaction to it).
     void Function(Uint8List hash)? onCreated,
+    /// The stamp the recipient's announce asks for (0: none).
+    int stampCost = 0,
   }) async {
     final r = _lxmf;
     if (!_up || r == null || _id == null) return false;
@@ -8250,6 +8257,7 @@ class RnsService {
       title: title,
       content: content,
       fields: fields,
+      stampCost: stampCost,
     );
     onCreated?.call(msg.hash);
     // Say which of the two things actually happened. The router logs "stored

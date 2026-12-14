@@ -35,7 +35,10 @@ import 'xprs_packet.dart';
 
 /// What we know of one LXMF delivery address.
 class LxmfPeer {
-  LxmfPeer(this.address, this.publicKey, this.name);
+  LxmfPeer(this.address, this.publicKey, this.name, {this.stampCost = 0});
+
+  /// The stamp cost their announce asks of a message to them (0: none).
+  final int stampCost;
 
   /// The full delivery address (16 bytes).
   final Uint8List address;
@@ -91,8 +94,9 @@ class XprsLxmfBridge {
   /// [fields] are LXMF's (a reply, a reaction); [onHash] is told the LXMF
   /// message hash once it is made, so a later reply to it can be matched.
   Future<bool> Function(String addressHex, String content,
-          Map<int, Object?>? fields, void Function(Uint8List hash) onHash)
-      sendLxmf = (_, _, _, _) async => false;
+          Map<int, Object?>? fields, void Function(Uint8List hash) onHash,
+          int stampCost)
+      sendLxmf = (_, _, _, _, _) async => false;
 
   /// The tick: XprsOutbox.noteReceipt(id, state: 'ack', peer:).
   void Function(String id, String peer) delivered = (_, _) {};
@@ -156,10 +160,12 @@ class XprsLxmfBridge {
   /// An `lxmf.delivery` announce: [address] announced by [publicKey] with
   /// [name]. Cheap: a map entry, and a store write only for a person a
   /// message already went to or came from.
-  void noteAnnounce(Uint8List address, Uint8List publicKey, String name) {
+  void noteAnnounce(Uint8List address, Uint8List publicKey, String name,
+      {Uint8List? appData}) {
     if (address.length != 16 || publicKey.length != 64) return;
     final peer = LxmfPeer(Uint8List.fromList(address),
-        Uint8List.fromList(publicKey), name);
+        Uint8List.fromList(publicKey), name,
+        stampCost: appData == null ? 0 : stampCostOf(appData));
     final ah = peer.addressHex;
     _heard.remove(ah);
     _heard[ah] = peer;
@@ -190,6 +196,23 @@ class XprsLxmfBridge {
       people.note(holder, XprsIdType.name, peer.name, evidence: ev);
     }
   }
+
+  /// The stamp cost in an `lxmf.delivery` announce's app data (msgpack
+  /// `[name, cost]`), 0 when it asks for none or is not that shape. Capped:
+  /// a cost past [maxStampCost] is a request nobody's phone can meet, and
+  /// the message goes unstamped rather than not at all.
+  static int stampCostOf(Uint8List appData) {
+    try {
+      final v = msgpackDecode(appData);
+      if (v is List && v.length >= 2 && v[1] is int) {
+        final c = v[1] as int;
+        return c > 0 && c <= maxStampCost ? c : 0;
+      }
+    } catch (_) {}
+    return 0;
+  }
+
+  static const int maxStampCost = 24;
 
   /// The address and key for [call] (`LX…`): the person's record first,
   /// then what was announced. Null when nothing is known.
@@ -329,8 +352,8 @@ class XprsLxmfBridge {
     }
     _keep(peer);
     sentOut++;
-    final ok = await sendLxmf(
-        peer.addressHex, content, fields, (h) => _link(h, id));
+    final ok = await sendLxmf(peer.addressHex, content, fields,
+        (h) => _link(h, id), peer.stampCost);
     if (ok) {
       deliveredOut++;
       delivered(id, to);
