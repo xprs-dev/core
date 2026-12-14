@@ -78,6 +78,7 @@ import 'xprs/xprs_public_moderators.dart';
 import 'xprs/xprs_mesh_policy.dart';
 import 'xprs/xprs_sig.dart';
 import 'web_chat_forum.dart';
+import 'bridges/xprs_bridges.dart';
 import 'xprs/xprs_shared_position.dart'
     show XprsSharedPosition, kXprsPosRangesM, xprsParseLatLon;
 import 'xprs/xprs_vocab.dart' show xprsParseTs, xprsNowTs, xprsScope, XprsScope;
@@ -319,6 +320,11 @@ class WebChatApi {
   /// Who this station hears (`GET /api/xprs/devices`): the rows of
   /// `XprsMonitor.devicesForApi`. Null on a host that hears nothing itself.
   final List<Map<String, dynamic>> Function()? devices;
+
+  /// Who this station is on the networks it bridges to, for its
+  /// administrator (app/docs/plan-bridges.md): `GET /api/admin` carries its
+  /// state, `POST` its `bridges.*` actions. Null: not offered on this host.
+  XprsBridges? bridges;
 
   /// This station's own signed `t:identity`, for a host whose archive does
   /// not hold one (the proof of `/xprs/prove`).
@@ -686,7 +692,9 @@ class WebChatApi {
     }
     if (path == '/api/admin') {
       if (method == 'GET') return _adminState(query['session'], peer);
-      if (method == 'POST') return _adminAct(body, peer);
+      if (method == 'POST') {
+        return await _bridgesAct(body, peer) ?? _adminAct(body, peer);
+      }
     }
     if (path == '/api/rooms' && _hostsRooms) {
       if (method == 'GET') {
@@ -3126,6 +3134,7 @@ class WebChatApi {
       if (you) 'settings': {...settings, ..._placeSettings},
       if (you) 'asks': _asks,
       if (you) 'writers': {for (final r in chatRooms) r: _writersOf(r).toList()..sort()},
+      if (bridges != null && _bridgesOwner(session)) 'bridges': bridges!.state(),
       if (groups != null) ..._moderationState(session, you),
       // Whose removals this station honours in Regional and Global
       // (10.10.3); the page offers Delete to a visitor whose key is one.
@@ -3169,6 +3178,41 @@ class WebChatApi {
       ];
     }
     return out;
+  }
+
+  /// Whether [session] may see and change this station's identities on
+  /// other networks: the administrator, and one of the station's owners
+  /// (11.9) or the station itself. A phone's page can be claimed by a
+  /// visitor on its network; that makes them its room administrator, never
+  /// the keeper of its owner's identities.
+  bool _bridgesOwner(String? session) {
+    final a = _adminOf(session);
+    if (a == null) return false;
+    if (_isThisStation(a)) return true;
+    final me = _base(a);
+    return stationOwners().any((o) => _base(o) == me);
+  }
+
+  /// A `bridges.*` action of the administrator's, or null when the body is
+  /// another action (for [_adminAct]).
+  Future<WebChatReply?> _bridgesAct(String body, String peer) async {
+    final br = bridges;
+    if (br == null) return null;
+    Map<String, dynamic> b;
+    try {
+      b = Map<String, dynamic>.from(jsonDecode(body) as Map);
+    } catch (_) {
+      return null;
+    }
+    final action = '${b['action'] ?? ''}';
+    if (!action.startsWith('bridges.')) return null;
+    final session = '${b['session'] ?? ''}';
+    if (!_bridgesOwner(session)) {
+      return WebChatReply(403, {'ok': false, 'error': 'not an owner of this station'});
+    }
+    final why = await br.act(b);
+    if (why != null) return WebChatReply(400, {'ok': false, 'error': why});
+    return _adminState(session, peer);
   }
 
   WebChatReply _adminAct(String body, String peer) {

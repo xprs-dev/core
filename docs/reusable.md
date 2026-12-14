@@ -354,6 +354,14 @@ record is its own. Kept in `people.zx`, bounded, writes batched.
 `RnsService.identityForCallsign` is the first reader (app
 `docs/plan-people.md` lists the tables still to be moved onto it).
 
+### Bridges: this device's identity on other networks
+
+`services/bridges/` — `BridgeIdentities` (new or imported Meshtastic nodes,
+new MeshCore ones), `BridgeNames` (each network's name rules, callsign
+always last) and `XprsBridges` (kept per profile in `bridges.zx`, public
+halves in `state()`, `bridges.*` admin actions). The app's
+`docs/reusable.md` "XprsBridges" has the details.
+
 ## Storage (zx stores)
 
 ### `openStoreDb` / `openStoreDbWithSecret` / `openMemoryStoreDb` — `storage/store_db.dart`

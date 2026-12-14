@@ -28,6 +28,7 @@ import '../mesh/mesh_service.dart';
 import '../receive/packet_gateway.dart';
 import '../reticulum/rns_service.dart';
 import '../web_chat_api.dart';
+import '../bridges/xprs_bridges.dart';
 import '../linkcards/xprs_link_cards_io.dart';
 import '../web_chat_rns.dart';
 import '../xprs/xprs_group_index.dart';
@@ -185,6 +186,9 @@ WebChatApi stationWebChatApi({
       ..ownIdentity = (() =>
           XprsPublisher.instance.deviceIdentityWire() ?? XprsPublisher.instance.ownIdentityWire())
       ..groupHolders = XprsGroupRanking.instance.holdersOf
+      // Who this station is on the networks it bridges to, for its owner
+      // (app/docs/plan-bridges.md); the same service the app's pages read.
+      ..bridges = (XprsBridges.instance..start())
       // A group a visitor reads that this station does not follow, and that
       // other archivers hold: followed as the app follows a group it opens,
       // so its posts are fetched from the holders. Only a group the ranking
