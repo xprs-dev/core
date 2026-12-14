@@ -7,9 +7,11 @@
  * verifies it, files it and carries mail for somebody else toward them
  * (XprsIngest.reticulum, `onCarry`), exactly as for a wire off Reticulum.
  *
- * Read-only. It never publishes: on the public broker every downlinking
- * gateway in a region airs every packet, so one reply would be aired across
- * the region (docs/plan-mqtt.md, "The way back").
+ * And the other way: what the stations around this archiver said, heard
+ * here on a bearer of our own, goes up as an XPRS listener expects it
+ * (xprs_mqtt_uplink.dart decides what and how often). The archiver is the
+ * gateway; the stations need no internet of their own (XPRS.md 12.8.3).
+ * Our own uploads coming back are not taken in again.
  *
  * The Regional and Local rooms never cross the internet (XPRS.md 9.11), so a
  * wire scoped to either is dropped here even though a station should never
@@ -22,6 +24,7 @@ import 'dart:typed_data';
 import 'package:xprs_core/src/services/log_service.dart';
 import 'package:xprs_core/src/services/mqtt/meshtastic_inbox.dart';
 import 'package:xprs_core/src/services/mqtt/mqtt_client_io.dart';
+import 'package:xprs_core/src/services/mqtt/xprs_mqtt_uplink.dart';
 import 'package:xprs_core/src/services/receive/packet_gateway.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
@@ -40,6 +43,8 @@ class XprsMqttListener {
           .receiveInternet(from, wire, bearer: 'mqtt');
 
   final MeshtasticInbox _inbox = MeshtasticInbox();
+  XprsMqttUplink? uplink;
+  int ownEcho = 0, upNotConnected = 0;
   MqttSubscriber? _client;
   String state = 'off';
   List<String> regions = const [];
@@ -65,6 +70,7 @@ class XprsMqttListener {
 
   void start({
     required List<String> regions,
+    String? gatewayCall,
     String host = kMeshtasticBroker,
     int port = 1883,
     String user = kMeshtasticUser,
@@ -72,6 +78,11 @@ class XprsMqttListener {
   }) {
     if (regions.isEmpty || _client != null) return;
     this.regions = List.unmodifiable(regions);
+    if (gatewayCall != null && gatewayCall.isNotEmpty) {
+      final up = uplink = XprsMqttUplink(gatewayCall: gatewayCall);
+      PacketGateway.onHeardForGateway = (p, bearer, wire) => offer(p, wire);
+      LogService.instance.add('mqtt: uploading as ${up.gatewayId}');
+    }
     _client = MqttSubscriber(
       host: host,
       port: port,
@@ -88,7 +99,25 @@ class XprsMqttListener {
     state = 'connecting';
   }
 
+  /// A packet heard here: up to the broker if the uplink takes it.
+  void offer(XprsPacket p, String wire) {
+    final up = uplink;
+    final c = _client;
+    if (up == null || c == null || regions.isEmpty) return;
+    final env = up.take(p, wire);
+    if (env == null) return;
+    var ok = false;
+    for (final r in regions) {
+      ok = c.publish('msh/$r/2/e/LongFast/${up.gatewayId}', env) || ok;
+    }
+    if (!ok) upNotConnected++;
+    final to = p['d'];
+    LogService.instance.add('mqtt: up ${p.type} from ${p['f']}'
+        '${to == null ? '' : ' to $to'}${ok ? '' : ' (not connected)'}');
+  }
+
   Future<void> stop() async {
+    PacketGateway.onHeardForGateway = null;
     final c = _client;
     _client = null;
     state = 'off';
@@ -114,6 +143,10 @@ class XprsMqttListener {
       return;
     }
     forInbox++;
+    if (uplink != null && hit.gateway == uplink!.gatewayId) {
+      ownEcho++;
+      return;
+    }
     if (hit.gateway.isNotEmpty && gateways.length < 4096) {
       gateways.add(hit.gateway);
     }
@@ -155,11 +188,15 @@ class XprsMqttListener {
         'scope_refused': scopeRefused,
         'not_xprs': notXprs,
         'gateways': gateways.length,
+        'own_echo': ownEcho,
+        if (uplink != null)
+          'up': {...uplink!.status(), 'not_connected': upNotConnected},
       };
 
   void debugReset() {
     envelopes = forInbox = injected = duplicates = 0;
     notText = undecodable = scopeRefused = notXprs = 0;
+    ownEcho = upNotConnected = 0;
     gateways.clear();
     _seen.clear();
   }

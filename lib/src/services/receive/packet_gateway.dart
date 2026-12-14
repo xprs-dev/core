@@ -153,6 +153,12 @@ class PacketGateway {
           XprsPacket p, String bearer, String peer, int rssi, String wire)?
       onXprsPacket;
 
+  /// A packet heard here, for a gateway onto a network that is not XPRS
+  /// (XPRS.md 9.11.3): the MQTT uplink republishes what the stations around
+  /// this one said. Fired for what came over a bearer of our own, never for
+  /// what came off the internet (`receiveInternet`), which travels already.
+  static void Function(XprsPacket p, String bearer, String wire)? onHeardForGateway;
+
   static void debugReset() {
     blobs = sessions = xprsFrames = compactFrames = parcels = ignored = 0;
     translatedTwice = 0;
@@ -162,6 +168,7 @@ class PacketGateway {
     XprsGatewayDedup.instance.debugReset();
     onFrame = null;
     onXprsPacket = null;
+    onHeardForGateway = null;
   }
 
   /// Take a received frame from any bearer.
@@ -294,6 +301,11 @@ class PacketGateway {
         onXprsPacket?.call(p, bearer, peer, rssi, text);
       } catch (e) {
         LogService.instance.add('Gateway: post-funnel handler threw: $e');
+      }
+      try {
+        onHeardForGateway?.call(p, bearer, text);
+      } catch (e) {
+        LogService.instance.add('Gateway: gateway handler threw: $e');
       }
       at = cost.lap('post', at, what);
       // Hand it to whichever wapps asked for this TYPE (§4.2). One topic per

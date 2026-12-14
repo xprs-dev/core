@@ -154,6 +154,13 @@ class MqttSubscriber {
     }
   }
 
+  /// Publish [payload] on [topic] at QoS 0. False while not connected.
+  bool publish(String topic, Uint8List payload) {
+    if (_sock == null) return false;
+    _send(_packet(0x30, [..._str(topic), ...payload]));
+    return true;
+  }
+
   void _subscribe() {
     final b = BytesBuilder()..add(_u16(1));
     for (final t in topics) {

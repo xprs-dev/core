@@ -50,6 +50,28 @@ int _deriveNode(List<int> seed) {
   return n;
 }
 
+/// A callsign's Meshtastic node, as the firmware's `mt_node_of_call`:
+/// sha256 of "XPRS/node" and the callsign (upper case, without its SSID).
+int mtNodeOfCall(String call) {
+  var c = call.trim().toUpperCase();
+  final dash = c.indexOf('-');
+  if (dash >= 0) c = c.substring(0, dash);
+  if (c.length > 24) c = c.substring(0, 24);
+  return _deriveNode(utf8.encode('XPRS/node$c'));
+}
+
+/// LongFast's channel hash: the xor of its name's bytes and its key's.
+final int kLongFastHash = () {
+  var h = 0;
+  for (final b in utf8.encode('LongFast')) {
+    h ^= b;
+  }
+  for (final b in kMtDefaultKey) {
+    h ^= b;
+  }
+  return h;
+}();
+
 /// LongFast's key: Meshtastic's default PSK, what the one-byte key "AQ==" (1)
 /// stands for in every stock firmware.
 final Uint8List kMtDefaultKey = Uint8List.fromList(const [
@@ -186,6 +208,7 @@ class MeshtasticInbox {
     bool okToMqtt = true,
     int port = kMtPortText,
     Uint8List? key,
+    int? channelHash,
   }) {
     final data = _Proto()
       ..varintField(1, port)
@@ -194,6 +217,7 @@ class MeshtasticInbox {
     final pkt = _Proto()
       ..fixed32Field(1, from)
       ..fixed32Field(2, to ?? kXprsInboxNode);
+    if (channelHash != null) pkt.varintField(3, channelHash);
     if (encrypted) {
       pkt.bytesField(5, ctr(key ?? kMtDefaultKey, from, id, data.encode()));
     } else {
