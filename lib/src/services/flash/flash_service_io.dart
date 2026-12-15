@@ -497,6 +497,14 @@ class FlashService {
         msg = '$msg It is restarting${owner == null ? '; no profile to give it to, claim it when it asks' : ''}.';
       }
       msg = _noteSetup(r, msg);
+      // It runs what was just written and verified: the page said "Runs
+      // 0.7.11, update available" over a board that ran 0.7.12.
+      final was = probe;
+      if (was != null) {
+        probe = FlashProbe(was.family, was.flashBytes,
+            project: was.project.contains('xprs') ? was.project : '${b.id.replaceAll('-', '_')}_xprs',
+            version: l.version, product: was.product, usbPid: was.usbPid);
+      }
       _set(FlashPhase.done, msg: msg);
       LogService.instance.add('flash: ${b.id} ${l.version} -> ${d.port}${wipe ? ' (wiped)' : ''}');
       return true;
