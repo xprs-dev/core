@@ -84,7 +84,12 @@ void main() {
     final out = XprsTelegram.packetFor(
         msg('u555666777', 'u1', 'on my way', out: true), bob,
         self: 'X1TEST')!;
-    expect(out['m'], 'You: on my way');
+    expect(out['m'], 'on my way',
+        reason: 'marked as mine at the door (asOwn), not in the words');
+    final mineInGroup = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u1', 'see you', out: true), grp,
+        author: ann, self: 'X1TEST')!;
+    expect(mineInGroup['m'], 'see you');
     final me = TgPeer(PeerKind.user, 512345678, 1, 'Me', isSelf: true);
     final saved = XprsTelegram.packetFor(
         msg('u512345678', 'u512345678', 'note to self', out: true), me,
@@ -158,6 +163,21 @@ void main() {
     expect(rows[0]['history'], isTrue);
     expect(rows[1].containsKey('history'), isFalse);
     expect(rows[2].containsKey('history'), isFalse); // once, then forgotten
+  });
+
+  test('what the person wrote elsewhere is delivered marked as their own', () {
+    final rows = <Map<String, dynamic>>[];
+    WappDelivery.onPublish = (t, r) => rows.add(r);
+    addTearDown(() => WappDelivery.onPublish = null);
+    WappDelivery.instance.asOwn('abc200');
+    WappDelivery.instance.asHistory('abc200');
+    WappDelivery.instance
+        .deliverMessage(call: 'TG555666777', content: 'mine', id: 'abc200');
+    WappDelivery.instance
+        .deliverMessage(call: 'TG555666777', content: 'theirs', id: 'abc201');
+    expect(rows[0]['own'], isTrue);
+    expect(rows[0]['history'], isTrue);
+    expect(rows[1].containsKey('own'), isFalse);
   });
 
   test("a foreign conversation's history is asked of its bridge", () {

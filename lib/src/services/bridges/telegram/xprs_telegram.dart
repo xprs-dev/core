@@ -452,7 +452,12 @@ class XprsTelegram {
         var n = 0;
         for (final (p, last) in dialogs) {
           if (last == null || p.kind != PeerKind.user) continue;
-          _onMessage(last);
+          // Said earlier: filed at its own time, no ring, not unread.
+          _onMessage(last, history: true);
+          // Kept, as a sent one is: the history fetched after a restart
+          // would draw it again with its reply, under another identifier.
+          final id = _idOf['${last.chat}/${last.id}'];
+          if (id != null) _put(_kSent(last.chat, last.id), id);
           if (++n >= 30) break;
           await Future<void>.delayed(Duration.zero); // one per turn, as history
           if (!identical(_acct, a)) return;
@@ -556,10 +561,13 @@ class XprsTelegram {
         // Ours from here already, under the identifier Chat drew it with.
         // Not by `out`: Saved Messages does not mark our own as outgoing.
         if (_get(_kSent(key, m.id)) != null) continue;
+        // Delivered already, maybe before the message it answers was known
+        // (a new link's latest word): again would be a second identifier.
+        if (_idOf.containsKey('$key/${m.id}')) continue;
         if (_onMessage(m, history: true)) n++;
         // One message per turn: each goes through the courier and Chat's
         // engine on the isolate that draws, and fifty in one turn froze a
-        // phone for seconds (TANK2, 2026-12-15; performance.md 8.34).
+        // phone for seconds (TANK2, 2026-12-15; performance.md 8.42).
         await Future<void>.delayed(Duration.zero);
         if (!identical(_acct, a)) return;
       }
@@ -693,6 +701,9 @@ class XprsTelegram {
     final id = xprsIdentifier(p);
     _remember(id, m.chat, m.id, m.topic);
     if (history) WappDelivery.instance.asHistory(id);
+    // What the person wrote from another Telegram app: their own words, on
+    // their side of the conversation (Saved Messages is all theirs anyway).
+    if (m.out && !chat.isSelf) WappDelivery.instance.asOwn(id);
     delivered++;
     PacketGateway.instance.receiveInternet(
         call, Uint8List.fromList(utf8.encode(p.encode())),
@@ -704,8 +715,9 @@ class XprsTelegram {
   /// chat's address to [self], unsigned, `zmid:` the message's own name
   /// there, `via:` the station that translated it (XPRS.md 9.11.5). In a
   /// group the author's name leads the words, after the [topic] in a group
-  /// split into topics; what the person wrote from another Telegram app is
-  /// marked as theirs. Null for nothing to show.
+  /// split into topics; what the person wrote themselves goes unprefixed,
+  /// marked as theirs at the door (WappDelivery.asOwn). Null for nothing to
+  /// show.
   static XprsPacket? packetFor(TgMessage m, TgPeer chat,
       {TgPeer? author,
       required String self,
@@ -722,9 +734,7 @@ class XprsTelegram {
     };
     var text = [m.text, media].where((s) => s.isNotEmpty).join(' ');
     if (text.isEmpty) return null;
-    if (m.out && !chat.isSelf) {
-      text = 'You: $text';
-    } else if (chat.kind != PeerKind.user) {
+    if (!m.out && chat.kind != PeerKind.user) {
       text = '${author?.title ?? 'Someone'}: $text';
     }
     if (topic != null && topic.isNotEmpty) text = '$topic › $text';

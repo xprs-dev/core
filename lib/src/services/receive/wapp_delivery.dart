@@ -102,11 +102,22 @@ class WappDelivery {
   final Set<String> _history = {};
 
   /// Mark [id] as history before it enters the receive door.
-  void asHistory(String id) {
+  void asHistory(String id) => _mark(_history, id);
+
+  /// §5 identifiers of messages this person wrote themselves, elsewhere, to
+  /// the conversation they arrive from (a bridge carrying what its account
+  /// sent from another app of that network). Delivered with `own: true`, so
+  /// a wapp files them as the person's own words, without a ring.
+  final Set<String> _own = {};
+
+  /// Mark [id] as the person's own before it enters the receive door.
+  void asOwn(String id) => _mark(_own, id);
+
+  static void _mark(Set<String> marks, String id) {
     if (id.isEmpty) return;
-    _history.add(id);
-    while (_history.length > 512) {
-      _history.remove(_history.first);
+    marks.add(id);
+    while (marks.length > 512) {
+      marks.remove(marks.first);
     }
   }
 
@@ -516,6 +527,7 @@ class WappDelivery {
         // Empty for a withdrawal, whose `r:` is in [remove].
         'r': remove.isEmpty ? r.trim().toLowerCase() : '',
         if (id.isNotEmpty && _history.remove(id)) 'history': true,
+        if (id.isNotEmpty && _own.remove(id)) 'own': true,
       });
     return engines > 0 ? XprsDelivery.delivered : XprsDelivery.noSubscriber;
   }
