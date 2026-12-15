@@ -212,7 +212,7 @@ class XprsTelegram {
     if (_started) return;
     _started = true;
     XprsSend.foreignSend['telegram'] = _send;
-    XprsNames.foreign['telegram'] = _find;
+    XprsNames.foreign['telegram'] = find;
     XprsFetch.foreignHistory['telegram'] = _wantHistory;
     XprsMonitor.foreignStation['telegram'] = stationOf;
     ProfileService.instance.activeProfileNotifier.addListener(_onSwitch);
@@ -833,14 +833,18 @@ class XprsTelegram {
 
   /// [XprsNames]'s hook: chats whose name (also written `TG:<name>`) or
   /// address holds [query].
-  List<Map<String, Object>> _find(String query, int limit) {
-    final q = query.trim().toLowerCase();
+  List<Map<String, Object>> find(String query, int limit) {
+    var q = query.trim().toLowerCase();
     if (q.isEmpty || _byCall.isEmpty) return const [];
+    // `TG:` alone lists every chat; `TG:mart` is any part of a name.
+    final tagged = q.startsWith('tg:');
+    if (tagged) q = q.substring(3).trim();
     final out = <Map<String, Object>>[];
     for (final e in _byCall.entries) {
       final p = e.value;
       final name = _nameOf(p);
-      if (!'tg:$name'.toLowerCase().contains(q) &&
+      if (q.isNotEmpty &&
+          !name.toLowerCase().contains(q) &&
           !e.key.toLowerCase().contains(q)) {
         continue;
       }

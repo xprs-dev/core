@@ -473,6 +473,10 @@ class WappDelivery {
       refusedGroupAuthor++;
       return XprsDelivery.refused;
     }
+    // Read, not taken: a message nobody was listening for is offered again
+    // (MeshCourier._retryUndelivered) and must still be history, still theirs.
+    final history = id.isNotEmpty && _history.contains(id);
+    final own = id.isNotEmpty && _own.contains(id);
     final engines = _publish(rxTopicFor('message'), {
         'id': id,
         'type': 'message',
@@ -526,10 +530,13 @@ class WappDelivery {
         // sealed message carries in its envelope like a plain one (6.2).
         // Empty for a withdrawal, whose `r:` is in [remove].
         'r': remove.isEmpty ? r.trim().toLowerCase() : '',
-        if (id.isNotEmpty && _history.remove(id)) 'history': true,
-        if (id.isNotEmpty && _own.remove(id)) 'own': true,
+        if (history) 'history': true,
+        if (own) 'own': true,
       });
-    return engines > 0 ? XprsDelivery.delivered : XprsDelivery.noSubscriber;
+    if (engines == 0) return XprsDelivery.noSubscriber;
+    _history.remove(id);
+    _own.remove(id);
+    return XprsDelivery.delivered;
   }
 
   /// The fate of a message THIS station sent: delivered, read.

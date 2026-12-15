@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:mtproto/mtproto.dart';
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/events/wapp_event_broker.dart';
 import 'package:xprs_core/src/services/receive/wapp_delivery.dart';
 import 'package:xprs_core/src/services/bridges/telegram/telegram_ids.dart';
 import 'package:xprs_core/src/services/bridges/telegram/xprs_telegram.dart';
@@ -26,6 +27,13 @@ TgMessage msg(String chat, String from, String text,
         out: out,
         topic: topic,
         media: media);
+
+/// A wapp listening for messages, as Chat's engine is.
+void listening() {
+  WappEventBroker.instance.registerEngine('chat-test');
+  WappEventBroker.instance.subscribe('chat-test', rxTopicFor('message'));
+  addTearDown(() => WappEventBroker.instance.unregisterEngine('chat-test'));
+}
 
 void main() {
   test('addresses: people, groups and channels, another network', () {
@@ -120,6 +128,21 @@ void main() {
     expect(XprsNames.find(query: 'tg:bo', kind: 'group'), isEmpty);
   });
 
+  test('TG: lists every chat, and finds any part of a name', () {
+    final tg = XprsTelegram.instance;
+    tg.debugChats([
+      (key: 'u67956577', title: 'PT João Martins', forum: false),
+      (key: 'u63865092', title: 'Nuno Louro', forum: false),
+    ]);
+    List<String> calls(String q) =>
+        [for (final r in tg.find(q, 20)) '${r['call']}'];
+    expect(calls('TG:'), containsAll(['TG67956577', 'TG63865092']));
+    expect(calls('TG:Martins'), ['TG67956577']);
+    expect(calls('tg: louro'), ['TG63865092']);
+    expect(calls('TG:TG63865092'), ['TG63865092']);
+    expect(calls('martins'), ['TG67956577']);
+  });
+
   test('in a group split into topics the topic comes first', () {
     final grp = TgPeer(PeerKind.channel, 1234567890, 9, 'Radio school',
         isGroup: true, isForum: true);
@@ -150,6 +173,7 @@ void main() {
   });
 
   test('a message fetched as history is delivered marked as history', () {
+    listening();
     final rows = <Map<String, dynamic>>[];
     WappDelivery.onPublish = (t, r) => rows.add(r);
     addTearDown(() => WappDelivery.onPublish = null);
@@ -166,6 +190,7 @@ void main() {
   });
 
   test('what the person wrote elsewhere is delivered marked as their own', () {
+    listening();
     final rows = <Map<String, dynamic>>[];
     WappDelivery.onPublish = (t, r) => rows.add(r);
     addTearDown(() => WappDelivery.onPublish = null);
@@ -178,6 +203,26 @@ void main() {
     expect(rows[0]['own'], isTrue);
     expect(rows[0]['history'], isTrue);
     expect(rows[1].containsKey('own'), isFalse);
+  });
+
+  test('a row nobody heard keeps its marks for the second offer', () {
+    final rows = <Map<String, dynamic>>[];
+    WappDelivery.onPublish = (t, r) => rows.add(r);
+    addTearDown(() => WappDelivery.onPublish = null);
+    WappDelivery.instance.asHistory('abc300');
+    WappDelivery.instance.asOwn('abc300');
+    // No engine yet (a profile switch, the app starting): not delivered.
+    expect(
+        WappDelivery.instance
+            .deliverMessage(call: 'TG555666777', content: 'said', id: 'abc300'),
+        XprsDelivery.noSubscriber);
+    listening();
+    expect(
+        WappDelivery.instance
+            .deliverMessage(call: 'TG555666777', content: 'said', id: 'abc300'),
+        XprsDelivery.delivered);
+    expect(rows.last['history'], isTrue);
+    expect(rows.last['own'], isTrue);
   });
 
   test("a foreign conversation's history is asked of its bridge", () {
