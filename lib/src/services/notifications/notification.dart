@@ -5,6 +5,8 @@
  * and the server edition logs it. Raised through CoreHost.notify.
  */
 
+import 'dart:typed_data';
+
 enum NotificationLevel { info, success, warning, error }
 
 /// Where a notification should be delivered.
@@ -32,6 +34,25 @@ class XprsNotification {
         scope: scope,
         convo: convo,
         view: view,
+        from: from,
+        picture: picture,
+      );
+
+  /// The same notification naming its sender as people know them: the host
+  /// puts [from]'s name where the address was and adds their [picture].
+  XprsNotification withSender(
+          {required String title, String? body, Uint8List? picture}) =>
+      XprsNotification(
+        level: level,
+        title: title,
+        body: body,
+        source: source,
+        tag: tag,
+        scope: scope,
+        convo: convo,
+        view: view,
+        from: from,
+        picture: picture,
       );
 
   final NotificationLevel level;
@@ -64,6 +85,13 @@ class XprsNotification {
   /// The same string [HeroItem] hands a wapp as `initialView`.
   final String? view;
 
+  /// Who it is from (a callsign or another network's address), when it is
+  /// somebody's words: the host names them and shows their picture.
+  final String? from;
+
+  /// [from]'s picture as image bytes, filled in by the host.
+  final Uint8List? picture;
+
   final DateTime timestamp;
 
   XprsNotification({
@@ -75,5 +103,7 @@ class XprsNotification {
     this.scope = NotificationScope.app,
     this.convo,
     this.view,
+    this.from,
+    this.picture,
   }) : timestamp = DateTime.now();
 }
