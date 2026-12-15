@@ -702,8 +702,9 @@ class XprsTelegram {
     _remember(id, m.chat, m.id, m.topic);
     if (history) WappDelivery.instance.asHistory(id);
     // What the person wrote from another Telegram app: their own words, on
-    // their side of the conversation (Saved Messages is all theirs anyway).
-    if (m.out && !chat.isSelf) WappDelivery.instance.asOwn(id);
+    // their side of the conversation, never unread. Saved Messages is all
+    // theirs, though Telegram does not mark it outgoing.
+    if (m.out || chat.isSelf) WappDelivery.instance.asOwn(id);
     delivered++;
     PacketGateway.instance.receiveInternet(
         call, Uint8List.fromList(utf8.encode(p.encode())),
