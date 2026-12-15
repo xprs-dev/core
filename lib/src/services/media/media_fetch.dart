@@ -331,10 +331,10 @@ class MediaFetch {
             bleOnly: false,
             maxMb: PreferencesService.instanceSync?.mediaAutoMaxMb ?? 10,
             userTapped: userTapped);
-    // A connector on this device that brought a message carrying this file
-    // (a bridge whose network still holds it): asked first, as it costs no
-    // radio. It answers through the store, as every lane does.
-    if (chosen != MediaLane.wait) _askConnector(ref);
+    // Not here, and the person tapped it: the connector on this device that
+    // brought its message (a bridge whose network still holds it) fetches
+    // it again. It answers through the store, as every lane does.
+    if (userTapped) _askConnector(ref);
     final station = _stationOf[ref.sha256];
     if (station != null) {
       // Listed by a station on a visit: its own link carries it, and its
@@ -540,6 +540,14 @@ class MediaFetch {
   }
 
   final Map<String, Future<MediaRef?>> _messageInflight = {};
+
+  /// Whether a connector on this device brought the message carrying [sha]
+  /// and can fetch it again (a bridge whose network still holds it): a file
+  /// missing here is then offered for a tap, not searched for.
+  bool fromConnector(String sha) {
+    final msg = MediaRefIndex.instance.describe(sha)?.msg ?? '';
+    return msg.isNotEmpty && XprsFileServer.instance.fileOfMessage(msg) != null;
+  }
 
   /// The connector that brought the message carrying [ref], asked for its
   /// file ([XprsFileServer.fileOfMessage]); bytes reported under the file.

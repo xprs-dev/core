@@ -2,10 +2,12 @@
 // it came from still holding it): the index keeps what the message said,
 // the file server asks the connector that brought it, the one door fetches
 // it on a tap, and its t:file r: describes it (XPRS.md 7.7.7).
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:reticulum/reticulum.dart' show MediaArchive, MediaRef;
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/media/media_fetch.dart';
 import 'package:xprs_core/src/services/media/media_ref_index.dart';
@@ -122,5 +124,34 @@ void main() {
         msgId: 'ffff01');
     l = MediaRefIndex.instance.undescribed(fromPrefix: 'TG');
     expect(l.single.file?.token, 'file:$sha.zip');
+  });
+
+  test('a file missing here is fetched again by its connector on a tap only',
+      () async {
+    MediaFetch.instance.archive = () => MediaArchive.forDirectory(dir.path);
+    addTearDown(() => MediaFetch.instance.archive = null);
+    MediaRefIndex.instance.note(
+        pk({
+          't': 'message', 'f': 'TG42', 'd': 'X1TEST',
+          'ts': '2026-12-15_03:04:05', 'file': '$sha.txt', 'size': '5',
+        }),
+        msgId: 'aa0003');
+    var asked = 0;
+    XprsMessageFile? connector(String mid) =>
+        mid != 'aa0003' ? null : (onBytes) async {
+          asked++;
+          return 'file:$sha.txt';
+        };
+    XprsFileServer.instance.addMessageResolver(connector);
+    addTearDown(() => XprsFileServer.instance.removeMessageResolver(connector));
+    final ref = MediaRef.parse('file:$sha.txt')!;
+    expect(MediaFetch.instance.fromConnector(sha), isTrue);
+    expect(MediaFetch.instance.fromConnector('x' * 43), isFalse);
+    unawaited(MediaFetch.instance.want(ref));
+    await Future<void>.delayed(Duration.zero);
+    expect(asked, 0, reason: 'nobody tapped: offered, not fetched');
+    unawaited(MediaFetch.instance.want(ref, userTapped: true));
+    await Future<void>.delayed(Duration.zero);
+    expect(asked, 1);
   });
 }
