@@ -83,6 +83,7 @@ class XprsTelegram {
   int delivered = 0, sent = 0, sendFailed = 0;
 
   ZxSqlDb? _db;
+  String? _dbPath;
   String? _failedPath;
   TgClient? _c;
   TgAccount? _acct;
@@ -122,8 +123,15 @@ class XprsTelegram {
   }
 
   bool _ensure() {
-    if (_db != null) return true;
     final path = (pathOf ?? _defaultPath).call();
+    // The store is the one of the profile (or folder) in use now.
+    if (_db != null && path == _dbPath) return true;
+    if (_db != null) {
+      try {
+        _db!.dispose();
+      } catch (_) {}
+      _db = null;
+    }
     if (path == null || path.isEmpty || path == _failedPath) return false;
     try {
       final slash = path.lastIndexOf('/');
@@ -135,6 +143,7 @@ class XprsTelegram {
       db.execute('CREATE TABLE IF NOT EXISTS kv ('
           'k TEXT PRIMARY KEY, v TEXT NOT NULL)');
       _db = db;
+      _dbPath = path;
       return true;
     } catch (_) {
       _failedPath = path;
