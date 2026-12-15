@@ -58,10 +58,14 @@ class XprsTelegram {
   XprsTelegram();
   static final XprsTelegram instance = XprsTelegram();
 
-  /// The application's Telegram API id and hash (my.telegram.org), given at
-  /// build time; a person may enter their own on the Bridges page instead.
-  static const int _builtId = int.fromEnvironment('TG_API_ID');
-  static const String _builtHash = String.fromEnvironment('TG_API_HASH');
+  /// XPRS's Telegram API id and hash (my.telegram.org). They name the
+  /// application to Telegram, not anybody's account, and are in every build
+  /// (the Android releases are rebuilt from source by F-Droid, so they are in
+  /// the source); a build may still name another with --dart-define.
+  static const int _apiId =
+      int.fromEnvironment('TG_API_ID', defaultValue: 35256564);
+  static const String _apiHash = String.fromEnvironment('TG_API_HASH',
+      defaultValue: 'f332a81a87e735bce277ba09fbaceb48');
 
   /// Where `telegram.zx` lives; the default is the active profile's folder.
   String? Function()? pathOf;
@@ -106,7 +110,6 @@ class XprsTelegram {
   final List<(String, String, int)> _echo = [];
 
   static const String _kSession = 'session';
-  static const String _kApi = 'api';
   static String _kPhoto(int id) => 'photo.$id';
 
   void _bump() => revision.value++;
@@ -166,18 +169,6 @@ class XprsTelegram {
     }
   }
 
-  ({int id, String hash})? get _api {
-    final own = _get(_kApi);
-    if (own != null) {
-      try {
-        final m = jsonDecode(own) as Map;
-        return (id: m['id'] as int, hash: m['hash'] as String);
-      } catch (_) {}
-    }
-    if (_builtId == 0 || _builtHash.isEmpty) return null;
-    return (id: _builtId, hash: _builtHash);
-  }
-
   // ── life ───────────────────────────────────────────────────────────────
 
   /// Start with the host: wire the hooks and reconnect a saved account.
@@ -212,20 +203,15 @@ class XprsTelegram {
   }
 
   TgClient? _newClient({int homeDc = 2}) {
-    final api = _api;
     final conn = connector;
-    if (api == null) {
-      _fail('no Telegram API id on this build: enter one');
-      return null;
-    }
     if (conn == null) {
       _fail('Telegram needs a network socket, which this platform lacks');
       return null;
     }
     return TgClient(
         AppInfo(
-            apiId: api.id,
-            apiHash: api.hash,
+            apiId: _apiId,
+            apiHash: _apiHash,
             deviceModel: 'XPRS',
             systemVersion: platform.isAndroid
                 ? 'Android'
@@ -666,8 +652,6 @@ class XprsTelegram {
     }
     return {
       'status': status.name,
-      'api': _api != null,
-      'own_api': _get(_kApi) != null,
       if (error != null) 'error': error,
       if (status == TelegramStatus.qr && qrUrl != null) 'qr': qrUrl,
       if (status == TelegramStatus.qr && qrExpires != null)
@@ -704,22 +688,6 @@ class XprsTelegram {
       case 'telegram.cancel':
         await _stop();
         await _resume();
-        return null;
-      case 'telegram.api':
-        final id = int.tryParse('${b['id'] ?? ''}'.trim());
-        final hash = '${b['hash'] ?? ''}'.trim();
-        if (id == null && hash.isEmpty) {
-          _put(_kApi, null);
-        } else if (id == null || !RegExp(r'^[0-9a-f]{32}$').hasMatch(hash)) {
-          return 'an API id is a number and its hash 32 hexadecimal characters';
-        } else {
-          _put(_kApi, jsonEncode({'id': id, 'hash': hash}));
-        }
-        if (status == TelegramStatus.error) {
-          error = null;
-          status = TelegramStatus.off;
-        }
-        _bump();
         return null;
       case 'telegram.logout':
         final a = _acct;
