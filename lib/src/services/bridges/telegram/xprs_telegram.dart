@@ -22,7 +22,7 @@
  *  - carries what the person writes to such an address to Telegram instead
  *    of the air ([XprsSend.foreignSend]); nothing addressed to Telegram is
  *    ever aired ([XprsPublisher] drops it);
- *  - names each chat `TG:<name>` with its picture, for Chat and the people
+ *  - names each chat as Telegram does, with its picture, for Chat and the people
  *    finder ([XprsProfiles.local], [XprsNames.foreign]).
  *
  * Told, not asked: Telegram pushes updates over the open connection
@@ -144,6 +144,10 @@ class XprsTelegram {
   static String _kPhoto(int id) => 'photo.$id';
 
   void _bump() => revision.value++;
+
+  /// A chat's name as Telegram shows it. The network is said beside it
+  /// (Chat's tag), not in it.
+  static String _nameOf(TgPeer p) => p.isSelf ? 'Saved Messages' : p.title;
 
   // ── storage ────────────────────────────────────────────────────────────
 
@@ -514,7 +518,7 @@ class XprsTelegram {
     return {
       'call': call,
       'kind': 'foreign:telegram',
-      if (p != null) 'name': p.isSelf ? 'TG:Saved Messages' : 'TG:${p.title}',
+      if (p != null) 'name': _nameOf(p),
       'carried': _delivers(key),
     };
   }
@@ -598,7 +602,7 @@ class XprsTelegram {
       final call = telegramCallOf(p.key);
       if (call == null) continue;
       _byCall[call] = p;
-      names[call] = p.isSelf ? 'TG:Saved Messages' : 'TG:${p.title}';
+      names[call] = _nameOf(p);
     }
     XprsProfiles.instance.localNames(names);
     _bump();
@@ -810,15 +814,16 @@ class XprsTelegram {
 
   // ── the finder ─────────────────────────────────────────────────────────
 
-  /// [XprsNames]'s hook: chats whose `TG:<name>` or address holds [query].
+  /// [XprsNames]'s hook: chats whose name (also written `TG:<name>`) or
+  /// address holds [query].
   List<Map<String, Object>> _find(String query, int limit) {
     final q = query.trim().toLowerCase();
     if (q.isEmpty || _byCall.isEmpty) return const [];
     final out = <Map<String, Object>>[];
     for (final e in _byCall.entries) {
       final p = e.value;
-      final name = p.isSelf ? 'TG:Saved Messages' : 'TG:${p.title}';
-      if (!name.toLowerCase().contains(q) &&
+      final name = _nameOf(p);
+      if (!'tg:$name'.toLowerCase().contains(q) &&
           !e.key.toLowerCase().contains(q)) {
         continue;
       }
