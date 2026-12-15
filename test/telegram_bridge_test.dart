@@ -16,6 +16,8 @@ import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/bridges/telegram/telegram_ids.dart';
+import 'package:xprs_core/src/services/bridges/telegram/telegram_topic_icon.dart';
+import 'package:image/image.dart' as img;
 import 'package:xprs_core/src/services/bridges/telegram/xprs_telegram.dart';
 import 'package:xprs_core/src/services/xprs/xprs_callsign.dart';
 import 'package:xprs_core/src/services/xprs/xprs_fetch.dart';
@@ -230,6 +232,18 @@ void main() {
     hand();
     expect(got, hasLength(2));
     expect(got.last['history'], isTrue);
+  });
+
+  test('a topic without an emoji wears a disc of its colour', () {
+    final png = telegramTopicIcon((0x6FB9F0, 'E'));
+    final im = img.decodePng(png)!;
+    expect(im.width, 96);
+    // An edge pixel of the disc is the topic's colour; a corner is clear.
+    final edge = im.getPixel(10, 48);
+    expect([edge.r, edge.g, edge.b], [0x6F, 0xB9, 0xF0]);
+    expect(im.getPixel(0, 0).a, 0);
+    // A letter the font cannot draw leaves the disc alone, not a failure.
+    expect(img.decodePng(telegramTopicIcon((0xFF93B2, 'Ç'))), isNotNull);
   });
 
   test('groups are chosen, kept, and a person always comes', () {

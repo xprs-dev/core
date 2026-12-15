@@ -62,6 +62,7 @@ import '../../xprs/xprs_self.dart';
 import '../../xprs/xprs_send.dart';
 import 'telegram_connect.dart';
 import 'telegram_ids.dart';
+import 'telegram_topic_icon.dart';
 
 /// Where a login or the account stands, as a page shows it.
 enum TelegramStatus { off, connecting, qr, code, password, online, error }
@@ -143,6 +144,9 @@ class XprsTelegram {
   static const String _kShown = 'shown';
   static String _kSent(String chat, int msg) => 'sent.$chat/$msg';
   static String _kPhoto(int id) => 'photo.$id';
+  static String _kEmoji(int id) => 'emoji.$id';
+  static String _kTopicIcon(int color, String letter) =>
+      'topicicon.$color.$letter';
 
   void _bump() => revision.value++;
 
@@ -469,6 +473,12 @@ class XprsTelegram {
       LogService.instance.add('Telegram: lists failed: $e');
     }
     unawaited(_fetchPhotos());
+    // The folders of each group shown in Chat are named (and pictured) now,
+    // not only when one of them next speaks: names live for this run only.
+    for (final p in a.peers.all.toList()) {
+      if (!identical(_acct, a)) return;
+      if (p.isForum && _delivers(p.key)) await _topicsOf(a, p.key);
+    }
   }
 
   /// Persons, bots and groups; a broadcast channel is somebody's news feed.
@@ -548,8 +558,8 @@ class XprsTelegram {
       return true;
     }
     // A topic's folder: that topic's own words, which the group's latest
-    // may not reach.
-    final topic = p.isForum ? telegramTopicOf(call) : null;
+    // may not reach; the group itself is its General topic (1).
+    final topic = p.isForum ? (telegramTopicOf(call) ?? 1) : null;
     final asked = topic == null ? key : '$key/$topic';
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - (_historyAt[asked] ?? 0) < historyAgain.inMilliseconds) {
@@ -608,17 +618,68 @@ class XprsTelegram {
     final had = _topics[key];
     if (had != null) return had;
     var t = <int, String>{};
+    var full = const <TgTopic>[];
     try {
-      t = await a.topics(key);
+      full = await a.forumTopics(key);
+      t = {for (final x in full) x.id: x.title};
     } catch (e) {
       LogService.instance.add('Telegram: topics of $key failed: $e');
     }
     _nameTopics(key, t);
+    unawaited(_topicPictures(a, key, full));
     return _topics[key] = t;
   }
 
-  /// Each topic of a group is a folder in Chat: named "Group › Topic", with
-  /// the group's picture.
+  /// Each topic's own icon, as Telegram draws it: the custom emoji it wears
+  /// (a still picture of it), or a disc in its colour with its first letter.
+  /// Each picture fetched or drawn once and kept in the media store.
+  Future<void> _topicPictures(
+      TgAccount a, String key, List<TgTopic> topics) async {
+    final archive = CoreHost.mediaArchive();
+    if (archive == null || topics.isEmpty) return;
+    final pics = <String, MediaRef>{};
+    for (final x in topics) {
+      final call = telegramCallOf(key, topic: x.id);
+      if (call == null || x.id == 1) continue;
+      String? token;
+      final emoji = x.emojiId;
+      if (emoji != null && emoji != 0) {
+        token = _get(_kEmoji(emoji));
+        if (token == null) {
+          try {
+            final got = await a.emojiPicture(emoji);
+            if (got != null) {
+              token = archive.putBytes(got.$1, got.$2,
+                  name: 'telegram-topic-$emoji.${got.$2}');
+              _put(_kEmoji(emoji), token);
+            }
+          } catch (e) {
+            LogService.instance.add('Telegram: icon of a topic failed: $e');
+          }
+        }
+      }
+      if (token == null) {
+        final first = x.title.trim().isEmpty
+            ? ''
+            : String.fromCharCode(x.title.trim().runes.first).toUpperCase();
+        final k = _kTopicIcon(x.color, first);
+        token = _get(k);
+        if (token == null) {
+          final png = await offThread(telegramTopicIcon, (x.color, first),
+              debugLabel: 'telegram-topic-icon');
+          token = archive.putBytes(png, 'png', name: 'telegram-topic.png');
+          _put(k, token);
+        }
+      }
+      if (!identical(_acct, a)) return;
+      final ref = MediaRef.parse(token);
+      if (ref != null) pics[call] = ref;
+    }
+    XprsProfiles.instance.localPictures(pics);
+  }
+
+  /// Each topic of a group is a folder in Chat: named "Group › Topic" (its
+  /// picture is its own icon, [_topicPictures]).
   void _nameTopics(String key, Map<int, String> titles) {
     final p = _acct?.peers[key];
     if (p == null || titles.isEmpty) return;
@@ -630,11 +691,6 @@ class XprsTelegram {
       names[call] = '$group › ${e.value}';
     }
     XprsProfiles.instance.localNames(names);
-    final id = p.photoId;
-    final ref = id == null ? null : MediaRef.parse(_get(_kPhoto(id)) ?? '');
-    if (ref != null) {
-      XprsProfiles.instance.localPictures({for (final c in names.keys) c: ref});
-    }
   }
 
   void _saveLater() {
