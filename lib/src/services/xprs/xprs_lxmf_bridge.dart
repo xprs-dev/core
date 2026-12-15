@@ -502,6 +502,11 @@ class XprsLxmfBridge {
         'forgedHeld': forgedHeld,
       };
 
+  /// Another network's text as `m:` and back (XPRS.md 7.6 "Lines"), for
+  /// every bridge that carries words (bridges/telegram too).
+  static String wordsOf(String text) => _words('', text);
+  static String textOf(String m) => _lines(m);
+
   /// LXMF text as `m:` (XPRS.md 7.6 "Lines"): a paragraph break is U+2029,
   /// a line break U+2028, no other control character, the spaces around a
   /// break dropped. A title leads, as its own paragraph.

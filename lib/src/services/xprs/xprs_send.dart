@@ -324,6 +324,30 @@ class XprsSend {
       );
     }
 
+    // A chat of the person's own Telegram account (bridges/telegram): the
+    // words leave over that account's connection and never go on the air.
+    // Our copy is filed as ours like any other.
+    final network = xprsNetworkOf(dest);
+    final carry = network == null ? null : foreignSend[network];
+    if (carry != null && original.isEmpty) {
+      final fb = xprsBuildWithFile(
+          head: head, lift: lift, text: body, private: false);
+      if (!fb.ok) {
+        refused++;
+        return XprsSendOutcome(form: '', id: '', parts: 0, refusal: fb.refusal);
+      }
+      final whole = fb.rejoined ?? fb.packets.first;
+      final id = xprsIdentifier(whole);
+      if (!carry(dest, text, parent, id)) {
+        refused++;
+        return XprsSendOutcome.malformed;
+      }
+      XprsIngest.own(whole.encode(), bearer: network!);
+      XprsOutbox.instance.noteSent(id, dest);
+      sent++;
+      return XprsSendOutcome(form: 'm', id: id, parts: 1);
+    }
+
     // A person on LXMF (app/docs/lxmf.md 4): the words leave as an LXMF
     // message to their full address, which LXMF encrypts end to end, and
     // never go on the air. Our copy is filed as ours like any other.
@@ -551,6 +575,14 @@ class XprsSend {
   /// a copy per room kind, and the room kind that had none (an open group)
   /// aired its likes as the words `+like:<id>`, shown as a message by every
   /// other reader.
+  /// Networks whose chats this device writes to over its own account
+  /// (bridges/telegram), by the name [xprsNetworkOf] gives: hand over
+  /// [text] for [to] (with the §5 [id] it has, and the [replyTo] it
+  /// answers); false when it cannot go. Set by the bridge when it starts.
+  static final Map<String,
+          bool Function(String to, String text, String replyTo, String id)>
+      foreignSend = {};
+
   XprsSendOutcome post({
     String to = '',
     String scope = '',

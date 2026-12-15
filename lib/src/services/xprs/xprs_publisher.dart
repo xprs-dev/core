@@ -64,7 +64,7 @@ import 'xprs_fetch.dart';
 import 'xprs_gossip.dart';
 import 'xprs_group_index.dart' show XprsGroupRanking;
 import 'xprs_groups.dart';
-import 'xprs_presence.dart' show XprsKind, xprsKindOf;
+import 'xprs_presence.dart' show XprsKind, xprsKindOf, xprsNetworkOf;
 import 'xprs_bots.dart';
 import '../receive/packet_gateway.dart';
 import 'xprs_vocab.dart';
@@ -2200,6 +2200,9 @@ class XprsPublisher {
   /// receipt's identifier will not).
   String? lastWire;
 
+  /// Wires to a Telegram chat kept off the air (see [publishWire]).
+  int foreignHeld = 0;
+
   Future<Map<String, String>> publishWire(String wireIn,
       {String? slot,
       Duration? ttl,
@@ -2243,6 +2246,13 @@ class XprsPublisher {
     var p = XprsPacket.parse(wireIn.trim());
     if (p == null) {
       LogService.instance.add('XPRS: publishWire rejected (parse)');
+      return const {};
+    }
+    // A chat of the person's own Telegram account is reached over that
+    // account (bridges/telegram), never over the air: a receipt, a read mark
+    // or a reaction for one stops here.
+    if (xprsNetworkOf(p['d'] ?? '') == 'telegram') {
+      foreignHeld++;
       return const {};
     }
     // A wapp that put a `file:` token in its own wire's `m:` gets the same

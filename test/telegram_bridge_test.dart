@@ -1,0 +1,112 @@
+// The person's own Telegram account in XPRS conversations
+// (app/docs/plan-telegram.md, step 1): addresses, the packet a Telegram
+// message becomes, the way out, and nothing to Telegram on the air.
+import 'package:mtproto/mtproto.dart';
+import 'package:test/test.dart';
+import 'package:xprs_core/src/services/bridges/telegram/telegram_ids.dart';
+import 'package:xprs_core/src/services/bridges/telegram/xprs_telegram.dart';
+import 'package:xprs_core/src/services/xprs/xprs_callsign.dart';
+import 'package:xprs_core/src/services/xprs/xprs_group_index.dart';
+import 'package:xprs_core/src/services/xprs/xprs_names.dart';
+import 'package:xprs_core/src/services/xprs/xprs_presence.dart';
+import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
+
+TgMessage msg(String chat, String from, String text,
+        {bool out = false, String? media}) =>
+    TgMessage(
+        chat: chat,
+        from: from,
+        id: 77,
+        date: DateTime.utc(2026, 12, 15, 3, 4, 5),
+        text: text,
+        out: out,
+        media: media);
+
+void main() {
+  test('addresses: people, groups and channels, another network', () {
+    expect(telegramCallOf('u512345678'), 'TG512345678');
+    expect(telegramCallOf('c4512345678'), 'TG4512345678G');
+    expect(telegramCallOf('ch1234567890'), 'TG1234567890H');
+    expect(telegramPeerOf('TG512345678'), 'u512345678');
+    expect(telegramPeerOf('tg4512345678g'), 'c4512345678');
+    expect(telegramPeerOf('TG1234567890H'), 'ch1234567890');
+    for (final c in ['TG512345678', 'TG4512345678G', 'TG1234567890H']) {
+      expect(xprsNetworkOf(c), 'telegram');
+      expect(xprsKindOf(c), XprsKind.foreign);
+      expect(xprsAddressKind(c), 'foreign:telegram');
+      expect(xprsIsForeignNodeNumber(c), isTrue);
+      expect(xprsIsOpenGroupName(c), isFalse);
+      expect(c.length, lessThanOrEqualTo(kXprsMaxCallsignChars));
+    }
+    // Ours and other networks' names stay theirs.
+    expect(xprsNetworkOf('LX3F9A01C2'), 'lxmf');
+    expect(xprsNetworkOf('MT0C39F654'), 'meshtastic');
+    for (final c in ['X1WATT', 'X3N5K5', 'CT1ABC', 'TG4ABC-9', 'TG123456A']) {
+      expect(telegramPeerOf(c), isNull);
+      expect(xprsNetworkOf(c), isNot('telegram'));
+    }
+    // A Guatemalan licence is not a Telegram chat.
+    for (final c in ['TG9ABC', 'TG9AA', 'TG1234']) {
+      expect(telegramPeerOf(c), isNull);
+      expect(xprsNetworkOf(c), isNull);
+    }
+  });
+
+  test('a direct message comes in from the person, unsigned, via us', () {
+    final bob = TgPeer(PeerKind.user, 555666777, 1, 'Bob Smith');
+    final p = XprsTelegram.packetFor(
+        msg('u555666777', 'u555666777', 'hello\nsecond line'), bob,
+        author: bob, self: 'X1TEST', via: 'X3GATE')!;
+    expect(p['t'], 'message');
+    expect(p['f'], 'TG555666777');
+    expect(p['d'], 'X1TEST');
+    expect(p['ts'], '2026-12-15_03:04:05');
+    expect(p['zmid'], 'tgu555666777.77');
+    expect(p['m'], 'hello second line');
+    expect(p['via'], 'X3GATE');
+    expect(p.has('sig'), isFalse);
+  });
+
+  test('in a group the author leads; my own words from elsewhere are mine', () {
+    final grp = TgPeer(PeerKind.channel, 1234567890, 9, 'Hams', isGroup: true);
+    final ann = TgPeer(PeerKind.user, 42424242, 1, 'Ann');
+    final p = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u42424242', 'hi all', media: 'photo'), grp,
+        author: ann, self: 'X1TEST')!;
+    expect(p['f'], 'TG1234567890H');
+    expect(p['m'], 'Ann: hi all [photo]');
+    final bob = TgPeer(PeerKind.user, 555666777, 1, 'Bob');
+    final out = XprsTelegram.packetFor(
+        msg('u555666777', 'u1', 'on my way', out: true), bob,
+        self: 'X1TEST')!;
+    expect(out['m'], 'You: on my way');
+    final me = TgPeer(PeerKind.user, 512345678, 1, 'Me', isSelf: true);
+    final saved = XprsTelegram.packetFor(
+        msg('u512345678', 'u512345678', 'note to self', out: true), me,
+        self: 'X1TEST')!;
+    expect(saved['m'], 'note to self');
+    expect(
+        XprsTelegram.packetFor(msg('u1', 'u1', ''), bob, self: 'X1TEST'),
+        isNull);
+  });
+
+  test('nothing addressed to a Telegram chat goes on the air', () async {
+    final before = XprsPublisher.instance.foreignHeld;
+    final r = await XprsPublisher.instance
+        .publishWire('t:receipt f:X1TEST d:TG555666777 s:ack r:abc123');
+    expect(r, isEmpty);
+    expect(XprsPublisher.instance.foreignHeld, before + 1);
+  });
+
+  test('the finder hears chats of another network', () {
+    XprsNames.foreign['telegram'] = (q, n) => [
+          if ('tg:bob smith'.contains(q.toLowerCase()))
+            {'call': 'TG555666777', 'nick': 'TG:Bob Smith', 'kind': 'user', 'ts': 0},
+        ];
+    addTearDown(() => XprsNames.foreign.remove('telegram'));
+    final rows = XprsNames.find(query: 'tg:bo');
+    expect(rows.first['call'], 'TG555666777');
+    expect(rows.first['nick'], 'TG:Bob Smith');
+    expect(XprsNames.find(query: 'tg:bo', kind: 'group'), isEmpty);
+  });
+}

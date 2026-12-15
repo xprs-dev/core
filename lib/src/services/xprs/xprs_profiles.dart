@@ -149,6 +149,45 @@ class XprsProfiles {
     if (_apply(call, p, verify: true)) revision.value++;
   }
 
+  /// Names and pictures this device was told by a network it holds an
+  /// account on (bridges/telegram): a chat's own name there, never signed,
+  /// never aired, never stored here. They win over the archive for those
+  /// addresses, which nobody can sign for anyway.
+  final Map<String, StationDecoration> _local = {};
+
+  /// Set the names of [nicks]' addresses, in one change.
+  void localNames(Map<String, String> nicks) {
+    var changed = false;
+    nicks.forEach((call, nick) {
+      final d = _local.putIfAbsent(_base(call), StationDecoration.new);
+      if (d.nick != nick) {
+        d.nick = nick;
+        changed = true;
+      }
+    });
+    if (changed) revision.value++;
+  }
+
+  /// Set the pictures of [pictures]' addresses, in one change.
+  void localPictures(Map<String, MediaRef> pictures) {
+    var changed = false;
+    pictures.forEach((call, ref) {
+      final d = _local.putIfAbsent(_base(call), StationDecoration.new);
+      if (d.picture?.sha256 != ref.sha256) {
+        d.picture = ref;
+        changed = true;
+      }
+    });
+    if (changed) revision.value++;
+  }
+
+  /// Forget what [test] picks (an account was logged out).
+  void dropLocal(bool Function(String call) test) {
+    final n = _local.length;
+    _local.removeWhere((k, _) => test(k));
+    if (_local.length != n) revision.value++;
+  }
+
   /// A decoration we signed ourselves, for a callsign whose key we hold (a
   /// group we administer, 10.1). Applied without a check, because we just
   /// signed it, and because a station never hears its own packet back.
@@ -174,6 +213,8 @@ class XprsProfiles {
   StationDecoration? decorationFor(String call) {
     final c = _base(call);
     if (c.isEmpty) return null;
+    final l = _local[c];
+    if (l != null) return l;
     if (!_loaded.contains(c)) _load(c);
     return _deco[c];
   }

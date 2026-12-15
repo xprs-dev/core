@@ -49,6 +49,12 @@ class XprsNames {
     };
   }
 
+  /// Finders of other networks' chats, by network: rows shaped like ours
+  /// for [query], at most [limit]. Set by a bridge when it starts.
+  static final Map<String,
+          List<Map<String, Object>> Function(String query, int limit)>
+      foreign = {};
+
   /// Rows for [query] (a callsign or a name, any part, any case; empty lists
   /// the most recently announced), of [kind] (`group`, `user`, `station`, or
   /// empty for all), newest first, without [self]. Each row is
@@ -70,6 +76,7 @@ class XprsNames {
     }
     final n = limit.clamp(1, 200);
     final me = self.trim().toUpperCase().split('-').first;
+    final out0 = <Map<String, Object>>[];
     // A person's key, typed or pasted, IS that person: their callsign is
     // arithmetic on it (3), so nothing has to have been heard. What lets
     // somebody write to a person no station here has met (12.7.1): the key
@@ -93,12 +100,21 @@ class XprsNames {
         {'call': byKey, 'nick': '', 'kind': 'user', 'ts': nowMs() ~/ 1000},
       ];
     }
+    // Chats of an account on another network this device holds
+    // (bridges/telegram), when the query names them.
+    for (final f in foreign.values) {
+      for (final r in f(query, n)) {
+        if (out0.length >= n) break;
+        if (kind.isNotEmpty && r['kind'] != kind) continue;
+        out0.add(r);
+      }
+    }
     // A prefix narrows in the store; a station has none (X2, X3, X4, a
     // licence), so its page is read wider and narrowed here.
     final prefix = switch (kind) { 'group' => 'X5', 'user' => 'X1', _ => null };
     final rows = XprsArchive.instance.names(
         query: query, prefix: prefix, limit: prefix == null ? n * 3 : n + 1);
-    final out = <Map<String, Object>>[];
+    final out = <Map<String, Object>>[...out0];
     for (final r in rows) {
       if (r.call == me) continue;
       final tab = tabOf(r.call);

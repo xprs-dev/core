@@ -208,10 +208,12 @@ String? xprsNetworkOf(String callsign) {
   final c = callsign.trim();
   if (!_foreign.hasMatch(c)) return null;
   if (c.startsWith('LX')) return 'lxmf';
+  if (c.startsWith('TG')) return 'telegram';
   return c.startsWith('MT') ? 'meshtastic' : 'meshcore';
 }
 
-final RegExp _foreign = RegExp(r'^(M[TC]|LX)[0-9A-F]{8}$');
+final RegExp _foreign =
+    RegExp(r'^((M[TC]|LX)[0-9A-F]{8}|TG[0-9]{5,12}[GH]?)$');
 
 /// What an ADDRESS names, for a wapp that has to file a conversation under
 /// it: the one rule, so no wapp tests a prefix of its own (the chat wapp did,

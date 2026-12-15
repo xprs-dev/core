@@ -18,10 +18,11 @@ jobs:
         with:
           path: core
 
-      - name: Fetch reticulum-dart and zx (path dependencies)
+      - name: Fetch reticulum-dart, mtproto-dart and zx (path dependencies)
         shell: bash
         run: |
           git clone -q --depth 1 https://github.com/xprs-dev/reticulum-dart.git reticulum-dart
+          git clone -q --depth 1 https://github.com/xprs-dev/mtproto-dart.git mtproto-dart
           # ../../x1watt/zx as seen from core/ and from reticulum-dart/
           mkdir -p ../x1watt
           git clone -q --depth 1 https://github.com/x1watt/zx.git ../x1watt/zx

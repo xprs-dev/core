@@ -32,6 +32,7 @@ import '../../util/observable.dart';
 import '../people/xprs_people.dart' show XprsIdType;
 import '../reticulum/rns_service.dart';
 import 'bridge_identities.dart';
+import 'telegram/xprs_telegram.dart';
 
 /// What the profile in use says, as far as bridges care.
 typedef BridgeProfile = ({
@@ -117,6 +118,7 @@ class XprsBridges {
     ProfileService.instance.activeProfileNotifier.addListener(_onSwitch);
     ProfileService.instance.revision.addListener(_onProfile);
     unawaited(ensureIdentities());
+    XprsTelegram.instance.start();
   }
 
   void _onSwitch() {
@@ -495,6 +497,7 @@ class XprsBridges {
         'custom_name': customName(BridgeNetwork.lxmf),
         'others': others(BridgeNetwork.lxmf),
       },
+      'telegram': XprsTelegram.instance.state(),
     };
   }
 
@@ -503,6 +506,9 @@ class XprsBridges {
   /// Returns why it was refused, or null.
   Future<String?> act(Map<String, dynamic> b) async {
     final network = '${b['network'] ?? ''}';
+    if ('${b['action']}'.startsWith('telegram.')) {
+      return XprsTelegram.instance.act(b);
+    }
     switch (b['action']) {
       case 'bridges.renew':
         return renew(network);
