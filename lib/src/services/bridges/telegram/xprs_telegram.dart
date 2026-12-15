@@ -454,6 +454,8 @@ class XprsTelegram {
           if (last == null || p.kind != PeerKind.user) continue;
           _onMessage(last);
           if (++n >= 30) break;
+          await Future<void>.delayed(Duration.zero); // one per turn, as history
+          if (!identical(_acct, a)) return;
         }
       }
     } catch (e) {
@@ -555,6 +557,11 @@ class XprsTelegram {
         // Not by `out`: Saved Messages does not mark our own as outgoing.
         if (_get(_kSent(key, m.id)) != null) continue;
         if (_onMessage(m, history: true)) n++;
+        // One message per turn: each goes through the courier and Chat's
+        // engine on the isolate that draws, and fifty in one turn froze a
+        // phone for seconds (TANK2, 2026-12-15; performance.md 8.34).
+        await Future<void>.delayed(Duration.zero);
+        if (!identical(_acct, a)) return;
       }
       LogService.instance.add('Telegram: history of $key, $n messages');
     } catch (e) {

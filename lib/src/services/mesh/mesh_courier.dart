@@ -63,6 +63,8 @@ import '../xprs/xprs_vocab.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_body.dart';
 import '../xprs/xprs_fetch.dart';
+import '../xprs/xprs_send.dart' show XprsSend;
+import '../xprs/xprs_presence.dart' show xprsNetworkOf;
 import '../xprs/xprs_group_read.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_mailbox.dart';
@@ -1193,10 +1195,32 @@ class MeshCourier {
     return true;
   }
 
-  void _acknowledge(XprsPacket p, String via, {List<String> partIds = const []}) {
+  /// A message from a chat this device reaches through an account (a
+  /// bridge: [XprsSend.foreignSend]). That account marks it read in its own
+  /// words; an XPRS receipt to it would be signed on the isolate that draws
+  /// and then dropped by the publisher, once per message.
+  static bool _answeredByItsAccount(XprsPacket p) {
+    final net = xprsNetworkOf(p['f'] ?? '');
+    return net != null && XprsSend.foreignSend.containsKey(net);
+  }
+
+  void _acknowledge(XprsPacket p, String via,
+      {List<String> partIds = const [], String id = ''}) {
+    if (_answeredByItsAccount(p)) return;
     final self = MeshService.instance.tableCallsign;
-    final r = XprsReceipt.compose(p, selfCallsign: self);
-    if (r == null) return;
+    // A repeat is answered with the receipt already signed for it: a
+    // signature is a curve operation on the isolate that draws, and a
+    // catch-up replays an hour of messages a minute (performance.md 8.34).
+    var wire = id.isEmpty ? null : _receiptWires.remove(id);
+    var rid = id;
+    if (wire == null) {
+      final r = XprsReceipt.compose(p, selfCallsign: self);
+      if (r == null) return;
+      wire = r.encode();
+      rid = '${r['r']}';
+    }
+    // Under the name a repeat will be looked up by.
+    _keepReceipt(id.isNotEmpty ? id : rid, wire);
     // Keep the packet AND the lane it arrived on. §13.7's other state,
     // `s:read`, can only be composed once a person opens the message, and by
     // then the only thing the wapp can name it by is its §5 identifier.
@@ -1212,8 +1236,8 @@ class MeshCourier {
     final lane = _receiptLane(via);
     XprsReceipt.remember(p, lane);
     XprsReceiptCounters.sent++;
-    unawaited(XprsPublisher.instance.publishWire(r.encode(),
-        slot: 'ack:${r['r']}', verbatim: true, prefer: lane));
+    unawaited(XprsPublisher.instance.publishWire(wire,
+        slot: 'ack:$rid', verbatim: true, prefer: lane));
 
     // AND TO WHOEVER IS HOLDING A COPY (12.7, 12.8.1).
     //
@@ -1230,7 +1254,6 @@ class MeshCourier {
     // precisely so that a stranger cannot delete other people's mail. A
     // holder does not need to be the addressee: 13.3 has a carrier release on
     // OVERHEARING an acknowledgement, and this is that, delivered by hand.
-    final wire = r.encode();
     // A SPLIT message is released part by part, and only here.
     //
     // The receipt above names the reassembled message (7.6), which is the
@@ -1269,6 +1292,28 @@ class MeshCourier {
   /// a receipt per recent message per poll.
   final Map<String, ({int ms, int n})> _reAcked = {};
 
+  /// How many messages [_reAcked] and [_receiptWires] remember. A catch-up
+  /// replays the last hour or more: at 256 the oldest were forgotten inside
+  /// one replay, and each of their copies was signed again (TANK2,
+  /// 2026-12-15: 8% of the main isolate in `XprsReceipt.compose`).
+  static const _remembered = 1024;
+
+  /// The signed receipt for each message answered, by identifier: a repeat
+  /// gets the same bytes again (XPRS.md 9.3), not a new signature.
+  final Map<String, String> _receiptWires = {};
+
+  /// Test seam: [wire] as the receipt already signed for [id].
+  void debugKeepReceipt(String id, String wire) => _keepReceipt(id, wire);
+
+  void _keepReceipt(String id, String wire) {
+    if (id.isEmpty) return;
+    _receiptWires.remove(id);
+    _receiptWires[id] = wire;
+    if (_receiptWires.length > _remembered) {
+      _receiptWires.remove(_receiptWires.keys.first);
+    }
+  }
+
   static int _reAckGapMs(int answered) => switch (answered) {
         0 => 0,
         1 => 20000,
@@ -1287,7 +1332,7 @@ class MeshCourier {
   /// only to its holders, exactly as [_acknowledge] does for the parts of a
   /// set that just completed; a whole message gets the ordinary receipt.
   void _reacknowledge(XprsPacket p, String via, String id) {
-    if (id.isEmpty || p.type != 'message') return;
+    if (id.isEmpty || p.type != 'message' || _answeredByItsAccount(p)) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     final last = _reAcked.remove(id);
     final n = last?.n ?? 0;
@@ -1296,16 +1341,20 @@ class MeshCourier {
       return;
     }
     _reAcked[id] = (ms: now, n: n + 1);
-    if (_reAcked.length > 256) _reAcked.remove(_reAcked.keys.first);
+    if (_reAcked.length > _remembered) _reAcked.remove(_reAcked.keys.first);
     MeshCourierCounters.reAcked++;
     final self = MeshService.instance.tableCallsign;
     if (!p.has('n')) {
-      _acknowledge(p, via);
+      _acknowledge(p, via, id: id);
       return;
     }
-    final r = XprsReceipt.compose(p, selfCallsign: self, forId: id);
-    if (r == null) return;
-    final wire = r.encode();
+    var wire = _receiptWires.remove(id);
+    if (wire == null) {
+      final r = XprsReceipt.compose(p, selfCallsign: self, forId: id);
+      if (r == null) return;
+      wire = r.encode();
+    }
+    _keepReceipt(id, wire);
     for (final h in XprsMailbox.instance.receiptFanout(p, selfBase: self)) {
       XprsReceiptCounters.partReceipts++;
       unawaited(XprsMailbox.instance.sendTo?.call(h, wire) ??
