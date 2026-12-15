@@ -52,6 +52,8 @@ class TelegramArchivedMessage {
     this.replyTo,
     this.out = false,
     this.fileSha = '',
+    this.wire = '',
+    this.mid = '',
   });
 
   /// `u<id>`, `c<id>` or `ch<id>`.
@@ -67,6 +69,12 @@ class TelegramArchivedMessage {
 
   /// The SHA-256 (base64url) of the file it carries, '' for none.
   final String fileSha;
+
+  /// Its identifier in XPRS (section 5): how a request names it.
+  final String mid;
+
+  /// The packet it was said as, to say it again the same.
+  final String wire;
 }
 
 class TelegramArchive implements MediaHolder {
@@ -100,6 +108,7 @@ class TelegramArchive implements MediaHolder {
         'text TEXT, reply_to INTEGER, out INTEGER, sha256 TEXT, '
         'PRIMARY KEY (chat, id))',
     'CREATE INDEX IF NOT EXISTS tg_messages_file ON tg_messages (sha256)',
+    'CREATE INDEX IF NOT EXISTS tg_messages_at ON tg_messages (chat, topic, date)',
     'CREATE TABLE IF NOT EXISTS tg_chats (chat TEXT PRIMARY KEY, kind TEXT, '
         'title TEXT)',
     'CREATE TABLE IF NOT EXISTS tg_people (person TEXT PRIMARY KEY, name TEXT)',
@@ -185,6 +194,46 @@ class TelegramArchive implements MediaHolder {
   }
 
   // ── reading ─────────────────────────────────────────────────────────────
+
+  /// The chat and Telegram id of the message XPRS knows as [mid] (section
+  /// 5), or null.
+  (String, int)? messageOf(String mid) {
+    final db = _read();
+    if (db == null || mid.isEmpty) return null;
+    try {
+      final r = db.select(
+          'SELECT chat, id FROM tg_messages WHERE mid = ? LIMIT 1', [mid]);
+      return r.isEmpty ? null : (r.first['chat'] as String, r.first['id'] as int);
+    } catch (_) {
+      return null; // written before identifiers were kept
+    }
+  }
+
+  /// The packets [chat] was said as, newest first, at most [max], with each
+  /// message's id and whether it was our own. [topic]: in a group split into
+  /// topics, that topic's (1, the General one, includes messages with none);
+  /// null for a chat without topics.
+  List<(int, String, bool)> saidOf(String chat, int? topic, {int max = 50}) {
+    final db = _read();
+    if (db == null) return const [];
+    final where = topic == null
+        ? ''
+        : topic == 1
+            ? ' AND (topic IS NULL OR topic = 1)'
+            : ' AND topic = $topic';
+    try {
+      return [
+        for (final r in db.select(
+            'SELECT id, wire, out FROM tg_messages WHERE chat = ?$where '
+            "AND wire IS NOT NULL AND wire <> '' ORDER BY date DESC LIMIT ?",
+            [chat, max]))
+          (r['id'] as int, r['wire'] as String, (r['out'] as int? ?? 0) == 1)
+      ];
+    } catch (e) {
+      // An archive written before packets were kept has no wire column yet.
+      return const [];
+    }
+  }
 
   /// The token (`file:<sha256>.<ext>`) of the file Telegram knows as [tg]
   /// (`photo.<id>` / `document.<id>`), when it is kept already.
@@ -420,7 +469,7 @@ class TelegramArchive implements MediaHolder {
       for (final m in _pending)
         [
           m.chat, m.id, m.topic, m.date.millisecondsSinceEpoch, m.author,
-          m.authorName, m.text, m.replyTo, m.out ? 1 : 0, m.fileSha,
+          m.authorName, m.text, m.replyTo, m.out ? 1 : 0, m.fileSha, m.wire, m.mid,
         ]
     ];
     _pending.clear();
@@ -495,6 +544,17 @@ class _ArchiveWriter implements StoreWorkerTarget {
       for (final q in TelegramArchive._schema) {
         db.execute(q);
       }
+      // The packet each message was said as (added after the first build).
+      // The packet each message was said as and its identifier (added after
+      // the first build).
+      for (final c in ['wire', 'mid']) {
+        try {
+          db.select('SELECT $c FROM tg_messages LIMIT 0');
+        } catch (_) {
+          db.execute('ALTER TABLE tg_messages ADD COLUMN $c TEXT');
+        }
+      }
+      db.execute('CREATE INDEX IF NOT EXISTS tg_messages_mid ON tg_messages (mid)');
       _db = db;
       return true;
     }
@@ -587,8 +647,8 @@ class _ArchiveWriter implements StoreWorkerTarget {
           for (final m in a[2] as List) {
             db.execute(
                 'INSERT OR REPLACE INTO tg_messages (chat, id, topic, date, author, '
-                'author_name, text, reply_to, out, sha256) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'author_name, text, reply_to, out, sha256, wire, mid) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 m as List<Object?>);
           }
         });

@@ -493,6 +493,49 @@ class MediaFetch {
   /// What the message said about a hash (size, name, the original a preview
   /// stands for). Thin pass-through to the index, so callers have one place.
   MediaRefInfo? describe(String sha) => MediaRefIndex.instance.describe(sha);
+
+  /// The file message [msgId] says it carries without naming it (size,
+  /// name, and the file once described), or null.
+  MediaAttachment? attachmentOf(String msgId) =>
+      MediaRefIndex.instance.attachmentOf(msgId);
+
+  /// The file of message [msgId], when the message carries one it does not
+  /// name yet. Described already: the file, through [want]. Otherwise, on a
+  /// person's tap only, from the connector on this device that brought the
+  /// message ([XprsFileServer.fileOfMessage]); its bytes are reported under
+  /// [msgId] ([progress], [events]) and the file it answers is the result.
+  Future<MediaRef?> wantOfMessage(String msgId, {bool userTapped = false}) async {
+    final known = attachmentOf(msgId)?.file;
+    if (known != null) {
+      return await want(known, userTapped: userTapped) ? known : null;
+    }
+    if (!userTapped) return null;
+    final going = _messageInflight[msgId];
+    if (going != null) return going;
+    final get = XprsFileServer.instance.fileOfMessage(msgId);
+    if (get == null) {
+      _state[msgId] = MediaState.failed;
+      _emit(msgId, MediaState.failed);
+      return null;
+    }
+    _state[msgId] = MediaState.seeking;
+    _emit(msgId, MediaState.seeking);
+    final run = get((received, total) {
+      _visitBytes[msgId] = (received, total);
+      noteBytes(msgId);
+    }).catchError((Object _) => null).then((token) {
+      _visitBytes.remove(msgId);
+      _messageInflight.remove(msgId);
+      final ref = token == null ? null : MediaRef.parse(token);
+      _state[msgId] = ref == null ? MediaState.failed : MediaState.ready;
+      _emit(msgId, _state[msgId]!);
+      return ref;
+    });
+    _messageInflight[msgId] = run;
+    return run;
+  }
+
+  final Map<String, Future<MediaRef?>> _messageInflight = {};
   MediaRefInfo? originalOf(String previewSha) =>
       MediaRefIndex.instance.originalOf(previewSha);
 

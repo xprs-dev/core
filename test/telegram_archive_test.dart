@@ -149,4 +149,31 @@ void main() {
     await z.close();
     a = await TelegramArchive.open(a.path, secret: 'ab' * 32, signKey: key);
   });
+
+  test('a message is found by its identifier', () async {
+    a.noteMessage(TelegramArchivedMessage(
+        chat: 'ch1', id: 20, date: DateTime.utc(2026, 12, 15), mid: 'a1b2c3'));
+    await a.flush();
+    expect(a.messageOf('a1b2c3'), ('ch1', 20));
+    expect(a.messageOf('ffffff'), isNull);
+  });
+
+  test('a conversation reads back as it was said, by topic, newest first',
+      () async {
+    final day = DateTime.utc(2026, 12, 15);
+    for (final (id, topic, out) in [
+      (1, null, false), (2, 1, true), (3, 2, false), (4, 2, false),
+    ]) {
+      a.noteMessage(TelegramArchivedMessage(
+          chat: 'ch1', id: id, topic: topic, out: out,
+          date: day.add(Duration(minutes: id)), wire: 'wire$id'));
+    }
+    a.noteMessage(TelegramArchivedMessage(chat: 'u5', id: 9, date: day));
+    await a.flush();
+    expect(a.saidOf('ch1', 2), [(4, 'wire4', false), (3, 'wire3', false)]);
+    expect(a.saidOf('ch1', 1), [(2, 'wire2', true), (1, 'wire1', false)],
+        reason: 'General holds the messages with no topic too');
+    expect(a.saidOf('ch1', null, max: 2).map((e) => e.$1), [4, 3]);
+    expect(a.saidOf('u5', null), isEmpty, reason: 'no packet kept for it');
+  });
 }

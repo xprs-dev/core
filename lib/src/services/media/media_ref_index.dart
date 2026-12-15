@@ -19,6 +19,26 @@ import 'package:reticulum/reticulum.dart';
 import '../xprs/xprs_inline_file.dart';
 import '../xprs/xprs_packet.dart';
 
+/// A file a message says it carries, before and after it is described.
+class MediaAttachment {
+  const MediaAttachment({
+    required this.msg,
+    required this.size,
+    required this.name,
+    required this.from,
+    required this.file,
+  });
+
+  /// The message's identifier (section 5).
+  final String msg;
+  final int? size;
+  final String? name;
+  final String from;
+
+  /// The file, once a `t:file r:<msg>` named it; null until then.
+  final MediaRef? file;
+}
+
 /// What is known about one referenced file.
 class MediaRefInfo {
   const MediaRefInfo({
@@ -72,6 +92,13 @@ class MediaRefIndex {
       )''');
     db.execute(
         'CREATE INDEX IF NOT EXISTS media_refs_msg ON media_refs(msg, role)');
+    // A message that says it carries a file (`size:`, `name:`) without
+    // naming it yet: what its sender could not describe when it was said
+    // (a file another network still holds). Its `t:file r:` describes it
+    // once somebody has it (7.7.7).
+    db.execute('CREATE TABLE IF NOT EXISTS media_undescribed('
+        'msg TEXT PRIMARY KEY, size INTEGER, name TEXT, fromc TEXT NOT NULL, '
+        'ts INTEGER NOT NULL)');
     _db = db;
   }
 
@@ -90,7 +117,10 @@ class MediaRefIndex {
     final db = _db;
     if (db == null) return;
     final fileVal = p['file'];
-    if (fileVal == null || fileVal.isEmpty) return;
+    if (fileVal == null || fileVal.isEmpty) {
+      _noteUndescribed(db, p, msgId);
+      return;
+    }
     final ref = MediaRef.parse('file:$fileVal');
     if (ref == null) return;
     String role;
@@ -129,6 +159,52 @@ class MediaRefIndex {
         ],
       );
     } catch (_) {}
+  }
+
+  void _noteUndescribed(ZxSqlDb db, XprsPacket p, String msgId) {
+    if (p.type != 'message' || msgId.isEmpty) return;
+    final size = _bytes(p['size']);
+    if (size == null) return;
+    try {
+      db.execute(
+          'INSERT OR REPLACE INTO media_undescribed(msg,size,name,fromc,ts) '
+          'VALUES(?,?,?,?,?)',
+          [
+            msgId,
+            size,
+            p['name']?.trim(),
+            (p['f'] ?? '').trim().toUpperCase(),
+            DateTime.now().millisecondsSinceEpoch,
+          ]);
+    } catch (_) {}
+  }
+
+  /// The file message [msgId] says it carries without naming it: its size
+  /// and name, and the file itself once a `t:file r:` described it (7.7.7).
+  /// Null when the message said no such thing.
+  MediaAttachment? attachmentOf(String msgId) {
+    final db = _db;
+    if (db == null || msgId.isEmpty) return null;
+    try {
+      final r = db.select(
+          'SELECT size,name,fromc FROM media_undescribed WHERE msg=? LIMIT 1',
+          [msgId]);
+      if (r.isEmpty) return null;
+      final o = db.select(
+          'SELECT sha,ext FROM media_refs '
+          "WHERE msg=? AND role='original' LIMIT 1",
+          [msgId]);
+      return MediaAttachment(
+          msg: msgId,
+          size: r.first['size'] as int?,
+          name: r.first['name'] as String?,
+          from: r.first['fromc'] as String,
+          file: o.isEmpty
+              ? null
+              : MediaRef.parse('file:${o.first['sha']}.${o.first['ext']}'));
+    } catch (_) {
+      return null;
+    }
   }
 
   /// What is known about [sha] (43-char base64url or 64-hex). Null when the

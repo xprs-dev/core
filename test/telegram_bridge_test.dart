@@ -296,15 +296,22 @@ void main() {
         author: ann, self: 'X1TEST', file: 'file:$sha.pdf')!;
     expect(d['name'], 'plan.pdf');
     expect(d.has('m'), isFalse);
-    // Too long to fetch with its message: named, with its size.
+    // Too long to fetch with its message: carried, not named yet. Its size
+    // and name are fields; it is asked for by the message (7.7.7).
     final big = TgFile.described(
         kind: 'document', id: 7, size: 40 << 20, name: 'film.mkv',
         mime: 'video/x-matroska');
-    final b = XprsTelegram.packetFor(
-        msg('u42424242', 'u42424242', '', media: 'document', file: big), ann,
-        author: ann, self: 'X1TEST')!;
-    expect(b['m'], '[film.mkv, 40 MB]');
+    final bm = msg('u42424242', 'u42424242', '', media: 'document', file: big);
+    final b = XprsTelegram.packetFor(bm, ann, author: ann, self: 'X1TEST')!;
     expect(b.has('file'), isFalse);
+    expect(b['size'], '${40 << 20}');
+    expect(b['name'], 'film.mkv');
+    expect(b.has('m'), isFalse);
+    // The form said before, in words, for the identifier it had.
+    final w = XprsTelegram.packetFor(bm, ann,
+        author: ann, self: 'X1TEST', fileInWords: true)!;
+    expect(w['m'], '[film.mkv, 40 MB]');
+    expect(w.has('size'), isFalse);
   });
 
   test('a file is kept under its own extension, else its type\'s', () {

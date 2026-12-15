@@ -18,6 +18,8 @@ class TelegramArchivedMessage {
     this.replyTo,
     this.out = false,
     this.fileSha = '',
+    this.wire = '',
+    this.mid = '',
   });
   final String chat;
   final int id;
@@ -29,6 +31,8 @@ class TelegramArchivedMessage {
   final int? replyTo;
   final bool out;
   final String fileSha;
+  final String wire;
+  final String mid;
 }
 
 class TelegramArchive implements MediaHolder {
@@ -42,6 +46,9 @@ class TelegramArchive implements MediaHolder {
           {String? secret, required String signKey}) async =>
       TelegramArchive._(path);
 
+  (String, int)? messageOf(String mid) => null;
+  List<(int, String, bool)> saidOf(String chat, int? topic, {int max = 50}) =>
+      const [];
   String? tokenOfTelegram(String tg) => null;
   (int, int) fileCount() => (0, 0);
   int messagesWith(String sha) => 0;

@@ -721,8 +721,7 @@ class XprsIngest {
     // left its picture open to anyone once fetched. Binding is one indexed
     // write and is about audience, not about keeping the words.
     if (_describesFile(p)) {
-      XprsFileAcl.instance.bindFromMessage(p, selfCallsign: selfCallsign);
-      MediaRefIndex.instance.note(p, msgId: xprsIdentifier(p));
+      _noteFile(p, selfCallsign);
       // AND FETCH IT, HERE, IF THE BEARER ALLOWS.
       //
       // The reference travels as a field now (§7.7.7), so nothing in the text
@@ -1236,6 +1235,13 @@ class XprsIngest {
   /// message (its `file:` field, or a token in its caption), or a `t:file`
   /// carrying `r:` — the companion that names a preview's original. A chunk
   /// of the packet lane is neither.
+  /// A packet that describes a file binds its audience (11.2) and says its
+  /// size, name and original (7.7.1, 7.7.7). The same on every lane.
+  static void _noteFile(XprsPacket p, String selfCallsign) {
+    XprsFileAcl.instance.bindFromMessage(p, selfCallsign: selfCallsign);
+    MediaRefIndex.instance.note(p, msgId: xprsIdentifier(p));
+  }
+
   static bool _describesFile(XprsPacket p) =>
       p.type == 'message' ||
       // A status with a picture (7.7.7, section 27): public by having no `d:`,
@@ -1299,6 +1305,9 @@ class XprsIngest {
     // directed lane): reassemble and store when whole, and file none of them.
     XprsInlineAsm.instance.feed(p);
     if (xprsIsInlineChunk(p)) return;
+    // What a message says of a file, on this lane as on the air: its
+    // audience and its size and name (both lanes are one funnel).
+    if (_describesFile(p)) _noteFile(p, self);
 
     // The hub lane serves too (docs/XPRS.md 12.0: the archiver role does not
     // change with the bearer). Commands and results route to the same hooks

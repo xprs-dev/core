@@ -80,6 +80,11 @@ class XprsHeldFile {
   });
 }
 
+/// Gets the file a message carries undescribed ([XprsFileServer.fileOfMessage]):
+/// reports bytes as they come, completes with its token or null.
+typedef XprsMessageFile = Future<String?> Function(
+    void Function(int received, int total) onBytes);
+
 /// The SHA-256 a `file:` value names, as lowercase hex.
 ///
 /// Section 6.7 gives two forms and says a receiver accepts both: 43 base64url
@@ -131,6 +136,29 @@ class XprsFileServer {
   set resolver(XprsHeldFile? Function(String shaHex)? fn) {
     _resolvers.clear();
     if (fn != null) _resolvers.add(fn);
+  }
+
+  /// Who can get the file a message carries but does not name yet (a
+  /// bridge's connector: the network the message came from still holds it).
+  /// Each answers null for a message it did not bring, else how to get it:
+  /// the function reports bytes as they come and completes with the file's
+  /// token (`file:<sha>.<ext>`) once held, null when it failed.
+  final List<XprsMessageFile? Function(String msgId)> _messageResolvers = [];
+
+  void addMessageResolver(XprsMessageFile? Function(String msgId) fn) =>
+      _messageResolvers.add(fn);
+
+  void removeMessageResolver(XprsMessageFile? Function(String msgId) fn) =>
+      _messageResolvers.remove(fn);
+
+  /// How to get the file message [msgId] (section 5) carries, or null when
+  /// no connector on this device brought it.
+  XprsMessageFile? fileOfMessage(String msgId) {
+    for (final r in _messageResolvers) {
+      final f = r(msgId);
+      if (f != null) return f;
+    }
+    return null;
   }
 
   /// Decides whether [requester] may receive the BYTES for [shaHex]. Null means

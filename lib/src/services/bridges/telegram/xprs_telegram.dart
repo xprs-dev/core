@@ -52,6 +52,7 @@ import '../../receive/wapp_delivery.dart';
 import '../../xprs/xprs_archive.dart';
 import '../../xprs/xprs_fetch.dart';
 import '../../xprs/xprs_file_lift.dart';
+import '../../xprs/xprs_files.dart';
 import '../../xprs/xprs_id.dart';
 import '../../xprs/xprs_lxmf_bridge.dart';
 import '../../xprs/xprs_monitor.dart';
@@ -196,6 +197,7 @@ class XprsTelegram {
               secret: storeSecretFor(path), signKey: key);
           _archive = a;
           MediaArchive.holders.add(a);
+          XprsFileServer.instance.addMessageResolver(_fileOfMessage);
           return a;
         } catch (e) {
           LogService.instance.add('Telegram: the archive would not open: $e');
@@ -209,6 +211,7 @@ class XprsTelegram {
     _archiveOpening = null;
     if (a == null) return;
     MediaArchive.holders.remove(a);
+    XprsFileServer.instance.removeMessageResolver(_fileOfMessage);
     try {
       await a.close();
     } catch (_) {}
@@ -645,8 +648,42 @@ class XprsTelegram {
       return false;
     }
     _historyAt[asked] = now;
-    unawaited(_fetchHistory(a, key, topic: topic));
+    // What the archive keeps first, at once and with no network; then
+    // Telegram's own for what is newer (it skips what was said again).
+    unawaited(_sayAgain(p, topic).then(
+        (_) => identical(_acct, a) ? _fetchHistory(a, key, topic: topic) : null));
     return true;
+  }
+
+  /// The conversation as the archive keeps it: each message's packet as it
+  /// was said, so it carries the same identifier and Chat keeps one row.
+  Future<void> _sayAgain(TgPeer p, int? topic) async {
+    final archive = _archive;
+    if (archive == null) return;
+    final call = telegramCallOf(p.key, topic: p.isForum ? topic : null);
+    if (call == null) return;
+    final a = _acct;
+    var n = 0;
+    for (final (msg, wire, out)
+        in archive.saidOf(p.key, topic, max: historyLimit).reversed) {
+      if (_idOf.containsKey('${p.key}/$msg')) continue;
+      final pk = XprsPacket.parse(wire);
+      if (pk == null) continue;
+      final id = xprsIdentifier(pk);
+      _remember(id, p.key, msg, topic);
+      WappDelivery.instance.asHistory(id);
+      if (out || p.isSelf) WappDelivery.instance.asOwn(id);
+      PacketGateway.instance.receiveInternet(
+          call, Uint8List.fromList(utf8.encode(wire)),
+          bearer: 'telegram');
+      n++;
+      // One message per turn (performance.md 8.42).
+      await Future<void>.delayed(Duration.zero);
+      if (!identical(_acct, a)) return;
+    }
+    if (n > 0) {
+      LogService.instance.add('Telegram: $n messages of $call from the archive');
+    }
   }
 
   Future<void> _fetchHistory(TgAccount a, String key, {int? topic}) async {
@@ -847,8 +884,7 @@ class XprsTelegram {
     if (!history && !_delivers(chat.key)) return false;
     final group = telegramCallOf(m.chat);
     if (group == null) return false;
-    final mine = XprsSelf.instance.forPeer(group);
-    final self = mine.isNotEmpty ? mine : XprsArchive.instance.selfCallsign;
+    final self = _selfFor(group);
     if (self.isEmpty) return false;
     _byCall[group] ??= chat;
     if (chat.isForum && _topics[chat.key] == null) {
@@ -911,7 +947,21 @@ class XprsTelegram {
     if (p == null) return false;
     final id = xprsIdentifier(p);
     _remember(id, m.chat, m.id, m.topic);
-    if (fileToken != null) {
+    if (fileToken == null && f != null && f.size > autoFileBytes) {
+      // Over the limit: once said with its name and size in words, now with
+      // them as fields (`size:`, `name:`) and the file asked for by this
+      // message. The new copy takes the old one's place.
+      final before = packetFor(m, chat,
+          author: a.peers[m.from],
+          self: self,
+          via: XprsArchive.instance.archiverName,
+          replyId: r,
+          cap: autoFileBytes,
+          fileInWords: true);
+      if (before != null) {
+        WappDelivery.instance.asReplacing(id, xprsIdentifier(before));
+      }
+    } else if (fileToken != null) {
       // Before files were kept, this message was handed over with words
       // standing for its file ("[photo]"): the copy that now carries it
       // takes that one's place in the conversation, not a place beside it.
@@ -920,12 +970,14 @@ class XprsTelegram {
           self: self,
           via: XprsArchive.instance.archiverName,
           replyId: r,
-          cap: 1 << 62);
+          cap: 1 << 62,
+          fileInWords: true);
       if (before != null) {
         WappDelivery.instance.asReplacing(id, xprsIdentifier(before));
       }
     }
-    _archiveMessage(m, chat, fileToken);
+    final wire = p.encode();
+    _archiveMessage(m, chat, fileToken, wire, id);
     if (history) WappDelivery.instance.asHistory(id);
     // What the person wrote from another Telegram app: their own words, on
     // their side of the conversation, never unread. Saved Messages is all
@@ -933,7 +985,7 @@ class XprsTelegram {
     if (m.out || chat.isSelf) WappDelivery.instance.asOwn(id);
     delivered++;
     PacketGateway.instance.receiveInternet(
-        call, Uint8List.fromList(utf8.encode(p.encode())),
+        call, Uint8List.fromList(utf8.encode(wire)),
         bearer: 'telegram');
     return true;
   }
@@ -948,21 +1000,27 @@ class XprsTelegram {
   ///
   /// [file]: the media store's token (`file:<sha>.<ext>`) of the photo or
   /// file the message carries, when it was fetched; it travels as `file:`,
-  /// `size:` and `name:` (XPRS.md 7.7). Without it, the words say what was
-  /// there.
+  /// `size:` and `name:` (XPRS.md 7.7). A file over [cap] not fetched yet
+  /// travels as `size:` and `name:` alone: the message carries it and does
+  /// not name it, and it is asked for by the message (`t:file r:` describes
+  /// it once fetched, 7.7.7). [fileInWords]: the form said before either,
+  /// the words standing for the file, for the identifier it had.
   static XprsPacket? packetFor(TgMessage m, TgPeer chat,
       {TgPeer? author,
       required String self,
       String via = '',
       String? replyId,
       String? file,
-      int cap = fileCap}) {
+      int cap = fileCap,
+      bool fileInWords = false}) {
     final call =
         telegramCallOf(m.chat, topic: chat.isForum ? m.topic : null);
     if (call == null || self.isEmpty) return null;
     final ref = file == null ? null : MediaRef.parse(file);
     final f = m.file;
-    final media = ref != null
+    final undescribed =
+        !fileInWords && ref == null && f != null && f.size > cap;
+    final media = ref != null || undescribed
         ? ''
         : f != null && f.size > cap
             ? '[${f.name.isNotEmpty ? f.name : 'file'}, ${_mb(f.size)}]'
@@ -973,7 +1031,7 @@ class XprsTelegram {
                 _ => '[attachment]',
               };
     var text = [m.text, media].where((s) => s.isNotEmpty).join(' ');
-    if (text.isEmpty && ref == null) return null;
+    if (text.isEmpty && ref == null && !undescribed) return null;
     if (!m.out && chat.kind != PeerKind.user) {
       final who = author?.title ?? 'Someone';
       text = text.isEmpty ? '$who:' : '$who: $text';
@@ -986,8 +1044,10 @@ class XprsTelegram {
       'r': replyId,
       'zmid': 'tg${m.chat}.${m.id}',
       if (ref != null) 'file': '${ref.sha256}.${ref.ext}',
-      if (ref != null && f != null && f.size > 0) 'size': '${f.size}',
-      if (ref != null && f != null) 'name': xprsFileName(f.name),
+      if ((ref != null || undescribed) && f != null && f.size > 0)
+        'size': '${f.size}',
+      if ((ref != null || undescribed) && f != null)
+        'name': xprsFileName(f.name),
       'm': text.isEmpty ? null : XprsLxmfBridge.wordsOf(text),
       'via': via,
     });
@@ -1018,8 +1078,9 @@ class XprsTelegram {
   /// One file fetched from Telegram straight into the archive, a piece at
   /// a time: kept once by its hash, listed in the collection under its chat
   /// and topic, described with its caption and who sent it.
-  Future<void> _keepFile(TgAccount a, TelegramArchive archive, TgFile f,
-      TgMessage m, TgPeer chat) async {
+  Future<bool> _keepFile(TgAccount a, TelegramArchive archive, TgFile f,
+      TgMessage m, TgPeer chat,
+      {void Function(int received, int total)? onBytes}) async {
     final ext = fileExt(f);
     final day = m.date.toUtc().toIso8601String().substring(0, 10);
     final group = _safePart(_nameOf(chat));
@@ -1041,8 +1102,86 @@ class XprsTelegram {
           if (author != null) _nameOf(author),
           'telegram:${m.chat}/${m.id}',
         ],
-        source: (onPart) => a.downloadTo(f, onPart));
+        source: (onPart) {
+          var got = 0;
+          return a.downloadTo(f, (b) {
+            got += b.length;
+            onBytes?.call(got, f.size);
+            return onPart(b);
+          });
+        });
     if (t == null) _fileFailed.add(_tgFileId(f));
+    return t != null;
+  }
+
+  /// [XprsFileServer]'s connector for this bridge: the file of message
+  /// [msgId] (section 5), when it is one this bridge brought and its file was
+  /// not fetched with it (over the automatic limit).
+  XprsMessageFile? _fileOfMessage(String msgId) {
+    final a = _acct, archive = _archive;
+    if (a == null || archive == null) return null;
+    final at = _tgOf[msgId];
+    final where = at != null ? (at.$1, at.$2) : archive.messageOf(msgId);
+    if (where == null) return null;
+    return (onBytes) =>
+        _fetchFileOf(a, archive, where.$1, where.$2, msgId, onBytes);
+  }
+
+  /// Fetches the file of Telegram message [id] of [chat] into the archive,
+  /// in the same queue as the automatic ones, and describes it as the file
+  /// of [msgId] (a `t:file r:`, 7.7.7). Its token, or null.
+  Future<String?> _fetchFileOf(TgAccount a, TelegramArchive archive,
+      String chat, int id, String msgId,
+      void Function(int received, int total) onBytes) async {
+    final m = await a.message(chat, id);
+    final f = m?.file, c = a.peers[chat];
+    if (m == null || f == null || c == null) return null;
+    final done = Completer<bool>();
+    _fileQueue = _fileQueue
+        .then((_) => _keepFile(a, archive, f, m, c, onBytes: onBytes))
+        .then(done.complete, onError: (Object e) {
+      LogService.instance.add('Telegram: a file asked for failed: $e');
+      done.complete(false);
+    });
+    if (!await done.future || !identical(_acct, a)) return null;
+    final token = archive.tokenOfTelegram(_tgFileId(f));
+    if (token != null) _describe(m, c, f, msgId, token);
+    return token;
+  }
+
+  /// Says what the file of message [msgId] is, now that it is here: the
+  /// companion `t:file r:` of XPRS.md 7.7.7, from the chat to us, through
+  /// the receive door like the message itself.
+  void _describe(
+      TgMessage m, TgPeer chat, TgFile f, String msgId, String token) {
+    final ref = MediaRef.parse(token);
+    final group = telegramCallOf(m.chat);
+    final call = telegramCallOf(m.chat, topic: chat.isForum ? m.topic : null);
+    if (ref == null || group == null || call == null) return;
+    final self = _selfFor(group);
+    if (self.isEmpty) return;
+    final p = _packet({
+      't': 'file',
+      'f': call,
+      'd': self,
+      'ts': _ts(m.date),
+      'r': msgId,
+      'file': '${ref.sha256}.${ref.ext}',
+      if (f.size > 0) 'size': '${f.size}',
+      'name': xprsFileName(f.name),
+      'via': XprsArchive.instance.archiverName,
+    });
+    if (p == null) return;
+    WappDelivery.instance.asHistory(xprsIdentifier(p));
+    PacketGateway.instance.receiveInternet(
+        call, Uint8List.fromList(utf8.encode(p.encode())),
+        bearer: 'telegram');
+  }
+
+  /// The callsign a chat of [group] is addressed to here.
+  static String _selfFor(String group) {
+    final mine = XprsSelf.instance.forPeer(group);
+    return mine.isNotEmpty ? mine : XprsArchive.instance.selfCallsign;
   }
 
   /// A name fit for one part of a path in the collection.
@@ -1052,7 +1191,8 @@ class XprsTelegram {
   }
 
   /// The message as a row of the archive, naming its file by hash.
-  void _archiveMessage(TgMessage m, TgPeer chat, String? fileToken) {
+  void _archiveMessage(TgMessage m, TgPeer chat, String? fileToken,
+      [String wire = '', String mid = '']) {
     final archive = _archive;
     if (archive == null) return;
     final ref = fileToken == null ? null : MediaRef.parse(fileToken);
@@ -1069,7 +1209,9 @@ class XprsTelegram {
         text: m.text,
         replyTo: m.replyTo,
         out: m.out,
-        fileSha: ref?.sha256 ?? ''));
+        fileSha: ref?.sha256 ?? '',
+        wire: wire,
+        mid: mid));
   }
 
 
