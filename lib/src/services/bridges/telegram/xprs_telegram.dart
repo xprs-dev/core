@@ -862,6 +862,41 @@ class XprsTelegram {
 
   // ── what a page reads and does ─────────────────────────────────────────
 
+  /// A chat's latest words, to look at before choosing to show it in Chat:
+  /// read from Telegram for the page that asked, oldest first, delivered
+  /// nowhere and kept nowhere. Empty when there is no such chat or no
+  /// account. Each row: `from` (the author as Telegram names them), `text`,
+  /// `ts` (ms), `out` (written by the person), `topic` in a group split
+  /// into topics.
+  Future<List<Map<String, Object>>> peek(String call, {int limit = 30}) async {
+    final a = _acct, p = _byCall[call];
+    if (a == null || p == null) return const [];
+    final msgs = await a.history(p.key, limit: limit);
+    final titles = p.isForum ? await _topicsOf(a, p.key) : const <int, String>{};
+    final rows = <Map<String, Object>>[];
+    for (final m in msgs) {
+      final media = switch (m.media) {
+        'photo' => '[photo]',
+        'document' => '[file]',
+        null => '',
+        _ => '[attachment]',
+      };
+      final text = [m.text, media].where((s) => s.isNotEmpty).join(' ');
+      if (text.isEmpty) continue;
+      final topic = p.isForum ? titles[m.topic ?? 1] : null;
+      rows.add({
+        'from': a.peers[m.from]?.title ?? '',
+        'text': text,
+        'ts': m.date.millisecondsSinceEpoch,
+        'out': m.out,
+        if (topic != null && topic.isNotEmpty) 'topic': topic,
+      });
+    }
+    rows.sort((x, y) => (x['ts'] as int).compareTo(y['ts'] as int));
+    return rows;
+  }
+
+
   Map<String, dynamic> state() {
     final a = _acct;
     final me = a?.selfId == null ? null : a!.peers['u${a.selfId}'];
