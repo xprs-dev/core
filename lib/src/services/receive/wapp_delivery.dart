@@ -35,6 +35,7 @@ import 'dart:typed_data';
 import '../events/wapp_event_broker.dart';
 import '../log_service.dart';
 import '../xprs/xprs_id.dart';
+import '../xprs/xprs_names.dart';
 import 'package:reticulum/reticulum.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_group_keys.dart';
@@ -476,6 +477,7 @@ class WappDelivery {
     // Read, not taken: a message nobody was listening for is offered again
     // (MeshCourier._retryUndelivered) and must still be history, still theirs.
     final history = id.isNotEmpty && _history.contains(id);
+    final parent = call.isEmpty ? '' : XprsNames.parentOf(call);
     final own = id.isNotEmpty && _own.contains(id);
     final engines = _publish(rxTopicFor('message'), {
         'id': id,
@@ -532,6 +534,10 @@ class WappDelivery {
         'r': remove.isEmpty ? r.trim().toLowerCase() : '',
         if (history) 'history': true,
         if (own) 'own': true,
+        // The conversation this one is a folder of (a Telegram topic's
+        // group): the wapp files it under that one, as XPRS.md 10.2's
+        // folders are.
+        if (parent.isNotEmpty) 'in': parent,
       });
     if (engines == 0) return XprsDelivery.noSubscriber;
     _history.remove(id);

@@ -55,6 +55,21 @@ class XprsNames {
           List<Map<String, Object>> Function(String query, int limit)>
       foreign = {};
 
+  /// Which conversation another network's address is a folder of (a
+  /// Telegram group's topic: its group), by network; null for none. Set by a
+  /// bridge when it starts.
+  static final Map<String, String? Function(String call)> folderOf = {};
+
+  /// The conversation [call] is a folder of, asked of every network's hook;
+  /// '' for none.
+  static String parentOf(String call) {
+    for (final f in folderOf.values) {
+      final up = f(call);
+      if (up != null && up.isNotEmpty) return up;
+    }
+    return '';
+  }
+
   /// Rows for [query] (a callsign or a name, any part, any case; empty lists
   /// the most recently announced), of [kind] (`group`, `user`, `station`, or
   /// empty for all), newest first, without [self]. Each row is

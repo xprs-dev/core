@@ -213,6 +213,7 @@ class XprsTelegram {
     _started = true;
     XprsSend.foreignSend['telegram'] = _send;
     XprsNames.foreign['telegram'] = find;
+    XprsNames.folderOf['telegram'] = telegramGroupOf;
     XprsFetch.foreignHistory['telegram'] = _wantHistory;
     XprsMonitor.foreignStation['telegram'] = stationOf;
     ProfileService.instance.activeProfileNotifier.addListener(_onSwitch);
@@ -542,18 +543,23 @@ class XprsTelegram {
       setShown(call, true); // fetches, below, through this same hook
       return true;
     }
+    // A topic's folder: that topic's own words, which the group's latest
+    // may not reach.
+    final topic = p.isForum ? telegramTopicOf(call) : null;
+    final asked = topic == null ? key : '$key/$topic';
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - (_historyAt[key] ?? 0) < historyAgain.inMilliseconds) {
+    if (now - (_historyAt[asked] ?? 0) < historyAgain.inMilliseconds) {
       return false;
     }
-    _historyAt[key] = now;
-    unawaited(_fetchHistory(a, key));
+    _historyAt[asked] = now;
+    unawaited(_fetchHistory(a, key, topic: topic));
     return true;
   }
 
-  Future<void> _fetchHistory(TgAccount a, String key) async {
+  Future<void> _fetchHistory(TgAccount a, String key, {int? topic}) async {
+    final asked = topic == null ? key : '$key/$topic';
     try {
-      final msgs = await a.history(key, limit: historyLimit);
+      final msgs = await a.history(key, limit: historyLimit, topic: topic);
       final p = a.peers[key];
       if (p != null && p.isForum) await _topicsOf(a, key);
       var n = 0;
@@ -571,9 +577,9 @@ class XprsTelegram {
         await Future<void>.delayed(Duration.zero);
         if (!identical(_acct, a)) return;
       }
-      LogService.instance.add('Telegram: history of $key, $n messages');
+      LogService.instance.add('Telegram: history of $asked, $n messages');
     } catch (e) {
-      _historyAt.remove(key);
+      _historyAt.remove(asked);
       LogService.instance.add('Telegram: history of $key failed: $e');
     }
   }
@@ -588,7 +594,28 @@ class XprsTelegram {
     } catch (e) {
       LogService.instance.add('Telegram: topics of $key failed: $e');
     }
+    _nameTopics(key, t);
     return _topics[key] = t;
+  }
+
+  /// Each topic of a group is a folder in Chat: named "Group › Topic", with
+  /// the group's picture.
+  void _nameTopics(String key, Map<int, String> titles) {
+    final p = _acct?.peers[key];
+    if (p == null || titles.isEmpty) return;
+    final group = _nameOf(p);
+    final names = <String, String>{};
+    for (final e in titles.entries) {
+      final call = telegramCallOf(key, topic: e.key);
+      if (call == null || e.key == 1) continue;
+      names[call] = '$group › ${e.value}';
+    }
+    XprsProfiles.instance.localNames(names);
+    final id = p.photoId;
+    final ref = id == null ? null : MediaRef.parse(_get(_kPhoto(id)) ?? '');
+    if (ref != null) {
+      XprsProfiles.instance.localPictures({for (final c in names.keys) c: ref});
+    }
   }
 
   void _saveLater() {
@@ -664,23 +691,23 @@ class XprsTelegram {
     final chat = a.peers[m.chat];
     if (chat == null || !_carried(chat)) return false;
     if (!history && !_delivers(chat.key)) return false;
-    final call = telegramCallOf(m.chat);
-    if (call == null) return false;
-    final mine = XprsSelf.instance.forPeer(call);
+    final group = telegramCallOf(m.chat);
+    if (group == null) return false;
+    final mine = XprsSelf.instance.forPeer(group);
     final self = mine.isNotEmpty ? mine : XprsArchive.instance.selfCallsign;
     if (self.isEmpty) return false;
-    _byCall[call] ??= chat;
-    String? topic;
-    if (chat.isForum) {
-      final titles = _topics[chat.key];
-      if (titles == null) {
-        // The titles first, then this message under its topic.
-        unawaited(_topicsOf(a, chat.key)
-            .then((_) => _onMessage(m, history: history)));
-        return true;
-      }
-      topic = titles[m.topic ?? 1] ?? (m.topic == null ? 'General' : null);
+    _byCall[group] ??= chat;
+    if (chat.isForum && _topics[chat.key] == null) {
+      // The topics named first (each is a folder of its own in Chat), then
+      // this message in its own.
+      unawaited(_topicsOf(a, chat.key)
+          .then((_) => _onMessage(m, history: history)));
+      return true;
     }
+    // In a group split into topics, the topic's own conversation (the
+    // General one is the group itself).
+    final call =
+        telegramCallOf(m.chat, topic: chat.isForum ? m.topic : null) ?? group;
     if (m.out && !history) {
       final now = DateTime.now().millisecondsSinceEpoch;
       _echo.removeWhere((e) => now - e.$3 > 120000);
@@ -695,8 +722,7 @@ class XprsTelegram {
         author: a.peers[m.from],
         self: self,
         via: XprsArchive.instance.archiverName,
-        replyId: r,
-        topic: topic);
+        replyId: r);
     if (p == null) return false;
     final id = xprsIdentifier(p);
     _remember(id, m.chat, m.id, m.topic);
@@ -713,19 +739,19 @@ class XprsTelegram {
   }
 
   /// A Telegram message as the packet the receive door takes: from the
-  /// chat's address to [self], unsigned, `zmid:` the message's own name
-  /// there, `via:` the station that translated it (XPRS.md 9.11.5). In a
-  /// group the author's name leads the words, after the [topic] in a group
-  /// split into topics; what the person wrote themselves goes unprefixed,
-  /// marked as theirs at the door (WappDelivery.asOwn). Null for nothing to
-  /// show.
+  /// chat's address to [self] (in a group split into topics, the topic's
+  /// own address), unsigned, `zmid:` the message's own name there, `via:`
+  /// the station that translated it (XPRS.md 9.11.5). In a group the
+  /// author's name leads the words; what the person wrote themselves goes
+  /// unprefixed, marked as theirs at the door (WappDelivery.asOwn). Null for
+  /// nothing to show.
   static XprsPacket? packetFor(TgMessage m, TgPeer chat,
       {TgPeer? author,
       required String self,
       String via = '',
-      String? replyId,
-      String? topic}) {
-    final call = telegramCallOf(m.chat);
+      String? replyId}) {
+    final call =
+        telegramCallOf(m.chat, topic: chat.isForum ? m.topic : null);
     if (call == null || self.isEmpty) return null;
     final media = switch (m.media) {
       'photo' => '[photo]',
@@ -738,7 +764,6 @@ class XprsTelegram {
     if (!m.out && chat.kind != PeerKind.user) {
       text = '${author?.title ?? 'Someone'}: $text';
     }
-    if (topic != null && topic.isNotEmpty) text = '$topic › $text';
     return _packet({
       't': 'message',
       'f': call,
@@ -787,6 +812,8 @@ class XprsTelegram {
     if (a.peers[key] == null) return false;
     final reply = _tgOf[replyTo];
     final inChat = reply != null && reply.$1 == key;
+    // Written in a topic's folder: into that topic.
+    final topic = inChat ? reply.$3 : telegramTopicOf(to);
     // Writing to a group is choosing it.
     if (!key.startsWith('u')) setShown(to, true);
     _echo.add((key, XprsLxmfBridge.textOf(text), DateTime.now().millisecondsSinceEpoch));
@@ -794,9 +821,9 @@ class XprsTelegram {
       try {
         final msg = await a.send(key, XprsLxmfBridge.textOf(text),
             replyTo: inChat ? reply.$2 : null,
-            topic: inChat ? reply.$3 : null);
+            topic: topic);
         if (msg != null) {
-          _remember(id, key, msg, inChat ? reply.$3 : null);
+          _remember(id, key, msg, topic);
           // Kept, so the history fetched later does not show it twice.
           _put(_kSent(key, msg), id);
         }
@@ -869,9 +896,10 @@ class XprsTelegram {
   /// `ts` (ms), `out` (written by the person), `topic` in a group split
   /// into topics.
   Future<List<Map<String, Object>>> peek(String call, {int limit = 30}) async {
-    final a = _acct, p = _byCall[call];
+    final a = _acct, p = _byCall[telegramGroupOf(call) ?? call];
     if (a == null || p == null) return const [];
-    final msgs = await a.history(p.key, limit: limit);
+    final topic = p.isForum ? telegramTopicOf(call) : null;
+    final msgs = await a.history(p.key, limit: limit, topic: topic);
     final titles = p.isForum ? await _topicsOf(a, p.key) : const <int, String>{};
     final rows = <Map<String, Object>>[];
     for (final m in msgs) {
@@ -883,17 +911,32 @@ class XprsTelegram {
       };
       final text = [m.text, media].where((s) => s.isNotEmpty).join(' ');
       if (text.isEmpty) continue;
-      final topic = p.isForum ? titles[m.topic ?? 1] : null;
+      // The topic said only when the page shows the whole group.
+      final named = p.isForum && topic == null ? titles[m.topic ?? 1] : null;
       rows.add({
         'from': a.peers[m.from]?.title ?? '',
         'text': text,
         'ts': m.date.millisecondsSinceEpoch,
         'out': m.out,
-        if (topic != null && topic.isNotEmpty) 'topic': topic,
+        if (named != null && named.isNotEmpty) 'topic': named,
       });
     }
     rows.sort((x, y) => (x['ts'] as int).compareTo(y['ts'] as int));
     return rows;
+  }
+
+  /// The topics of a group split into them, as Telegram lists them: each
+  /// one's address (the General one is the group's own) and title. Empty
+  /// for any other chat. For a page; nothing is delivered.
+  Future<List<Map<String, String>>> topicsOf(String call) async {
+    final a = _acct, p = _byCall[call];
+    if (a == null || p == null || !p.isForum) return const [];
+    final titles = await _topicsOf(a, p.key);
+    return [
+      for (final e in titles.entries)
+        if (telegramCallOf(p.key, topic: e.key) case final c?)
+          {'call': c, 'title': e.value},
+    ];
   }
 
 

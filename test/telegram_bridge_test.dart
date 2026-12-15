@@ -143,14 +143,46 @@ void main() {
     expect(calls('martins'), ['TG67956577']);
   });
 
-  test('in a group split into topics the topic comes first', () {
+  test('a topic of a group is a folder of its own, filed under the group', () {
     final grp = TgPeer(PeerKind.channel, 1234567890, 9, 'Radio school',
         isGroup: true, isForum: true);
     final ann = TgPeer(PeerKind.user, 42424242, 1, 'Ann');
     final p = XprsTelegram.packetFor(
         msg('ch1234567890', 'u42424242', 'Bem vindos', topic: 5), grp,
-        author: ann, self: 'X1TEST', topic: 'Antennas')!;
-    expect(p['m'], 'Antennas › Ann: Bem vindos');
+        author: ann, self: 'X1TEST')!;
+    // From the topic's own address, the words without the topic's name.
+    expect(p['f'], 'TG1234567890H5');
+    expect(p['m'], 'Ann: Bem vindos');
+    // The General topic is the group itself.
+    final g = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u42424242', 'Olá'), grp,
+        author: ann, self: 'X1TEST')!;
+    expect(g['f'], 'TG1234567890H');
+    // The address says which group and which topic; a wapp is told the
+    // folder's group, and the address is Telegram's.
+    expect(telegramPeerOf('TG1234567890H5'), 'ch1234567890');
+    expect(telegramTopicOf('TG1234567890H5'), 5);
+    expect(telegramTopicOf('TG1234567890H'), isNull);
+    expect(telegramGroupOf('TG1234567890H5'), 'TG1234567890H');
+    expect(telegramGroupOf('TG1234567890H'), isNull);
+    expect(xprsNetworkOf('TG1234567890H5'), 'telegram');
+    XprsNames.folderOf['telegram'] = telegramGroupOf;
+    addTearDown(() => XprsNames.folderOf.remove('telegram'));
+    expect(XprsNames.parentOf('TG1234567890H5'), 'TG1234567890H');
+    expect(XprsNames.parentOf('TG1234567890H'), '');
+  });
+
+  test('a message in a topic reaches the wapp with the folder it is in', () {
+    listening();
+    XprsNames.folderOf['telegram'] = telegramGroupOf;
+    addTearDown(() => XprsNames.folderOf.remove('telegram'));
+    final got = <Map<String, dynamic>>[];
+    WappDelivery.onPublish = (t, r) => got.add(r);
+    addTearDown(() => WappDelivery.onPublish = null);
+    WappDelivery.instance.deliverMessage(
+        content: 'Ann: hello', call: 'TG1234567890H5', id: 'abc900',
+        bearer: 'telegram');
+    expect(got.single['in'], 'TG1234567890H');
   });
 
   test('groups are chosen, kept, and a person always comes', () {
