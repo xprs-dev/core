@@ -59,8 +59,13 @@ final RegExp _charset = RegExp(r'^[A-Z0-9/-]+$');
 /// eight uppercase hexadecimal digits, matched WHOLE and with no suffix,
 /// exactly as `xprsNetworkOf` does. No key derives it and nobody can sign as
 /// it, so it is never a callsign an operator may claim.
+///
+/// A Telegram chat is `TG` and its id, `G` for a basic group, `H` for a
+/// supergroup, `H` and a topic id for one topic of a group split into them
+/// (bridges/telegram/telegram_ids.dart). The one copy of this rule:
+/// [xprsNetworkOf] asks it too.
 final RegExp _foreign =
-    RegExp(r'^((M[TC]|LX)[0-9A-F]{8}|TG[0-9]{5,12}[GH]?)$');
+    RegExp(r'^((M[TC]|LX)[0-9A-F]{8}|TG[0-9]{5,12}(G|H([0-9]{1,9})?)?)$');
 
 /// The body every amateur callsign has: a prefix, a separating numeral, then a
 /// letter suffix. Used only for the SOFT warning, because XPRS.md 228-235

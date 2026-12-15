@@ -647,6 +647,10 @@ class MeshCourier {
   /// How many carried messages we have handed to a person, for the diagnostic
   /// line below.
   int _delivered = 0;
+
+  /// Messages handed to a person's wapp since start (a bridge's history
+  /// line says how many of its own reached it).
+  int get deliveredCount => _delivered;
   int _held = 0;
   int _joined = 0;
 
@@ -765,7 +769,7 @@ class MeshCourier {
     // caller that already had the frame calls in directly. The duplicate used
     // to be caught further down, AFTER a signature verify and a sealed-body
     // unseal had both run a second time.
-    if (_alreadyDelivered(f.id)) {
+    if (_alreadyDelivered(f.id) && !WappDelivery.instance.isHistory(f.id)) {
       _reacknowledge(p, via, f.id);
       return false;
     }

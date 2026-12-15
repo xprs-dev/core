@@ -45,6 +45,7 @@ import '../../../profile/storage_paths.dart';
 import '../../../storage/store_db.dart';
 import '../../../util/observable.dart';
 import '../../log_service.dart';
+import '../../mesh/mesh_courier.dart';
 import '../../receive/core_state.dart';
 import '../../receive/packet_gateway.dart';
 import '../../receive/wapp_delivery.dart';
@@ -503,9 +504,12 @@ class XprsTelegram {
     _put(_kShown, jsonEncode(_shown.toList()..sort()));
     CoreState.instance.changed(CoreState.names);
     _bump();
-    // Shown now: its recent messages, so the room is there at once.
+    // Shown now: its recent messages, so the room is there at once. Chat
+    // dropped the room when it was switched off, so what was handed over
+    // before is handed over again (the same packets, the same identifiers).
     if (on) {
-      _historyAt.remove(key);
+      _historyAt.removeWhere((k, _) => k == key || k.startsWith('$key/'));
+      _idOf.removeWhere((k, _) => k.startsWith('$key/'));
       _wantHistory(call.trim().toUpperCase());
     }
     return null;
@@ -563,6 +567,11 @@ class XprsTelegram {
       final p = a.peers[key];
       if (p != null && p.isForum) await _topicsOf(a, key);
       var n = 0;
+      // Where they went, for the one line below: a history that "reached
+      // Chat" and showed nothing is otherwise unexplainable.
+      final dup0 = PacketGateway.translatedTwice;
+      final got0 = MeshCourier.instance.deliveredCount;
+      final calls = <String, int>{};
       for (final m in msgs) {
         // Ours from here already, under the identifier Chat drew it with.
         // Not by `out`: Saved Messages does not mark our own as outgoing.
@@ -570,14 +579,24 @@ class XprsTelegram {
         // Delivered already, maybe before the message it answers was known
         // (a new link's latest word): again would be a second identifier.
         if (_idOf.containsKey('$key/${m.id}')) continue;
-        if (_onMessage(m, history: true)) n++;
+        if (_onMessage(m, history: true)) {
+          n++;
+          final c = telegramCallOf(m.chat,
+                  topic: (p?.isForum ?? false) ? m.topic : null) ??
+              '';
+          calls[c] = (calls[c] ?? 0) + 1;
+        }
         // One message per turn: each goes through the courier and Chat's
         // engine on the isolate that draws, and fifty in one turn froze a
         // phone for seconds (TANK2, 2026-12-15; performance.md 8.42).
         await Future<void>.delayed(Duration.zero);
         if (!identical(_acct, a)) return;
       }
-      LogService.instance.add('Telegram: history of $asked, $n messages');
+      LogService.instance.add('Telegram: history of $asked, $n messages '
+          '(${MeshCourier.instance.deliveredCount - got0} reached the wapps, '
+          '${PacketGateway.translatedTwice - dup0} dropped as translated '
+          'twice; ${calls.length} conversations: '
+          '${calls.entries.take(6).map((e) => '${e.key}=${e.value}').join(' ')})');
     } catch (e) {
       _historyAt.remove(asked);
       LogService.instance.add('Telegram: history of $key failed: $e');

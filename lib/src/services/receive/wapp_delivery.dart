@@ -105,6 +105,12 @@ class WappDelivery {
   /// Mark [id] as history before it enters the receive door.
   void asHistory(String id) => _mark(_history, id);
 
+  /// Whether [id] was marked as history and not delivered yet. A message
+  /// fetched again as history was asked for again (the conversation was
+  /// dropped and is being refilled), so the courier lets it through even
+  /// when it was delivered once: the wapp keeps one copy per identifier.
+  bool isHistory(String id) => _history.contains(id);
+
   /// §5 identifiers of messages this person wrote themselves, elsewhere, to
   /// the conversation they arrive from (a bridge carrying what its account
   /// sent from another app of that network). Delivered with `own: true`, so

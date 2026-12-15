@@ -2,11 +2,19 @@
 // (app/docs/plan-telegram.md, step 1): addresses, the packet a Telegram
 // message becomes, the way out, and nothing to Telegram on the air.
 import 'dart:io';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:mtproto/mtproto.dart';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/events/wapp_event_broker.dart';
 import 'package:xprs_core/src/services/receive/wapp_delivery.dart';
+import 'package:xprs_core/src/services/receive/packet_gateway.dart';
+import 'package:xprs_core/src/services/mesh/mesh_courier.dart';
+import 'package:xprs_core/src/services/mesh/mesh_frame.dart';
+import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart';
+import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/bridges/telegram/telegram_ids.dart';
 import 'package:xprs_core/src/services/bridges/telegram/xprs_telegram.dart';
 import 'package:xprs_core/src/services/xprs/xprs_callsign.dart';
@@ -183,6 +191,45 @@ void main() {
         content: 'Ann: hello', call: 'TG1234567890H5', id: 'abc900',
         bearer: 'telegram');
     expect(got.single['in'], 'TG1234567890H');
+  });
+
+  test('a topic travels the receive door to the wapp, and comes again as '
+      'history when asked again', () {
+    listening();
+    XprsArchive.instance.selfCallsign = 'X1V7L6';
+    XprsNames.folderOf['telegram'] = telegramGroupOf;
+    XprsIngest.onDeliver = (p, b) =>
+        MeshCourier.instance.deliverXprs(MeshFrame.fromXprs(p), via: b);
+    addTearDown(() {
+      XprsNames.folderOf.remove('telegram');
+      XprsIngest.onDeliver = null;
+      WappDelivery.onPublish = null;
+    });
+    final got = <Map<String, dynamic>>[];
+    WappDelivery.onPublish = (t, r) {
+      if (r['content'] != null) got.add(r);
+    };
+    final grp = TgPeer(PeerKind.channel, 2392110483, 9, 'Embaixada',
+        isGroup: true, isForum: true);
+    final ann = TgPeer(PeerKind.user, 42424242, 1, 'Ann');
+    final p = XprsTelegram.packetFor(
+        msg('ch2392110483', 'u42424242', 'in a topic', topic: 1725), grp,
+        author: ann, self: 'X1V7L6')!;
+    void hand() => PacketGateway.instance.receiveInternet('${p['f']}',
+        Uint8List.fromList(utf8.encode(p.encode())),
+        bearer: 'telegram');
+    hand();
+    expect(got.single['call'], 'TG2392110483H1725');
+    expect(got.single['in'], 'TG2392110483H');
+    // Once is enough for the same packet heard again...
+    hand();
+    expect(got, hasLength(1));
+    // ...but fetched again as history (the group switched off and on, Chat
+    // dropped its rooms), it is handed over again.
+    WappDelivery.instance.asHistory(xprsIdentifier(p));
+    hand();
+    expect(got, hasLength(2));
+    expect(got.last['history'], isTrue);
   });
 
   test('groups are chosen, kept, and a person always comes', () {
