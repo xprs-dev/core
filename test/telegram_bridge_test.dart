@@ -27,7 +27,7 @@ import 'package:xprs_core/src/services/xprs/xprs_presence.dart';
 import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
 
 TgMessage msg(String chat, String from, String text,
-        {bool out = false, String? media, int? topic}) =>
+        {bool out = false, String? media, int? topic, TgFile? file}) =>
     TgMessage(
         chat: chat,
         from: from,
@@ -36,7 +36,8 @@ TgMessage msg(String chat, String from, String text,
         text: text,
         out: out,
         topic: topic,
-        media: media);
+        media: media,
+        file: file);
 
 /// A wapp listening for messages, as Chat's engine is.
 void listening() {
@@ -232,6 +233,88 @@ void main() {
     hand();
     expect(got, hasLength(2));
     expect(got.last['history'], isTrue);
+  });
+
+  test('a picture sent without words reaches the wapp with its file', () {
+    listening();
+    XprsArchive.instance.selfCallsign = 'X1V7L6';
+    XprsIngest.onDeliver = (p, b) =>
+        MeshCourier.instance.deliverXprs(MeshFrame.fromXprs(p), via: b);
+    addTearDown(() {
+      XprsIngest.onDeliver = null;
+      WappDelivery.onPublish = null;
+    });
+    final got = <Map<String, dynamic>>[];
+    WappDelivery.onPublish = (t, r) {
+      if (r['content'] != null) got.add(r);
+    };
+    final grp = TgPeer(PeerKind.channel, 1234567890, 9, 'Hams', isGroup: true);
+    const sha = 'qL0gqL0gqL0gqL0gqL0gqL0gqL0gqL0gqL0gqL0gqL0';
+    final photo = TgFile.described(kind: 'photo', id: 5, size: 120000);
+    // Our own picture, from another Telegram app: no author, no words.
+    final p = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u1', '', out: true, media: 'photo', file: photo),
+        grp, self: 'X1V7L6', file: 'file:$sha.jpg')!;
+    expect(p.has('m'), isFalse);
+    // What older builds handed over for it said "[photo]": this one takes
+    // its place.
+    final before = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u1', '', out: true, media: 'photo', file: photo),
+        grp, self: 'X1V7L6', cap: 1 << 62)!;
+    expect(before['m'], '[photo]');
+    WappDelivery.instance.asReplacing(xprsIdentifier(p), xprsIdentifier(before));
+    PacketGateway.instance.receiveInternet('${p['f']}',
+        Uint8List.fromList(utf8.encode(p.encode())),
+        bearer: 'telegram');
+    expect(got.single['file'], '$sha.jpg');
+    expect(got.single['content'], '');
+    expect(got.single['replaces'], xprsIdentifier(before));
+  });
+
+  test('a picture or a file travels as file:, size: and name:', () {
+    final grp = TgPeer(PeerKind.channel, 1234567890, 9, 'Hams', isGroup: true);
+    final ann = TgPeer(PeerKind.user, 42424242, 1, 'Ann');
+    const sha = 'qL0gqL0gqL0gqL0gqL0gqL0gqL0gqL0gqL0gqL0gqL0';
+    final photo = TgFile.described(kind: 'photo', id: 5, size: 120000);
+    final p = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u42424242', 'look', media: 'photo', file: photo),
+        grp, author: ann, self: 'X1TEST', file: 'file:$sha.jpg')!;
+    expect(p['file'], '$sha.jpg');
+    expect(p['size'], '120000');
+    expect(p['m'], 'Ann: look', reason: 'no "[photo]" once the photo is there');
+    // No caption: the picture alone, under its author's name.
+    final bare = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u42424242', '', media: 'photo', file: photo),
+        grp, author: ann, self: 'X1TEST', file: 'file:$sha.jpg')!;
+    expect(bare['m'], 'Ann:');
+    // A file keeps its name when the field allows it (no spaces, 7.7.1).
+    final pdf = TgFile.described(
+        kind: 'document', id: 6, size: 900, name: 'plan.pdf',
+        mime: 'application/pdf');
+    final d = XprsTelegram.packetFor(
+        msg('u42424242', 'u42424242', '', media: 'document', file: pdf), ann,
+        author: ann, self: 'X1TEST', file: 'file:$sha.pdf')!;
+    expect(d['name'], 'plan.pdf');
+    expect(d.has('m'), isFalse);
+    // Too long to fetch with its message: named, with its size.
+    final big = TgFile.described(
+        kind: 'document', id: 7, size: 40 << 20, name: 'film.mkv',
+        mime: 'video/x-matroska');
+    final b = XprsTelegram.packetFor(
+        msg('u42424242', 'u42424242', '', media: 'document', file: big), ann,
+        author: ann, self: 'X1TEST')!;
+    expect(b['m'], '[film.mkv, 40 MB]');
+    expect(b.has('file'), isFalse);
+  });
+
+  test('a file is kept under its own extension, else its type\'s', () {
+    TgFile doc(String name, String mime) =>
+        TgFile.described(kind: 'document', id: 1, name: name, mime: mime);
+    expect(XprsTelegram.fileExt(TgFile.described(kind: 'photo', id: 1)), 'jpg');
+    expect(XprsTelegram.fileExt(doc('Report.PDF', 'application/pdf')), 'pdf');
+    expect(XprsTelegram.fileExt(doc('', 'video/mp4')), 'mp4');
+    expect(XprsTelegram.fileExt(doc('', 'audio/ogg')), 'ogg');
+    expect(XprsTelegram.fileExt(doc('weird.name with space', 'x/y')), 'bin');
   });
 
   test('a topic without an emoji wears a disc of its colour', () {

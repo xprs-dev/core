@@ -120,6 +120,22 @@ class WappDelivery {
   /// Mark [id] as the person's own before it enters the receive door.
   void asOwn(String id) => _mark(_own, id);
 
+  /// What a message stands in for: a bridge saying again something it
+  /// translated before, better (a picture it now holds where the words said
+  /// "[photo]"). Delivered with `replaces: <old identifier>`, so a wapp puts
+  /// it in the old one's place instead of beside it. Set by the core only,
+  /// never read off the air. Bounded, oldest first out.
+  final Map<String, String> _replacing = {};
+
+  /// Mark [id] as replacing [old] before it enters the receive door.
+  void asReplacing(String id, String old) {
+    if (id.isEmpty || old.isEmpty || id == old) return;
+    _replacing[id] = old;
+    while (_replacing.length > 512) {
+      _replacing.remove(_replacing.keys.first);
+    }
+  }
+
   static void _mark(Set<String> marks, String id) {
     if (id.isEmpty) return;
     marks.add(id);
@@ -485,6 +501,7 @@ class WappDelivery {
     final history = id.isNotEmpty && _history.contains(id);
     final parent = call.isEmpty ? '' : XprsNames.parentOf(call);
     final own = id.isNotEmpty && _own.contains(id);
+    final replaces = id.isEmpty ? null : _replacing[id];
     final engines = _publish(rxTopicFor('message'), {
         'id': id,
         'type': 'message',
@@ -540,6 +557,7 @@ class WappDelivery {
         'r': remove.isEmpty ? r.trim().toLowerCase() : '',
         if (history) 'history': true,
         if (own) 'own': true,
+        if (replaces != null) 'replaces': replaces,
         // The conversation this one is a folder of (a Telegram topic's
         // group): the wapp files it under that one, as XPRS.md 10.2's
         // folders are.
@@ -548,6 +566,7 @@ class WappDelivery {
     if (engines == 0) return XprsDelivery.noSubscriber;
     _history.remove(id);
     _own.remove(id);
+    _replacing.remove(id);
     return XprsDelivery.delivered;
   }
 

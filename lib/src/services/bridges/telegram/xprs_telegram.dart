@@ -34,7 +34,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:mtproto/mtproto.dart';
-import 'package:reticulum/reticulum.dart' show MediaRef;
+import 'package:reticulum/reticulum.dart' show MediaArchive, MediaRef;
 
 import '../../../platform/core_host.dart';
 import '../../../platform/fs.dart';
@@ -51,6 +51,7 @@ import '../../receive/packet_gateway.dart';
 import '../../receive/wapp_delivery.dart';
 import '../../xprs/xprs_archive.dart';
 import '../../xprs/xprs_fetch.dart';
+import '../../xprs/xprs_file_lift.dart';
 import '../../xprs/xprs_id.dart';
 import '../../xprs/xprs_lxmf_bridge.dart';
 import '../../xprs/xprs_monitor.dart';
@@ -60,7 +61,9 @@ import '../../xprs/xprs_packet.dart';
 import '../../xprs/xprs_profiles.dart';
 import '../../xprs/xprs_self.dart';
 import '../../xprs/xprs_send.dart';
+import 'telegram_archive.dart';
 import 'telegram_connect.dart';
+import 'telegram_open_worker.dart';
 import 'telegram_ids.dart';
 import 'telegram_topic_icon.dart';
 
@@ -145,6 +148,78 @@ class XprsTelegram {
   static String _kSent(String chat, int msg) => 'sent.$chat/$msg';
   static String _kPhoto(int id) => 'photo.$id';
   static String _kEmoji(int id) => 'emoji.$id';
+  static const _kArchiveKey = 'archive.key';
+  static const _kAutoFiles = 'files.auto';
+  static String _tgFileId(TgFile f) => '${f.kind}.${f.id}';
+
+  /// The longest file fetched by itself with its message, unless the person
+  /// chose another limit ([autoFileBytes]). A longer one is named in the
+  /// words with its size.
+  static const fileCap = 20 * 1024 * 1024;
+
+  /// The longest file kept by itself with its message (Bridges > Telegram).
+  int get autoFileBytes => int.tryParse(_get(_kAutoFiles) ?? '') ?? fileCap;
+  set autoFileBytes(int v) {
+    _put(_kAutoFiles, '$v');
+    _bump();
+  }
+
+  /// Everything this bridge brought in: the conversations and their files,
+  /// in one zx file, a private collection (telegram_archive_io.dart).
+  TelegramArchive? _archive;
+  Future<TelegramArchive?>? _archiveOpening;
+
+  /// The archive's place: `telegram/Telegram.zx` beside this store. Not in
+  /// `collections/`: the shelf owns that folder and removes any archive it
+  /// did not make (a collection interrupted while copying).
+  String? _archivePath() {
+    final p = _dbPath;
+    if (p == null) return null;
+    final slash = p.lastIndexOf('/');
+    return '${slash < 0 ? '.' : p.substring(0, slash)}/telegram/Telegram.zx';
+  }
+
+  /// Opens the archive once (made on first use, with a key of its own,
+  /// kept in this store) and lets the screens read files from it.
+  Future<TelegramArchive?> _openArchive() => _archiveOpening ??= () async {
+        if (!_ensure()) return null;
+        final path = _archivePath();
+        if (path == null) return null;
+        var key = _get(_kArchiveKey);
+        if (key == null || key.isEmpty) {
+          key = TelegramArchive.newKey();
+          if (key.isEmpty) return null;
+          _put(_kArchiveKey, key);
+        }
+        try {
+          final a = await TelegramArchive.open(path,
+              secret: storeSecretFor(path), signKey: key);
+          _archive = a;
+          MediaArchive.holders.add(a);
+          return a;
+        } catch (e) {
+          LogService.instance.add('Telegram: the archive would not open: $e');
+          return null;
+        }
+      }();
+
+  Future<void> _closeArchive() async {
+    final a = _archive;
+    _archive = null;
+    _archiveOpening = null;
+    if (a == null) return;
+    MediaArchive.holders.remove(a);
+    try {
+      await a.close();
+    } catch (_) {}
+  }
+
+  /// Files being fetched, one after another (a history of fifty messages
+  /// with pictures is fifty fetches, not fifty at once).
+  Future<void> _fileQueue = Future<void>.value();
+
+  /// Files that could not be fetched this run: their message goes without.
+  final Set<String> _fileFailed = {};
   static String _kTopicIcon(int color, String letter) =>
       'topicicon.$color.$letter';
 
@@ -221,6 +296,8 @@ class XprsTelegram {
     XprsNames.folderOf['telegram'] = telegramGroupOf;
     XprsFetch.foreignHistory['telegram'] = _wantHistory;
     XprsMonitor.foreignStation['telegram'] = stationOf;
+    CoreHost.perfSources['tgArchive'] = TelegramArchive.drainCost;
+    TelegramOpenWorker.install();
     ProfileService.instance.activeProfileNotifier.addListener(_onSwitch);
     unawaited(_resume());
   }
@@ -302,6 +379,7 @@ class XprsTelegram {
       _byCall.clear();
       XprsProfiles.instance.dropLocal((c) => telegramPeerOf(c) != null);
     }
+    await _closeArchive();
     status = TelegramStatus.off;
     _bump();
   }
@@ -426,6 +504,7 @@ class XprsTelegram {
     _bump();
     final a = TgAccount(c, state: saved);
     _acct = a;
+    unawaited(_openArchive());
     a.onStateChanged = _saveLater;
     _msgSub = a.messages.listen(_onMessage);
     try {
@@ -779,6 +858,35 @@ class XprsTelegram {
           .then((_) => _onMessage(m, history: history)));
       return true;
     }
+    // A photo or a file: fetched first, kept in the media store, and the
+    // message handed over carrying it (its reference is the bytes' hash).
+    final f = m.file;
+    final archive = _archive;
+    String? fileToken;
+    if (f == null) {
+      // Nothing to keep.
+    } else if (archive == null && _archiveOpening != null) {
+      // The archive is still opening: this message once it is open.
+      unawaited(_archiveOpening!.then((_) {
+        if (identical(_acct, a)) _onMessage(m, history: history);
+      }));
+      return true;
+    } else if (archive != null) {
+      fileToken = archive.tokenOfTelegram(_tgFileId(f));
+      if (fileToken == null &&
+          f.size <= autoFileBytes &&
+          !_fileFailed.contains(_tgFileId(f))) {
+        _fileQueue = _fileQueue
+            .then((_) => _keepFile(a, archive, f, m, chat))
+            .then((_) {
+          if (identical(_acct, a)) _onMessage(m, history: history);
+        }).catchError((Object e) {
+          // One message failing never stops the ones queued after it.
+          LogService.instance.add('Telegram: a message with a file failed: $e');
+        });
+        return true;
+      }
+    }
     // In a group split into topics, the topic's own conversation (the
     // General one is the group itself).
     final call =
@@ -797,10 +905,27 @@ class XprsTelegram {
         author: a.peers[m.from],
         self: self,
         via: XprsArchive.instance.archiverName,
-        replyId: r);
+        replyId: r,
+        file: fileToken,
+        cap: autoFileBytes);
     if (p == null) return false;
     final id = xprsIdentifier(p);
     _remember(id, m.chat, m.id, m.topic);
+    if (fileToken != null) {
+      // Before files were kept, this message was handed over with words
+      // standing for its file ("[photo]"): the copy that now carries it
+      // takes that one's place in the conversation, not a place beside it.
+      final before = packetFor(m, chat,
+          author: a.peers[m.from],
+          self: self,
+          via: XprsArchive.instance.archiverName,
+          replyId: r,
+          cap: 1 << 62);
+      if (before != null) {
+        WappDelivery.instance.asReplacing(id, xprsIdentifier(before));
+      }
+    }
+    _archiveMessage(m, chat, fileToken);
     if (history) WappDelivery.instance.asHistory(id);
     // What the person wrote from another Telegram app: their own words, on
     // their side of the conversation, never unread. Saved Messages is all
@@ -820,24 +945,38 @@ class XprsTelegram {
   /// author's name leads the words; what the person wrote themselves goes
   /// unprefixed, marked as theirs at the door (WappDelivery.asOwn). Null for
   /// nothing to show.
+  ///
+  /// [file]: the media store's token (`file:<sha>.<ext>`) of the photo or
+  /// file the message carries, when it was fetched; it travels as `file:`,
+  /// `size:` and `name:` (XPRS.md 7.7). Without it, the words say what was
+  /// there.
   static XprsPacket? packetFor(TgMessage m, TgPeer chat,
       {TgPeer? author,
       required String self,
       String via = '',
-      String? replyId}) {
+      String? replyId,
+      String? file,
+      int cap = fileCap}) {
     final call =
         telegramCallOf(m.chat, topic: chat.isForum ? m.topic : null);
     if (call == null || self.isEmpty) return null;
-    final media = switch (m.media) {
-      'photo' => '[photo]',
-      'document' => '[file]',
-      null => '',
-      _ => '[attachment]',
-    };
+    final ref = file == null ? null : MediaRef.parse(file);
+    final f = m.file;
+    final media = ref != null
+        ? ''
+        : f != null && f.size > cap
+            ? '[${f.name.isNotEmpty ? f.name : 'file'}, ${_mb(f.size)}]'
+            : switch (m.media) {
+                'photo' => '[photo]',
+                'document' => '[file]',
+                null => '',
+                _ => '[attachment]',
+              };
     var text = [m.text, media].where((s) => s.isNotEmpty).join(' ');
-    if (text.isEmpty) return null;
+    if (text.isEmpty && ref == null) return null;
     if (!m.out && chat.kind != PeerKind.user) {
-      text = '${author?.title ?? 'Someone'}: $text';
+      final who = author?.title ?? 'Someone';
+      text = text.isEmpty ? '$who:' : '$who: $text';
     }
     return _packet({
       't': 'message',
@@ -846,10 +985,93 @@ class XprsTelegram {
       'ts': _ts(m.date),
       'r': replyId,
       'zmid': 'tg${m.chat}.${m.id}',
-      'm': XprsLxmfBridge.wordsOf(text),
+      if (ref != null) 'file': '${ref.sha256}.${ref.ext}',
+      if (ref != null && f != null && f.size > 0) 'size': '${f.size}',
+      if (ref != null && f != null) 'name': xprsFileName(f.name),
+      'm': text.isEmpty ? null : XprsLxmfBridge.wordsOf(text),
       'via': via,
     });
   }
+
+  static String _mb(int bytes) =>
+      '${(bytes / (1024 * 1024)).toStringAsFixed(bytes < 10 << 20 ? 1 : 0)} MB';
+
+  /// The extension a file is kept under: its name's, else its type's.
+  static String fileExt(TgFile f) {
+    if (f.kind == 'photo') return 'jpg';
+    final dot = f.name.lastIndexOf('.');
+    if (dot > 0) {
+      final e = f.name.substring(dot + 1).toLowerCase();
+      if (RegExp(r'^[a-z0-9]{1,18}$').hasMatch(e)) return e;
+    }
+    const byType = {
+      'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+      'image/gif': 'gif', 'video/mp4': 'mp4', 'video/quicktime': 'mov',
+      'video/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3',
+      'audio/mp4': 'm4a', 'application/pdf': 'pdf',
+      'application/zip': 'zip', 'text/plain': 'txt',
+      'application/x-tgsticker': 'tgs',
+    };
+    return byType[f.mime] ?? 'bin';
+  }
+
+  /// One file fetched from Telegram straight into the archive, a piece at
+  /// a time: kept once by its hash, listed in the collection under its chat
+  /// and topic, described with its caption and who sent it.
+  Future<void> _keepFile(TgAccount a, TelegramArchive archive, TgFile f,
+      TgMessage m, TgPeer chat) async {
+    final ext = fileExt(f);
+    final day = m.date.toUtc().toIso8601String().substring(0, 10);
+    final group = _safePart(_nameOf(chat));
+    final topic = chat.isForum && m.topic != null && m.topic != 1
+        ? _safePart(_topics[chat.key]?[m.topic] ?? '${m.topic}')
+        : '';
+    final file = _safePart(f.name.isNotEmpty ? f.name : '${f.kind}-${f.id}.$ext');
+    final author = a.peers[m.from];
+    final t = await archive.keep(
+        tg: _tgFileId(f),
+        ext: ext,
+        name: f.name,
+        mime: f.mime,
+        path: [group, if (topic.isNotEmpty) topic, '$day-$file'].join('/'),
+        caption: m.text,
+        tags: [
+          _nameOf(chat),
+          if (topic.isNotEmpty) topic,
+          if (author != null) _nameOf(author),
+          'telegram:${m.chat}/${m.id}',
+        ],
+        source: (onPart) => a.downloadTo(f, onPart));
+    if (t == null) _fileFailed.add(_tgFileId(f));
+  }
+
+  /// A name fit for one part of a path in the collection.
+  static String _safePart(String s) {
+    final t = s.replaceAll(RegExp(r'[/\\\x00-\x1f]'), ' ').trim();
+    return t.isEmpty ? '_' : (t.length > 80 ? t.substring(0, 80) : t);
+  }
+
+  /// The message as a row of the archive, naming its file by hash.
+  void _archiveMessage(TgMessage m, TgPeer chat, String? fileToken) {
+    final archive = _archive;
+    if (archive == null) return;
+    final ref = fileToken == null ? null : MediaRef.parse(fileToken);
+    final author = _acct?.peers[m.from];
+    archive.noteChat(chat.key, chat.isGroup ? 'group' : chat.kind.name, _nameOf(chat));
+    if (author != null) archive.notePerson(author.key, _nameOf(author));
+    archive.noteMessage(TelegramArchivedMessage(
+        chat: m.chat,
+        id: m.id,
+        date: m.date,
+        topic: m.topic,
+        author: m.from,
+        authorName: author == null ? '' : _nameOf(author),
+        text: m.text,
+        replyTo: m.replyTo,
+        out: m.out,
+        fileSha: ref?.sha256 ?? ''));
+  }
+
 
   void _remember(String id, String chat, int msg, [int? topic]) {
     _tgOf[id] = (chat, msg, topic);
@@ -1056,6 +1278,11 @@ class XprsTelegram {
       'delivered': delivered,
       'sent': sent,
       'failed': sendFailed,
+      'files_auto': autoFileBytes,
+      if (_archive != null) ...() {
+        final (n, bytes) = _archive!.fileCount();
+        return {'archive_files': n, 'archive_bytes': bytes};
+      }(),
     };
   }
 
@@ -1075,6 +1302,11 @@ class XprsTelegram {
         return enterPassword('${b['password'] ?? ''}');
       case 'telegram.show':
         return setShown('${b['call'] ?? ''}', b['on'] == true);
+      case 'telegram.files':
+        final n = int.tryParse('${b['bytes'] ?? ''}');
+        if (n == null || n < 0) return 'a size in bytes is needed';
+        autoFileBytes = n;
+        return null;
       case 'telegram.cancel':
         await _stop();
         await _resume();

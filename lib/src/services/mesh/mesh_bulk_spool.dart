@@ -26,6 +26,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
+import '../../util/digest_sink.dart';
 
 import 'package:reticulum/reticulum.dart';
 import '../log_service.dart';
@@ -592,7 +593,7 @@ class MeshBulkSpool {
 
   /// sha256 of [f], read in 64 KiB chunks, as lowercase hex.
   static String _sha256OfFile(File f) {
-    final sink = _DigestSink();
+    final sink = DigestSink();
     final input = crypto.sha256.startChunkedConversion(sink);
     final raf = f.openSync();
     try {
@@ -791,10 +792,3 @@ class MeshBulkSpool {
   }
 }
 
-class _DigestSink implements Sink<crypto.Digest> {
-  crypto.Digest? value;
-  @override
-  void add(crypto.Digest data) => value = data;
-  @override
-  void close() {}
-}

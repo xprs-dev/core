@@ -15,6 +15,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
+import '../../util/digest_sink.dart';
 
 import 'esp_image.dart';
 import 'serial/serial_port.dart';
@@ -594,7 +595,7 @@ class EspRomLoader {
     final blocks = (size + blockSize - 1) ~/ blockSize;
     // The MD5 of what we send, block by block as it goes out, so a 1.5 MB
     // image is never hashed in one go on whichever isolate this runs on.
-    final digestIn = _DigestSink();
+    final digestIn = DigestSink();
     final hasher = crypto.md5.startChunkedConversion(digestIn);
     // A run of blocks per trip where the port offers it (the Android
     // bridge), one block per trip where it does not. Either way every block
@@ -680,10 +681,3 @@ class EspRomLoader {
   }
 }
 
-class _DigestSink implements Sink<crypto.Digest> {
-  crypto.Digest? value;
-  @override
-  void add(crypto.Digest data) => value = data;
-  @override
-  void close() {}
-}

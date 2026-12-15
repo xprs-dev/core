@@ -977,7 +977,10 @@ class MeshCourier {
       // collapses onto one entry.
       if (_alreadyDelivered(xprsIdentifier(p))) return false;
     }
-    if (body.isEmpty) return false;
+    // A picture sent without a caption is a message: its words are empty and
+    // its `file:` is what it says (XPRS.md 7.7.7). Only nothing at all is
+    // nothing.
+    if (body.isEmpty && (p['file'] ?? '').isEmpty) return false;
 
     // A closed group handing this station its reading key (xprs_group_read):
     // the unseal against the GROUP's key is what proves the group said it.

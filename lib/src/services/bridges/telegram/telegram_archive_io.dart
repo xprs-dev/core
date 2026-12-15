@@ -1,0 +1,624 @@
+/*
+ * TelegramArchive: everything the Telegram bridge brought in, in one zx
+ * file, a private collection (core/docs/plan-collections.md §2e) of its own.
+ *
+ * - One file holds the conversations and their files: the chats, the
+ *   people, every message as a row, and every photo or file ONCE, keyed by
+ *   its SHA-256. A message names its file by hash; a post forwarded to ten
+ *   groups is ten rows and one file (Telegram's own file id is remembered
+ *   too, so a forward is not even fetched twice).
+ * - Files are stored in 256 KiB pieces (MediaArchive.partSize) of a
+ *   numbered blob, written once as they arrive (a file of any size is never
+ *   whole in memory); `media` names each blob by its SHA-256 when it is
+ *   whole. The same bytes come twice: the second blob is dropped.
+ * - It is a collection by format: the descriptor entry, the catalog
+ *   (`xprs_refs`: a path per file, by reference to its hash) and `zx_meta`
+ *   (name, caption, chat, topic, author), signed by the collection's own key
+ *   at every commit, encrypted with the profile like every store.
+ * - One writer, on a worker of its own (`tg-archive`, the core's
+ *   StoreWorker): it hashes, cuts and writes what this isolate hands it,
+ *   one part at a time;
+ *   messages are gathered and written in one commit per burst. Its time
+ *   is counted (`drainCost`, performance.md 8.1).
+ * - Read on this isolate, read-only, for the screens: it is a MediaHolder,
+ *   so a chat bubble shows a Telegram picture from here with no copy in the
+ *   media store.
+ */
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart' as crypto;
+import 'package:reticulum/reticulum.dart'
+    show MediaArchive, MediaHolder, MediaMeta;
+import 'package:zx/zx.dart';
+import 'package:zx/zxdb.dart';
+
+import '../../../storage/store_worker.dart';
+import '../../../util/digest_sink.dart';
+import '../../log_service.dart';
+
+/// One message as the archive keeps it.
+class TelegramArchivedMessage {
+  const TelegramArchivedMessage({
+    required this.chat,
+    required this.id,
+    required this.date,
+    this.topic,
+    this.author = '',
+    this.authorName = '',
+    this.text = '',
+    this.replyTo,
+    this.out = false,
+    this.fileSha = '',
+  });
+
+  /// `u<id>`, `c<id>` or `ch<id>`.
+  final String chat;
+  final int id;
+  final DateTime date;
+  final int? topic;
+  final String author;
+  final String authorName;
+  final String text;
+  final int? replyTo;
+  final bool out;
+
+  /// The SHA-256 (base64url) of the file it carries, '' for none.
+  final String fileSha;
+}
+
+class TelegramArchive implements MediaHolder {
+  TelegramArchive._(this.path, this._secret, this._signer);
+
+  /// Where it lives.
+  final String path;
+  final String? _secret;
+  final Uint8List _signer;
+
+  ZxSqlDb? _reader;
+  bool _unreadable = false;
+
+  /// The collection's name, and its descriptor entry (the collection
+  /// book's, collection_book_io.dart).
+  static const name = 'Telegram';
+  static const _descriptor = '.collection.json';
+
+  static const _schema = [
+    // Files, once each, by hash; their bytes in 256 KiB pieces of a blob,
+    // written once as they arrive (the hash is known only at the end).
+    'CREATE TABLE IF NOT EXISTS media (sha256 TEXT PRIMARY KEY, blob INTEGER, '
+        'sha1 TEXT, ext TEXT, mime TEXT, name TEXT, size INTEGER, '
+        'first_seen INTEGER)',
+    'CREATE TABLE IF NOT EXISTS media_part (blob INTEGER, n INTEGER, '
+        'data BLOB, PRIMARY KEY (blob, n))',
+    // Telegram's id of a photo or document, to its hash.
+    'CREATE TABLE IF NOT EXISTS tg_file_ids (tg TEXT PRIMARY KEY, sha256 TEXT)',
+    'CREATE TABLE IF NOT EXISTS tg_messages (chat TEXT, id INTEGER, '
+        'topic INTEGER, date INTEGER, author TEXT, author_name TEXT, '
+        'text TEXT, reply_to INTEGER, out INTEGER, sha256 TEXT, '
+        'PRIMARY KEY (chat, id))',
+    'CREATE INDEX IF NOT EXISTS tg_messages_file ON tg_messages (sha256)',
+    'CREATE TABLE IF NOT EXISTS tg_chats (chat TEXT PRIMARY KEY, kind TEXT, '
+        'title TEXT)',
+    'CREATE TABLE IF NOT EXISTS tg_people (person TEXT PRIMARY KEY, name TEXT)',
+    // The collection's catalog (XprsCollectionBook's): files by reference.
+    'CREATE TABLE IF NOT EXISTS xprs_refs (path TEXT PRIMARY KEY, '
+        'size INTEGER, sha256 BLOB, since_generation INTEGER, dir TEXT)',
+    'CREATE INDEX IF NOT EXISTS xprs_refs_sha ON xprs_refs (sha256)',
+    'CREATE INDEX IF NOT EXISTS xprs_refs_dir ON xprs_refs (dir, path)',
+  ];
+
+  /// Opens the archive at [path], making it when it is not there yet.
+  /// [secret]: the profile's store secret for this path (null: a plain
+  /// profile). [signKey]: the collection's own secret key (hex or nsec).
+  static Future<TelegramArchive> open(String path,
+      {String? secret, required String signKey}) async {
+    final a = TelegramArchive._(path, secret, parseSecretKey(signKey));
+    if (!await File(path).exists()) {
+      await File(path).parent.create(recursive: true);
+      await a._describe();
+    }
+    final w = await startStoreWorker(path, secret, _makeWriter,
+        name: 'tg-archive');
+    final opened = w == null ? null : await w.call('open', hexOf(a._signer));
+    if (opened is! List || opened.first != true) {
+      w?.close();
+      throw StateError('the Telegram archive would not open');
+    }
+    a._w = w;
+    return a;
+  }
+
+  /// A new archive, made a collection: the descriptor entry the collection
+  /// book writes, signed by the collection's key.
+  Future<void> _describe() async {
+    final tmp = await Directory.systemTemp.createTemp('xprs_tg_');
+    try {
+      final d = File('${tmp.path}/collection.json');
+      await d.writeAsString(jsonEncode({
+        'format': 'xprs-collection/1',
+        'name': name,
+        'description': 'Telegram, as this device received it',
+      }));
+      final z = await ZxArchive.create(
+          path, [ZxSource(d.path, storedAs: _descriptor)],
+          options: ZxOptions(signKey: hexOf(_signer), password: _secret));
+      await z.close();
+    } catch (e) {
+      // A collection without its descriptor still keeps everything.
+      LogService.instance.add('Telegram archive: no descriptor ($e)');
+    } finally {
+      await tmp.delete(recursive: true);
+    }
+  }
+
+  /// A new secret key for the collection (hex).
+  static String newKey() => hexOf(generateSecretKey());
+
+  static String hexOf(List<int> b) =>
+      b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+
+  /// The reader for this isolate: read only, never a commit, never a
+  /// compaction (the history is signed).
+  ZxSqlDb? _read() {
+    if (_reader != null) return _reader;
+    // Not readable: not tried again on every lookup, only once the writer
+    // has written again.
+    if (_unreadable) return null;
+    try {
+      // Small caches: it answers keyed lookups and reads a picture's pieces
+      // once, on the screens' isolate.
+      return _reader = ZxSqlDb.open(path,
+          password: _secret,
+          readOnly: true,
+          create: false,
+          scryptLog2N: 1,
+          pageCacheBytes: 1 << 20,
+          blockCacheBytes: 1 << 20);
+    } catch (e) {
+      LogService.instance.add('Telegram archive: not readable ($e)');
+      _unreadable = true;
+      return null;
+    }
+  }
+
+  // ── reading ─────────────────────────────────────────────────────────────
+
+  /// The token (`file:<sha256>.<ext>`) of the file Telegram knows as [tg]
+  /// (`photo.<id>` / `document.<id>`), when it is kept already.
+  String? tokenOfTelegram(String tg) {
+    final db = _read();
+    if (db == null) return null;
+    final r = db.select(
+        'SELECT m.sha256 AS s, m.ext AS e FROM tg_file_ids t '
+        'JOIN media m ON m.sha256 = t.sha256 WHERE t.tg = ? LIMIT 1',
+        [tg]);
+    if (r.isEmpty) return null;
+    return 'file:${r.first['s']}.${r.first['e']}';
+  }
+
+  /// How many files it keeps, and their bytes (counted once, then again
+  /// only after a file was kept).
+  (int, int) fileCount() => _count ??= _countNow();
+  (int, int)? _count;
+
+  (int, int) _countNow() {
+    final db = _read();
+    if (db == null) return (0, 0);
+    final r = db.select(
+        'SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM media LIMIT 1');
+    return r.isEmpty ? (0, 0) : (r.first['n'] as int, r.first['b'] as int);
+  }
+
+  /// How many messages name the file [sha] (base64url SHA-256).
+  int messagesWith(String sha) {
+    final db = _read();
+    if (db == null) return 0;
+    final r = db.select(
+        'SELECT COUNT(*) AS n FROM tg_messages WHERE sha256 = ?', [sha]);
+    return r.isEmpty ? 0 : r.first['n'] as int;
+  }
+
+  /// The messages of [chat] kept here, newest first, at most [max].
+  List<Map<String, Object?>> messagesOf(String chat, {int max = 50}) {
+    final db = _read();
+    if (db == null) return const [];
+    return [
+      for (final r in db.select(
+          'SELECT * FROM tg_messages WHERE chat = ? ORDER BY id DESC LIMIT ?',
+          [chat, max]))
+        {for (final c in r.keys) c: r[c]}
+    ];
+  }
+
+  @override
+  int? sizeOf(String key) {
+    final db = _read();
+    if (db == null) return null;
+    final r = db.select('SELECT size FROM media WHERE sha256 = ? LIMIT 1', [key]);
+    return r.isEmpty ? null : r.first['size'] as int;
+  }
+
+  @override
+  MediaMeta? metaOf(String key) {
+    final db = _read();
+    if (db == null) return null;
+    final r = db.select(
+        'SELECT sha1, ext, name, size, first_seen FROM media '
+        'WHERE sha256 = ? LIMIT 1',
+        [key]);
+    if (r.isEmpty) return null;
+    final row = r.first;
+    final seen = (row['first_seen'] as int?) ?? 0;
+    final name = row['name'] as String?;
+    return MediaMeta(
+        sha256: key,
+        sha1: row['sha1'] as String?,
+        ext: (row['ext'] as String?) ?? '',
+        name: (name == null || name.isEmpty) ? null : name,
+        size: row['size'] as int,
+        firstSeenMs: seen,
+        lastSeenMs: seen,
+        hasScreenshot: false);
+  }
+
+  @override
+  Uint8List? readRange(String key, int offset, int length) {
+    final db = _read();
+    if (db == null || offset < 0 || length <= 0) return null;
+    final row = db.select('SELECT size, blob FROM media WHERE sha256 = ? LIMIT 1', [key]);
+    if (row.isEmpty) return null;
+    final size = row.first['size'] as int, blob = row.first['blob'] as int;
+    if (offset >= size) return null;
+    const part = MediaArchive.partSize;
+    final end = (offset + length).clamp(0, size);
+    final out = BytesBuilder(copy: false);
+    for (final r in db.select(
+        'SELECT n, data FROM media_part WHERE blob = ? AND n >= ? AND n <= ? '
+        'ORDER BY n',
+        [blob, offset ~/ part, (end - 1) ~/ part])) {
+      final base = (r['n'] as int) * part;
+      final data = r['data'] as Uint8List;
+      final from = (offset - base).clamp(0, data.length);
+      final to = (end - base).clamp(0, data.length);
+      if (to > from) out.add(Uint8List.sublistView(data, from, to));
+    }
+    return out.takeBytes();
+  }
+
+  // ── writing: one worker isolate ─────────────────────────────────────────
+
+  StoreWorker? _w;
+
+  /// Per-minute counters (performance.md 8.1): files and bytes kept, and the
+  /// worker's own time, drained into the host's `perf:` line.
+  static int keptFiles = 0, keptBytes = 0, _workerUs = 0;
+  static Map<String, int> drainCost() {
+    final m = {'files': keptFiles, 'bytes': keptBytes, 'workerMs': _workerUs ~/ 1000};
+    keptFiles = keptBytes = _workerUs = 0;
+    return m;
+  }
+
+  /// One operation on the worker: its answer, or a StateError when it
+  /// failed or the worker is gone. Answers come as `[result, micros]`.
+  Future<Object?> _call(String op, [Object? arg]) async {
+    final w = _w;
+    if (w == null || !w.alive) throw StateError('the Telegram archive is closed');
+    final r = await w.call(op, arg);
+    if (r is! List || r.length != 2) throw StateError('$op failed');
+    _workerUs += r[1] as int;
+    return r[0];
+  }
+
+  Future<void> _tail = Future<void>.value();
+
+  /// Runs [op] after every write queued before it (one file at a time).
+  Future<T> _serial<T>(Future<T> Function() op) {
+    final run = _tail.then((_) => op());
+    _tail = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  /// Keeps one file: [source] hands its bytes over piece by piece (it
+  /// returns false when the file could not be had whole). Stored once by its
+  /// SHA-256 whatever else already named it; [tg] remembered for it. Answers
+  /// the token, or null when nothing was kept.
+  ///
+  /// The bytes go to the worker one part at a time, the next only once the
+  /// last is written: the worker hashes, cuts and writes; this isolate only
+  /// passes them on.
+  ///
+  /// [path] is where the collection lists it (chat/topic/date-name), and
+  /// [tags] what the collection says of it.
+  Future<String?> keep({
+    required String tg,
+    required String ext,
+    required String name,
+    required String mime,
+    required String path,
+    String caption = '',
+    List<String> tags = const [],
+    required Future<bool> Function(Future<bool> Function(Uint8List part) onPart)
+        source,
+  }) =>
+      _serial(() async {
+        final had = tokenOfTelegram(tg);
+        if (had != null) return had;
+        try {
+          await _call('begin');
+        } catch (e) {
+          LogService.instance.add('Telegram archive: a file not kept ($e)');
+          return null;
+        }
+        var whole = false;
+        try {
+          whole = await source((b) async {
+            await _call('part', b);
+            return true;
+          });
+        } catch (e) {
+          LogService.instance.add('Telegram archive: a file failed ($e)');
+        }
+        if (!whole) {
+          LogService.instance.add('Telegram archive: a file came short, not kept');
+        }
+        Object? r;
+        try {
+          r = await _call('end', [
+            whole, tg, ext, name, mime, path, caption, jsonEncode(tags),
+          ]);
+        } catch (e) {
+          LogService.instance.add('Telegram archive: a file not kept ($e)');
+        }
+        if (r is! List) return null;
+        _count = null;
+        _unreadable = false;
+        keptFiles++;
+        keptBytes += r[1] as int;
+        final token = r[0] as String;
+        // Here now: whoever waits for it (a bubble) is told, as when bytes
+        // land in the media store.
+        final dot = token.lastIndexOf('.');
+        MediaArchive.holderPut(
+            token.substring(5, dot), r[1] as int, token.substring(dot + 1));
+        return token;
+      });
+
+  final List<TelegramArchivedMessage> _pending = [];
+  final Map<String, (String, String)> _chats = {};
+  final Map<String, String> _people = {};
+  Timer? _flushSoon;
+
+  /// Keeps a message; written with the others of its burst, in one commit
+  /// two seconds after the first (or at once past 200).
+  void noteMessage(TelegramArchivedMessage m) {
+    _pending.add(m);
+    if (_pending.length >= 200) {
+      unawaited(flush());
+    } else {
+      _flushSoon ??= Timer(const Duration(seconds: 2), () => unawaited(flush()));
+    }
+  }
+
+  /// Keeps a chat's name and kind (written with the next messages).
+  void noteChat(String chat, String kind, String title) =>
+      _chats[chat] = (kind, title);
+
+  /// Keeps a person's name (written with the next messages).
+  void notePerson(String person, String name) => _people[person] = name;
+
+  /// Writes what was noted, in one commit.
+  Future<void> flush() {
+    _flushSoon?.cancel();
+    _flushSoon = null;
+    if (_pending.isEmpty && _chats.isEmpty && _people.isEmpty) {
+      return Future.value();
+    }
+    final msgs = [
+      for (final m in _pending)
+        [
+          m.chat, m.id, m.topic, m.date.millisecondsSinceEpoch, m.author,
+          m.authorName, m.text, m.replyTo, m.out ? 1 : 0, m.fileSha,
+        ]
+    ];
+    _pending.clear();
+    final chats = [for (final e in _chats.entries) [e.key, e.value.$1, e.value.$2]];
+    _chats.clear();
+    final people = [for (final e in _people.entries) [e.key, e.value]];
+    _people.clear();
+    return _serial(() async {
+      try {
+        await _call('rows', [chats, people, msgs]);
+        _unreadable = false;
+      } catch (e) {
+        LogService.instance.add('Telegram archive: messages not kept ($e)');
+      }
+    });
+  }
+
+  /// Writes what is pending and closes.
+  Future<void> close() async {
+    await flush();
+    await _tail;
+    _w?.close();
+    _w = null;
+    _reader?.dispose();
+    _reader = null;
+  }
+
+  static String _dirOf(String path) {
+    final i = path.lastIndexOf('/');
+    return i < 0 ? '' : path.substring(0, i + 1);
+  }
+
+  static String _b64u(List<int> b) => base64Url.encode(b).replaceAll('=', '');
+}
+
+/// Pieces written per commit while a file streams in (8 MiB).
+const _piecesPerCommit = 32;
+
+StoreWorkerTarget? _makeWriter(String path, String? secret) =>
+    _ArchiveWriter(path, secret);
+
+/// The writer, in the `tg-archive` worker: one file streaming in at a time
+/// (hashed and cut into pieces here), and the message rows. Every answer is
+/// `[result, micros]`; a failure answers null (StoreWorker logs it).
+class _ArchiveWriter implements StoreWorkerTarget {
+  _ArchiveWriter(this.path, this.secret);
+  final String path;
+  final String? secret;
+  ZxSqlDb? _db;
+
+  var _blob = 0, _size = 0, _n = 0, _inTxn = 0;
+  DigestSink? _s256, _s1;
+  Sink<List<int>>? _h256, _h1;
+  var _carry = BytesBuilder(copy: false);
+
+  @override
+  Object? handle(String op, Object? arg) {
+    final sw = Stopwatch()..start();
+    final r = _run(op, arg);
+    return [r, sw.elapsedMicroseconds];
+  }
+
+  Object? _run(String op, Object? arg) {
+    if (op == 'open') {
+      final db = ZxSqlDb.open(path,
+          password: secret,
+          create: true,
+          systemTables: true,
+          scryptLog2N: 1,
+          options: ZxDbStoreOptions(
+              signer: parseSecretKey(arg as String), scryptLog2N: 1));
+      for (final q in TelegramArchive._schema) {
+        db.execute(q);
+      }
+      _db = db;
+      return true;
+    }
+    final db = _db!;
+    switch (op) {
+      case 'begin':
+        if (_inTxn > 0) _abandon(db);
+        final top = db.select('SELECT MAX(blob) AS b FROM media_part LIMIT 1');
+        _blob = ((top.isEmpty ? null : top.first['b']) as int? ?? 0) + 1;
+        _size = _n = _inTxn = 0;
+        _carry = BytesBuilder(copy: false);
+        _s256 = DigestSink();
+        _s1 = DigestSink();
+        _h256 = crypto.sha256.startChunkedConversion(_s256!);
+        _h1 = crypto.sha1.startChunkedConversion(_s1!);
+        return true;
+      case 'part':
+        final b = arg as Uint8List;
+        _h256!.add(b);
+        _h1!.add(b);
+        _size += b.length;
+        _carry.add(b);
+        const part = MediaArchive.partSize;
+        if (_carry.length >= part) {
+          final all = _carry.takeBytes();
+          var at = 0;
+          for (; at + part <= all.length; at += part) {
+            _piece(db, Uint8List.sublistView(all, at, at + part));
+          }
+          _carry = BytesBuilder(copy: false)..add(Uint8List.sublistView(all, at));
+        }
+        return true;
+      case 'end':
+        final a = arg as List<Object?>;
+        final whole = a[0] as bool;
+        final tg = a[1] as String, ext = a[2] as String, name = a[3] as String;
+        final mime = a[4] as String, at = a[5] as String;
+        final caption = a[6] as String, tags = a[7] as String;
+        if (whole && _carry.isNotEmpty) _piece(db, _carry.takeBytes());
+        _h256!.close();
+        _h1!.close();
+        if (!whole || _size == 0) {
+          _abandon(db);
+          return false;
+        }
+        if (_inTxn > 0) db.execute('COMMIT');
+        _inTxn = 0;
+        final sha = TelegramArchive._b64u(_s256!.value!.bytes);
+        final shaBytes = Uint8List.fromList(_s256!.value!.bytes);
+        db.transaction(() {
+          final there =
+              db.select('SELECT 1 FROM media WHERE sha256 = ? LIMIT 1', [sha]);
+          if (there.isNotEmpty) {
+            // The same bytes under another Telegram id: kept once.
+            db.execute('DELETE FROM media_part WHERE blob = ?', [_blob]);
+          } else {
+            db.execute(
+                'INSERT INTO media (sha256, blob, sha1, ext, mime, name, size, '
+                'first_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                  sha, _blob, TelegramArchive._b64u(_s1!.value!.bytes), ext,
+                  mime, name, _size, DateTime.now().millisecondsSinceEpoch,
+                ]);
+            db.execute(
+                'INSERT OR REPLACE INTO zx_meta '
+                '(sha256, path, size, title, description, mime, tags) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [shaBytes, at, _size, name, caption, mime, tags]);
+          }
+          db.execute('INSERT OR REPLACE INTO tg_file_ids (tg, sha256) VALUES (?, ?)',
+              [tg, sha]);
+          db.execute(
+              'INSERT OR IGNORE INTO xprs_refs (path, size, sha256, dir) '
+              'VALUES (?, ?, ?, ?)',
+              [at, _size, shaBytes, TelegramArchive._dirOf(at)]);
+        });
+        return ['file:$sha.$ext', _size];
+      case 'rows':
+        final a = arg as List<Object?>;
+        db.transaction(() {
+          for (final c in a[0] as List) {
+            db.execute(
+                'INSERT OR REPLACE INTO tg_chats (chat, kind, title) VALUES (?, ?, ?)',
+                c as List<Object?>);
+          }
+          for (final p in a[1] as List) {
+            db.execute('INSERT OR REPLACE INTO tg_people (person, name) VALUES (?, ?)',
+                p as List<Object?>);
+          }
+          for (final m in a[2] as List) {
+            db.execute(
+                'INSERT OR REPLACE INTO tg_messages (chat, id, topic, date, author, '
+                'author_name, text, reply_to, out, sha256) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                m as List<Object?>);
+          }
+        });
+        return true;
+    }
+    throw StateError('unknown $op');
+  }
+
+  void _piece(ZxSqlDb db, Uint8List b) {
+    if (_inTxn == 0) db.execute('BEGIN');
+    db.execute('INSERT OR REPLACE INTO media_part (blob, n, data) VALUES (?, ?, ?)',
+        [_blob, _n++, b]);
+    if (++_inTxn >= _piecesPerCommit) {
+      db.execute('COMMIT');
+      _inTxn = 0;
+    }
+  }
+
+  void _abandon(ZxSqlDb db) {
+    if (_inTxn > 0) db.execute('ROLLBACK');
+    _inTxn = 0;
+    db.execute('DELETE FROM media_part WHERE blob = ?', [_blob]);
+  }
+
+  @override
+  void close() {
+    final db = _db;
+    if (db == null) return;
+    if (_inTxn > 0) _abandon(db);
+    db.dispose();
+    _db = null;
+  }
+}

@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:file/file.dart';
 
 import 'package:crypto/crypto.dart' as crypto;
+import '../../util/digest_sink.dart';
 
 import 'package:reticulum/reticulum.dart' show PieceMask, RangedFileSource;
 import '../../platform/fs.dart';
@@ -70,14 +71,6 @@ class _HashEntry {
 }
 
 /// Catches the single [crypto.Digest] emitted by a chunked sha256 conversion.
-class _DigestCatcher implements Sink<crypto.Digest> {
-  crypto.Digest? value;
-  @override
-  void add(crypto.Digest data) => value = data;
-  @override
-  void close() {}
-}
-
 /// A hash-cache entry as it crosses to a worker isolate: (size, mtimeMs, sha).
 typedef _Cached = (int, int, String);
 
@@ -239,7 +232,7 @@ class DiskFolderSource implements RangedFileSource {
   /// regardless of file size (the old readAsBytesSync loaded the whole file;
   /// over a big shared tree that was the out-of-memory).
   static String _hashFile(File f) {
-    final catcher = _DigestCatcher();
+    final catcher = DigestSink();
     final input = crypto.sha256.startChunkedConversion(catcher);
     final raf = f.openSync();
     try {

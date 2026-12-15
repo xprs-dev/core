@@ -1,0 +1,73 @@
+/*
+ * No Telegram archive in a browser (the bridge does not run there): the
+ * same API, keeping nothing.
+ */
+import 'dart:typed_data';
+
+import 'package:reticulum/reticulum.dart' show MediaHolder, MediaMeta;
+
+class TelegramArchivedMessage {
+  const TelegramArchivedMessage({
+    required this.chat,
+    required this.id,
+    required this.date,
+    this.topic,
+    this.author = '',
+    this.authorName = '',
+    this.text = '',
+    this.replyTo,
+    this.out = false,
+    this.fileSha = '',
+  });
+  final String chat;
+  final int id;
+  final DateTime date;
+  final int? topic;
+  final String author;
+  final String authorName;
+  final String text;
+  final int? replyTo;
+  final bool out;
+  final String fileSha;
+}
+
+class TelegramArchive implements MediaHolder {
+  TelegramArchive._(this.path);
+  final String path;
+  static const name = 'Telegram';
+  static String newKey() => '';
+  static Map<String, int> drainCost() => const {};
+
+  static Future<TelegramArchive> open(String path,
+          {String? secret, required String signKey}) async =>
+      TelegramArchive._(path);
+
+  String? tokenOfTelegram(String tg) => null;
+  (int, int) fileCount() => (0, 0);
+  int messagesWith(String sha) => 0;
+  List<Map<String, Object?>> messagesOf(String chat, {int max = 50}) =>
+      const [];
+  @override
+  int? sizeOf(String key) => null;
+  @override
+  Uint8List? readRange(String key, int offset, int length) => null;
+  @override
+  MediaMeta? metaOf(String key) => null;
+  Future<String?> keep({
+    required String tg,
+    required String ext,
+    required String name,
+    required String mime,
+    required String path,
+    String caption = '',
+    List<String> tags = const [],
+    required Future<bool> Function(Future<bool> Function(Uint8List part) onPart)
+        source,
+  }) async =>
+      null;
+  void noteMessage(TelegramArchivedMessage m) {}
+  void noteChat(String chat, String kind, String title) {}
+  void notePerson(String person, String name) {}
+  Future<void> flush() async {}
+  Future<void> close() async {}
+}
