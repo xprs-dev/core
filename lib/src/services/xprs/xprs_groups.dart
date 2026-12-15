@@ -684,6 +684,9 @@ class XprsGroups {
     // Offers awaiting an acceptance: callsign -> the grant that made them.
     final offered = <String, ({String id, XprsRole role, int ts})>{};
     var nextChange = 0;
+    // 10.10: a station is the group of its own open rooms; only an `X5` is a
+    // closed group with a member list (26).
+    final openRooms = !group.startsWith('X5');
 
     for (final a in live) {
       final isAdmin = a.signer == group;
@@ -720,6 +723,21 @@ class XprsGroups {
           final holds = roles[c] == XprsRole.member ||
               roles[c] == XprsRole.mod ||
               roles[c] == XprsRole.admin;
+          if (openRooms && !sub && role == XprsRole.member) {
+            // 10.10: in a station's open rooms a grant without `role:` makes
+            // somebody an ordinary visitor again: it lifts a revocation, ends
+            // a moderator's role or withdraws an appointment not yet
+            // accepted. It admits nobody to anything, so it is no invitation,
+            // and only the admin's counts. (TANK2's station dismissed a
+            // moderator so, and the person's phone asked them at every start
+            // to join a "group" that was a station.)
+            if (!isAdmin) continue;
+            roles.remove(c);
+            offered.remove(c);
+            suspended.remove(c);
+            away.remove(c);
+            continue;
+          }
           if (modGrant && holds) continue;
           if (holds && !sub) {
             // 10.3: the admin's grant to somebody who already holds a place
