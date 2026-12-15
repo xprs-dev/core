@@ -548,7 +548,8 @@ class XprsTelegram {
       var n = 0;
       for (final m in msgs) {
         // Ours from here already, under the identifier Chat drew it with.
-        if (m.out && _get(_kSent(key, m.id)) != null) continue;
+        // Not by `out`: Saved Messages does not mark our own as outgoing.
+        if (_get(_kSent(key, m.id)) != null) continue;
         if (_onMessage(m, history: true)) n++;
       }
       LogService.instance.add('Telegram: history of $key, $n messages');
