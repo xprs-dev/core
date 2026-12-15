@@ -77,6 +77,15 @@ class TelegramArchivedMessage {
   final String wire;
 }
 
+/// What [TelegramArchive.clear] did: the bytes freed, the files deleted,
+/// and the conversations (chat, topic) whose messages went.
+class TelegramCleared {
+  const TelegramCleared(this.freed, this.files, this.talk);
+  final int freed;
+  final int files;
+  final List<(String, int?)> talk;
+}
+
 class TelegramArchive implements MediaHolder {
   TelegramArchive._(this.path, this._secret, this._signer);
 
@@ -206,6 +215,24 @@ class TelegramArchive implements MediaHolder {
       return r.isEmpty ? null : (r.first['chat'] as String, r.first['id'] as int);
     } catch (_) {
       return null; // written before identifiers were kept
+    }
+  }
+
+  /// The packet Telegram message [id] of [chat] was said as, or null.
+  String? wireOf(String chat, int id) {
+    for (final m in _pending) {
+      if (m.chat == chat && m.id == id && m.wire.isNotEmpty) return m.wire;
+    }
+    final db = _read();
+    if (db == null) return null;
+    try {
+      final r = db.select(
+          'SELECT wire FROM tg_messages WHERE chat = ? AND id = ? LIMIT 1',
+          [chat, id]);
+      final w = r.isEmpty ? null : r.first['wire'] as String?;
+      return w == null || w.isEmpty ? null : w;
+    } catch (_) {
+      return null; // written before packets were kept
     }
   }
 
@@ -487,6 +514,56 @@ class TelegramArchive implements MediaHolder {
     });
   }
 
+  /// What it holds: `file_bytes` (the archive on disk), `messages`,
+  /// `chats`, `files` and `files_bytes`, and of those the files longer than
+  /// [bigBytes] (`big_files`, `big_bytes`). Counted on the worker.
+  ///
+  /// Not queued behind the files being written: it only reads.
+  Future<Map<String, int>> storage({required int bigBytes}) async {
+    try {
+      final r = await _call('stats', bigBytes);
+      return {for (final e in (r as Map).entries) '${e.key}': e.value as int};
+    } catch (e) {
+      LogService.instance.add('Telegram archive: not counted ($e)');
+      return const {};
+    }
+  }
+
+  /// Deletes what was asked, on the worker, and compacts the archive so the
+  /// space is free: every file ([files]), or the files longer than
+  /// [filesOver]; every message ([messages]); everything, chat and people
+  /// names too ([everything]); the messages of every group ([groups]). A
+  /// message keeps its words when its file goes. Answers the bytes freed and
+  /// the conversations ([TelegramCleared.talk]) whose messages went.
+  Future<TelegramCleared> clear(
+      {int? filesOver,
+      bool files = false,
+      bool messages = false,
+      bool everything = false,
+      bool groups = false}) async {
+    await flush();
+    return _serial(() async {
+      Object? r;
+      try {
+        r = await _call('clear', [
+          filesOver ?? -1, files || everything, messages || everything,
+          everything, groups,
+        ]);
+      } catch (e) {
+        LogService.instance.add('Telegram archive: not cleared ($e)');
+      }
+      // Rewritten by the compaction: read again from the new file.
+      _reader?.dispose();
+      _reader = null;
+      _unreadable = false;
+      _count = null;
+      if (r is! List) return const TelegramCleared(0, 0, []);
+      return TelegramCleared(r[0] as int, r[1] as int, [
+        for (final t in r[2] as List) ((t as List)[0] as String, t[1] as int?)
+      ]);
+    });
+  }
+
   /// Writes what is pending and closes.
   Future<void> close() async {
     await flush();
@@ -632,6 +709,87 @@ class _ArchiveWriter implements StoreWorkerTarget {
               [at, _size, shaBytes, TelegramArchive._dirOf(at)]);
         });
         return ['file:$sha.$ext', _size];
+      case 'stats':
+        final big = arg as int;
+        int one(String q, [List<Object?> p = const []]) {
+          final r = db.select(q, p);
+          return r.isEmpty ? 0 : (r.first.values.first as int? ?? 0);
+        }
+        return {
+          'file_bytes': db.stats().fileBytes,
+          'messages': one('SELECT COUNT(*) AS n FROM tg_messages LIMIT 1'),
+          'chats': one('SELECT COUNT(*) AS n FROM tg_chats LIMIT 1'),
+          'files': one('SELECT COUNT(*) AS n FROM media LIMIT 1'),
+          'files_bytes':
+              one('SELECT COALESCE(SUM(size), 0) AS b FROM media LIMIT 1'),
+          'big_files': one(
+              'SELECT COUNT(*) AS n FROM media WHERE size > ? LIMIT 1', [big]),
+          'big_bytes': one(
+              'SELECT COALESCE(SUM(size), 0) AS b FROM media WHERE size > ? '
+              'LIMIT 1',
+              [big]),
+        };
+      case 'clear':
+        final a = arg as List<Object?>;
+        final over = a[0] as int;
+        final allFiles = a[1] as bool, msgs = a[2] as bool;
+        final all = a[3] as bool, groups = a[4] as bool;
+        final before = db.stats().fileBytes;
+        var gone = 0;
+        final talk = <List<Object?>>[];
+        // A page of files at a time: what is deleted leaves the next page.
+        while (allFiles || over >= 0) {
+          final rows = db.select(
+              'SELECT sha256, blob FROM media WHERE size > ? LIMIT 200',
+              [allFiles ? -1 : over]);
+          if (rows.isEmpty) break;
+          for (final r in rows) {
+            final sha = r['sha256'] as String;
+            final key = base64Url.decode(base64Url.normalize(sha));
+            // One file per commit: its pieces can be many megabytes.
+            db.transaction(() {
+              db.execute('DELETE FROM media_part WHERE blob = ?', [r['blob']]);
+              db.execute('DELETE FROM media WHERE sha256 = ?', [sha]);
+              db.execute('DELETE FROM tg_file_ids WHERE sha256 = ?', [sha]);
+              db.execute('DELETE FROM zx_meta WHERE sha256 = ?', [key]);
+              db.execute('DELETE FROM xprs_refs WHERE sha256 = ?', [key]);
+              // The message stays, without its file.
+              db.execute("UPDATE tg_messages SET sha256 = '' WHERE sha256 = ?",
+                  [sha]);
+            });
+            gone++;
+          }
+        }
+        // The conversations a clear touches: a few hundred at most (one per
+        // chat and topic), bounded all the same.
+        const talkMax = 5000;
+        if (groups && !msgs) {
+          // A group's chat is `c<id>` or `ch<id>`; a person's `u<id>`.
+          for (final r in db.select(
+              'SELECT DISTINCT chat, topic FROM tg_messages '
+              "WHERE chat LIKE 'c%' LIMIT ?",
+              [talkMax])) {
+            talk.add([r['chat'], r['topic']]);
+          }
+          db.execute("DELETE FROM tg_messages WHERE chat LIKE 'c%'");
+        }
+        if (msgs) {
+          for (final r in db.select(
+              'SELECT DISTINCT chat, topic FROM tg_messages LIMIT ?',
+              [talkMax])) {
+            talk.add([r['chat'], r['topic']]);
+          }
+          db.execute('DELETE FROM tg_messages');
+        }
+        if (all) {
+          db.execute('DELETE FROM tg_chats');
+          db.execute('DELETE FROM tg_people');
+        }
+        // The space back: the store rewritten without what was deleted
+        // (and sealed again with the collection's key).
+        db.maybeCompact(force: true);
+        final freed = before - db.stats().fileBytes;
+        return [freed < 0 ? 0 : freed, gone, talk];
       case 'rows':
         final a = arg as List<Object?>;
         db.transaction(() {

@@ -35,6 +35,13 @@ class TelegramArchivedMessage {
   final String mid;
 }
 
+class TelegramCleared {
+  const TelegramCleared(this.freed, this.files, this.talk);
+  final int freed;
+  final int files;
+  final List<(String, int?)> talk;
+}
+
 class TelegramArchive implements MediaHolder {
   TelegramArchive._(this.path);
   final String path;
@@ -47,6 +54,7 @@ class TelegramArchive implements MediaHolder {
       TelegramArchive._(path);
 
   (String, int)? messageOf(String mid) => null;
+  String? wireOf(String chat, int id) => null;
   List<(int, String, bool)> saidOf(String chat, int? topic, {int max = 50}) =>
       const [];
   String? tokenOfTelegram(String tg) => null;
@@ -76,5 +84,13 @@ class TelegramArchive implements MediaHolder {
   void noteChat(String chat, String kind, String title) {}
   void notePerson(String person, String name) {}
   Future<void> flush() async {}
+  Future<Map<String, int>> storage({required int bigBytes}) async => const {};
+  Future<TelegramCleared> clear(
+          {int? filesOver,
+          bool files = false,
+          bool messages = false,
+          bool everything = false,
+          bool groups = false}) async =>
+      const TelegramCleared(0, 0, []);
   Future<void> close() async {}
 }

@@ -45,6 +45,8 @@ import '../../../profile/storage_paths.dart';
 import '../../../storage/store_db.dart';
 import '../../../util/observable.dart';
 import '../../log_service.dart';
+import '../../media/media_fetch.dart';
+import '../../media/media_ref_index.dart';
 import '../../mesh/mesh_courier.dart';
 import '../../receive/core_state.dart';
 import '../../receive/packet_gateway.dart';
@@ -936,6 +938,23 @@ class XprsTelegram {
         return false;
       }
     }
+    // Said before: said again as it was, the same packet and identifier.
+    // Built afresh it could differ (its file fetched since, the station's
+    // name known now) and stand beside the first in Chat as another message.
+    final said = archive?.wireOf(m.chat, m.id);
+    if (said != null) {
+      final q = XprsPacket.parse(said);
+      if (q != null) {
+        final id = xprsIdentifier(q);
+        _remember(id, m.chat, m.id, m.topic);
+        if (history) WappDelivery.instance.asHistory(id);
+        if (m.out || chat.isSelf) WappDelivery.instance.asOwn(id);
+        PacketGateway.instance.receiveInternet(
+            call, Uint8List.fromList(utf8.encode(said)),
+            bearer: 'telegram');
+        return true;
+      }
+    }
     final r = m.replyTo == null ? null : _idOf['${m.chat}/${m.replyTo}'];
     final p = packetFor(m, chat,
         author: a.peers[m.from],
@@ -1110,7 +1129,11 @@ class XprsTelegram {
             return onPart(b);
           });
         });
-    if (t == null) _fileFailed.add(_tgFileId(f));
+    if (t == null) {
+      _fileFailed.add(_tgFileId(f));
+    } else {
+      _bump(); // what the archive holds changed (Bridges > Telegram > Storage)
+    }
     return t != null;
   }
 
@@ -1145,7 +1168,14 @@ class XprsTelegram {
     });
     if (!await done.future || !identical(_acct, a)) return null;
     final token = archive.tokenOfTelegram(_tgFileId(f));
-    if (token != null) _describe(m, c, f, msgId, token);
+    // Described once: a message that named its file (or one described
+    // before, fetched again after the cache was cleared) needs no t:file.
+    final sha = token == null ? null : MediaRef.parse(token)?.sha256;
+    if (token != null &&
+        sha != null &&
+        MediaRefIndex.instance.describe(sha)?.msg != msgId) {
+      _describe(m, c, f, msgId, token);
+    }
     return token;
   }
 
@@ -1428,6 +1458,113 @@ class XprsTelegram {
     };
   }
 
+  /// A file this long or longer is "large" on the storage page.
+  static const largeFile = 20 * 1024 * 1024;
+
+  /// What this bridge keeps on the device (Bridges > Telegram > Storage):
+  /// the archive's figures ([TelegramArchive.storage]) and the files its
+  /// messages carry that are not here yet (`missing`, `missing_bytes`).
+  Future<Map<String, int>> storage() async {
+    final a = _archive;
+    final kept = a == null
+        ? const <String, int>{}
+        : await a.storage(bigBytes: largeFile);
+    var missing = 0, missingBytes = 0;
+    for (final m in _notHere()) {
+      missing++;
+      missingBytes += m.size ?? 0;
+    }
+    return {...kept, 'missing': missing, 'missing_bytes': missingBytes};
+  }
+
+  /// The files Telegram messages carry that are not on this device: never
+  /// fetched (over the automatic limit), or deleted from the archive since.
+  List<MediaAttachment> _notHere() => [
+        for (final m in MediaRefIndex.instance.undescribed(fromPrefix: 'TG'))
+          if (m.file == null || _archive?.sizeOf(m.file!.sha256) == null) m
+      ];
+
+  /// Fetches every file in [_notHere], each through the one door
+  /// ([MediaFetch.wantOfMessage]) and one after the other (the connector's
+  /// queue). Answers how many were asked for.
+  int fetchAll() {
+    final all = _notHere();
+    for (final m in all) {
+      unawaited(MediaFetch.instance.wantOfMessage(m.msg, userTapped: true));
+    }
+    LogService.instance.add('Telegram: ${all.length} files asked for');
+    return all.length;
+  }
+
+  /// Deletes from the archive what was asked (TelegramArchive.clear). The
+  /// messages handed to Chat stay there; a file deleted is fetched from
+  /// Telegram again when it is next wanted.
+  Future<String?> clearStorage(
+      {int? filesOver,
+      bool files = false,
+      bool messages = false,
+      bool everything = false}) async {
+    final a = _archive;
+    if (a == null) return 'the Telegram archive is not open';
+    final r = await a.clear(
+        filesOver: filesOver,
+        files: files,
+        messages: messages,
+        everything: everything);
+    if (messages || everything) _forgetSaid(r.talk);
+    LogService.instance.add('Telegram: storage cleared, ${r.files} files, '
+        '${r.freed} bytes freed');
+    _bump();
+    return null;
+  }
+
+  /// Takes every group out of Chat and deletes what this device keeps of
+  /// them: their messages in the archive and in the spool. Chat drops the
+  /// rooms of groups no longer shown (it is told the names changed). A group
+  /// switched on again comes back from Telegram.
+  Future<String?> forgetGroups() async {
+    _loadShown();
+    final keys = {..._shown};
+    final a = _archive;
+    final r = a == null ? null : await a.clear(groups: true);
+    final calls = <String>{};
+    for (final k in keys) {
+      final c = telegramCallOf(k);
+      if (c != null) calls.add(c);
+      for (final t in (_topics[k] ?? const <int, String>{}).keys) {
+        final tc = telegramCallOf(k, topic: t);
+        if (tc != null) calls.add(tc);
+      }
+    }
+    for (final (chat, topic) in r?.talk ?? const <(String, int?)>[]) {
+      final c = telegramCallOf(chat, topic: topic);
+      if (c != null) calls.add(c);
+    }
+    _shown.clear();
+    _put(_kShown, jsonEncode(<String>[]));
+    _forgetSaid([for (final c in calls) (telegramPeerOf(c) ?? '', null)]);
+    var gone = 0;
+    for (final c in calls) {
+      gone += XprsArchive.instance.forgetGroup(c);
+    }
+    LogService.instance.add('Telegram: ${keys.length} groups taken out of '
+        'Chat, ${calls.length} conversations forgotten ($gone kept packets)');
+    CoreState.instance.changed(CoreState.names);
+    _bump();
+    return null;
+  }
+
+  /// Forgets what was handed over for these chats, so what comes next is
+  /// said afresh (history fetched again, identifiers not taken as known).
+  void _forgetSaid(List<(String, int?)> talk) {
+    for (final (chat, _) in talk) {
+      if (chat.isEmpty) continue;
+      _historyAt.removeWhere((k, _) => k == chat || k.startsWith('$chat/'));
+      _idOf.removeWhere((k, _) => k.startsWith('$chat/'));
+      _tgOf.removeWhere((_, v) => v.$1 == chat);
+    }
+  }
+
   /// One act, as the Bridges page or the admin API sends it. Returns why it
   /// was refused, or null.
   Future<String?> act(Map<String, dynamic> b) async {
@@ -1448,6 +1585,18 @@ class XprsTelegram {
         final n = int.tryParse('${b['bytes'] ?? ''}');
         if (n == null || n < 0) return 'a size in bytes is needed';
         autoFileBytes = n;
+        return null;
+      case 'telegram.clear':
+        final over = int.tryParse('${b['files_over'] ?? ''}');
+        return clearStorage(
+            filesOver: over,
+            files: b['files'] == true,
+            messages: b['messages'] == true,
+            everything: b['everything'] == true);
+      case 'telegram.groups.clear':
+        return forgetGroups();
+      case 'telegram.fetch_all':
+        fetchAll();
         return null;
       case 'telegram.cancel':
         await _stop();

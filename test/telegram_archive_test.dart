@@ -176,4 +176,65 @@ void main() {
     expect(a.saidOf('ch1', null, max: 2).map((e) => e.$1), [4, 3]);
     expect(a.saidOf('u5', null), isEmpty, reason: 'no packet kept for it');
   });
+
+  test('it says what it holds, and deletes by what was asked, keeping '
+      'the rest', () async {
+    Future<String> file(String tg, int n) async => (await a.keep(
+        tg: tg, ext: 'bin', name: '', mime: 'application/octet-stream',
+        path: 'Hams/$tg', source: parts(noise(n, n))))!;
+    final small = await file('document.1', 3000);
+    final big = await file('document.2', 90000);
+    String sha(String t) => t.substring(5, 5 + 43);
+    a.noteChat('ch1', 'group', 'Hams');
+    a.notePerson('u2', 'Ann');
+    a.noteMessage(TelegramArchivedMessage(
+        chat: 'ch1', id: 1, date: DateTime.utc(2026, 12, 15), topic: 2,
+        text: 'big', fileSha: sha(big)));
+    a.noteMessage(TelegramArchivedMessage(
+        chat: 'u2', id: 2, date: DateTime.utc(2026, 12, 15), text: 'hi'));
+    await a.flush();
+    final s0 = await a.storage(bigBytes: 50000);
+    expect(s0['files'], 2);
+    expect(s0['files_bytes'], 93000);
+    expect(s0['big_files'], 1);
+    expect(s0['big_bytes'], 90000);
+    expect(s0['messages'], 2);
+    expect(s0['chats'], 1);
+    expect(s0['file_bytes'], greaterThan(0));
+
+    // The large files go; the messages, and the small file, stay.
+    final r = await a.clear(filesOver: 50000);
+    expect(r.files, 1);
+    expect(a.sizeOf(sha(big)), isNull);
+    expect(a.tokenOfTelegram('document.2'), isNull,
+        reason: 'fetched again when next wanted');
+    expect(a.sizeOf(sha(small)), 3000);
+    expect(a.messagesOf('ch1').single['text'], 'big');
+    expect(a.messagesWith(sha(big)), 0);
+    expect(a.fileCount(), (1, 3000));
+
+    // The groups' messages go, a person's stay; each conversation named.
+    final g = await a.clear(groups: true);
+    expect(g.talk, [('ch1', 2)]);
+    expect(a.messagesOf('ch1'), isEmpty);
+    expect(a.messagesOf('u2').single['text'], 'hi');
+
+    // Everything: no files, no messages, no names. Still a working archive.
+    await a.clear(everything: true);
+    final s1 = await a.storage(bigBytes: 50000);
+    expect([s1['files'], s1['messages'], s1['chats']], [0, 0, 0]);
+    expect(await file('document.3', 500), startsWith('file:'));
+  });
+
+  test('a message said before is found by its chat and id, as it was said',
+      () async {
+    a.noteMessage(TelegramArchivedMessage(
+        chat: 'ch1', id: 7, date: DateTime.utc(2026, 12, 15),
+        wire: 't:message f:TG1H d:X1TEST m:first'));
+    expect(a.wireOf('ch1', 7), 't:message f:TG1H d:X1TEST m:first',
+        reason: 'still waiting to be written');
+    await a.flush();
+    expect(a.wireOf('ch1', 7), 't:message f:TG1H d:X1TEST m:first');
+    expect(a.wireOf('ch1', 8), isNull);
+  });
 }

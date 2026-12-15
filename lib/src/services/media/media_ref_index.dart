@@ -207,6 +207,35 @@ class MediaRefIndex {
     }
   }
 
+  /// The messages from callsigns starting with [fromPrefix] that carry a
+  /// file without naming it, newest first, at most [max]: each with the
+  /// file once it was described.
+  List<MediaAttachment> undescribed({String fromPrefix = '', int max = 500}) {
+    final db = _db;
+    if (db == null) return const [];
+    try {
+      return [
+        for (final r in db.select(
+            'SELECT u.msg AS msg, u.size AS size, u.name AS name, '
+            'u.fromc AS fromc, o.sha AS sha, o.ext AS ext '
+            'FROM media_undescribed u LEFT JOIN media_refs o '
+            "ON o.msg = u.msg AND o.role = 'original' "
+            'WHERE u.fromc LIKE ? ORDER BY u.ts DESC LIMIT ?',
+            ['$fromPrefix%', max]))
+          MediaAttachment(
+              msg: r['msg'] as String,
+              size: r['size'] as int?,
+              name: r['name'] as String?,
+              from: r['fromc'] as String,
+              file: r['sha'] == null
+                  ? null
+                  : MediaRef.parse('file:${r['sha']}.${r['ext']}'))
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   /// What is known about [sha] (43-char base64url or 64-hex). Null when the
   /// hash was never described — an old message with only a `sz:` hint, say.
   MediaRefInfo? describe(String sha) {

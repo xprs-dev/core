@@ -331,6 +331,10 @@ class MediaFetch {
             bleOnly: false,
             maxMb: PreferencesService.instanceSync?.mediaAutoMaxMb ?? 10,
             userTapped: userTapped);
+    // A connector on this device that brought a message carrying this file
+    // (a bridge whose network still holds it): asked first, as it costs no
+    // radio. It answers through the store, as every lane does.
+    if (chosen != MediaLane.wait) _askConnector(ref);
     final station = _stationOf[ref.sha256];
     if (station != null) {
       // Listed by a station on a visit: its own link carries it, and its
@@ -536,6 +540,25 @@ class MediaFetch {
   }
 
   final Map<String, Future<MediaRef?>> _messageInflight = {};
+
+  /// The connector that brought the message carrying [ref], asked for its
+  /// file ([XprsFileServer.fileOfMessage]); bytes reported under the file.
+  void _askConnector(MediaRef ref) {
+    final msg = MediaRefIndex.instance.describe(ref.sha256)?.msg ?? '';
+    if (msg.isEmpty || _connectorAsked.contains(ref.sha256)) return;
+    final get = XprsFileServer.instance.fileOfMessage(msg);
+    if (get == null) return;
+    _connectorAsked.add(ref.sha256);
+    unawaited(get((received, total) {
+      _visitBytes[ref.sha256] = (received, total);
+      noteBytes(ref.sha256);
+    }).catchError((Object _) => null).whenComplete(() {
+      _visitBytes.remove(ref.sha256);
+      _connectorAsked.remove(ref.sha256);
+    }));
+  }
+
+  final Set<String> _connectorAsked = {};
   MediaRefInfo? originalOf(String previewSha) =>
       MediaRefIndex.instance.originalOf(previewSha);
 

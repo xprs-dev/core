@@ -100,4 +100,27 @@ void main() {
         bearer: 'telegram');
     expect(MediaFetch.instance.attachmentOf(xprsIdentifier(p))?.size, 41943040);
   });
+
+  test('the files a network\'s messages carry and are not named yet, listed',
+      () {
+    for (final (mid, from) in [('aa0001', 'TG42'), ('aa0002', 'X1ABCD')]) {
+      MediaRefIndex.instance.note(
+          pk({
+            't': 'message', 'f': from, 'd': 'X1TEST',
+            'ts': '2026-12-15_03:04:05', 'size': '9', 'name': 'x.zip',
+          }),
+          msgId: mid);
+    }
+    var l = MediaRefIndex.instance.undescribed(fromPrefix: 'TG');
+    expect([for (final m in l) m.msg], ['aa0001']);
+    expect(l.single.file, isNull);
+    MediaRefIndex.instance.note(
+        pk({
+          't': 'file', 'f': 'TG42', 'd': 'X1TEST', 'ts': '2026-12-15_03:04:05',
+          'r': 'aa0001', 'file': '$sha.zip', 'size': '9',
+        }),
+        msgId: 'ffff01');
+    l = MediaRefIndex.instance.undescribed(fromPrefix: 'TG');
+    expect(l.single.file?.token, 'file:$sha.zip');
+  });
 }
