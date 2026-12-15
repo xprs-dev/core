@@ -8,10 +8,17 @@
  *    two-step password) and keeps the session in `telegram.zx` in the
  *    profile's folder, encrypted with the profile when the profile is. The
  *    session never leaves this device and nothing here exports it;
- *  - hands every new message of a person, a bot or a group the account is in
- *    to the receive door as a message from that chat (`TG<id>`, `TG<id>G`,
- *    `TG<id>H`, telegram_ids.dart), unsigned, on bearer `telegram`, so Chat
- *    shows it like any other conversation. Broadcast channels are left out;
+ *  - hands every new message of a person or a bot, and of the groups the
+ *    person chose (Bridges, or opening one in Chat), to the receive door as
+ *    a message from that chat (`TG<id>`, `TG<id>G`, `TG<id>H`,
+ *    telegram_ids.dart), unsigned, on bearer `telegram`, so Chat shows it
+ *    like any other conversation. Broadcast channels are left out; a group
+ *    nobody chose stays out of Chat, and one switched off is dropped from it
+ *    (Chat asks `hal_xprs_station`, answered by [XprsMonitor.foreignStation]);
+ *  - brings a conversation's recent messages when Chat opens it (the history
+ *    cue, [XprsFetch.foreignHistory]), marked as history so nothing rings;
+ *  - names the topic of each message in a group split into topics, and
+ *    keeps a reply in its topic;
  *  - carries what the person writes to such an address to Telegram instead
  *    of the air ([XprsSend.foreignSend]); nothing addressed to Telegram is
  *    ever aired ([XprsPublisher] drops it);
@@ -38,10 +45,14 @@ import '../../../profile/storage_paths.dart';
 import '../../../storage/store_db.dart';
 import '../../../util/observable.dart';
 import '../../log_service.dart';
+import '../../receive/core_state.dart';
 import '../../receive/packet_gateway.dart';
+import '../../receive/wapp_delivery.dart';
 import '../../xprs/xprs_archive.dart';
+import '../../xprs/xprs_fetch.dart';
 import '../../xprs/xprs_id.dart';
 import '../../xprs/xprs_lxmf_bridge.dart';
+import '../../xprs/xprs_monitor.dart';
 import '../../xprs/xprs_names.dart';
 import '../../xprs/xprs_outbox.dart';
 import '../../xprs/xprs_packet.dart';
@@ -103,13 +114,33 @@ class XprsTelegram {
 
   /// §5 identifiers of messages carried each way, with the Telegram message
   /// they are, so a reply on one side is a reply on the other. Bounded.
-  final Map<String, (String, int)> _tgOf = {};
+  final Map<String, (String, int, int?)> _tgOf = {};
   final Map<String, String> _idOf = {};
 
   /// What we just sent, so Telegram's copy of it is not shown twice.
   final List<(String, String, int)> _echo = [];
 
+  /// The groups whose messages come to Chat, by peer key (`c<id>`,
+  /// `ch<id>`): the person chooses them. Persons and bots always come.
+  final Set<String> _shown = {};
+  bool _shownLoaded = false;
+
+  /// When each chat's history was last fetched (ms), so reopening a room
+  /// does not fetch it again at once.
+  final Map<String, int> _historyAt = {};
+
+  /// Topic titles of the groups split into topics, by peer key.
+  final Map<String, Map<int, String>> _topics = {};
+
+  /// Messages fetched when a conversation is opened.
+  static const int historyLimit = 50;
+
+  /// Not fetched again for the same chat within this.
+  static const Duration historyAgain = Duration(minutes: 5);
+
   static const String _kSession = 'session';
+  static const String _kShown = 'shown';
+  static String _kSent(String chat, int msg) => 'sent.$chat/$msg';
   static String _kPhoto(int id) => 'photo.$id';
 
   void _bump() => revision.value++;
@@ -178,6 +209,8 @@ class XprsTelegram {
     _started = true;
     XprsSend.foreignSend['telegram'] = _send;
     XprsNames.foreign['telegram'] = _find;
+    XprsFetch.foreignHistory['telegram'] = _wantHistory;
+    XprsMonitor.foreignStation['telegram'] = stationOf;
     ProfileService.instance.activeProfileNotifier.addListener(_onSwitch);
     unawaited(_resume());
   }
@@ -189,6 +222,10 @@ class XprsTelegram {
     } catch (_) {}
     _db = null;
     _failedPath = null;
+    _shown.clear();
+    _shownLoaded = false;
+    _historyAt.clear();
+    _topics.clear();
     unawaited(_resume());
   }
 
@@ -405,11 +442,12 @@ class XprsTelegram {
       final dialogs = await a.dialogs(limit: 100);
       _learn();
       if (first) {
-        // A new link: the latest word of the most recent conversations, so
-        // they are on the rail at once rather than at their next message.
+        // A new link: the latest word of the most recent conversations with
+        // people, so they are on the rail at once rather than at their next
+        // message. Groups come only when the person chooses them.
         var n = 0;
         for (final (p, last) in dialogs) {
-          if (last == null || !_carried(p)) continue;
+          if (last == null || p.kind != PeerKind.user) continue;
           _onMessage(last);
           if (++n >= 30) break;
         }
@@ -422,6 +460,116 @@ class XprsTelegram {
 
   /// Persons, bots and groups; a broadcast channel is somebody's news feed.
   static bool _carried(TgPeer p) => p.kind == PeerKind.user || p.isGroup;
+
+  void _loadShown() {
+    if (_shownLoaded) return;
+    final v = _get(_kShown);
+    _shownLoaded = _db != null;
+    _shown.clear();
+    if (v == null) return;
+    try {
+      _shown.addAll((jsonDecode(v) as List).map((e) => '$e'));
+    } catch (_) {}
+  }
+
+  /// Whether this chat's messages come to Chat: a person or a bot always, a
+  /// group when the person chose it.
+  bool _delivers(String key) {
+    if (key.startsWith('u')) return true;
+    _loadShown();
+    return _shown.contains(key);
+  }
+
+  /// Show the group [call] in Chat, or take it out. Taking it out drops its
+  /// room there too: Chat is told the names changed and asks again.
+  String? setShown(String call, bool on) {
+    final key = telegramPeerOf(call);
+    if (key == null || key.startsWith('u')) return 'not a Telegram group';
+    _loadShown();
+    final changed = on ? _shown.add(key) : _shown.remove(key);
+    if (!changed) return null;
+    _put(_kShown, jsonEncode(_shown.toList()..sort()));
+    CoreState.instance.changed(CoreState.names);
+    _bump();
+    // Shown now: its recent messages, so the room is there at once.
+    if (on) {
+      _historyAt.remove(key);
+      _wantHistory(call.trim().toUpperCase());
+    }
+    return null;
+  }
+
+  /// [XprsMonitor]'s hook: what this account knows of [call], and whether
+  /// its messages come here at all.
+  Map<String, dynamic>? stationOf(String call) {
+    final key = telegramPeerOf(call);
+    if (key == null) return null;
+    final p = _byCall[call];
+    // Not known yet whether a group was chosen (no store open): say
+    // nothing, so nobody drops a room on a guess.
+    if (!key.startsWith('u')) {
+      _loadShown();
+      if (!_shownLoaded) return null;
+    }
+    return {
+      'call': call,
+      'kind': 'foreign:telegram',
+      if (p != null) 'name': p.isSelf ? 'TG:Saved Messages' : 'TG:${p.title}',
+      'carried': _delivers(key),
+    };
+  }
+
+  /// [XprsFetch]'s hook: Chat opened [call]. Its recent messages, once per
+  /// [historyAgain]. Opening a group is choosing it.
+  bool _wantHistory(String call) {
+    final a = _acct;
+    final key = telegramPeerOf(call);
+    if (a == null || key == null) return false;
+    final p = a.peers[key];
+    if (p == null || !_carried(p)) return false;
+    if (!_delivers(key)) {
+      setShown(call, true); // fetches, below, through this same hook
+      return true;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - (_historyAt[key] ?? 0) < historyAgain.inMilliseconds) {
+      return false;
+    }
+    _historyAt[key] = now;
+    unawaited(_fetchHistory(a, key));
+    return true;
+  }
+
+  Future<void> _fetchHistory(TgAccount a, String key) async {
+    try {
+      final msgs = await a.history(key, limit: historyLimit);
+      final p = a.peers[key];
+      if (p != null && p.isForum) await _topicsOf(a, key);
+      var n = 0;
+      for (final m in msgs) {
+        // Ours from here already, under the identifier Chat drew it with.
+        if (m.out && _get(_kSent(key, m.id)) != null) continue;
+        if (_onMessage(m, history: true)) n++;
+      }
+      LogService.instance.add('Telegram: history of $key, $n messages');
+    } catch (e) {
+      _historyAt.remove(key);
+      LogService.instance.add('Telegram: history of $key failed: $e');
+    }
+  }
+
+  /// The topic titles of a group split into topics, fetched once.
+  Future<Map<int, String>> _topicsOf(TgAccount a, String key) async {
+    final had = _topics[key];
+    if (had != null) return had;
+    var t = <int, String>{};
+    try {
+      t = await a.topics(key);
+    } catch (e) {
+      LogService.instance.add('Telegram: topics of $key failed: $e');
+    }
+    return _topics[key] = t;
+  }
 
   void _saveLater() {
     _saveSoon ??= Timer(const Duration(seconds: 2), _saveNow);
@@ -488,24 +636,38 @@ class XprsTelegram {
 
   // ── messages in ────────────────────────────────────────────────────────
 
-  void _onMessage(TgMessage m) {
+  /// One Telegram message to the receive door; [history]: fetched because
+  /// the conversation was opened, so nothing rings. True when handed over.
+  bool _onMessage(TgMessage m, {bool history = false}) {
     final a = _acct;
-    if (a == null) return;
+    if (a == null) return false;
     final chat = a.peers[m.chat];
-    if (chat == null || !_carried(chat)) return;
+    if (chat == null || !_carried(chat)) return false;
+    if (!history && !_delivers(chat.key)) return false;
     final call = telegramCallOf(m.chat);
-    if (call == null) return;
+    if (call == null) return false;
     final mine = XprsSelf.instance.forPeer(call);
     final self = mine.isNotEmpty ? mine : XprsArchive.instance.selfCallsign;
-    if (self.isEmpty) return;
+    if (self.isEmpty) return false;
     _byCall[call] ??= chat;
-    if (m.out) {
+    String? topic;
+    if (chat.isForum) {
+      final titles = _topics[chat.key];
+      if (titles == null) {
+        // The titles first, then this message under its topic.
+        unawaited(_topicsOf(a, chat.key)
+            .then((_) => _onMessage(m, history: history)));
+        return true;
+      }
+      topic = titles[m.topic ?? 1] ?? (m.topic == null ? 'General' : null);
+    }
+    if (m.out && !history) {
       final now = DateTime.now().millisecondsSinceEpoch;
       _echo.removeWhere((e) => now - e.$3 > 120000);
       final i = _echo.indexWhere((e) => e.$1 == m.chat && e.$2 == m.text);
       if (i >= 0) {
         _echo.removeAt(i);
-        return;
+        return false;
       }
     }
     final r = m.replyTo == null ? null : _idOf['${m.chat}/${m.replyTo}'];
@@ -513,25 +675,31 @@ class XprsTelegram {
         author: a.peers[m.from],
         self: self,
         via: XprsArchive.instance.archiverName,
-        replyId: r);
-    if (p == null) return;
-    _remember(xprsIdentifier(p), m.chat, m.id);
+        replyId: r,
+        topic: topic);
+    if (p == null) return false;
+    final id = xprsIdentifier(p);
+    _remember(id, m.chat, m.id, m.topic);
+    if (history) WappDelivery.instance.asHistory(id);
     delivered++;
     PacketGateway.instance.receiveInternet(
         call, Uint8List.fromList(utf8.encode(p.encode())),
         bearer: 'telegram');
+    return true;
   }
 
   /// A Telegram message as the packet the receive door takes: from the
   /// chat's address to [self], unsigned, `zmid:` the message's own name
   /// there, `via:` the station that translated it (XPRS.md 9.11.5). In a
-  /// group the author's name leads the words; what the person wrote from
-  /// another Telegram app is marked as theirs. Null for nothing to show.
+  /// group the author's name leads the words, after the [topic] in a group
+  /// split into topics; what the person wrote from another Telegram app is
+  /// marked as theirs. Null for nothing to show.
   static XprsPacket? packetFor(TgMessage m, TgPeer chat,
       {TgPeer? author,
       required String self,
       String via = '',
-      String? replyId}) {
+      String? replyId,
+      String? topic}) {
     final call = telegramCallOf(m.chat);
     if (call == null || self.isEmpty) return null;
     final media = switch (m.media) {
@@ -547,6 +715,7 @@ class XprsTelegram {
     } else if (chat.kind != PeerKind.user) {
       text = '${author?.title ?? 'Someone'}: $text';
     }
+    if (topic != null && topic.isNotEmpty) text = '$topic › $text';
     return _packet({
       't': 'message',
       'f': call,
@@ -559,8 +728,8 @@ class XprsTelegram {
     });
   }
 
-  void _remember(String id, String chat, int msg) {
-    _tgOf[id] = (chat, msg);
+  void _remember(String id, String chat, int msg, [int? topic]) {
+    _tgOf[id] = (chat, msg, topic);
     _idOf['$chat/$msg'] = id;
     while (_tgOf.length > 4000) {
       final k = _tgOf.keys.first;
@@ -594,12 +763,20 @@ class XprsTelegram {
     if (a == null || key == null || text.isEmpty) return false;
     if (a.peers[key] == null) return false;
     final reply = _tgOf[replyTo];
+    final inChat = reply != null && reply.$1 == key;
+    // Writing to a group is choosing it.
+    if (!key.startsWith('u')) setShown(to, true);
     _echo.add((key, XprsLxmfBridge.textOf(text), DateTime.now().millisecondsSinceEpoch));
     unawaited(() async {
       try {
         final msg = await a.send(key, XprsLxmfBridge.textOf(text),
-            replyTo: reply != null && reply.$1 == key ? reply.$2 : null);
-        if (msg != null) _remember(id, key, msg);
+            replyTo: inChat ? reply.$2 : null,
+            topic: inChat ? reply.$3 : null);
+        if (msg != null) {
+          _remember(id, key, msg, inChat ? reply.$3 : null);
+          // Kept, so the history fetched later does not show it twice.
+          _put(_kSent(key, msg), id);
+        }
         // Telegram has it: the tick (delivered to the account's servers).
         XprsOutbox.instance.noteReceipt(id, state: 'ack', peer: to);
         sent++;
@@ -610,6 +787,24 @@ class XprsTelegram {
       _bump();
     }());
     return true;
+  }
+
+  /// Tests: chats as if the account had listed them, by peer key (`u<id>`,
+  /// `c<id>`, `ch<id>`).
+  void debugChats(List<({String key, String title, bool forum})> chats) {
+    for (final c in chats) {
+      final kind = c.key.startsWith('ch')
+          ? PeerKind.channel
+          : c.key.startsWith('c')
+              ? PeerKind.chat
+              : PeerKind.user;
+      final id = int.parse(c.key.replaceFirst(RegExp('^[a-z]+'), ''));
+      final p = TgPeer(kind, id, 1, c.title,
+          isGroup: kind != PeerKind.user, isForum: c.forum);
+      final call = telegramCallOf(p.key);
+      if (call != null) _byCall[call] = p;
+    }
+    _bump();
   }
 
   // ── the finder ─────────────────────────────────────────────────────────
@@ -643,13 +838,24 @@ class XprsTelegram {
     final a = _acct;
     final me = a?.selfId == null ? null : a!.peers['u${a.selfId}'];
     var people = 0, groups = 0;
-    for (final p in _byCall.values) {
+    final chats = <Map<String, Object>>[];
+    for (final e in _byCall.entries) {
+      final p = e.value;
       if (p.kind == PeerKind.user) {
         if (p.isContact) people++;
       } else {
         groups++;
+        chats.add({
+          'call': e.key,
+          'name': p.title,
+          'shown': _delivers(p.key),
+          if (p.isForum) 'topics': true,
+        });
       }
     }
+    chats.sort((x, y) => '${x['name']}'
+        .toLowerCase()
+        .compareTo('${y['name']}'.toLowerCase()));
     return {
       'status': status.name,
       if (error != null) 'error': error,
@@ -665,6 +871,7 @@ class XprsTelegram {
       },
       'contacts': people,
       'groups': groups,
+      'chats': chats,
       'delivered': delivered,
       'sent': sent,
       'failed': sendFailed,
@@ -685,6 +892,8 @@ class XprsTelegram {
         return enterCode('${b['code'] ?? ''}');
       case 'telegram.password':
         return enterPassword('${b['password'] ?? ''}');
+      case 'telegram.show':
+        return setShown('${b['call'] ?? ''}', b['on'] == true);
       case 'telegram.cancel':
         await _stop();
         await _resume();

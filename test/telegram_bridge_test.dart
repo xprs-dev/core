@@ -1,18 +1,22 @@
 // The person's own Telegram account in XPRS conversations
 // (app/docs/plan-telegram.md, step 1): addresses, the packet a Telegram
 // message becomes, the way out, and nothing to Telegram on the air.
+import 'dart:io';
+
 import 'package:mtproto/mtproto.dart';
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/receive/wapp_delivery.dart';
 import 'package:xprs_core/src/services/bridges/telegram/telegram_ids.dart';
 import 'package:xprs_core/src/services/bridges/telegram/xprs_telegram.dart';
 import 'package:xprs_core/src/services/xprs/xprs_callsign.dart';
+import 'package:xprs_core/src/services/xprs/xprs_fetch.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_index.dart';
 import 'package:xprs_core/src/services/xprs/xprs_names.dart';
 import 'package:xprs_core/src/services/xprs/xprs_presence.dart';
 import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
 
 TgMessage msg(String chat, String from, String text,
-        {bool out = false, String? media}) =>
+        {bool out = false, String? media, int? topic}) =>
     TgMessage(
         chat: chat,
         from: from,
@@ -20,6 +24,7 @@ TgMessage msg(String chat, String from, String text,
         date: DateTime.utc(2026, 12, 15, 3, 4, 5),
         text: text,
         out: out,
+        topic: topic,
         media: media);
 
 void main() {
@@ -108,5 +113,61 @@ void main() {
     expect(rows.first['call'], 'TG555666777');
     expect(rows.first['nick'], 'TG:Bob Smith');
     expect(XprsNames.find(query: 'tg:bo', kind: 'group'), isEmpty);
+  });
+
+  test('in a group split into topics the topic comes first', () {
+    final grp = TgPeer(PeerKind.channel, 1234567890, 9, 'Radio school',
+        isGroup: true, isForum: true);
+    final ann = TgPeer(PeerKind.user, 42424242, 1, 'Ann');
+    final p = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u42424242', 'Bem vindos', topic: 5), grp,
+        author: ann, self: 'X1TEST', topic: 'Antennas')!;
+    expect(p['m'], 'Antennas › Ann: Bem vindos');
+  });
+
+  test('groups are chosen, kept, and a person always comes', () {
+    final dir = Directory.systemTemp.createTempSync('tg_shown');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    XprsTelegram open() =>
+        XprsTelegram()..pathOf = () => '${dir.path}/telegram.zx';
+    final tg = open();
+    expect(tg.stationOf('TG555666777')!['carried'], isTrue);
+    expect(tg.stationOf('TG1234567890H')!['carried'], isFalse);
+    expect(tg.stationOf('TG1234567890H')!['kind'], 'foreign:telegram');
+    expect(tg.setShown('TG1234567890H', true), isNull);
+    expect(tg.stationOf('TG1234567890H')!['carried'], isTrue);
+    expect(tg.setShown('TG555666777', true), isNotNull); // a person
+    // Kept in the profile's store: a restart remembers the choice.
+    expect(open().stationOf('TG1234567890H')!['carried'], isTrue);
+    expect(tg.setShown('TG1234567890H', false), isNull);
+    expect(open().stationOf('TG1234567890H')!['carried'], isFalse);
+    expect(tg.stationOf('X1TEST'), isNull);
+  });
+
+  test('a message fetched as history is delivered marked as history', () {
+    final rows = <Map<String, dynamic>>[];
+    WappDelivery.onPublish = (t, r) => rows.add(r);
+    addTearDown(() => WappDelivery.onPublish = null);
+    WappDelivery.instance.asHistory('abc123');
+    WappDelivery.instance
+        .deliverMessage(call: 'TG555666777', content: 'old', id: 'abc123');
+    WappDelivery.instance
+        .deliverMessage(call: 'TG555666777', content: 'new', id: 'abc124');
+    WappDelivery.instance
+        .deliverMessage(call: 'TG555666777', content: 'again', id: 'abc123');
+    expect(rows[0]['history'], isTrue);
+    expect(rows[1].containsKey('history'), isFalse);
+    expect(rows[2].containsKey('history'), isFalse); // once, then forgotten
+  });
+
+  test("a foreign conversation's history is asked of its bridge", () {
+    final asked = <String>[];
+    XprsFetch.foreignHistory['telegram'] = (c) {
+      asked.add(c);
+      return true;
+    };
+    addTearDown(() => XprsFetch.foreignHistory.remove('telegram'));
+    expect(XprsFetch.instance.requestStation('tg1234567890h'), isTrue);
+    expect(asked, ['TG1234567890H']);
   });
 }

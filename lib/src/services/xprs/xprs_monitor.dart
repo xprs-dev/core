@@ -1076,6 +1076,13 @@ class XprsMonitor {
     ]);
   }
 
+  /// Networks this device reaches over its own account (bridges/telegram):
+  /// what the bridge knows of one of their addresses, for [stationJson]
+  /// (`call`, `kind`, `name`, and `carried`: whether the bridge brings this
+  /// conversation's messages here at all). Set by the bridge when it starts.
+  static final Map<String, Map<String, dynamic>? Function(String call)>
+      foreignStation = {};
+
   /// One station, everything the monitor holds about it, as a flat object
   /// for `hal_xprs_station`: a wapp setting one station up reads its own
   /// facts back rather than walking every station's row for one line. Null
@@ -1084,6 +1091,9 @@ class XprsMonitor {
       {int? nowMs, bool forOwner = false}) {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final c = callsign.trim().toUpperCase();
+    final net = xprsNetworkOf(c);
+    final bridge = net == null ? null : foreignStation[net];
+    if (bridge != null) return bridge(c);
     final s = _stations[c];
     if (s == null) {
       final r = _recent[c];

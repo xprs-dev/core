@@ -94,6 +94,22 @@ class WappDelivery {
   /// and the LXMF lane (_admitToInbox) are held to it once.
   static int refusedProtocol = 0;
 
+  /// §5 identifiers of messages fetched as a conversation's history: said
+  /// earlier, brought in now because somebody opened the conversation (a
+  /// bridge reading its network's history). Delivered with `history: true`,
+  /// so a wapp files them where they were said without ringing or counting
+  /// them as unread. Bounded, oldest first out.
+  final Set<String> _history = {};
+
+  /// Mark [id] as history before it enters the receive door.
+  void asHistory(String id) {
+    if (id.isEmpty) return;
+    _history.add(id);
+    while (_history.length > 512) {
+      _history.remove(_history.first);
+    }
+  }
+
   /// Test seam: what was published, without standing up an engine.
   static void Function(String topic, Map<String, dynamic> row)? onPublish;
 
@@ -499,6 +515,7 @@ class WappDelivery {
         // sealed message carries in its envelope like a plain one (6.2).
         // Empty for a withdrawal, whose `r:` is in [remove].
         'r': remove.isEmpty ? r.trim().toLowerCase() : '',
+        if (id.isNotEmpty && _history.remove(id)) 'history': true,
       });
     return engines > 0 ? XprsDelivery.delivered : XprsDelivery.noSubscriber;
   }

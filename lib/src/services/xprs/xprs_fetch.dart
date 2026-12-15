@@ -45,6 +45,7 @@ import 'xprs_catchup.dart';
 import 'xprs_id.dart';
 import 'xprs_monitor.dart';
 import 'xprs_packet.dart';
+import 'xprs_presence.dart' show xprsNetworkOf;
 import 'xprs_publisher.dart';
 import 'xprs_vocab.dart';
 
@@ -105,8 +106,21 @@ class XprsFetch {
   /// Somebody wants [call]'s recent messages. Returns true when a fetch was
   /// opened; false when one is open already, one ran recently, the station
   /// is in earshot, or there is nobody to ask.
-  bool requestStation(String call, {String reason = ''}) =>
-      _request(call, _kMessage, reason: reason);
+  bool requestStation(String call, {String reason = ''}) {
+    // A chat on another network this device reads over its own account (a
+    // bridge): its history is that network's to give, not an archiver's.
+    final c = call.trim().toUpperCase();
+    final net = xprsNetworkOf(c);
+    final bridge = net == null ? null : foreignHistory[net];
+    if (bridge != null) return bridge(c);
+    return _request(call, _kMessage, reason: reason);
+  }
+
+  /// Networks whose conversations this device reads over its own account
+  /// (bridges/telegram), by the name [xprsNetworkOf] gives: fetch the recent
+  /// messages of [call] and hand them to the receive door. True when a fetch
+  /// was started. Set by the bridge when it starts.
+  static final Map<String, bool Function(String call)> foreignHistory = {};
 
   /// Somebody needs [call]'s key: a message waits sealed-to-be in this
   /// station's outbox (XprsKeyWait). XPRS.md 12.12.1: "a station resolving a
