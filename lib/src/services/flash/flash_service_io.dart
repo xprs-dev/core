@@ -996,7 +996,7 @@ Future<Map<String, Object>> runFlashJob(
       if ((result['project'] as String? ?? '').contains('xprs')) {
         progress({'message': 'Asking it who it is...'});
         final st = await readStationOverConsole(port,
-            cancelled: cancelled, log: (l) => progress({'log': l}));
+            cancelled: cancelled, log: (l) => progress({'log': l}), note: (m) => progress({'message': m}));
         result['station'] = st.toMap();
       }
       return result;
@@ -1056,7 +1056,7 @@ Future<Map<String, Object>> runFlashJob(
     if (owner != null) {
       progress({'phase': FlashPhase.claiming, 'message': 'Making it yours over the cable...'});
       final c = await claimOverConsole(port, owner,
-          cancelled: cancelled, log: (l) => progress({'log': l}));
+          cancelled: cancelled, log: (l) => progress({'log': l}), note: (m) => progress({'message': m}));
       result['claim'] = c.toMap();
     }
     if (job.setup.keys.isNotEmpty) {
@@ -1075,11 +1075,11 @@ Future<void> _setUpThenRestart(SerialPort port, EspRomLoader loader, _Job job,
     {int bootWaitMs = 0}) async {
   progress({'phase': FlashPhase.configuring, 'message': 'Writing its settings over the cable...'});
   final s = await setUpOverConsole(port, job.setup,
-      cancelled: cancelled, bootWaitMs: bootWaitMs, log: (l) => progress({'log': l}));
+      cancelled: cancelled, bootWaitMs: bootWaitMs, log: (l) => progress({'log': l}), note: (m) => progress({'message': m}));
   result['setup'] = s.toMap();
   progress({'message': 'Restarting it with its settings...'});
   await loader.hardReset();
-  final st = await readStationOverConsole(port, cancelled: cancelled, log: (l) => progress({'log': l}));
+  final st = await readStationOverConsole(port, cancelled: cancelled, log: (l) => progress({'log': l}), note: (m) => progress({'message': m}));
   result['station'] = st.toMap();
 }
 
@@ -1103,7 +1103,7 @@ Future<Map<String, Object>> _runSetup(SerialPort port, _Job job,
     } else {
       progress({'message': 'Restarting it...'});
       await loader.hardReset();
-      final st = await readStationOverConsole(port, cancelled: cancelled, log: (l) => progress({'log': l}));
+      final st = await readStationOverConsole(port, cancelled: cancelled, log: (l) => progress({'log': l}), note: (m) => progress({'message': m}));
       result['station'] = st.toMap();
     }
     return result;

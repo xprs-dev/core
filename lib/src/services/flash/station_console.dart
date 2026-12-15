@@ -75,11 +75,14 @@ Future<ConsoleClaim> claimOverConsole(
   bool Function()? cancelled,
   int bootWaitMs = 15000,
   int answerMs = 2000,
+  int startMaxMs = _startMaxMs,
   Future<void> Function(int ms)? sleep,
   void Function(String line)? log,
+  void Function(String message)? note,
 }) async {
   final c = _Console(port, cancelled ?? () => false,
-      sleep ?? (ms) => Future<void>.delayed(Duration(milliseconds: ms)), answerMs, log ?? (_) {});
+      sleep ?? (ms) => Future<void>.delayed(Duration(milliseconds: ms)), answerMs, log ?? (_) {},
+      startMaxMs: startMaxMs, note: note);
   try {
     return await c.claim(owner, bootWaitMs);
   } catch (e) {
@@ -150,11 +153,14 @@ Future<ConsoleStation> readStationOverConsole(
   bool Function()? cancelled,
   int bootWaitMs = 12000,
   int answerMs = 2000,
+  int startMaxMs = _startMaxMs,
   Future<void> Function(int ms)? sleep,
   void Function(String line)? log,
+  void Function(String message)? note,
 }) async {
   final c = _Console(port, cancelled ?? () => false,
-      sleep ?? (ms) => Future<void>.delayed(Duration(milliseconds: ms)), answerMs, log ?? (_) {});
+      sleep ?? (ms) => Future<void>.delayed(Duration(milliseconds: ms)), answerMs, log ?? (_) {},
+      startMaxMs: startMaxMs, note: note);
   try {
     return await c.read(bootWaitMs);
   } catch (e) {
@@ -280,11 +286,14 @@ Future<ConsoleSetupResult> setUpOverConsole(
   bool Function()? cancelled,
   int answerMs = 2000,
   int bootWaitMs = 0,
+  int startMaxMs = _startMaxMs,
   Future<void> Function(int ms)? sleep,
   void Function(String line)? log,
+  void Function(String message)? note,
 }) async {
   final c = _Console(port, cancelled ?? () => false,
-      sleep ?? (ms) => Future<void>.delayed(Duration(milliseconds: ms)), answerMs, log ?? (_) {});
+      sleep ?? (ms) => Future<void>.delayed(Duration(milliseconds: ms)), answerMs, log ?? (_) {},
+      startMaxMs: startMaxMs, note: note);
   try {
     return await c.setUp(setup, bootWaitMs);
   } catch (e) {
@@ -292,14 +301,22 @@ Future<ConsoleSetupResult> setUpOverConsole(
   }
 }
 
+/// How long a restarted board may take to finish booting. An ESP32-C3
+/// archiver with a full index took 143 s on the bench (X3SQS6, 0.7.11):
+/// its index loads at a higher priority than the rest of the boot.
+const int _startMaxMs = 300000;
+
 class _Console {
   final SerialPort port;
   final bool Function() cancelled;
   final Future<void> Function(int ms) sleep;
   final int answerMs;
   final void Function(String) _log;
+  final int startMaxMs;
+  final void Function(String message)? note;
   final int _t0 = DateTime.now().millisecondsSinceEpoch;
-  _Console(this.port, this.cancelled, this.sleep, this.answerMs, this._log);
+  _Console(this.port, this.cancelled, this.sleep, this.answerMs, this._log,
+      {this.startMaxMs = _startMaxMs, this.note});
 
   /// One line for the app log, with the time since the claim began: what
   /// a slow or failed claim is diagnosed from.
@@ -320,6 +337,38 @@ class _Console {
 
   static final _bannerCall = RegExp(r'callsign: ([A-Z0-9][A-Z0-9-]{3,11})');
   static final _stationUp = RegExp(r'XPRS station ([A-Z0-9][A-Z0-9-]{3,11})');
+  // The last line of a board's boot (heap_mark "after boot", every image
+  // since 0.6.0-beta.9), printed after its console task has started.
+  static final _bootDone = RegExp(r'heap after boot:');
+
+  /// After a restart: the banner, then the end of the boot, and only then
+  /// may anything be written. The banner comes in the first second, the
+  /// console task at the very end; in between the boot's splash steps read
+  /// the console and throw away what they read, so the end of a `cfg get
+  /// own1` reached the console as the keys O, W, N, 1 -- and W wipes the
+  /// station's archive (0.7.11 xprs_app.c, "scripted archive wipe").
+  /// False when the boot did not end in [startMaxMs]: nothing is written.
+  Future<bool> _awaitBoot(int bootWaitMs) async {
+    if (bootWaitMs <= 0) return true;
+    await _pump(bootWaitMs, until: () => _stationUp.hasMatch(_seen));
+    if (!_stationUp.hasMatch(_seen)) {
+      // No restart seen: a board that was running already reads its console.
+      log('no banner seen');
+      return true;
+    }
+    log('firmware up as $station');
+    if (!_bootDone.hasMatch(_seen)) {
+      note?.call('It is starting. Some boards take a few minutes...');
+      await _pump(startMaxMs, until: () => _bootDone.hasMatch(_seen));
+    }
+    if (!_bootDone.hasMatch(_seen)) {
+      log('still starting after ${startMaxMs ~/ 1000} s: nothing written');
+      return false;
+    }
+    log('started');
+    await sleep(800);
+    return true;
+  }
 
   Future<ConsoleClaim> claim(ConsoleOwner owner, int bootWaitMs) async {
     // The ROM loader may have raised the line rate; the firmware's console
@@ -329,9 +378,9 @@ class _Console {
     // Wait for the firmware, not the ROM: the app says "XPRS station X..."
     // once it is up, and its console task reads lines from then on. A
     // missed banner is not fatal; the first `cfg get` answers either way.
-    await _pump(bootWaitMs, until: () => _stationUp.hasMatch(_seen));
-    log(_stationUp.hasMatch(_seen) ? 'firmware up as $station' : 'no banner seen');
-    await sleep(800);
+    if (!await _awaitBoot(bootWaitMs)) {
+      return ConsoleClaim(station: station, why: 'the board did not finish starting');
+    }
 
     // Is anybody listening, and whose is it now?
     final now = await _ask('cfg get own1', RegExp(r'own1=(\S*)'), tries: 6);
@@ -363,9 +412,7 @@ class _Console {
 
   Future<ConsoleStation> read(int bootWaitMs) async {
     await port.setBaud(115200);
-    await _pump(bootWaitMs, until: () => _stationUp.hasMatch(_seen));
-    log(_stationUp.hasMatch(_seen) ? 'firmware up as $station' : 'no banner seen');
-    if (bootWaitMs > 0) await sleep(800);
+    if (!await _awaitBoot(bootWaitMs)) return ConsoleStation(station: station);
     final got = <String, String>{};
     for (final k in ['own1', 'own1c', 'name', 'ssid', 'wifi_on', 'tz', 'tz_auto', 'ap_on']) {
       final m = await _ask('cfg get $k', RegExp('(?:^|\\n)$k=([^\\r\\n]*)'), tries: k == 'own1' ? 4 : 2);
@@ -395,9 +442,8 @@ class _Console {
     final bad = setup.problem();
     if (bad != null) return ConsoleSetupResult(why: bad);
     await port.setBaud(115200);
-    if (bootWaitMs > 0) {
-      await _pump(bootWaitMs, until: () => _stationUp.hasMatch(_seen));
-      await sleep(800);
+    if (!await _awaitBoot(bootWaitMs)) {
+      return const ConsoleSetupResult(why: 'the board did not finish starting');
     }
     // Listening at all? (Opening a native USB port can restart the board,
     // which is then a few seconds from reading its console.)
