@@ -352,7 +352,19 @@ class EspRomLoader {
   /// other one with esptool's longer delay.
   Future<void> connect() async {
     onProgress?.call('syncing', 0, 0);
-    if (await _tryConnect()) return;
+    // A firmware that is running but not reading its input refuses the
+    // first write (Android: "short write" on a Hotwav with a C3 on 0.7.12).
+    // That is no answer, not the end: the reset below puts the ROM loader
+    // there, and the loader always reads.
+    var asItIs = false;
+    try {
+      asItIs = await _tryConnect();
+    } on EspCancelled {
+      rethrow;
+    } catch (e) {
+      log?.call('flash: the board took nothing as it was ($e); resetting it');
+    }
+    if (asItIs) return;
     final order = nativeUsb
         ? [_usbJtagReset, _classicReset, () => _classicReset(extraDelayMs: 500)]
         : [_classicReset, () => _classicReset(extraDelayMs: 500), _usbJtagReset];
