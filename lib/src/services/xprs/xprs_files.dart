@@ -32,6 +32,7 @@ import 'dart:async';
 import 'package:xprs_core/src/platform/core_host.dart';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
 import 'package:reticulum/reticulum.dart';
 
 import '../log_service.dart';
@@ -687,11 +688,14 @@ class XprsFileFetch {
     Duration timeout = defaultTimeout,
     Duration? acceptWithin,
     int exactSize = 0,
+    Iterable<String> lastResort = const [],
+    Duration? lastResortAfter,
   }) async {
     final sha = shaHex.toLowerCase();
     final existing = _waiting[sha];
     if (existing != null) {
       if (exactSize > 0) _wants[sha]?.exactSize = exactSize;
+      _wants[sha]?.addLastResort(lastResort);
       _askHolder(sha, archiver);
       return existing.future;
     }
@@ -701,11 +705,27 @@ class XprsFileFetch {
     }
     final done = Completer<String?>();
     _waiting[sha] = done;
-    _wants[sha] = _Want(selfCallsign, ext, off)..exactSize = exactSize;
+    final want = _Want(selfCallsign, ext, off)
+      ..exactSize = exactSize
+      ..addLastResort(lastResort);
+    _wants[sha] = want;
     if (destDir != null) _destDir[sha] = destDir;
     if (!_askHolder(sha, archiver)) {
-      _end(sha, 'could not be asked for');
-      return done.future;
+      // Nobody else to ask first: the last resort is the first.
+      if (!_releaseLastResort(sha)) {
+        _end(sha, 'could not be asked for');
+        return done.future;
+      }
+    }
+    // The last resort waits for the others (archiver.md, "Attachments of
+    // public messages"): asked when they have all refused, or when none of
+    // them has said it holds the file within [lastResortAfter].
+    if (want.lastResort.isNotEmpty) {
+      want.timers.add(Timer(lastResortAfter ?? lastResortGrace, () {
+        if (identical(_wants[sha], want) && want.accepted.isEmpty) {
+          _releaseLastResort(sha);
+        }
+      }));
     }
 
     Timer(timeout, () {
@@ -751,6 +771,13 @@ class XprsFileFetch {
     final h = holder.trim().toUpperCase();
     if (want == null || h.isEmpty) return false;
     if (want.asked.contains(h) || want.asked.length >= maxHolders) return false;
+    // A last resort is kept for later, also when another holder names it in
+    // `m:try`: an archiver's index names the sender's own device, and
+    // following that at once is asking the phone first again.
+    if (!want.released && want.lastResort.contains(h)) {
+      want.held[h] = (want.held[h] ?? false) || redirected;
+      return false;
+    }
     final p = XprsPacket.of({
       't': 'command',
       'f': want.self,
@@ -821,6 +848,28 @@ class XprsFileFetch {
       unawaited(XprsPublisher.instance.publishWire(wire));
     }));
     return true;
+  }
+
+  /// How long the other holders have to say they hold a file before the
+  /// last resort ([fetch]'s `lastResort`) is asked too.
+  static Duration lastResortGrace = const Duration(seconds: 45);
+
+  /// Ask the last-resort holders of [sha] now. False when there were none
+  /// left to ask.
+  bool _releaseLastResort(String sha) {
+    final want = _wants[sha];
+    if (want == null || want.released) return false;
+    want.released = true;
+    var any = false;
+    for (final e in want.held.entries.toList()) {
+      if (_askHolder(sha, e.key, redirected: e.value)) any = true;
+    }
+    want.held.clear();
+    if (any) {
+      LogService.instance.add(
+          'XPRS: ${sha.substring(0, 8)}: no other holder had it, asking the last resort');
+    }
+    return any;
   }
 
   /// How long the internet lane waits for a holder's `202` (and the length
@@ -993,8 +1042,10 @@ class XprsFileFetch {
             }
           }
         }
-        // Over only when nobody asked is still to answer.
-        if (!_pending.values.any((a) => a.sha == ask.sha)) {
+        // Over only when nobody asked is still to answer, and no last
+        // resort is still waiting its turn.
+        if (!_pending.values.any((a) => a.sha == ask.sha) &&
+            !_releaseLastResort(ask.sha)) {
           _end(ask.sha, 'refused by every holder asked');
         }
         return;
@@ -1049,6 +1100,31 @@ class XprsFileFetch {
 
   bool get busy => _waiting.isNotEmpty;
 
+  /// The holders asked for [shaHex] so far, in order, and the identifier of
+  /// the ask still open with [holder]. For tests: a refusal is fed back
+  /// with `r:` set to it.
+  @visibleForTesting
+  List<String> askedFor(String shaHex) =>
+      List.of(_wants[shaHex.toLowerCase()]?.asked ?? const <String>[]);
+  @visibleForTesting
+  String? askIdFor(String shaHex, String holder) {
+    for (final e in _pending.entries) {
+      if (e.value.sha == shaHex.toLowerCase() &&
+          e.value.station == holder.toUpperCase()) {
+        return e.key;
+      }
+    }
+    return null;
+  }
+
+  /// Forget every fetch (tests).
+  @visibleForTesting
+  void resetForTest() {
+    for (final sha in _wants.keys.toList()) {
+      _end(sha, null);
+    }
+  }
+
   Map<String, dynamic> statusJson() => {
         'pending': _pending.length,
         'waiting': [for (final s in _waiting.keys) s.substring(0, 8)],
@@ -1094,4 +1170,20 @@ class _Want {
   /// feed, a station's listing), else 0. A message's `size:` is rounded and
   /// is not this.
   int exactSize = 0;
+
+  /// Holders asked only after the others (a sender's own device, behind
+  /// its archivers), those of them held back so far (true: named by
+  /// another holder), and whether they were let go.
+  final Set<String> lastResort = {};
+  final Map<String, bool> held = {};
+  bool released = false;
+
+  void addLastResort(Iterable<String> calls) {
+    for (final c in calls) {
+      final h = c.trim().toUpperCase();
+      if (h.isEmpty) continue;
+      lastResort.add(h);
+      if (!released && !asked.contains(h)) held.putIfAbsent(h, () => false);
+    }
+  }
 }

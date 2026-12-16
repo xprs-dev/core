@@ -4534,7 +4534,13 @@ class RnsService {
                       bytes: size,
                       usedBytes: totals.totalHostedBytes,
                       via: via,
-                      authorFollowed: tier == Tier.followed,
+                      // A station that chose this archiver (its
+                      // `t:mailbox hold:` names us) hands it the files of
+                      // its public posts once, for the others to copy
+                      // (archiver.md, "Attachments of public messages").
+                      authorFollowed: tier == Tier.followed ||
+                          XprsArchive.instance
+                              .hasActiveDecl(_derivedCallsign(pubHex)),
                     );
                     if (!verdict.accept) {
                       // A refusal always says why: a node that goes silent when it is

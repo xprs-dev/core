@@ -20,6 +20,7 @@ library;
 import 'xprs_group_deposit.dart';
 import '../people/xprs_people.dart';
 import '../../profile/iwi_profile.dart';
+import 'xprs_archivers_known.dart';
 import 'xprs_self.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -1198,9 +1199,9 @@ class XprsPublisher {
   /// injects it, as it does [depositTo].
   Future<bool> Function(String archiver, String fileValue)? depositFileTo;
 
-  /// Files placed with an archiver (12.9.2), and the archiver|file pairs
-  /// already placed or on their way, so a publication aired again (an event
-  /// revised, a badge announced twice) does not send the same bytes again.
+  /// Files placed with an archiver (12.9.2), and the files already placed or
+  /// on their way, so a publication aired again (an event revised, a badge
+  /// announced twice) does not send the same bytes again.
   int filesDeposited = 0;
 
   /// The largest file [_placeFile] hands an archiver unasked. A badge, an
@@ -1212,30 +1213,39 @@ class XprsPublisher {
   /// XPRS.md 12.9.2, "the archiver is the seeder": the archive keeps the
   /// publication that names a file, and the file store beside it keeps the
   /// bytes it points to. A station's own publication that references a file
-  /// it holds hands those bytes to the same archivers the publication went
-  /// to. The archiver stores them and advertises itself as a holder, so the
-  /// file is found by its hash while this station sleeps. No wapp is told,
-  /// as for the packet itself.
+  /// it holds hands those bytes to ONE of the archivers the publication went
+  /// to: the first in the operator's order that takes them, those reachable
+  /// now first. The others copy it from that archiver (XprsAttachmentCopy),
+  /// so a phone uploads a file once, not once per archiver (archiver.md,
+  /// "Attachments of public messages"). The archiver stores the bytes and
+  /// advertises itself as a holder, so the file is found by its hash while
+  /// this station sleeps. No wapp is told, as for the packet itself.
   void _placeFile(List<String> archivers, String fileValue) {
     final put = depositFileTo;
     if (put == null || fileValue.isEmpty) return;
-    for (final call in archivers) {
-      final key = '$call|$fileValue';
-      if (_filesPlaced.contains(key)) continue;
-      if (_filesPlaced.length >= filesPlacedMax) {
-        _filesPlaced.remove(_filesPlaced.first);
-      }
-      _filesPlaced.add(key);
-      unawaited(put(call, fileValue).then((ok) {
-        if (ok) {
-          filesDeposited++;
-        } else {
-          _filesPlaced.remove(key); // the next airing tries again
-        }
-      }).catchError((_) {
-        _filesPlaced.remove(key);
-      }));
+    if (_filesPlaced.contains(fileValue)) return;
+    final order = xprsUploadOrder(archivers,
+        isDevice: DeviceIdentity.instance.isDevice,
+        reachable: canHandTo,
+        metered: xprsArchiverMetered);
+    if (order.isEmpty) return;
+    if (_filesPlaced.length >= filesPlacedMax) {
+      _filesPlaced.remove(_filesPlaced.first);
     }
+    _filesPlaced.add(fileValue);
+    unawaited(() async {
+      for (final call in order) {
+        try {
+          if (await put(call, fileValue)) {
+            filesDeposited++;
+            return;
+          }
+        } catch (_) {
+          // the next archiver in the order
+        }
+      }
+      _filesPlaced.remove(fileValue); // the next airing tries again
+    }());
   }
 
   /// Hand [wire] to the station [call], directed, on the first lane that
@@ -1348,7 +1358,13 @@ class XprsPublisher {
       // lets onto the internet goes (XPRS.md 9.11). A Local- or Regional-room
       // message stays on the air it was said on.
       if (!xprsReachAdmits(xprsScopeReach(p), XprsReach.global)) continue;
-      _placeFile(archivers, p['file'] ?? '');
+      // Only the files of our own publications. A visitor's packet this
+      // station deposits carries its reference, not its bytes: a phone
+      // that re-sent every file it had fetched sent n5 its own directory
+      // back every ten minutes (archiver.md).
+      if (XprsSelf.instance.isMine(p['f'] ?? '')) {
+        _placeFile(archivers, p['file'] ?? '');
+      }
       // A visitor's packet this station deposits is relayed, and says so.
       final w = relayedBy(wIn);
       for (final call in archivers) {
@@ -2854,4 +2870,26 @@ bool xprsSignsByDefault(XprsPacket p) => !p.has('sig') && !p.has('n');
 String? xprsMailboxSince() {
   final at = PreferencesService.instanceSync?.xprsArchiversAt ?? 0;
   return at <= 0 ? null : xprsNowTs(at * 1000);
+}
+
+/// The order in which a station offers the file of its publication to its
+/// [archivers] (one of them takes it, XprsPublisher._placeFile): reachable
+/// now and on a good link first, then reachable on a metered link, then
+/// the rest, each group in the operator's order. This device's own archive
+/// is not one of them.
+List<String> xprsUploadOrder(List<String> archivers,
+    {required bool Function(String call) isDevice,
+    required bool Function(String call) reachable,
+    required bool Function(String call) metered}) {
+  final ranked = <(int, int, String)>[];
+  for (var i = 0; i < archivers.length; i++) {
+    final c = archivers[i];
+    if (c.trim().isEmpty || isDevice(c)) continue;
+    ranked.add(((reachable(c) ? 0 : 2) + (metered(c) ? 1 : 0), i, c));
+  }
+  ranked.sort((a, b) {
+    final r = a.$1.compareTo(b.$1);
+    return r != 0 ? r : a.$2.compareTo(b.$2);
+  });
+  return [for (final e in ranked) e.$3];
 }

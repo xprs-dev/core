@@ -37,6 +37,7 @@ import '../preferences_service.dart';
 import '../receive/core_state.dart';
 import '../reticulum/rns_service.dart';
 import '../station/station_visits.dart';
+import '../xprs/xprs_file_acl.dart';
 import '../xprs/xprs_files.dart';
 import '../mesh/mesh_bulk_spool.dart';
 import '../xprs/xprs_inline_file.dart';
@@ -342,6 +343,14 @@ class MediaFetch {
       if (chosen != MediaLane.wait) unawaited(_runVisit(ref, station));
       return;
     }
+    // A public file whose sender declared archivers: asked of them first,
+    // the sender's own device last (archiver.md, "Attachments of public
+    // messages"). A phone is metered and asleep; its archivers are not.
+    final via = senderArchivers(ref, from);
+    if (via.first.isNotEmpty && chosen != MediaLane.wait) {
+      _runFromArchivers(ref, from!, via.first, via.last, chosen);
+      return;
+    }
     switch (chosen) {
       case MediaLane.packet:
         _askPacketLane(ref, from);
@@ -360,6 +369,78 @@ class MediaFetch {
       case MediaLane.wait:
         break;
     }
+  }
+
+  /// The archivers [from] declared (`t:mailbox hold:`), in its order, split
+  /// into the ones to ask first and the ones on a metered link, asked last
+  /// (xprsArchiversByLink). Set by the host.
+  ({List<String> first, List<String> last}) Function(String call)?
+      archiversOf;
+
+  static const _none = (first: <String>[], last: <String>[]);
+
+  /// The archivers to ask [ref] of before its sender [from]: the sender's
+  /// declared archivers, at most [askArchivers] of those to ask first, when
+  /// the file is public, and the metered ones to ask with the sender. Empty
+  /// for a private file (it goes person to person, under its audience),
+  /// for an unknown sender, and when the sender declared none.
+  ({List<String> first, List<String> last}) senderArchivers(
+      MediaRef ref, String? from) {
+    final sender = (from ?? '').trim().toUpperCase();
+    final listOf = archiversOf;
+    if (sender.isEmpty || listOf == null) return _none;
+    if (!XprsFileAcl.instance.isOpen(ref.sha256Hex)) return _none;
+    final self = selfCallsign?.call().trim().toUpperCase() ?? '';
+    bool keep(String c) => c.isNotEmpty && c != sender && c != self;
+    final split = listOf(sender);
+    return (
+      first: split.first.where(keep).take(askArchivers).toList(),
+      last: split.last.where(keep).toList(),
+    );
+  }
+
+  /// The lanes of [chosen], asked of the sender's archivers [via]: the
+  /// first of them on the packet lane and the internet lane, all of them
+  /// on the bulk lane with [from] as the last resort (XprsFileFetch); and
+  /// [from] itself on the packet and internet lanes only when none of them
+  /// delivered within [XprsFileFetch.lastResortGrace].
+  void _runFromArchivers(MediaRef ref, String from, List<String> via,
+      List<String> metered, MediaLane chosen) {
+    final self = selfCallsign?.call().trim().toUpperCase() ?? '';
+    final small = chosen == MediaLane.packet;
+    if (small) _askPacketLane(ref, via.first);
+    if (self.isNotEmpty && chosen != MediaLane.internetOnly) {
+      final a = archive?.call();
+      final last = <String>{
+        ...metered,
+        from,
+        if (a != null)
+          for (final h in xprsKnownHolders(a, ref.sha256Hex))
+            if (h != self && !via.contains(h)) h,
+      }.toList();
+      unawaited(XprsFileFetch.instance.fetch(
+        archiver: via.first,
+        shaHex: ref.sha256Hex,
+        selfCallsign: self,
+        ext: ref.ext,
+        lastResort: last,
+      ));
+      for (final c in via.skip(1)) {
+        unawaited(XprsFileFetch.instance.fetch(
+            archiver: c, shaHex: ref.sha256Hex, selfCallsign: self,
+            ext: ref.ext));
+      }
+    }
+    _runInternet(ref, via.first);
+    // The sender itself, once its archivers had their turn: a one-shot
+    // deadline, nothing if the bytes came meanwhile.
+    final sha = ref.sha256;
+    Timer(XprsFileFetch.lastResortGrace, () {
+      if (archive?.call()?.has(sha) ?? true) return;
+      if (!_inflight.containsKey(sha)) return;
+      if (small) _askPacketLane(ref, from);
+      _runInternet(ref, from);
+    });
   }
 
   /// Ask the holder to send the whole file over the packet lane: a `cmd:file`

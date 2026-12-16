@@ -32,6 +32,7 @@ import 'package:reticulum/reticulum.dart';
 import '../log_service.dart';
 import '../preferences_service.dart';
 import 'xprs_archive.dart';
+import 'xprs_attachment_copy.dart';
 import 'xprs_archiver_push.dart';
 import 'xprs_file_index.dart';
 import 'xprs_archive_policy.dart';
@@ -1240,6 +1241,10 @@ class XprsIngest {
   static void _noteFile(XprsPacket p, String selfCallsign) {
     XprsFileAcl.instance.bindFromMessage(p, selfCallsign: selfCallsign);
     MediaRefIndex.instance.note(p, msgId: xprsIdentifier(p));
+    // One of the sender's archivers copies a public attachment from the
+    // others (archiver.md, "Attachments of public messages"): the message,
+    // a status picture, or a preview's original (`t:file r:`).
+    XprsAttachmentCopy.instance.onMessage(p);
   }
 
   static bool _describesFile(XprsPacket p) =>

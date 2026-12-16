@@ -36,6 +36,7 @@ import '../power_state.dart';
 import '../preferences_service.dart';
 import '../xprs/xprs_airtime.dart';
 import '../xprs/xprs_archive.dart';
+import '../xprs/xprs_attachment_copy.dart';
 import '../xprs/xprs_archiver_access.dart';
 import '../xprs/xprs_profiles.dart';
 import '../xprs/xprs_group_index.dart';
@@ -980,7 +981,13 @@ class MeshService {
           ..archivers = (() => xprsMapSources(
                 chosen: PreferencesService.instanceSync?.xprsArchivers ?? const [],
                 known: [for (final k in xprsKnownArchivers(limit: 50)) k.callsign],
-              )..removeWhere(DeviceIdentity.instance.isDevice));
+              )..removeWhere(DeviceIdentity.instance.isDevice))
+          // A public file is asked of its sender's declared archivers before
+          // the sender (archiver.md, "Attachments of public messages").
+          ..archiversOf = ((call) => xprsArchiversByLink([
+                for (final c in XprsArchive.instance.holdersFor(call))
+                  if (!DeviceIdentity.instance.isDevice(c)) c,
+              ]));
         // What the wire says about a shared file (§7.7.1): the size a receiver
         // decides with, and the name, read from the store at send time.
         XprsFileLift.meta = (sha) {
@@ -1120,6 +1127,45 @@ class MeshService {
         XprsFileFetch.instance.holderNamed = (holder, namedBy) =>
             XprsFetch.instance.requestKeys(holder,
                 reason: 'holder of a wanted file', first: [namedBy]);
+        // One of a person's archivers copies the attachment of their public
+        // message from the person's other archivers, the person's own device
+        // last (archiver.md, "Attachments of public messages"), as far as
+        // this archiver's own policy allows.
+        XprsAttachmentCopy.instance
+          ..self = (() => XprsArchive.instance.archiverName)
+          ..archiversOf = ((call) => XprsArchive.instance.holdersFor(call))
+          ..metered = xprsArchiverMetered
+          ..holds = ((shaHex) => mediaArchive.has(shaHex))
+          ..mayKeep = ((size) {
+            final rns = RnsService.instance;
+            if (!rns.hostingActive) return false;
+            final cap = rns.onMeteredNetwork
+                ? XprsAttachmentCopy.meteredMax
+                : XprsAttachmentCopy.unmeteredMax;
+            if (size > cap) return false;
+            return mediaArchive.hostedStats().totalBytes + size <=
+                rns.hostQuota().ceilingBytes;
+          })
+          ..fetch = ((holders, shaHex, ext, {lastResort = const []}) async {
+            final me = XprsArchive.instance.archiverName;
+            final first = holders.isNotEmpty
+                ? holders.first
+                : (lastResort.isNotEmpty ? lastResort.first : '');
+            if (me.isEmpty || first.isEmpty) return false;
+            final f = XprsFileFetch.instance.fetch(
+              archiver: first,
+              shaHex: shaHex,
+              selfCallsign: me,
+              ext: ext,
+              lastResort: holders.isEmpty ? const <String>[] : lastResort,
+              acceptWithin: const Duration(minutes: 3),
+            );
+            for (final h in holders.skip(1)) {
+              unawaited(XprsFileFetch.instance.fetch(
+                  archiver: h, shaHex: shaHex, selfCallsign: me, ext: ext));
+            }
+            return await f != null || mediaArchive.has(shaHex);
+          });
         // `cmd:put` deposits are gated by the operator's archiver policy
         // (§34.3): off until a quota is set, then a direct-link neighbour or a
         // followed author gets in, under the quota ceiling. The bytes land on

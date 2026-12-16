@@ -387,3 +387,34 @@ void xprsNoteFiledService(XprsPacket p) {
   if (!(p['serve'] ?? '').split(',').any((s) => s.trim() == 'archive')) return;
   xprsArchiverNews.value = xprsArchiverNews.value + 1;
 }
+
+/// Whether [call]'s newest observation says it is on a metered link
+/// (13.0.5: `uplink:cellular` or `plan:limited`). Unknown is not metered.
+/// One keyed read.
+bool xprsArchiverMetered(String call) {
+  final archive = XprsArchive.instance;
+  final c = call.trim().toUpperCase();
+  if (!archive.ready || c.isEmpty) return false;
+  final o = archive.query(from: c, types: const ['observation'], limit: 1);
+  final p = o.isEmpty ? null : XprsPacket.parse(o.first['wire'] as String? ?? '');
+  if (p == null) return false;
+  return (p['uplink'] ?? '').trim().toLowerCase() == 'cellular' ||
+      (p['plan'] ?? '').trim().toLowerCase() == 'limited';
+}
+
+/// A person's declared archivers ([calls], in their order) as the ones to
+/// ask first and the ones to ask last: an archiver on a metered link (a
+/// phone on mobile data, the person's own among them) is a last resort,
+/// whatever its place in the list (archiver.md, "Attachments of public
+/// messages": the best-connected first).
+({List<String> first, List<String> last}) xprsArchiversByLink(
+    Iterable<String> calls,
+    {bool Function(String call) metered = xprsArchiverMetered}) {
+  final first = <String>[], last = <String>[];
+  for (final c in calls) {
+    final u = c.trim().toUpperCase();
+    if (u.isEmpty || first.contains(u) || last.contains(u)) continue;
+    (metered(u) ? last : first).add(u);
+  }
+  return (first: first, last: last);
+}
