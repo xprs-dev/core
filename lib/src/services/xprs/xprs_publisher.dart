@@ -63,7 +63,7 @@ import 'xprs_sig.dart';
 import 'xprs_catchup.dart';
 import 'xprs_fetch.dart';
 import 'xprs_gossip.dart';
-import 'xprs_group_index.dart' show XprsGroupRanking;
+import 'xprs_group_index.dart' show XprsGroupRanking, xprsIsOpenGroupName;
 import 'xprs_groups.dart';
 import 'xprs_presence.dart' show XprsKind, xprsKindOf, xprsNetworkOf;
 import 'xprs_bots.dart';
@@ -1353,7 +1353,17 @@ class XprsPublisher {
     if (archivers.isEmpty) return 0;
     for (final wIn in wires) {
       final p = XprsPacket.parse(wIn);
-      if (p == null || (p['d'] ?? '').trim().isNotEmpty) continue;
+      if (p == null) continue;
+      final d = (p['d'] ?? '').trim();
+      if (d.isNotEmpty) {
+        // An open group's post reaches these archivers with the group's
+        // members (_sendToMembers); the file of our own goes to one of
+        // them, as a Global post's does. Mail and closed groups: nothing.
+        if (xprsIsOpenGroupName(d) && XprsSelf.instance.isMine(p['f'] ?? '')) {
+          _placeFile(archivers, p['file'] ?? '');
+        }
+        continue;
+      }
       // The deposit travels over Reticulum, the internet: only what its scope
       // lets onto the internet goes (XPRS.md 9.11). A Local- or Regional-room
       // message stays on the air it was said on.

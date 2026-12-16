@@ -22,6 +22,7 @@ import 'dart:async';
 import 'package:reticulum/reticulum.dart';
 
 import '../log_service.dart';
+import 'xprs_group_index.dart' show xprsIsOpenGroupName;
 import 'xprs_packet.dart';
 import 'xprs_vocab.dart';
 
@@ -74,10 +75,14 @@ class XprsAttachmentCopy {
     final me = (self?.call() ?? '').trim().toUpperCase();
     final listOf = archiversOf, have = holds, get = fetch;
     if (me.isEmpty || listOf == null || have == null || get == null) return;
-    // Public only: a 1:1 or a closed group's file goes person to person,
-    // under its audience (11.2). Local and Regional stay on the air.
-    if ((p['d'] ?? '').trim().isNotEmpty) return;
-    if (!xprsReachAdmits(xprsScopeReach(p), XprsReach.global)) return;
+    // Public only: Global and the open groups. A 1:1 or a closed group's
+    // file goes person to person, under its audience (11.2); Local and
+    // Regional stay on the air.
+    final d = (p['d'] ?? '').trim();
+    if (d.isNotEmpty ? !xprsIsOpenGroupName(d)
+        : !xprsReachAdmits(xprsScopeReach(p), XprsReach.global)) {
+      return;
+    }
     final author = (p['f'] ?? '').trim().toUpperCase();
     final field = (p['file'] ?? '').trim();
     final ref = field.isEmpty ? null : MediaRef.parse('file:$field');

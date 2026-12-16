@@ -154,6 +154,13 @@ void main() {
       expect(asks[0].holders, ['X3AAAA', 'X3BBBB']);
     });
 
+    test('an open group is public: copied like Global', () async {
+      wire(self: 'X3AAAA');
+      copy.onMessage(message(d: 'HIKING'));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(asks, hasLength(2));
+    });
+
     test('nothing for a 1:1, a closed group, Local, or a stranger', () async {
       wire();
       copy.onMessage(message(d: 'X1WATT'));
