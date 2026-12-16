@@ -27,6 +27,7 @@ import '../preferences_service.dart';
 import '../mesh/mesh_service.dart';
 import '../receive/packet_gateway.dart';
 import '../reticulum/rns_service.dart';
+import '../people/xprs_people.dart';
 import '../web_chat_api.dart';
 import '../bridges/xprs_bridges.dart';
 import '../linkcards/xprs_link_cards_io.dart';
@@ -234,6 +235,17 @@ WebChatApi stationWebChatApi({
         } catch (e) {
           LogService.instance.add('station: advertising a kept file failed: $e');
         }
+      }
+      // Who says an identity is theirs (XPRS.md 6.3.3): only a signed
+      // statement, and only a person with a callsign. A Mini App finds the
+      // person behind the Telegram account that opened it this way.
+      ..statedBy = (idtype, data) {
+        final people = XprsPeople.instance;
+        return [
+          for (final h in people.holders(idtype, data,
+              min: XprsIdEvidence.signed, people: true))
+            ...people.valuesOf(h, XprsIdType.callsign).take(1).map((c) => c.trim().toUpperCase()),
+        ];
       };
 }
 

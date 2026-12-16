@@ -86,6 +86,12 @@ class PreferencesService {
   bool get remoteApiEnabled => _prefs.getBool('remoteApi.enabled') ?? false;
   set remoteApiEnabled(bool v) => _prefs.setBool('remoteApi.enabled', v);
 
+  /// A Telegram Mini App opened by this person's own Telegram account may
+  /// be given their key (XprsKeyHandover). On by default: the owner chose
+  /// it automatic; this switch turns it off.
+  bool get telegramShareIdentity => _prefs.getBool('telegram.shareIdentity') ?? true;
+  set telegramShareIdentity(bool v) => _prefs.setBool('telegram.shareIdentity', v);
+
   /// The API also answers the local network (default off), to a caller that
   /// carries [remoteApiKey]. Its owner's choice, on the Developer page.
   bool get remoteApiLan => _prefs.getBool('remoteApi.lan') ?? false;

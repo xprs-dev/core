@@ -66,6 +66,7 @@ import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_send.dart' show XprsSend;
 import '../xprs/xprs_presence.dart' show xprsNetworkOf;
 import '../xprs/xprs_group_read.dart';
+import '../xprs/xprs_key_handover.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_mailbox.dart';
 import '../xprs/xprs_receipt.dart';
@@ -987,6 +988,15 @@ class MeshCourier {
     // Taken, and never shown to anyone as a message.
     if (wasSealed && XprsGroupRead.instance.takeKeyMessage(f.from, body)) {
       _noteDelivered(xprsIdentifier(p));
+      return true;
+    }
+
+    // A Telegram Mini App of this person's own asking for their key
+    // (XprsKeyHandover): the core answers it, the chat never shows it. Its
+    // copies are released like any delivered message's.
+    if (XprsKeyHandover.instance.takes(p, f.from.split('-').first)) {
+      _noteDelivered(xprsIdentifier(p));
+      _acknowledge(p, via);
       return true;
     }
 

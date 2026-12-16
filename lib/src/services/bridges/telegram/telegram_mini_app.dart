@@ -13,8 +13,10 @@
 //   secret_key        = HMAC-SHA256(key: "WebAppData", message: bot token)
 //   hash              = hex(HMAC-SHA256(key: secret_key, message: data_check_string))
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:cryptography/cryptography.dart' as c;
 
 /// Launch data Telegram signed: its fields as decoded, and the person.
 class TelegramInitData {
@@ -80,6 +82,66 @@ TelegramInitData? telegramInitDataCheck(
   if (diff != 0) return null;
   final data = TelegramInitData(Map.unmodifiable(
       {for (final k in keys) k: fields[k]!}));
+  final at = data.authDate;
+  if (at == null) return null;
+  final t = (now ?? DateTime.now()).toUtc();
+  if (t.difference(at) > maxAge || at.difference(t) > const Duration(minutes: 5)) {
+    return null;
+  }
+  return data;
+}
+
+/// Telegram's key for launch data checked by a third party
+/// (core.telegram.org/bots/webapps, "Validating data for Third-Party Use").
+const String telegramThirdPartyKeyHex =
+    'e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d';
+
+/// [initData] checked as a third party, without the bot's token: Telegram
+/// signs every launch with Ed25519 over
+///
+/// `"<botId>:WebAppData\n"` followed by every field but hash and
+/// signature, `key=value`, sorted by key, joined by `"\n"`,
+///
+/// and puts the signature (base64url) in `signature`. Anybody who knows the
+/// bot's public id can check it with Telegram's key ([publicKeyHex]). The
+/// fields when Telegram signed them for [botId] at most [maxAge] ago, else
+/// null. The person's own phone checks a Mini App this way before it gives
+/// it anything (XprsKeyHandover).
+Future<TelegramInitData?> telegramInitDataSigned(
+  String initData,
+  int botId, {
+  Duration maxAge = const Duration(minutes: 10),
+  DateTime? now,
+  String publicKeyHex = telegramThirdPartyKeyHex,
+}) async {
+  if (initData.isEmpty) return null;
+  final Map<String, String> fields;
+  try {
+    fields = Uri.splitQueryString(initData);
+  } catch (_) {
+    return null;
+  }
+  final sig = fields['signature'];
+  if (sig == null || sig.isEmpty) return null;
+  final keys = fields.keys.where((k) => k != 'hash' && k != 'signature').toList()..sort();
+  final check = '$botId:WebAppData\n${keys.map((k) => '$k=${fields[k]}').join('\n')}';
+  final Uint8List sigBytes;
+  final Uint8List pub;
+  try {
+    sigBytes = base64Url.decode(base64Url.normalize(sig));
+    pub = Uint8List.fromList([
+      for (var i = 0; i < publicKeyHex.length; i += 2)
+        int.parse(publicKeyHex.substring(i, i + 2), radix: 16)
+    ]);
+  } catch (_) {
+    return null;
+  }
+  if (sigBytes.length != 64 || pub.length != 32) return null;
+  final ok = await c.Ed25519().verify(utf8.encode(check),
+      signature: c.Signature(sigBytes,
+          publicKey: c.SimplePublicKey(pub, type: c.KeyPairType.ed25519)));
+  if (!ok) return null;
+  final data = TelegramInitData(Map.unmodifiable({for (final k in keys) k: fields[k]!}));
   final at = data.authDate;
   if (at == null) return null;
   final t = (now ?? DateTime.now()).toUtc();

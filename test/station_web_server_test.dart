@@ -149,4 +149,28 @@ void main() {
     expect(utf8.decode(body), contains('<html>'));
     expect((await req('GET', '/map/x/')).$1, 404);
   });
+
+  test('who states an identity: the signed statements claiming it, nobody else', () async {
+    final rows = {
+      'X1ANNA': 't:identity f:X1ANNA ts:2026-12-16_17:27:18 idtype:telegram data:TG42 sig:x',
+      'X1BOBB': 't:identity f:X1BOBB ts:2026-12-16_17:27:18 idtype:email data:b@x.org sig:x',
+    };
+    final api = WebChatApi(
+      publicRows: ({sinceMs, untilMs, required types, from, visitor, room, required limit}) => [
+        if (types.contains('identity') && rows[from] != null) {'wire': rows[from]},
+      ],
+      held: (t) => 0,
+      receive: (_) {},
+      mayAir: (_) => true,
+      selfCallsign: () => 'X3TEST',
+      keyOf: (_) => null,
+      appPath: () => null,
+    )..statedBy = (t, d) => t == 'telegram' && d == 'TG42' ? ['X1ANNA'] : const [];
+    Future<List<Object?>> ask(Map<String, String> q) async =>
+        (await api.handle('GET', '/api/xprs/history', q, '')).json['rows'] as List<Object?>;
+    final found = await ask({'kind': 'identity', 'idtype': 'telegram', 'data': 'TG42'});
+    expect(found, hasLength(1));
+    expect((found.single as Map)['wire'], contains('f:X1ANNA'));
+    expect(await ask({'kind': 'identity', 'idtype': 'telegram', 'data': 'TG43'}), isEmpty);
+  });
 }

@@ -1308,6 +1308,14 @@ class WebChatApi {
   }
 
   WebChatReply _history(Map<String, String> q, String peer) {
+    // Who says an identity is theirs (XPRS.md 6.3.3): `kind=identity`
+    // with `idtype=` and `data=` answers with the signed statements that
+    // claim it, public packets like any other identity.
+    final idtype = (q['idtype'] ?? '').trim().toLowerCase();
+    final idData = (q['data'] ?? '').trim();
+    if (idtype.isNotEmpty && idData.isNotEmpty && statedBy != null) {
+      return _stated(idtype, idData);
+    }
     final hosted = _hostedRoom(q['room']);
     if (hosted != null) return _roomHistory(hosted, q);
     final group = _groupOf(q['room']);
@@ -2956,6 +2964,27 @@ class WebChatApi {
   /// The names keeper (XPRS.md 13.0.3, `/api/names`), on a host that keeps a
   /// zone for other stations. Null: this station keeps no names.
   NamesKeeper? names;
+
+  /// The callsigns whose signed statement (XPRS.md 6.3.3) says [idtype]
+  /// [data] is theirs, strongest first. Null: this station keeps no people.
+  List<String> Function(String idtype, String data)? statedBy;
+
+  /// The statements behind [statedBy]: each claimant's newest identity
+  /// packet of that kind that names [data].
+  WebChatReply _stated(String idtype, String data) {
+    final rows = <Map<String, Object?>>[];
+    for (final call in statedBy!(idtype, data).take(4)) {
+      for (final r in publicRows(
+          types: const ['identity'], from: call, visitor: null, limit: 20)) {
+        final p = XprsPacket.parse('${r['wire'] ?? ''}');
+        if (p == null || p['idtype'] != idtype) continue;
+        if (!(p['data'] ?? '').split(',').map((v) => v.trim()).contains(data)) continue;
+        rows.add(r);
+        break;
+      }
+    }
+    return WebChatReply(200, {'ok': true, 'count': rows.length, 'rows': rows});
+  }
 
   /// Where the internet reaches this web chat, from the host's public-name
   /// service (the server edition): reported on /api/services as `urls` and

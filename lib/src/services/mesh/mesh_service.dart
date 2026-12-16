@@ -78,6 +78,8 @@ import '../xprs/xprs_station_policy.dart';
 import '../xprs/xprs_archiver_choice.dart';
 import '../xprs/xprs_copy_ledger.dart';
 import '../xprs/xprs_mailbox.dart';
+import '../xprs/xprs_key_handover.dart';
+import '../notifications/notification.dart';
 import '../xprs/xprs_own_devices.dart';
 import '../xprs/xprs_outbox.dart';
 import '../receive/wapp_delivery.dart';
@@ -925,6 +927,40 @@ class MeshService {
           // arch-ignore: one-receive-door this is the funnel's own delivery hook
           MeshCourier.instance.deliverXprs(MeshFrame.fromXprs(p), via: bearer);
         };
+        // The person's key for a Telegram Mini App their own Telegram
+        // account opened (XprsKeyHandover): what it needs from this host.
+        XprsKeyHandover.instance
+          ..enabled = (() => PreferencesService.instanceSync?.telegramShareIdentity ?? true)
+          ..ownCall = (() => ProfileService.instance.activeProfile?.wireCallsign ?? '')
+          ..ownTelegram = () {
+            final live = XprsPublisher.ownIdentities[XprsIdType.telegram]?.call();
+            if (live != null && live.isNotEmpty) return live.first;
+            final me = ProfileService.instance.activeProfile?.npub;
+            if (me == null) return null;
+            final stated = XprsPeople.instance
+                .valuesOf(me, XprsIdType.telegram, min: XprsIdEvidence.signed);
+            return stated.isEmpty ? null : stated.first;
+          }
+          ..bytesOf = (ref) async {
+            final held = media?.get(ref.token);
+            if (held != null) return held;
+            final ok = await MediaFetch.instance
+                .want(ref, userTapped: true)
+                .timeout(const Duration(seconds: 40), onTimeout: () => false);
+            return ok ? media?.get(ref.token) : null;
+          }
+          ..send = (wire) async {
+            await XprsPublisher.instance.publishWire(wire, verbatim: true);
+            await XprsMailbox.instance.depositIfUnanswered(wire);
+          }
+          ..tell = (text) {
+            CoreHost.notify(XprsNotification(
+                level: NotificationLevel.info,
+                title: 'XPRS identity',
+                body: text,
+                source: 'core:identity',
+                tag: 'key-handover'));
+          };
         // A message opened while no wapp was subscribed reached nobody, and
         // the plaintext of a sealed 1:1 is kept nowhere: the courier holds it
         // and offers it again the moment a door opens.

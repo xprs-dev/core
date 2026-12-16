@@ -1931,3 +1931,21 @@ store's `StoreWorkerTarget.handle`.
   station's certificate (`hub1.xprs.dev`), after its own name.
 - The page may be framed by itself and by `https://web.telegram.org` only
   (`content-security-policy: frame-ancestors`, set in `StationWebServer._bind`).
+- `telegramInitDataSigned(initData, botId)`: the same launch data checked
+  as a THIRD party, with no token: Telegram's Ed25519 signature
+  (`signature`) over `"<botId>:WebAppData\n"` and the sorted fields, with
+  Telegram's published key (`telegramThirdPartyKeyHex`), at most 10 minutes
+  old. For anybody who is not the bot (the person's phone, another station).
+- `XprsKeyHandover` (`services/xprs/xprs_key_handover.dart`): the person's
+  phone gives their key to a Mini App their own Telegram account opened. The
+  ask is a private message with one `<ref>.xkey` file (a throwaway public
+  key, and Telegram's launch data sealed to the person); the phone checks it
+  with `telegramInitDataSigned`, that the account is the one it states
+  (XPRS.md 6.3.3), freshness and replay, and answers with the nsec sealed to
+  the throwaway key. Taken in `MeshCourier.deliverXprs`, never shown in a
+  chat; switch `PreferencesService.telegramShareIdentity` (on). Bots allowed
+  to ask: `XprsKeyHandover.bots`. The page half is the portal's
+  `tgKeyAsk` / `tgKeyTake`.
+- `WebChatApi.statedBy` and `/api/xprs/history?kind=identity&idtype=&data=`:
+  the signed statements claiming one identity (who states TG<id>), from
+  `XprsPeople.holders(min: signed)`.
