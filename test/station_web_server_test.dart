@@ -132,4 +132,21 @@ void main() {
     expect((await req('GET', '/nothing')).$1, 404);
     expect((await req('GET', '/index.html')).$1, 200);
   });
+
+  test('the page is framed only by itself and by Telegram web (a Mini App)', () async {
+    await start(1024);
+    final (code, _, h) = await req('GET', '/');
+    expect(code, 200);
+    expect(h.value('x-frame-options'), isNull);
+    expect(h.value('content-security-policy'),
+        "frame-ancestors 'self' https://web.telegram.org");
+  });
+
+  test('a Mini App path answers with the page; an unknown deeper path does not', () async {
+    await start(1024);
+    final (code, body, _) = await req('GET', '/map/');
+    expect(code, 200);
+    expect(utf8.decode(body), contains('<html>'));
+    expect((await req('GET', '/map/x/')).$1, 404);
+  });
 }

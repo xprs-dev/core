@@ -1914,3 +1914,20 @@ store's `StoreWorkerTarget.handle`.
   signed as the group by its key holder (`MeshService._signGroupMailbox`,
   kept current in the group's deposited record, `_groupMailboxIfCurrent`).
   The same shape as a collection's holder declaration.
+
+## Telegram Mini Apps: the server half (2026-12-16)
+
+- `telegramInitDataCheck(initData, botToken)`
+  (`services/bridges/telegram/telegram_mini_app.dart`): Telegram's signed
+  launch data of a Mini App, checked as core.telegram.org/bots/webapps says
+  (HMAC-SHA256 keyed by "WebAppData" and the bot token), at most a day old.
+  It gives the fields, the person (`user`, `tgCallsign` = `TG<id>`) and
+  `startParam`. Every Mini App that acts on who the person is asks this; the
+  browser half is the portal's `page/xprs_tg.js` (`XprsTg.initData()`).
+- `StationWebServer.isAppPath(path)`: `/<app>/`, one lower-case word, is
+  answered with the station's page, which picks the app from its address. A
+  new Mini App needs no server code.
+- `StationReach.alsoNames` / server `also_names`: more names on the
+  station's certificate (`hub1.xprs.dev`), after its own name.
+- The page may be framed by itself and by `https://web.telegram.org` only
+  (`content-security-policy: frame-ancestors`, set in `StationWebServer._bind`).

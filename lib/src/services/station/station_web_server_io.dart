@@ -108,6 +108,14 @@ class StationWebServer implements AcmeWebServer {
     this.address = address;
     // A browser that went away leaves a socket behind; do not keep it long.
     s.idleTimeout = const Duration(seconds: 20);
+    // Framed by the page itself and by Telegram's web client, which opens a
+    // bot's Mini App (this page, for Karma's map) in a frame of its own; the
+    // server's default (X-Frame-Options: SAMEORIGIN) refused it. Nobody else
+    // frames the page: it holds a visitor's key.
+    s.defaultResponseHeaders
+      ..removeAll('x-frame-options')
+      ..set('content-security-policy',
+          "frame-ancestors 'self' https://web.telegram.org");
     s.listen(_handle, onError: (_) {});
     _server = s;
     LogService.instance
@@ -152,6 +160,11 @@ class StationWebServer implements AcmeWebServer {
         await _api(req);
       } else if (extra != null && await extra!(req)) {
         return;
+      } else if (read && isAppPath(path)) {
+        // A Mini App (hub1.xprs.dev/map/): the same page, which reads which
+        // app it is from its own address. A new app needs no new name, no
+        // certificate and nothing here.
+        await _page(req);
       } else {
         res.statusCode = HttpStatus.notFound;
         await res.close();
@@ -162,6 +175,15 @@ class StationWebServer implements AcmeWebServer {
       } catch (_) {}
     }
   }
+
+  /// `/<app>/`: one lower-case word between slashes (`/map/`), the address
+  /// of a Mini App the page serves. Anything a host serves itself (`extra`,
+  /// such as the app's `/app` installers) is answered first.
+  static bool isAppPath(String path) =>
+      _appPath.hasMatch(path) && !_notApps.contains(path.substring(1, path.length - 1));
+  static final _appPath = RegExp(r'^/[a-z][a-z0-9-]{1,30}/$');
+  /// Words the station's own paths use, never an app's name.
+  static const _notApps = {'api', 'lib', 'app', 'in', 'rns'};
 
   Future<void> _page(HttpRequest req) async {
     final res = req.response;
