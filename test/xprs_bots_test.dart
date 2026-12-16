@@ -134,6 +134,23 @@ void main() {
     expect(bots.runs(b.callsign), isTrue);
   });
 
+  test('a bot can take a key made elsewhere, its callsign at the length asked',
+      () async {
+    final keys = NostrKeyGenerator.generateKeyPair(callsignLength: 4);
+    final want = NostrKeyGenerator.deriveMobileCallsign(keys.npub, length: 5)
+        .toUpperCase();
+    final b = (await bots.adopt(nsec: keys.nsec, length: 5, nick: 'Karma'))!;
+    expect(b.callsign, want);
+    expect(b.callsign.length, 7);
+    expect(b.npub, keys.npub);
+    expect(await bots.adopt(nsec: keys.nsec, length: 5), isNull,
+        reason: 'already a bot here');
+    expect(await bots.adopt(nsec: 'nsec1nonsense'), isNull);
+    bots.resetForTest();
+    await bots.ensure();
+    expect(bots.bot(want)?.npub, keys.npub, reason: 'kept with its key');
+  });
+
   test('a command passes the gate of 11.4 in order', () async {
     final b = await running();
     String cmd(Who w, {String extra = '', int? at}) =>

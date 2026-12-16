@@ -359,6 +359,39 @@ class XprsBots {
     return b;
   }
 
+  /// Make a bot from a key made elsewhere (a vanity key ground on a GPU):
+  /// the `X2` callsign its npub derives at [length] characters. Off until
+  /// [update] switches it on. Null when the key does not decode, the list
+  /// is full or that callsign is already a bot here.
+  Future<XprsBot?> adopt(
+      {required String nsec,
+      int length = NostrCrypto.kDefaultCallsignLength,
+      String nick = '',
+      String runner = ''}) async {
+    await ensure();
+    if (_bots.length >= maxBots) return null;
+    String? npub;
+    try {
+      npub = NostrKeyGenerator.derivePublicKey(nsec.trim());
+    } catch (_) {
+      return null;
+    }
+    final d = _scalarOf(nsec.trim());
+    if (d == null || npub == null || !npub.startsWith('npub1')) return null;
+    final call =
+        _norm(NostrKeyGenerator.deriveMobileCallsign(npub, length: length));
+    if (!call.startsWith('X2') || _bots.containsKey(call)) return null;
+    final b = XprsBot(
+        callsign: call, npub: npub, nick: xprsNickValue(nick), runner: runner);
+    _bots[call] = b;
+    _nsec[call] = nsec.trim();
+    _scalar[call] = d;
+    _bind(call, npub);
+    await _save();
+    LogService.instance.add('bots: adopted $call');
+    return b;
+  }
+
   /// Change what the owner may change. Switching a bot on airs its key
   /// binding, so the first thing it says can be verified.
   Future<bool> update(String call,
