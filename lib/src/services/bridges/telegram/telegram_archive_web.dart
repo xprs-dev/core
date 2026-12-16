@@ -47,6 +47,8 @@ class TelegramArchive implements MediaHolder {
   final String path;
   static const name = 'Telegram';
   static String newKey() => '';
+  static String hexOf(List<int> b) =>
+      b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
   static Map<String, int> drainCost() => const {};
 
   static Future<TelegramArchive> open(String path,
