@@ -941,14 +941,6 @@ class MeshService {
                 .valuesOf(me, XprsIdType.telegram, min: XprsIdEvidence.signed);
             return stated.isEmpty ? null : stated.first;
           }
-          ..bytesOf = (ref) async {
-            final held = media?.get(ref.token);
-            if (held != null) return held;
-            final ok = await MediaFetch.instance
-                .want(ref, userTapped: true)
-                .timeout(const Duration(seconds: 40), onTimeout: () => false);
-            return ok ? media?.get(ref.token) : null;
-          }
           ..send = (wire) async {
             await XprsPublisher.instance.publishWire(wire, verbatim: true);
             await XprsMailbox.instance.depositIfUnanswered(wire);

@@ -34,6 +34,7 @@ import 'dart:typed_data';
 
 import '../events/wapp_event_broker.dart';
 import '../log_service.dart';
+import '../xprs/xprs_key_handover.dart';
 import '../xprs/xprs_id.dart';
 import '../xprs/xprs_names.dart';
 import 'package:reticulum/reticulum.dart';
@@ -342,6 +343,9 @@ class WappDelivery {
     // that is still short publishes nothing.
     final p = _whole(pIn, bearer: bearer, rssi: rssi);
     if (p == null) return 0;
+    // A Telegram launch asking for the person's key is the core's
+    // (XprsKeyHandover, on the courier's path): no wapp is handed it.
+    if (XprsKeyHandover.isAsk(p)) return 0;
     // A non-member's message to a closed group is not shown to its members
     // (26.7) -- but to its admin and moderators it is somebody ASKING TO JOIN
     // (10.3), and is handed on marked as a request.

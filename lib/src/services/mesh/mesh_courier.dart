@@ -994,9 +994,10 @@ class MeshCourier {
     // A Telegram Mini App of this person's own asking for their key
     // (XprsKeyHandover): the core answers it, the chat never shows it. Its
     // copies are released like any delivered message's.
-    if (XprsKeyHandover.instance.takes(p, f.from.split('-').first)) {
+    if (XprsKeyHandover.instance.takes(p, f.from.split('-').first,
+        body: body, sealed: wasSealed, senderNpub: senderNpub)) {
       _noteDelivered(xprsIdentifier(p));
-      _acknowledge(p, via);
+      _acknowledge(p, via, partIds: partIds);
       return true;
     }
 

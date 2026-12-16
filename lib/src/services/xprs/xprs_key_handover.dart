@@ -3,22 +3,24 @@
 //
 // A Mini App (the station page inside Telegram, hub1.xprs.dev/map/) starts
 // with a key of its own. To sign as the person it asks their phone, which is
-// the only place their key is. The ask is a direct message to the person
-// carrying one file, `<ref>.xkey`:
+// the only place their key is. The ask is a message to the person, said in
+// parts (XPRS.md 6.6) and signed once (9.1.1):
 //
-//   {"v":1,"e":"<64 hex: a throwaway x-only public key>",
-//    "x":"<base64url: XPRS.md 6.2 seal from that key to the person, of
-//          {"tg":"<Telegram.WebApp.initData>"}>"}
+//   t:message f:<mini app> d:<person> ts:… idtype:telegram m:<sealed text>
 //
-// The phone opens it, checks Telegram's signature on the launch as a third
-// party would (telegramInitDataSigned: Ed25519 with Telegram's published
-// key, the bot's public id only, no token), that the Telegram account is the
-// person's own (the one this device states as theirs, XPRS.md 6.3.3), that
-// the launch is minutes old and was never answered before. Then it answers
-// with a direct message to the Mini App's callsign whose `x:` is the
-// person's key (its nsec text) sealed to the THROWAWAY key, `r:` naming the ask. An
-// archiver keeps a copy nobody opens: the Mini App drops the throwaway key
-// once it has the person's.
+// `idtype:telegram` (6.3.3's word) says what it carries. Its words are one
+// 6.2 seal, from the Mini App's key to the person, of Telegram.WebApp.initData
+// without its `hash`, cut into short words so the parts can split it; the
+// phone drops the spaces. (Each part sealed on its own would carry a third of
+// it: a part's room goes to its IV, padding and signature.)
+//
+// The phone checks Telegram's signature on the launch as a third party would
+// (telegramInitDataSigned: Ed25519 with Telegram's published key and the
+// bot's public id, no token), that the Telegram account is the one this
+// person states as theirs, that the launch is minutes old and was never
+// answered before. Then it answers with an ordinary sealed private message
+// to the Mini App: the person's nsec, or one line saying why not. Either way
+// it says so in its log, and the chat shows neither.
 //
 // Automatic, by the owner's choice: the proof is Telegram's word that the
 // person's own account opened our Mini App. A phone that is not there does
@@ -27,10 +29,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:reticulum/reticulum.dart' show XprsCrypto, MediaRef;
+import 'package:reticulum/reticulum.dart' show NostrCrypto, XprsCrypto;
 
-import '../bridges/telegram/telegram_mini_app.dart';
 import '../../profile/profile_service.dart';
+import '../bridges/telegram/telegram_mini_app.dart';
+import '../log_service.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
 import 'xprs_sig.dart';
@@ -40,15 +43,9 @@ class XprsKeyHandover {
   XprsKeyHandover._();
   static final XprsKeyHandover instance = XprsKeyHandover._();
 
-  /// The extension of an ask's file.
-  static const String ext = 'xkey';
-
   /// The bots whose Mini Apps may ask: their public ids (the number before
   /// the colon of a token, not the token). Karma, @XPRSkarmabot.
   static const Set<int> bots = {9299246817};
-
-  /// The largest ask taken: Telegram's launch data is about 600 bytes.
-  static const int maxBytes = 4096;
 
   /// Asks answered or refused at most this often an hour, whoever sends them.
   static const int perHour = 12;
@@ -66,10 +63,6 @@ class XprsKeyHandover {
   BigInt? Function() ownScalar = xprsProfileScalar;
   String? Function() ownNsec = () => ProfileService.instance.activeProfile?.nsec;
 
-  /// The bytes of a file by its reference, fetched if needed; null when they
-  /// do not come.
-  Future<Uint8List?> Function(MediaRef ref) bytesOf = (_) async => null;
-
   /// Airs a signed wire and leaves it with an archiver at once.
   Future<void> Function(String wire) send = (_) async {};
 
@@ -83,111 +76,126 @@ class XprsKeyHandover {
   // ── state ─────────────────────────────────────────────────────────────
 
   final Set<String> _answered = {};
-  final Set<String> _ownAnswers = {};
   final List<int> _recentMs = [];
   int asked = 0, given = 0, refused = 0;
 
-  /// Is [p] an ask (or our own answer coming back)? Then it is this
-  /// service's and nobody else's: the chat never shows it. [from] is the
-  /// bare callsign that wrote it.
-  bool takes(XprsPacket p, String from) {
-    final self = ownCall().split('-').first.toUpperCase();
-    if (from.toUpperCase() == self) return _ownAnswers.contains(xprsIdentifier(p));
-    final f = (p['file'] ?? '').trim();
-    final ref = MediaRef.parse(f.startsWith('file:') ? f : 'file:$f');
-    if (ref == null || ref.ext.toLowerCase() != ext) return false;
-    unawaited(_answer(p, from, ref));
+  /// Is [p] an ask? Then it is this service's and nobody else's: the chat
+  /// never shows it. [from] is the bare callsign that wrote it, [body] its
+  /// words (the parts joined), [sealed] whether the message itself was sealed
+  /// (an ask is not: its words are), [senderNpub] the writer's key.
+  bool takes(XprsPacket p, String from,
+      {required String body, required bool sealed, required String senderNpub}) {
+    if (!isAsk(p)) return false;
+    unawaited(_answer(p, from, body, sealed, senderNpub));
     return true;
   }
 
-  Future<void> _answer(XprsPacket p, String from, MediaRef ref) async {
+  /// A message carrying a Telegram launch: the core's, never a chat's.
+  static bool isAsk(XprsPacket p) =>
+      p.type == 'message' && (p['idtype'] ?? '').toLowerCase() == 'telegram';
+
+  Future<void> _answer(XprsPacket p, String from, String body, bool sealed, String senderNpub) async {
     asked++;
     final id = xprsIdentifier(p);
-    if (!enabled() || _answered.contains(id)) return;
+    if (_answered.contains(id)) return;
+    _remember(_answered, id);
     final t = now().millisecondsSinceEpoch;
     _recentMs.removeWhere((ms) => t - ms > 3600 * 1000);
-    if (_recentMs.length >= perHour) return;
+    if (_recentMs.length >= perHour) {
+      _log(from, 'not answered: more than $perHour asks this hour');
+      return;
+    }
     _recentMs.add(t);
-    _remember(_answered, id);
-    final why = await answerFor(p, from, ref);
+    final (why, reply) = await answerFor(p, from,
+        body: body, sealed: sealed, senderNpub: senderNpub);
     if (why == null) {
       given++;
+      _log(from, 'key given');
     } else {
       refused++;
+      _log(from, 'refused: $why');
     }
+    if (reply != null) await send(reply);
   }
 
-  /// Checks the ask and answers it. Null when the key was given, else why
-  /// not (for the log and the tests).
-  Future<String?> answerFor(XprsPacket p, String from, MediaRef ref) async {
+  void _log(String from, String what) =>
+      LogService.instance.add('Identity: Telegram ask from $from, $what');
+
+  /// Checks the ask. Returns why it was refused (null when the key is given)
+  /// and the signed wire that answers it (null when nothing can be sealed
+  /// back).
+  Future<(String?, String?)> answerFor(XprsPacket p, String from,
+      {required String body, required bool sealed, required String senderNpub}) async {
     final d = ownScalar();
+    if (d == null) return ('no key on this device', null);
+    if (sealed) return ('not the form of an ask', null);
+    final guestHex = senderNpub.isEmpty ? '' : NostrCrypto.decodeNpub(senderNpub);
+    if (guestHex.length != 64) return ('no key for $from', null);
+    final guest = _hex(guestHex);
+    String? say(String why) => _reply(d, guest, from, p, why);
+    if (!enabled()) {
+      return ('turned off on this phone', say('Sharing with Telegram is off on your phone.'));
+    }
     final mine = ownTelegram();
-    if (d == null) return 'no key here';
-    if (mine == null) return 'no Telegram account stated';
-    final size = int.tryParse(p['size'] ?? '');
-    if (size != null && size > maxBytes) return 'too big';
-    final bytes = await bytesOf(ref);
-    if (bytes == null || bytes.length > maxBytes) return 'file did not come';
-    Map<String, Object?> ask;
-    try {
-      ask = (jsonDecode(utf8.decode(bytes)) as Map).cast<String, Object?>();
-    } catch (_) {
-      return 'not an ask';
+    if (mine == null) {
+      return ('no Telegram account stated', say('Your phone states no Telegram account.'));
     }
-    final eHex = '${ask['e'] ?? ''}';
-    final x = '${ask['x'] ?? ''}';
-    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(eHex) || x.isEmpty) return 'not an ask';
-    final e = _hex(eHex);
-    Uint8List? opened;
-    try {
-      opened = XprsCrypto.decryptFrom(d, e, base64Url.decode(base64Url.normalize(x)));
-    } catch (_) {
-      opened = null;
-    }
-    if (opened == null) return 'not sealed to us';
     String tg;
     try {
-      tg = '${(jsonDecode(utf8.decode(opened)) as Map)['tg'] ?? ''}';
+      final blob = base64Url.decode(base64Url.normalize(body.replaceAll(RegExp(r'\s'), '')));
+      final opened = XprsCrypto.decryptFrom(d, guest, blob);
+      if (opened == null) return ('not sealed to this key', null);
+      tg = utf8.decode(opened);
     } catch (_) {
-      return 'not an ask';
+      return ('not the form of an ask', null);
     }
     TelegramInitData? launch;
     for (final bot in bots) {
       launch = await telegramInitDataSigned(tg, bot, now: now(), publicKeyHex: telegramKeyHex);
       if (launch != null) break;
     }
-    if (launch == null) return 'not signed by Telegram for our bot, or too old';
-    if (launch.tgCallsign?.toUpperCase() != mine.toUpperCase()) {
-      tell('A Telegram account that is not yours asked for your XPRS key. It was not given.');
-      return 'another Telegram account';
+    if (launch == null) {
+      return ('not signed by Telegram for our bot, or too old',
+          say('Telegram did not confirm this. Open again.'));
     }
-    final once = launch.fields['signature'] ?? '';
-    if (_answered.contains('tg:$once')) return 'launch already answered';
-    _remember(_answered, 'tg:$once');
+    if (launch.tgCallsign?.toUpperCase() != mine.toUpperCase()) {
+      tell('A Telegram account that is not yours asked for your XPRS identity. It was not given.');
+      return ('another Telegram account', say('Not the Telegram account you stated.'));
+    }
+    final once = 'tg:${launch.fields['signature'] ?? ''}';
+    if (_answered.contains(once)) {
+      return ('launch already answered', say('Already answered. Open the map again.'));
+    }
+    _remember(_answered, once);
     final nsec = ownNsec() ?? '';
-    if (!nsec.startsWith('nsec1')) return 'no key here';
-    final sealed = XprsCrypto.encryptFor(d, e, Uint8List.fromList(utf8.encode(nsec)));
-    if (sealed == null) return 'could not seal';
-    final self = ownCall();
-    final head = XprsPacket.of({
-      't': 'message',
-      'f': self,
-      'd': from,
-      'ts': xprsNowTs(now().millisecondsSinceEpoch),
-      'r': xprsIdentifier(p),
-      'x': base64Url.encode(sealed).replaceAll('=', ''),
-    });
-    final signed = xprsSign(head, d);
-    _remember(_ownAnswers, xprsIdentifier(signed));
-    await send(signed.encode());
+    if (!nsec.startsWith('nsec1')) return ('no key on this device', null);
+    final wire = _reply(d, guest, from, p, nsec);
+    if (wire == null) return ('could not seal', null);
     tell('Your XPRS identity is now also in Telegram (the map you opened there).');
-    return null;
+    return (null, wire);
+  }
+
+  /// A sealed private message to the Mini App naming the ask. Its words fit
+  /// one packet: the nsec (63) or a reason of at most 47 bytes.
+  String? _reply(BigInt d, Uint8List guest, String to, XprsPacket ask, String words) {
+    final sealed = XprsCrypto.encryptFor(d, guest, Uint8List.fromList(utf8.encode(words)));
+    if (sealed == null) return null;
+    return xprsSign(
+            XprsPacket.of({
+              't': 'message',
+              'f': ownCall(),
+              'd': to,
+              'ts': xprsNowTs(now().millisecondsSinceEpoch),
+              'r': xprsIdentifier(ask),
+              'x': base64Url.encode(sealed).replaceAll('=', ''),
+            }),
+            d)
+        .encode();
   }
 
   /// Forgets what was answered (tests).
   void reset() {
     _answered.clear();
-    _ownAnswers.clear();
     _recentMs.clear();
   }
 
