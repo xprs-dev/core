@@ -233,9 +233,22 @@ class XprsBots {
       NostrCrypto.bareCallsign(c).trim().toUpperCase();
 
   /// Load the profile's bots. Idempotent; call again after a profile switch
-  /// with [reload].
-  Future<void> ensure({bool reload = false}) async {
-    if (_loaded && !reload) return;
+  /// with [reload]. A caller that comes while a load is reading waits for
+  /// it: the list is empty until the read is in, and the server's bot host,
+  /// asking during MeshService's reload at start, found no bots to run.
+  Future<void> ensure({bool reload = false}) {
+    final busy = _loading;
+    if (busy != null && !reload) return busy;
+    if (_loaded && !reload) return Future<void>.value();
+    final f = _loading = _load(reload);
+    return f.whenComplete(() {
+      if (identical(_loading, f)) _loading = null;
+    });
+  }
+
+  Future<void>? _loading;
+
+  Future<void> _load(bool reload) async {
     _loaded = true;
     // Another profile's archives are not this one's.
     if (reload) XprsBotArchive.closeAll();
@@ -772,6 +785,7 @@ class XprsBots {
     _meter.clear();
     _announcedAt.clear();
     _loaded = false;
+    _loading = null;
     delivered = refused = overBudget = repeats = outOfReach = notAnswered = unopened = 0;
   }
 }

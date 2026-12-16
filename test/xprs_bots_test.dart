@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -108,6 +109,29 @@ void main() {
     expect(bots.all.single.nick, b.nick);
     expect(await bots.remove(b.callsign), isTrue);
     expect(bots.isOurs(b.callsign), isFalse);
+  });
+
+  test('a caller during a reload waits for the bots, never an empty list',
+      () async {
+    final b = (await bots.create(nick: 'Karma'))!;
+    await bots.update(b.callsign, on: true);
+    final saved = stored;
+    final slow = Completer<void>();
+    bots.read = () async {
+      await slow.future;
+      return saved;
+    };
+    // MeshService reloads without waiting; the server's bot host asks then.
+    final reload = bots.ensure(reload: true);
+    var seen = -1;
+    final asker = bots.ensure().then((_) => seen = bots.all.length);
+    await Future<void>.delayed(Duration.zero);
+    expect(seen, -1, reason: 'it waits while the reload reads');
+    slow.complete();
+    await reload;
+    await asker;
+    expect(seen, 1);
+    expect(bots.runs(b.callsign), isTrue);
   });
 
   test('a command passes the gate of 11.4 in order', () async {
