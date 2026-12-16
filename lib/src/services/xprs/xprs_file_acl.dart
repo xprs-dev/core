@@ -110,7 +110,10 @@ class XprsFileAcl {
     XprsFileScope scope;
     String? group;
     var members = const <String>[];
-    if (d.isEmpty) {
+    if (d.isEmpty || xprsIsOpenGroupName(d)) {
+      // Said to everybody, or to an open group, which anyone reads and
+      // posts to (10.10.4). An open group's file was bound as a pair of the
+      // sender and the group's name, so no archiver served it to a reader.
       scope = XprsFileScope.public;
     } else if (XprsGroups.instance.known.contains(d)) {
       scope = XprsFileScope.group;

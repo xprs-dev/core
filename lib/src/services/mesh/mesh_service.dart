@@ -987,6 +987,11 @@ class MeshService {
           ..archiversOf = ((call) => xprsArchiversByLink([
                 for (final c in XprsArchive.instance.holdersFor(call))
                   if (!DeviceIdentity.instance.isDevice(c)) c,
+              ]))
+          ..ownArchivers = (() => xprsArchiversByLink([
+                for (final c in PreferencesService.instanceSync?.xprsArchivers ??
+                    const <String>[])
+                  if (!DeviceIdentity.instance.isDevice(c)) c,
               ]));
         // What the wire says about a shared file (§7.7.1): the size a receiver
         // decides with, and the name, read from the store at send time.
@@ -1054,6 +1059,11 @@ class MeshService {
             unawaited(RnsService.instance.dhtPublish(_hexBytes(origSha)));
           }
           if (dest.isEmpty || meta == null) return; // a broadcast: members pull
+          // An open group is public as well: its file went once to one of
+          // our archivers (XprsPublisher._placeFile) and readers pull it
+          // from there. Pushing it to every member and archiver too sent a
+          // 32 KB picture as 353 packets to each (archiver.md, one upload).
+          if (xprsIsOpenGroupName(dest)) return;
           final self = tableCallsign.trim().toUpperCase();
           if (self.isEmpty) return;
           if (meta.size <= kInlineMaxBytes) {

@@ -379,11 +379,19 @@ class MediaFetch {
 
   static const _none = (first: <String>[], last: <String>[]);
 
+  /// This station's own chosen archivers, split the same way: asked for a
+  /// public file whose sender's archivers are not known here (their
+  /// `t:mailbox` never reached this station). They hold it when the sender
+  /// chose them too, and otherwise name who does (12.9.2, `404 m:try`).
+  /// Set by the host.
+  ({List<String> first, List<String> last}) Function()? ownArchivers;
+
   /// The archivers to ask [ref] of before its sender [from]: the sender's
   /// declared archivers, at most [askArchivers] of those to ask first, when
   /// the file is public, and the metered ones to ask with the sender. Empty
   /// for a private file (it goes person to person, under its audience),
-  /// for an unknown sender, and when the sender declared none.
+  /// for an unknown sender, and when neither the sender's archivers nor
+  /// this station's own ([ownArchivers]) are known.
   ({List<String> first, List<String> last}) senderArchivers(
       MediaRef ref, String? from) {
     final sender = (from ?? '').trim().toUpperCase();
@@ -392,7 +400,10 @@ class MediaFetch {
     if (!XprsFileAcl.instance.isOpen(ref.sha256Hex)) return _none;
     final self = selfCallsign?.call().trim().toUpperCase() ?? '';
     bool keep(String c) => c.isNotEmpty && c != sender && c != self;
-    final split = listOf(sender);
+    var split = listOf(sender);
+    if (split.first.isEmpty && split.last.isEmpty) {
+      split = ownArchivers?.call() ?? split;
+    }
     return (
       first: split.first.where(keep).take(askArchivers).toList(),
       last: split.last.where(keep).toList(),

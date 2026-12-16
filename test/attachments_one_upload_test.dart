@@ -3,12 +3,14 @@
 // last source, and a reader asks the sender's archivers first
 // (app/docs/archiver.md, "Attachments of public messages").
 import 'dart:async';
+import 'dart:io';
 
 import 'package:reticulum/reticulum.dart' show MediaRef;
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/media/media_fetch.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archivers_known.dart';
 import 'package:xprs_core/src/services/xprs/xprs_attachment_copy.dart';
+import 'package:xprs_core/src/services/xprs/xprs_file_acl.dart';
 import 'package:xprs_core/src/services/xprs/xprs_files.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
@@ -180,6 +182,25 @@ void main() {
     });
   });
 
+  test("an open group's file is public; a 1:1's is not", () async {
+    final dir = await Directory.systemTemp.createTemp('acl_open_');
+    final acl = XprsFileAcl.instance..init('${dir.path}/acl.zx');
+    addTearDown(() async {
+      acl.close();
+      await dir.delete(recursive: true);
+    });
+    acl.bindFromMessage(message(d: 'PICTEST'), selfCallsign: 'X3N5K5');
+    expect(acl.isOpen(shaHex), isTrue);
+    acl.bindFromMessage(
+        XprsPacket.of({
+          't': 'message', 'f': 'X1MCHJ', 'd': 'X1WATT',
+          'ts': '2026-12-16_15:42:07', 'file': '${'A' * 43}.jpg',
+        }),
+        selfCallsign: 'X3N5K5');
+    expect(acl.isOpen(MediaRef.parse('file:${'A' * 43}.jpg')!.sha256Hex),
+        isFalse);
+  });
+
   test('archivers on a metered link are asked last', () {
     final split = xprsArchiversByLink(
         ['X3J8Q2', 'x3n5k5', 'X3AAAA', 'X3N5K5'],
@@ -207,6 +228,22 @@ void main() {
         reason: 'at most three, never the reader itself');
     expect(via.last, ['X3J8Q2']);
     expect(mf.senderArchivers(ref, null).first, isEmpty);
+  });
+
+  test("a sender whose archivers are unknown: the reader's own first", () {
+    final mf = MediaFetch.instance;
+    final before = (mf.archiversOf, mf.ownArchivers, mf.selfCallsign);
+    addTearDown(() {
+      mf.archiversOf = before.$1;
+      mf.ownArchivers = before.$2;
+      mf.selfCallsign = before.$3;
+    });
+    mf
+      ..selfCallsign = (() => 'X1V7L6')
+      ..archiversOf = ((call) => (first: <String>[], last: <String>[]))
+      ..ownArchivers = (() => (first: ['X3N5K5', 'X3PTZM'], last: <String>[]));
+    final ref = MediaRef.parse('file:$sha64.jpg')!;
+    expect(mf.senderArchivers(ref, 'X1W2J3').first, ['X3N5K5', 'X3PTZM']);
   });
 
   test('the file goes to one archiver: reachable and unmetered first', () {
