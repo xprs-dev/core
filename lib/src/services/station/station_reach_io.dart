@@ -41,6 +41,7 @@ class StationReach {
     this.email,
     this.namesKeeper = defaultKeeper,
     this.keeper,
+    this.alsoNames = const [],
   });
 
   /// The names keeper a station asks for its name, unless it is one.
@@ -61,6 +62,12 @@ class StationReach {
   final String namesKeeper;
   /// This station keeps the names itself (the one keeper of the zone).
   final NamesKeeper? keeper;
+  /// Further names the operator pointed at this station (a hub's own name,
+  /// such as hub1.xprs.dev): tested from outside and put on the certificate
+  /// like the station's own name, after it, so the station's published
+  /// address stays its own name. A name that does not reach this station is
+  /// left out, as any other.
+  final List<String> alsoNames;
 
   PublicName? _pn;
   bool? _rnsOpen;
@@ -128,7 +135,7 @@ class StationReach {
       pn.extraNames = ({v4, v6}) async {
         final names = await k.keepOwn(v4: v4, v6: v6);
         _setDial(names, k.ownPortOpen);
-        return names;
+        return withAlsoNames(names, alsoNames);
       };
     } else if (namesKeeper.isNotEmpty) {
       final client = NamesClient(
@@ -146,10 +153,23 @@ class StationReach {
       pn.extraNames = ({v4, v6}) async {
         final names = await client.claim(v4: v4, v6: v6);
         _setDial(names, client.portOpen);
-        return names;
+        return withAlsoNames(names, alsoNames);
       };
+    } else if (alsoNames.isNotEmpty) {
+      pn.extraNames = ({v4, v6}) async => withAlsoNames(const [], alsoNames);
     }
     await pn.start();
+  }
+
+  /// The station's own names, then [also] (lower case, each once). Own
+  /// names come first: the first reachable one is the published address.
+  static List<String> withAlsoNames(List<String> own, List<String> also) {
+    final out = [...own];
+    for (final n in also) {
+      final l = n.trim().toLowerCase();
+      if (l.isNotEmpty && !out.contains(l)) out.add(l);
+    }
+    return out;
   }
 
   /// The Reticulum node is dialable when the keeper reached it from
