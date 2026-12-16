@@ -151,6 +151,37 @@ void main() {
     expect(bots.bot(want)?.npub, keys.npub, reason: 'kept with its key');
   });
 
+  test('a bot states its accounts on other networks as a person does (6.3.3)',
+      () async {
+    final b = (await bots.create(nick: 'Karma'))!;
+    await bots.update(b.callsign, on: true);
+    aired.clear();
+    await bots.update(b.callsign,
+        idtype: 'telegram', values: ['TG9299246817']);
+    final st = aired.map(XprsPacket.parse).whereType<XprsPacket>()
+        .where((p) => p['idtype'] == 'telegram').single;
+    expect(st.type, 'identity');
+    expect(st['f'], b.callsign);
+    expect(st['data'], 'TG9299246817');
+    expect(
+        xprsVerify(
+            st,
+            Uint8List.fromList(
+                HEX.decode(NostrKeyGenerator.getPublicKeyHex(b.npub)!))),
+        XprsSigState.verified);
+    bots.resetForTest();
+    await bots.ensure();
+    expect(bots.bot(b.callsign)!.ids['telegram'], ['TG9299246817'],
+        reason: 'kept, and aired again with every announcement');
+    aired.clear();
+    await bots.update(b.callsign, idtype: 'telegram', values: const []);
+    expect(
+        aired.map(XprsPacket.parse).whereType<XprsPacket>()
+            .where((p) => p['idtype'] == 'telegram').single['data'],
+        '-');
+    expect(bots.bot(b.callsign)!.ids, isEmpty);
+  });
+
   test('a command passes the gate of 11.4 in order', () async {
     final b = await running();
     String cmd(Who w, {String extra = '', int? at}) =>

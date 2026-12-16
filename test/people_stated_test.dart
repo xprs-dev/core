@@ -6,6 +6,7 @@ import 'dart:convert';
 
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/bridges/telegram/xprs_telegram.dart';
 import 'package:xprs_core/src/services/people/xprs_people.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_profiles.dart';
@@ -186,5 +187,31 @@ void main() {
     expect(types('global'), ['meshtastic']);
     expect(types('local'), isNot(contains('wlan')),
         reason: 'what was only observed is never told on');
+  });
+
+  test('a Telegram account stated by one callsign is that callsign here',
+      () {
+    expect(XprsIdType.normalise(XprsIdType.telegram, '9299246817'),
+        'TG9299246817');
+    expect(XprsIdType.normalise(XprsIdType.telegram, 'tg9299246817'),
+        'TG9299246817');
+    expect(XprsIdType.normalise(XprsIdType.telegram, 'TG4512345678G'), '',
+        reason: 'a group is not a person');
+    expect(XprsTelegram.statedCallOf('TG9299246817'), isNull);
+    profiles.offer('X1QZ3N', _say('telegram', ['TG9299246817']));
+    expect(XprsTelegram.statedCallOf('TG9299246817'), 'X1QZ3N');
+    // A second key stating the same account: both kept, neither merged.
+    final d2 = _d + BigInt.one;
+    final pub2 = XprsCrypto.publicKeyXOnly(d2);
+    profiles.keyResolver = (c) => c == 'X1OTHR' ? pub2 : pub;
+    profiles.offer(
+        'X1OTHR',
+        XprsPacket.parse(XprsPublisher.composeIdentityStatement(
+            call: 'X1OTHR',
+            idtype: 'telegram',
+            values: ['TG9299246817'],
+            ts: '2026-11-21_10:00:00',
+            signingKey: d2)!)!);
+    expect(XprsTelegram.statedCallOf('TG9299246817'), isNull);
   });
 }

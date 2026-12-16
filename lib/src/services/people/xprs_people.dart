@@ -70,6 +70,11 @@ abstract final class XprsIdType {
 
   static const String email = 'email';
 
+  /// A Telegram account as XPRS names it: `TG` + its user id
+  /// (telegram_ids.dart). Stated by whoever holds the account, on a device
+  /// logged in to it or by a bot of that account.
+  static const String telegram = 'telegram';
+
   /// A person on LXMF as XPRS names them: `LX` + the first eight hex digits
   /// of their delivery address (app/docs/lxmf.md 1). A name, never the
   /// address a message goes to; that is their [lxmf].
@@ -157,6 +162,11 @@ abstract final class XprsIdType {
       case rnskey:
         final hex = v.toLowerCase();
         return _key.hasMatch(hex) ? hex : '';
+      case telegram:
+        // `TG` and the user id, or the id alone; a group is not a person.
+        final up = v.toUpperCase();
+        final id = up.startsWith('TG') ? up.substring(2) : up;
+        return RegExp(r'^[0-9]{5,12}$').hasMatch(id) ? 'TG$id' : '';
       case email:
         final e = v.toLowerCase();
         return e.contains('@') && !e.contains(' ') ? e : '';

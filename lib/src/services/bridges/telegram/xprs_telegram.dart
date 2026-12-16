@@ -51,7 +51,9 @@ import '../../mesh/mesh_courier.dart';
 import '../../receive/core_state.dart';
 import '../../receive/packet_gateway.dart';
 import '../../receive/wapp_delivery.dart';
+import '../../people/xprs_people.dart';
 import '../../xprs/xprs_archive.dart';
+import '../../xprs/xprs_publisher.dart';
 import '../../xprs/xprs_fetch.dart';
 import '../../xprs/xprs_file_lift.dart';
 import '../../xprs/xprs_files.dart';
@@ -289,6 +291,20 @@ class XprsTelegram {
     }
   }
 
+  /// The XPRS callsign that states the Telegram account [tgCall] as its own
+  /// (XPRS.md 6.3.3), when exactly one key with a callsign does: two keys
+  /// stating one account are both kept and neither is merged.
+  static String? Function(String tgCall) statedCallOf = _statedCall;
+
+  static String? _statedCall(String tgCall) {
+    final people = XprsPeople.instance;
+    final hs = people.holders(XprsIdType.telegram, tgCall,
+        min: XprsIdEvidence.signed, people: true);
+    if (hs.length != 1) return null;
+    final calls = people.valuesOf(hs.first, XprsIdType.callsign);
+    return calls.isEmpty ? null : calls.first.trim().toUpperCase();
+  }
+
   // ── life ───────────────────────────────────────────────────────────────
 
   /// Start with the host: wire the hooks and reconnect a saved account.
@@ -301,6 +317,12 @@ class XprsTelegram {
     XprsNames.folderOf['telegram'] = telegramGroupOf;
     XprsFetch.foreignHistory['telegram'] = _wantHistory;
     XprsMonitor.foreignStation['telegram'] = stationOf;
+    // The account this device is logged in to is the person's: stated
+    // under their key (XPRS.md 6.3.3), so others fold it into them.
+    XprsPublisher.ownIdentities[XprsIdType.telegram] = () {
+      final id = _acct?.selfId;
+      return status == TelegramStatus.online && id != null ? ['TG$id'] : null;
+    };
     CoreHost.perfSources['tgArchive'] = TelegramArchive.drainCost;
     TelegramOpenWorker.install();
     ProfileService.instance.activeProfileNotifier.addListener(_onSwitch);
@@ -530,6 +552,7 @@ class XprsTelegram {
     error = null;
     _saveNow();
     _bump();
+    unawaited(XprsPublisher.instance.publishIdentities());
     final first = saved == null;
     try {
       await a.contacts();
@@ -927,8 +950,11 @@ class XprsTelegram {
     }
     // In a group split into topics, the topic's own conversation (the
     // General one is the group itself).
-    final call =
+    final tgCall =
         telegramCallOf(m.chat, topic: chat.isForum ? m.topic : null) ?? group;
+    // A person whose account an XPRS callsign states is that callsign's
+    // conversation, here as on XPRS.
+    final call = chat.kind == PeerKind.user ? statedCallOf(tgCall) ?? tgCall : tgCall;
     if (m.out && !history) {
       final now = DateTime.now().millisecondsSinceEpoch;
       _echo.removeWhere((e) => now - e.$3 > 120000);
@@ -962,7 +988,8 @@ class XprsTelegram {
         via: XprsArchive.instance.archiverName,
         replyId: r,
         file: fileToken,
-        cap: autoFileBytes);
+        cap: autoFileBytes,
+        as: call);
     if (p == null) return false;
     final id = xprsIdentifier(p);
     _remember(id, m.chat, m.id, m.topic);
@@ -1031,9 +1058,10 @@ class XprsTelegram {
       String? replyId,
       String? file,
       int cap = fileCap,
-      bool fileInWords = false}) {
+      bool fileInWords = false,
+      String? as}) {
     final call =
-        telegramCallOf(m.chat, topic: chat.isForum ? m.topic : null);
+        as ?? telegramCallOf(m.chat, topic: chat.isForum ? m.topic : null);
     if (call == null || self.isEmpty) return null;
     final ref = file == null ? null : MediaRef.parse(file);
     final f = m.file;

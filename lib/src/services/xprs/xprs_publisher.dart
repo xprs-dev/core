@@ -2073,6 +2073,11 @@ class XprsPublisher {
     }
   }
 
+  /// Per `idtype:`, the identities of that kind this device holds for the
+  /// person (the Telegram account it is logged in to), wired by whoever
+  /// holds them. Stated with the profile's own (6.3.3).
+  static final Map<String, List<String>? Function()> ownIdentities = {};
+
   /// What this station last stated per kind, so an unchanged set is aired
   /// with the daily decoration and not on every profile save.
   final Map<String, String> _statedLast = {};
@@ -2100,6 +2105,13 @@ class XprsPublisher {
       for (final i in profile.identities)
         if (i.type != XprsIdType.licence) i,
     ];
+    // The accounts this device proves by holding them (a Telegram session):
+    // stated like the profile's, and withdrawn when the account is gone.
+    for (final e in ownIdentities.entries) {
+      if (sets.any((s) => s.type == e.key)) continue;
+      final v = e.value();
+      if (v != null && v.isNotEmpty) sets.add(StatedIdentities(e.key, v));
+    }
     // A kind stated before and no longer on the profile is withdrawn.
     for (final was in _statedLast.keys.toList()) {
       if (!sets.any((s) => s.type == was)) {

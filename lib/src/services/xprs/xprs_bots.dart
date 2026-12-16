@@ -46,6 +46,7 @@ import 'xprs_bot_archive.dart';
 import 'xprs_body.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
+import 'xprs_publisher.dart';
 import 'xprs_sig.dart';
 import 'xprs_vocab.dart';
 
@@ -62,7 +63,8 @@ class XprsBot {
     this.talk = 'all',
     this.reach = 'global',
     this.perHour = XprsBots.defaultPerHour,
-  });
+    Map<String, List<String>>? ids,
+  }) : ids = ids ?? {};
 
   final String callsign;
   final String npub;
@@ -99,6 +101,11 @@ class XprsBot {
   /// Packets it takes from one sender in an hour (30.2).
   int perHour;
 
+  /// Its other identities (6.3.3), per `idtype:`: its accounts on other
+  /// networks, as a person states theirs from the profile. Aired with its
+  /// key binding, one signed packet per kind.
+  Map<String, List<String>> ids;
+
   Map<String, dynamic> toJson() => {
         'callsign': callsign,
         'npub': npub,
@@ -110,6 +117,7 @@ class XprsBot {
         'talk': talk,
         'reach': reach,
         'perHour': perHour,
+        if (ids.isNotEmpty) 'ids': ids,
       };
 }
 
@@ -280,12 +288,19 @@ class XprsBots {
         talk: (e['talk'] ?? 'all').toString(),
         reach: _cleanReach((e['reach'] ?? 'global').toString()),
         perHour: (e['perHour'] as num?)?.toInt() ?? defaultPerHour,
+        ids: _idsOf(e['ids']),
       );
       _nsec[call] = nsec;
       _scalar[call] = d;
       _bind(call, npub);
     }
   }
+
+  static Map<String, List<String>> _idsOf(Object? v) => {
+        if (v is Map)
+          for (final e in v.entries)
+            if (e.value is List) '${e.key}': [for (final x in e.value) '$x'],
+      };
 
   void _bind(String call, String npub) {
     final hex = NostrKeyGenerator.getPublicKeyHex(npub);
@@ -402,7 +417,9 @@ class XprsBots {
       String? allow,
       String? talk,
       String? reach,
-      int? perHour}) async {
+      int? perHour,
+      String? idtype,
+      List<String>? values}) async {
     await ensure();
     final b = _bots[_norm(call)];
     if (b == null) return false;
@@ -417,8 +434,13 @@ class XprsBots {
     if (talk != null) b.talk = _cleanAllow(talk, otherwise: 'all');
     if (reach != null) b.reach = _cleanReach(reach);
     if (perHour != null) b.perHour = perHour.clamp(1, 3600);
+    // One kind of its other identities (6.3.3); none withdraws the kind.
+    final kind = idtype?.trim().toLowerCase() ?? '';
+    final idsChanged = kind.isNotEmpty;
+    if (idsChanged) b.ids[kind] = [...?values];
     await _save();
-    if (b.on && (!wasOn || b.nick != oldNick || b.reach != oldReach)) {
+    if (b.on &&
+        (!wasOn || b.nick != oldNick || b.reach != oldReach || idsChanged)) {
       await announce(b.callsign, force: true);
     }
     return true;
@@ -486,6 +508,29 @@ class XprsBots {
     return p.fits ? p.encode() : null;
   }
 
+  /// Its other identities (6.3.3), one signed packet per kind, as far as
+  /// it reaches. An emptied kind goes out once as `data:-` and is then
+  /// forgotten.
+  List<String> statedWires(String call) {
+    final c = _norm(call);
+    final b = _bots[c];
+    final d = _scalar[c];
+    if (b == null || d == null) return const [];
+    final out = <String>[];
+    for (final e in b.ids.entries.toList()) {
+      final w = XprsPublisher.composeIdentityStatement(
+          call: b.callsign,
+          idtype: e.key,
+          values: e.value,
+          ts: xprsNowTs(nowMs()),
+          signingKey: d,
+          scope: _scopeOf(b) ?? '');
+      if (w != null) out.add(w);
+      if (e.value.isEmpty) b.ids.remove(e.key);
+    }
+    return out;
+  }
+
   /// The bot's `t:mailbox` (9.12): the stations that keep its mail while
   /// its host is away. Null when the host named none.
   String? mailboxWire(String call) {
@@ -521,7 +566,8 @@ class XprsBots {
     final now = nowMs();
     if (!force && last != null && now - last < 60 * 1000) return;
     _announcedAt[c] = now;
-    final wires = [identityWire(call), mailboxWire(call)].whereType<String>();
+    final wires = [identityWire(call), mailboxWire(call), ...statedWires(call)]
+        .whereType<String>();
     for (final w in wires) {
       await air?.call(w);
       for (final h in holds?.call() ?? const <String>[]) {
