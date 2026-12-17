@@ -804,6 +804,18 @@ class XprsGroups {
 
   /// The groups [me] belongs to (member, moderator or admin), from the acts
   /// held. Rosters are cached, so this is a lookup per known group.
+  /// The groups holding an act that names [me] (an invitation, a handover)
+  /// whatever its standing here: one not yet confirmed by the group's
+  /// witnesses (10.6.1) is asked of them, so the person sees the offer.
+  List<String> namingGroups(String me) {
+    final m = _base(me);
+    if (m.isEmpty) return const [];
+    return [
+      for (final e in _acts.entries)
+        if (e.value.any((a) => a.grant.contains(m))) e.key
+    ];
+  }
+
   List<String> memberGroups(String me) {
     final m = me.trim().toUpperCase();
     if (m.isEmpty) return const [];

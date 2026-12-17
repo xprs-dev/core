@@ -1640,10 +1640,14 @@ class XprsCatchup {
             // The closed groups we are in: what was said while we were away,
             // or before we joined, is held by the other members (26.4).
             ...XprsGroups.instance.memberGroups(_base(self)),
+            // And those that name us in an act not confirmed here yet (an
+            // invitation, a handover): their witnesses hold the record
+            // (10.6.1).
+            ...XprsGroups.instance.namingGroups(_base(self)),
             // And the open groups this station follows (7.3): somebody who
             // joins one sees what was said before they came.
             ...XprsArchive.instance.followedGroups,
-          ]
+          ].toSet().toList()
         : <String>[
             ...XprsArchive.instance.followedStations,
             for (final k in XprsIngest.policy.followedKinds) '$_kindTarget$k',
@@ -1897,6 +1901,8 @@ class XprsCatchup {
       if (!_isGroup(g)) continue;
       final h = {
         for (final c in [
+          // The group's own chosen archivers (10.1 `hold:`): its witnesses.
+          ...XprsGroups.instance.holdOf(g),
           ...XprsGroupRanking.instance.othersHolding(g),
           // The archivers the group's key holder said it pulls from.
           ...XprsArchive.instance.holdersFor(g),

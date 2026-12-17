@@ -430,7 +430,9 @@ class _ReticulumBearer implements XprsBearer {
     // Somebody outside the group writing to it is asking to join (10.3):
     // passed on a few times a day per person and group, never a stream.
     final author = NostrCrypto.bareCallsign(_fromOf(bytes)).toUpperCase();
-    final asking = author.isNotEmpty && !_mayPostTo(group, author);
+    // The group's own record (its identity) is no request.
+    final asking =
+        author.isNotEmpty && author != group && !_mayPostTo(group, author);
     if (asking && !_requestAllowed(group, author)) {
       LogService.instance.add(
           'XPRS: request to join $group from $author not passed on: over $requestsPerDay today');
