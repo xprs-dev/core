@@ -334,7 +334,10 @@ class StationHost {
           ...a.mirrorPairs(),
           for (final w in XprsGroups.instance
               .witnessPairs(XprsArchive.instance.selfCallsign))
-            MirrorPair(group: w.group, peer: w.peer),
+            MirrorPair(
+                group: w.group,
+                peer: w.peer,
+                asker: XprsArchive.instance.selfCallsign),
         ];
     mirror.haveKey = (g) => XprsGroups.instance.foundingOf(g) != null;
     mirror.onMeshRoom = a.autoMirror;

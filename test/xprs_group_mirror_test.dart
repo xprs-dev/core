@@ -50,6 +50,18 @@ void main() {
     expect(sent, hasLength(1));
   });
 
+  // A closed group's witness serves its record only to whoever is in it
+  // (XPRS.md 10.6.1): the member asks, not the device it runs on (the
+  // desktop/TANK2 round, 2026-12-17).
+  test('a witness pair is asked as the member it was chosen for', () async {
+    m.pairs = () => const [MirrorPair(group: group, peer: owner, asker: 'X1MEMB')];
+    await m.tick();
+    expect(XprsPacket.parse(sent.single)!['f'], 'X1MEMB');
+    result(200);
+    expect(store.getString('mirror.mark.$owner|$group'), isNotNull,
+        reason: 'the answer still closes the window');
+  });
+
   test('without the group\'s key only its identity is asked, and the mark stays', () async {
     key = false;
     await m.tick();

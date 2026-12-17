@@ -40,10 +40,16 @@ import 'xprs_vocab.dart' show xprsParseTs, xprsNowTs;
 /// One group kept in step with one peer station; or, with no group, a
 /// neighbour (12.9.3): the peer's community publications of [kinds].
 class MirrorPair {
-  const MirrorPair({this.group, required this.peer, this.kinds = XprsGroupMirror.kinds});
+  const MirrorPair(
+      {this.group, required this.peer, this.kinds = XprsGroupMirror.kinds, this.asker});
   final String? group;
   final String peer;
   final String kinds;
+
+  /// Who asks, when not this station: a closed group's witness serves its
+  /// record only to whoever is in it (XPRS.md 10.6.1), so the person who is
+  /// a member asks, not the device they run on.
+  final String? asker;
   bool get neighbour => group == null;
   String get key => '$peer|${group ?? '*'}';
 }
@@ -214,7 +220,7 @@ class XprsGroupMirror {
         : now - identityWindow.inMilliseconds;
     final p = XprsPacket.of({
       't': 'command',
-      'f': _self,
+      'f': _base(pair.asker ?? '').isEmpty ? _self : _base(pair.asker!),
       'd': pair.peer,
       'ts': xprsNowTs(now),
       'cmd': 'history',
