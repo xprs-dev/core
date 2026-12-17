@@ -541,6 +541,22 @@ void main() {
       expect((await send(a, 't:blog f:X1BOBB d:X5ELSE ts:${ts(2)} title:t n:1/2 m:a')).status, 400);
     });
 
+    test('a plain message to one person in parts: held until whole, judged whole (9.1.1)', () async {
+      final a = make();
+      final head = 't:message f:X1BOBB d:X1ALIC ts:${ts(5)} idtype:telegram';
+      final whole = XprsPacket.parse('$head m:abc def ghi')!;
+      final sig = xprsSign(whole, _bob)['sig']!;
+      expect((await send(a, '$head n:1/2 m:abc def')).status, 202, reason: 'held, not refused as unsigned');
+      expect(received.where((w) => w.contains('d:X1ALIC')), isEmpty, reason: 'held');
+      final r = await send(a, '$head n:2/2 m:ghi sig:$sig');
+      expect(r.status, 200);
+      expect(r.json['id'], xprsIdentifier(whole));
+      expect(received.where((w) => w.contains('d:X1ALIC')).length, 2);
+      // A part to a person signed by nobody stays refused once whole.
+      expect((await send(a, 't:message f:X1BOBB d:X1ALIC ts:${ts(6)} n:1/2 m:a')).status, 202);
+      expect((await send(a, 't:message f:X1BOBB d:X1ALIC ts:${ts(6)} n:2/2 m:b')).status, 400);
+    });
+
     test('a message too long for one packet: its parts, judged whole (7.6, 9.1.1)', () async {
       final a = make();
       // A link card made it long: the words, a blank line, the card's line.

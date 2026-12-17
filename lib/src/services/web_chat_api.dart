@@ -45,6 +45,7 @@
  * Pure over its callbacks (no sockets, no singletons) so every rule is tested
  * without a phone; ShareAppService is the socket half.
  */
+import 'xprs/xprs_presence.dart' show xprsKindOf;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -1791,10 +1792,15 @@ class WebChatApi {
     // signed once over the whole on the last (9.1.1): a part alone is
     // neither signed nor verifiable. The parts are held until the set is
     // whole; the whole is judged as one packet is, and only then are the
-    // parts passed on, as they came (one airs at most 250 bytes). Only to
-    // everybody or an open group: one to a hosted room went the room's way
-    // above. A set is paced once, on its first part.
-    final part = _isPart(p) && (!p.has('d') || xprsIsOpenGroupName(p['d']!));
+    // parts passed on, as they came (one airs at most 250 bytes). To
+    // everybody, an open group, or one callsign when the words are plain (a
+    // sealed part is signed on its own, 6.2, and judged alone); one to a
+    // hosted room went the room's way above. A set is paced once, on its
+    // first part.
+    final part = _isPart(p) &&
+        (!p.has('d') ||
+            xprsIsOpenGroupName(p['d']!) ||
+            (!p.has('x') && xprsKindOf(p['d']!) != null));
     List<String>? parts;
     XprsPacket judged = p;
     if (part) {
