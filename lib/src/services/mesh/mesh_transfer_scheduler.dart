@@ -19,6 +19,7 @@ import 'dart:async';
 
 import '../xprs/xprs_monitor.dart';
 import '../log_service.dart';
+import '../perf_laps.dart';
 import '../power_state.dart';
 import 'mesh_bulk_spool.dart';
 import 'mesh_beacon.dart';
@@ -202,16 +203,30 @@ class MeshTransferScheduler {
     if (fresh) _onTick();
   }
 
+  // Each tick's steps, said when a tick held the isolate 100 ms or more:
+  // the stall watch named this timer on the owner's phone at 280 to 440 ms
+  // every 10 s, and nothing said where (performance.md 8.44).
   void _onTick() {
+    final laps = PerfLaps('Mesh/sched tick');
+    try {
+      _tickSteps(laps);
+    } finally {
+      laps.done();
+    }
+  }
+
+  void _tickSteps(PerfLaps laps) {
     // A 1:1 held back for point-to-point delivery gets aired after all if the
     // session lane has not moved it in time. Runs first and unconditionally:
     // it must not be skipped by the no-dialable-peers early return below —
     // "nobody to dial" is exactly when a held frame most needs the air.
     MeshCustodyDelegate.sweepSuppressed();
+    laps.lap('sweepSuppressed');
     final mgr = MeshSessionManager.instance;
     final hooks = mgr.hooks;
     final dial = hooks.dial;
     final dialable = hooks.dialable?.call();
+    laps.lap('dialable');
     if (dial == null || dialable == null || dialable.isEmpty) {
       // A dial that went out to the LAST peer in range, which then walked
       // away, used to sit here forever: this return came before the abort
@@ -229,6 +244,7 @@ class MeshTransferScheduler {
       return;
     }
     mgr.reapClosed(); // belt: sweep timer-closed sessions every tick
+    laps.lap('reapClosed');
     if (mgr.anyActive) {
       // Starvation watchdog: a session that has been "active" for far past
       // the politeness cap is a zombie (stuck link, dead peer) — force the
@@ -296,8 +312,11 @@ class MeshTransferScheduler {
     // 1) Mail or bulk we owe: dial the target itself, or its route next hop.
     final spool = MeshBulkSpool.instance;
     final havePendingMsgs = store.ready && store.pendingCount() > 0;
+    laps.lap('pendingCount');
     if (havePendingMsgs) unawaited(_refreshHasFor(dialable.keys));
+    laps.lap('refreshHasFor');
     final havePendingBulk = spool.ready && spool.pendingCount() > 0;
+    laps.lap('spoolPending');
     if (havePendingMsgs || havePendingBulk) {
       // 1a) A 1:1 WE wrote, to a peer we can dial, goes before everything
       // else. The loop below takes the first dialable peer that has anything
@@ -313,6 +332,7 @@ class MeshTransferScheduler {
           if (store.ownPendingTo(peer,
               selfCallsign: self,
               alsoSelf: MeshService.instance.tableAliases)) {
+            laps.lap('ownPendingTo');
             _dialTo(peer, dial, 'deliver own 1:1');
             return;
           }
@@ -332,6 +352,7 @@ class MeshTransferScheduler {
       // 1b) Own-origin mail whose target is nowhere in the mesh horizon:
       // hand it to the best-scored custodian in reach (contact x stability,
       // docs/mesh.md §6) rather than holding it forever.
+      laps.lap('hasFor/nextFor');
       if (table != null && havePendingMsgs) {
         for (final own in store.ownPendingTargets(
             MeshService.instance.tableCallsign,
@@ -358,6 +379,7 @@ class MeshTransferScheduler {
     // nodes that cannot dial us). Battery policy: a low, discharging phone
     // stops volunteering to pull for others; its own mail (path 1) still
     // moves.
+    laps.lap('custodians');
     if (MeshService.instance.dialBudgetLow()) {
       _decide('idle: low battery — not pulling for others');
       return;
@@ -374,6 +396,7 @@ class MeshTransferScheduler {
       holders[st.callsign.toUpperCase()] = n;
     }
 
+    laps.lap('holders');
     final advertisers = <String>[];
     if (table != null) {
       for (final n in table.neighbors.values) {

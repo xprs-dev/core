@@ -25,6 +25,7 @@
  */
 import 'dart:convert';
 
+import '../../storage/kv_write_behind.dart';
 import '../../storage/store_db.dart';
 import 'package:reticulum/reticulum.dart';
 import 'xprs_group_index.dart';
@@ -40,14 +41,17 @@ class XprsFileAcl {
   static final XprsFileAcl instance = XprsFileAcl._();
 
   ZxSqlDb? _db;
-  ZxKvStore? _kv;
+  // Written behind: a binding is made for every message with a file that
+  // arrives, and a commit each held the phone 100 to 200 ms
+  // (performance.md 8.44).
+  KvWriteBehind? _kv;
   bool get ready => _kv != null;
 
   void init(String path) {
     close();
     final db = openStoreDb(path);
     _db = db;
-    _kv = db.kv('acl');
+    _kv = KvWriteBehind(db.kv('acl'));
   }
 
   Map<String, Object?>? _get(String sha) {
@@ -57,6 +61,7 @@ class XprsFileAcl {
   }
 
   void close() {
+    _kv?.flush();
     try {
       _db?.dispose();
     } catch (_) {}

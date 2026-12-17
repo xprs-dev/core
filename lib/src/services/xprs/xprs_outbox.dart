@@ -23,6 +23,7 @@
 
 import 'dart:convert';
 
+import '../../storage/kv_write_behind.dart';
 import '../../storage/store_db.dart';
 import '../log_service.dart';
 import '../receive/wapp_delivery.dart';
@@ -82,8 +83,12 @@ class XprsOutbox {
   /// every read a primary-key lookup, so it is safe on the caller's isolate
   /// (docs/architecture.md §2).
   ZxSqlDb? _db;
-  ZxKvStore? _kv; // KV `sent`: the message id as key, {peer, state, ts}
-  ZxKvStore? _kept; // KV `kept`: the message id as key, {station: how}
+  // Both written behind (performance.md 8.44): a hand-over to an archiver
+  // is noted for every copy given, and a commit each held the phone 100 to
+  // 200 ms. A kill loses at most two seconds of notes, which the next
+  // receipt or hand-over writes again.
+  KvWriteBehind? _kv; // KV `sent`: the message id as key, {peer, state, ts}
+  KvWriteBehind? _kept; // KV `kept`: the message id as key, {station: how}
 
   /// Rows kept on disk. Larger than [maxRows] — memory holds the hot end, the
   /// file holds enough history that a receipt for yesterday's message still
@@ -95,8 +100,8 @@ class XprsOutbox {
     try {
       final db = openStoreDb(path);
       _db = db;
-      _kv = db.kv('sent');
-      _kept = db.kv('kept');
+      _kv = KvWriteBehind(db.kv('sent'));
+      _kept = KvWriteBehind(db.kv('kept'));
       _restore();
     } catch (e) {
       _db = null;
@@ -106,6 +111,8 @@ class XprsOutbox {
   }
 
   void close() {
+    _kv?.flush();
+    _kept?.flush();
     try {
       _db?.dispose();
     } catch (_) {}
@@ -145,13 +152,11 @@ class XprsOutbox {
       keptNotes++;
       // Bound the file with the rows it annotates.
       if (keptNotes % 200 == 0) {
-        final ids = [for (final e in kv.scan()) e.keyString];
+        final ids = [for (final (k, _) in kv.entries()) k]..sort();
         if (ids.length > keepRows) {
-          kv.batch((b) {
-            for (final k in ids.take(ids.length - keepRows)) {
-              b.deleteString(k);
-            }
-          });
+          for (final k in ids.take(ids.length - keepRows)) {
+            kv.deleteString(k);
+          }
         }
       }
       return true;
@@ -185,7 +190,7 @@ class XprsOutbox {
   List<TxRecord> _all() {
     final kv = _kv;
     if (kv == null) return const [];
-    final out = [for (final e in kv.scan()) _decode(e.keyString, e.valueString)];
+    final out = [for (final (k, v) in kv.entries()) _decode(k, v)];
     out.sort((a, b) => a.ms.compareTo(b.ms));
     return out;
   }
@@ -217,11 +222,9 @@ class XprsOutbox {
       if (recorded % 200 == 0) {
         final all = _all();
         if (all.length > keepRows) {
-          kv.batch((b) {
-            for (final r in all.take(all.length - keepRows)) {
-              b.deleteString(r.id);
-            }
-          });
+          for (final r in all.take(all.length - keepRows)) {
+            kv.deleteString(r.id);
+          }
         }
       }
     } catch (_) {}

@@ -225,8 +225,23 @@ class XprsTelegram {
   /// with pictures is fifty fetches, not fifty at once).
   Future<void> _fileQueue = Future<void>.value();
 
-  /// Files that could not be fetched this run: their message goes without.
-  final Set<String> _fileFailed = {};
+  /// Files that could not be fetched, with when: their message goes without
+  /// until [fileAgain] has passed, then the next time it is met (a
+  /// conversation opened, a history fetched) tries again. A failure was
+  /// for the life of the process, and the message said with "[photo]"
+  /// stayed so.
+  final Map<String, int> _fileFailed = {};
+  static const Duration fileAgain = Duration(minutes: 10);
+
+  bool _failedLately(String tg) {
+    final at = _fileFailed[tg];
+    if (at == null) return false;
+    if (DateTime.now().millisecondsSinceEpoch - at < fileAgain.inMilliseconds) {
+      return true;
+    }
+    _fileFailed.remove(tg);
+    return false;
+  }
   static String _kTopicIcon(int color, String letter) =>
       'topicicon.$color.$letter';
 
@@ -717,6 +732,14 @@ class XprsTelegram {
       final msgs = await a.history(key, limit: historyLimit, topic: topic);
       final p = a.peers[key];
       if (p != null && p.isForum) await _topicsOf(a, key);
+      // What the archive said of them, in one read rather than one per
+      // message on the isolate that draws.
+      final saidNow = {
+        for (final (id, wire, _)
+            in _archive?.saidOf(key, topic, max: historyLimit * 2) ??
+                const <(int, String, bool)>[])
+          id: wire
+      };
       var n = 0;
       // Where they went, for the one line below: a history that "reached
       // Chat" and showed nothing is otherwise unexplainable.
@@ -729,8 +752,14 @@ class XprsTelegram {
         if (_get(_kSent(key, m.id)) != null) continue;
         // Delivered already, maybe before the message it answers was known
         // (a new link's latest word): again would be a second identifier.
-        if (_idOf.containsKey('$key/${m.id}')) continue;
-        if (_onMessage(m, history: true)) {
+        // Unless what was said stood in for a file or media known better
+        // now: then the better copy replaces it.
+        if (_idOf.containsKey('$key/${m.id}') && !_mayImprove(m, saidNow[m.id])) {
+          continue;
+        }
+        if (_onMessage(m,
+            history: true,
+            saidWire: saidNow[m.id])) {
           n++;
           final c = telegramCallOf(m.chat,
                   topic: (p?.isForum ?? false) ? m.topic : null) ??
@@ -901,7 +930,10 @@ class XprsTelegram {
 
   /// One Telegram message to the receive door; [history]: fetched because
   /// the conversation was opened, so nothing rings. True when handed over.
-  bool _onMessage(TgMessage m, {bool history = false}) {
+  ///
+  /// [saidWire]: the packet the archive keeps for it, read by the caller
+  /// with its neighbours ('' for none); null to read it here.
+  bool _onMessage(TgMessage m, {bool history = false, String? saidWire}) {
     final a = _acct;
     if (a == null) return false;
     final chat = a.peers[m.chat];
@@ -936,7 +968,7 @@ class XprsTelegram {
       fileToken = archive.tokenOfTelegram(_tgFileId(f));
       if (fileToken == null &&
           f.size <= autoFileBytes &&
-          !_fileFailed.contains(_tgFileId(f))) {
+          !_failedLately(_tgFileId(f))) {
         _fileQueue = _fileQueue
             .then((_) => _keepFile(a, archive, f, m, chat))
             .then((_) {
@@ -967,10 +999,15 @@ class XprsTelegram {
     // Said before: said again as it was, the same packet and identifier.
     // Built afresh it could differ (its file fetched since, the station's
     // name known now) and stand beside the first in Chat as another message.
-    final said = archive?.wireOf(m.chat, m.id);
+    final said = saidWire != null
+        ? (saidWire.isEmpty ? null : saidWire)
+        : archive?.wireOf(m.chat, m.id);
+    String? stale; // the identifier of a copy said before that this one replaces
     if (said != null) {
       final q = XprsPacket.parse(said);
-      if (q != null) {
+      if (q != null && saidStale(q, m, fileToken)) {
+        stale = xprsIdentifier(q);
+      } else if (q != null) {
         final id = xprsIdentifier(q);
         _remember(id, m.chat, m.id, m.topic);
         if (history) WappDelivery.instance.asHistory(id);
@@ -993,7 +1030,11 @@ class XprsTelegram {
     if (p == null) return false;
     final id = xprsIdentifier(p);
     _remember(id, m.chat, m.id, m.topic);
-    if (fileToken == null && f != null && f.size > autoFileBytes) {
+    if (stale != null) {
+      // Said before with words standing for its file or media: this copy
+      // takes that one's place in the conversation.
+      WappDelivery.instance.asReplacing(id, stale);
+    } else if (fileToken == null && f != null && f.size > autoFileBytes) {
       // Over the limit: once said with its name and size in words, now with
       // them as fields (`size:`, `name:`) and the file asked for by this
       // message. The new copy takes the old one's place.
@@ -1071,12 +1112,7 @@ class XprsTelegram {
         ? ''
         : f != null && f.size > cap
             ? '[${f.name.isNotEmpty ? f.name : 'file'}, ${_mb(f.size)}]'
-            : switch (m.media) {
-                'photo' => '[photo]',
-                'document' => '[file]',
-                null => '',
-                _ => '[attachment]',
-              };
+            : mediaWords(m);
     var text = [m.text, media].where((s) => s.isNotEmpty).join(' ');
     if (text.isEmpty && ref == null && !undescribed) return null;
     if (!m.out && chat.kind != PeerKind.user) {
@@ -1098,6 +1134,47 @@ class XprsTelegram {
       'm': text.isEmpty ? null : XprsLxmfBridge.wordsOf(text),
       'via': via,
     });
+  }
+
+  /// The words standing for a message's media when no file travels with
+  /// it: a photo or a file not fetched, a place, a contact, a poll or a die
+  /// said as Telegram gives it, nothing for a link's preview (the link is
+  /// in the words already).
+  static String mediaWords(TgMessage m) => switch (m.media) {
+        null || 'webpage' => '',
+        'photo' => '[photo]',
+        'document' => '[file]',
+        _ when m.mediaText.isNotEmpty => m.mediaText,
+        _ => '[attachment]',
+      };
+
+  /// Whether the copy of [m] said before ([wire]) may be said better now:
+  /// its file not carried and worth trying, or its media in words now.
+  bool _mayImprove(TgMessage m, String? wire) {
+    final q = wire == null ? null : XprsPacket.parse(wire);
+    if (q == null) return false;
+    final f = m.file;
+    if (f != null &&
+        !q.has('file') &&
+        f.size <= autoFileBytes &&
+        !_failedLately(_tgFileId(f))) {
+      return true;
+    }
+    return saidStale(q, m, null);
+  }
+
+  /// Whether [said], a packet this bridge said for [m] before, stood in
+  /// for something that is known better now: a file fetched since
+  /// ([fileToken]), or media that was "[attachment]" and has words (a
+  /// link's preview has none, a place has its coordinates).
+  static bool saidStale(XprsPacket said, TgMessage m, String? fileToken) {
+    if (fileToken != null && !said.has('file')) return true;
+    final words = said['m'] ?? '';
+    return m.media != null &&
+        m.media != 'photo' &&
+        m.media != 'document' &&
+        words.endsWith('[attachment]') &&
+        mediaWords(m) != '[attachment]';
   }
 
   static String _mb(int bytes) =>
@@ -1158,7 +1235,10 @@ class XprsTelegram {
           });
         });
     if (t == null) {
-      _fileFailed.add(_tgFileId(f));
+      _fileFailed[_tgFileId(f)] = DateTime.now().millisecondsSinceEpoch;
+      while (_fileFailed.length > 512) {
+        _fileFailed.remove(_fileFailed.keys.first);
+      }
     } else {
       _bump(); // what the archive holds changed (Bridges > Telegram > Storage)
     }
@@ -1400,12 +1480,7 @@ class XprsTelegram {
     final titles = p.isForum ? await _topicsOf(a, p.key) : const <int, String>{};
     final rows = <Map<String, Object>>[];
     for (final m in msgs) {
-      final media = switch (m.media) {
-        'photo' => '[photo]',
-        'document' => '[file]',
-        null => '',
-        _ => '[attachment]',
-      };
+      final media = mediaWords(m);
       final text = [m.text, media].where((s) => s.isNotEmpty).join(' ');
       if (text.isEmpty) continue;
       // The topic said only when the page shows the whole group.

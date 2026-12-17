@@ -23,11 +23,16 @@ import 'package:xprs_core/src/services/xprs/xprs_callsign.dart';
 import 'package:xprs_core/src/services/xprs/xprs_fetch.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_index.dart';
 import 'package:xprs_core/src/services/xprs/xprs_names.dart';
+import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_presence.dart';
 import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
 
 TgMessage msg(String chat, String from, String text,
-        {bool out = false, String? media, int? topic, TgFile? file}) =>
+        {bool out = false,
+        String? media,
+        String mediaText = '',
+        int? topic,
+        TgFile? file}) =>
     TgMessage(
         chat: chat,
         from: from,
@@ -37,6 +42,7 @@ TgMessage msg(String chat, String from, String text,
         out: out,
         topic: topic,
         media: media,
+        mediaText: mediaText,
         file: file);
 
 /// A wapp listening for messages, as Chat's engine is.
@@ -269,6 +275,47 @@ void main() {
     expect(got.single['file'], '$sha.jpg');
     expect(got.single['content'], '');
     expect(got.single['replaces'], xprsIdentifier(before));
+  });
+
+  test('a link preview adds nothing; a place is said in words', () {
+    final grp = TgPeer(PeerKind.channel, 1234567890, 9, 'Hams', isGroup: true);
+    final ann = TgPeer(PeerKind.user, 42424242, 1, 'Ann');
+    final link = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u42424242', 'see https://xprs.dev',
+            media: 'webpage'),
+        grp, author: ann, self: 'X1TEST')!;
+    expect(link['m'], 'Ann: see https://xprs.dev');
+    final place = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u42424242', '',
+            media: 'geo', mediaText: '38.72230,-9.13930'),
+        grp, author: ann, self: 'X1TEST')!;
+    expect(place['m'], 'Ann: 38.72230,-9.13930');
+    final unknown = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u42424242', '', media: 'other'),
+        grp, author: ann, self: 'X1TEST')!;
+    expect(unknown['m'], 'Ann: [attachment]');
+  });
+
+  test('a copy said with words for its file or media is known as stale', () {
+    final grp = TgPeer(PeerKind.channel, 1234567890, 9, 'Hams', isGroup: true);
+    final photo = TgFile.described(kind: 'photo', id: 5, size: 120000);
+    final m = msg('ch1234567890', 'u1', '', out: true, media: 'photo', file: photo);
+    final placeholder =
+        XprsTelegram.packetFor(m, grp, self: 'X1TEST', cap: 1 << 62)!;
+    expect(placeholder['m'], '[photo]');
+    // The file fetched since: the copy that carries it replaces this one.
+    expect(XprsTelegram.saidStale(placeholder, m, 'file:abc.jpg'), isTrue);
+    // Still not fetched: the copy stands.
+    expect(XprsTelegram.saidStale(placeholder, m, null), isFalse);
+    // A link preview once said as "[attachment]" (an older build).
+    final link = msg('ch1234567890', 'u1', 'see https://xprs.dev',
+        out: true, media: 'webpage');
+    final old = XprsPacket.parse(XprsTelegram.packetFor(link, grp, self: 'X1TEST')!
+        .with_('m', 'see https://xprs.dev [attachment]')
+        .encode())!;
+    expect(XprsTelegram.saidStale(old, link, null), isTrue);
+    final now = XprsTelegram.packetFor(link, grp, self: 'X1TEST')!;
+    expect(XprsTelegram.saidStale(now, link, null), isFalse);
   });
 
   test('a picture or a file travels as file:, size: and name:', () {

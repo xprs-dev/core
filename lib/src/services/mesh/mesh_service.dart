@@ -31,6 +31,7 @@ import 'package:reticulum/reticulum.dart';
 import '../../profile/profile_service.dart';
 import '../../profile/storage_paths.dart';
 import '../log_service.dart';
+import '../perf_laps.dart';
 import 'package:xprs_core/src/platform/core_host.dart';
 import '../power_state.dart';
 import '../preferences_service.dart';
@@ -2222,7 +2223,11 @@ class MeshService {
     // of its own: a neighbour that can reach a recipient opens a session, and
     // everybody else spends nothing. Omitted at zero — a field that is almost
     // always 0 is not worth transmitting.
+    // Its steps, said when a beacon held the isolate 100 ms or more: the
+    // stall watch named this timer at up to 384 ms (performance.md 8.44).
+    final laps = PerfLaps('Mesh/beacon');
     final held = MeshStore.instance.ready ? MeshStore.instance.pendingCount() : 0;
+    laps.lap('pendingCount');
     if (held > 0) envelope = envelope.with_('mail', '$held');
 
     // `lx:` — WHERE TO WRITE TO US: this station's LXMF delivery destination.
@@ -2258,7 +2263,9 @@ class MeshService {
     // neighbour fit, so its bytes count against the advert budget.
     // On a phone or a desktop the archiver is the device's X3, so the claim
     // rides its observation (every fourth airing below), not the person's.
+    laps.lap('lx');
     final claim = _deviceIsSeparate ? null : _serveClaim();
+    laps.lap('serveClaim');
     if (claim != null) {
       envelope = envelope.with_('serve', claim);
     }
@@ -2285,6 +2292,7 @@ class MeshService {
     // TANK2 had heard zero beacons naming X16JK8 and its gossip named only
     // itself as the gateway.
     final fresh = XprsMonitor.instance.directlyHeard();
+    laps.lap('directlyHeard');
 
     // SIGNED, like the LAN beacon and for the same reason: an unsigned beacon
     // is a callsign anybody can write.
@@ -2309,7 +2317,9 @@ class MeshService {
     p = fit.hears.isEmpty
         ? p.without(const {'hears'})
         : p.with_('hears', fit.hears.join(','));
+    laps.lap('neighbourFit');
     if (d != null) p = xprsSign(p, d);
+    laps.lap('sign');
 
     // Every fourth airing is the device's own X3 observation instead of the
     // person's: the advert window is the scarcest thing a phone has, so the
@@ -2317,7 +2327,9 @@ class MeshService {
     if (_deviceIsSeparate && (++_bleBeaconTurn % 4) == 0) {
       final dp = _deviceObservation('ble', fresh, budget + (d != null ? 65 : 0));
       if (dp != null) p = dp;
+      laps.lap('deviceObservation');
     }
+    laps.done();
 
     // No `busy:` or `txtime:` yet. Section 10.6 defines both over the last hour
     // and this node measures neither — `channelLoad` is a short sliding window

@@ -247,12 +247,51 @@ int xprsCompareArchivers(XprsKnownArchiver a, XprsKnownArchiver b) {
 }
 
 /// Every archiver in this station's cache, best first. [limit] bounds the
-/// announcements read; each archiver costs one more indexed read for its
-/// observation. Cheap enough for a page that opens, not for a hot path.
+/// announcements read; each archiver costs two more indexed reads.
+///
+/// The answer is kept per [limit] until an announcement is filed
+/// ([xprsArchiverNews]) or for [kXprsKnownArchiversKeep]: a visitor's
+/// request read it every time (MediaFetch, the map sources), 130 to 190 ms
+/// on a phone's main isolate (app performance.md 8.44). What changes
+/// without a new announcement (an observation, an archiver going stale) is
+/// a minute late at most.
 List<XprsKnownArchiver> xprsKnownArchivers({int? nowMs, int limit = 500}) {
   final archive = XprsArchive.instance;
   if (!archive.ready) return const [];
   final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+  _knownWatch ??= () {
+    void drop() => _known.clear();
+    xprsArchiverNews.addListener(drop);
+    return drop;
+  }();
+  final kept = _known[limit];
+  if (kept != null &&
+      kept.news == xprsArchiverNews.value &&
+      kept.opened == archive.opened &&
+      (now - kept.atMs).abs() < kXprsKnownArchiversKeep.inMilliseconds) {
+    return kept.list;
+  }
+  final list = List<XprsKnownArchiver>.unmodifiable(_readKnown(archive, now, limit));
+  _known[limit] =
+      (list: list, atMs: now, news: xprsArchiverNews.value, opened: archive.opened);
+  return list;
+}
+
+/// How long [xprsKnownArchivers] keeps an answer with no announcement filed.
+const Duration kXprsKnownArchiversKeep = Duration(minutes: 1);
+
+final Map<int, ({List<XprsKnownArchiver> list, int atMs, int news, int opened})>
+    _known = {};
+void Function()? _knownWatch;
+
+/// Forgets what [xprsKnownArchivers] and [xprsArchiverMetered] keep (a test
+/// that swaps the archive).
+void xprsForgetKnownArchivers() {
+  _known.clear();
+  _metered.clear();
+}
+
+List<XprsKnownArchiver> _readKnown(XprsArchive archive, int now, int limit) {
   final out = <XprsKnownArchiver>[];
   final seen = <String>{};
   // Newest first, grouped by archiver: the newest says what every
@@ -391,16 +430,30 @@ void xprsNoteFiledService(XprsPacket p) {
 /// Whether [call]'s newest observation says it is on a metered link
 /// (13.0.5: `uplink:cellular` or `plan:limited`). Unknown is not metered.
 /// One keyed read.
+/// Kept a minute per callsign, as [xprsKnownArchivers]: asked for each
+/// archiver of each attachment.
 bool xprsArchiverMetered(String call) {
   final archive = XprsArchive.instance;
   final c = call.trim().toUpperCase();
   if (!archive.ready || c.isEmpty) return false;
+  final now = DateTime.now().millisecondsSinceEpoch;
+  final kept = _metered[c];
+  if (kept != null &&
+      kept.opened == archive.opened &&
+      (now - kept.atMs).abs() < kXprsKnownArchiversKeep.inMilliseconds) {
+    return kept.metered;
+  }
+  if (_metered.length >= 256) _metered.clear();
   final o = archive.query(from: c, types: const ['observation'], limit: 1);
   final p = o.isEmpty ? null : XprsPacket.parse(o.first['wire'] as String? ?? '');
-  if (p == null) return false;
-  return (p['uplink'] ?? '').trim().toLowerCase() == 'cellular' ||
-      (p['plan'] ?? '').trim().toLowerCase() == 'limited';
+  final metered = p != null &&
+      ((p['uplink'] ?? '').trim().toLowerCase() == 'cellular' ||
+          (p['plan'] ?? '').trim().toLowerCase() == 'limited');
+  _metered[c] = (metered: metered, atMs: now, opened: archive.opened);
+  return metered;
 }
+
+final Map<String, ({bool metered, int atMs, int opened})> _metered = {};
 
 /// A person's declared archivers ([calls], in their order) as the ones to
 /// ask first and the ones to ask last: an archiver on a metered link (a

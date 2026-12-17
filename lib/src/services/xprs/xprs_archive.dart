@@ -313,8 +313,13 @@ class XprsArchive {
   int _flushesSinceCap = 0;
 
   /// Open (and migrate) the spool. Safe to call again on profile switch.
+  /// Rises at every [init], so what a reader kept of the last file is
+  /// known to be of another one (xprsKnownArchivers).
+  int opened = 0;
+
   void init(String path) {
     close();
+    opened++;
     try {
       fs.directory(fs.file(path).parent.path).createSync(recursive: true);
       // Compacted by _flush's maybeCompact, not mid-write: it can be big.
