@@ -39,7 +39,6 @@ import '../xprs/xprs_id.dart';
 import '../xprs/xprs_names.dart';
 import 'package:reticulum/reticulum.dart';
 import '../xprs/xprs_archive.dart';
-import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_group_read.dart';
 import '../xprs/xprs_groups.dart';
 import '../xprs/xprs_packet.dart';
@@ -308,11 +307,11 @@ class WappDelivery {
   }
 
   /// Whether this station may accept somebody into closed group [dest]: it
-  /// holds the group's key (the admin), or is a moderator there now (10.3).
+  /// is its admin, or is a moderator there now (10.3).
   static bool mayAcceptFor(String dest) {
     final g = dest.trim().toUpperCase();
     if (!g.startsWith('X5')) return false;
-    if (XprsGroupKeys.instance.holdsKey(g)) return true;
+    if (XprsGroups.instance.administers(g)) return true;
     final me = XprsArchive.instance.selfCallsign.trim().toUpperCase();
     return me.isNotEmpty &&
         XprsGroups.instance.rosterOf(g).roles[me] == XprsRole.mod;

@@ -43,6 +43,8 @@ import '../xprs/xprs_profiles.dart';
 import '../xprs/xprs_group_index.dart';
 import '../xprs/xprs_group_read.dart';
 import '../xprs/xprs_groups.dart';
+import '../xprs/xprs_group_ops.dart';
+import '../xprs/xprs_self.dart';
 import '../xprs/xprs_catchup.dart';
 import '../people/xprs_people.dart';
 import '../xprs/xprs_line.dart';
@@ -614,6 +616,11 @@ class MeshService {
         XprsGroupRead.instance
           ..init(wappsDataStorage(prefs).getAbsolutePath('xprs_group_read.zx'))
           ..self = (() => XprsArchive.instance.selfCallsign)
+          ..adminScalar = xprsProfileScalar
+          ..adminNpub = (() {
+            final pub = xprsProfilePubXonly();
+            return pub == null ? null : NostrCrypto.encodeNpub(HEX.encode(pub));
+          })
           ..keyOf = ((c) => RnsService.instance.pubkeyForCallsign(c))
           ..air = ((w) async {
             await XprsPublisher.instance.publishWire(w, verbatim: true);
@@ -627,6 +634,17 @@ class MeshService {
           XprsKeyWait.instance.groupsChanged();
         });
         XprsGroupRead.instance.poke();
+        // A group founded here names the person's chosen archivers as its
+        // witnesses (XPRS.md 10.1, 10.6.1); never this device itself, which
+        // would then vouch for its own acts.
+        XprsGroupOps.chosenArchivers = () => [
+              for (final c in PreferencesService.instanceSync?.xprsArchivers ??
+                  const <String>[])
+                if (c.trim().isNotEmpty &&
+                    !XprsSelf.instance.isMine(c) &&
+                    !DeviceIdentity.instance.isDevice(c))
+                  c.trim().toUpperCase()
+            ];
         // Who may fetch the BYTES behind a shared file: the audience of the
         // message that carried it (§11.2). The hash is public; this gates the
         // bytes. Same profile-encrypted store.
@@ -1294,14 +1312,12 @@ class MeshService {
               XprsPublisher.instance.canHandTo(c) ||
               RnsService.instance.lxmfDestForCallsign(c).isNotEmpty)
           ..groups = (() => XprsGroups.instance.known.toList())
-          // Once per start, a group this device holds the key of whose
-          // record does not yet say where its admin is now: handed over
-          // again at once, not in a week (10.3, a request to join must find
-          // the admin).
+          // Once per start, a group this person administers whose record
+          // does not yet say where its admin is now: handed over again at
+          // once, not in a week (10.3, a request to join must find the
+          // admin).
           ..stale = ((g) {
-            if (!XprsGroupKeys.instance.holdsKey(g)) return false;
-            // Its mailbox does not name where this device pulls from now.
-            if (_groupMailboxIfCurrent(g) == null) return true;
+            if (!XprsGroups.instance.administers(g)) return false;
             final lx = (XprsGroupAct.ownLx?.call() ?? '').toLowerCase();
             if (lx.length != 32) return false;
             return !XprsArchive.instance
@@ -1309,7 +1325,7 @@ class MeshService {
                 .any((r) => XprsPacket.parse('${r['wire']}')?['lx'] == lx);
           })
           ..vouches = ((g) {
-            if (XprsGroupKeys.instance.holdsKey(g)) return true;
+            if (XprsGroups.instance.administers(g)) return true;
             final me = NostrCrypto.bareCallsign(tableCallsign).toUpperCase();
             // The roster is a replay of every act with its signature
             // checked: 330 ms a group on the C61 after start (the stall
@@ -1323,9 +1339,10 @@ class MeshService {
           })
           ..record = ((g) {
             // The acts from the roster's own durable record (10.4): the
-            // archive is a spool and may have let them go. The identity
-            // from the archive, and for a group this station holds the key
-            // of, signed afresh when the archive no longer has it.
+            // archive is a spool and may have let them go. The identities
+            // from the archive, and for a group this person administers,
+            // one signed afresh with their own key when none says where the
+            // admin is now.
             final seen = <String>{};
             final out = <String>[];
             void add(Object? w) {
@@ -1347,25 +1364,23 @@ class MeshService {
             final lx = (XprsGroupAct.ownLx?.call() ?? '').toLowerCase();
             final current = lx.length != 32 ||
                 ids.any((r) => XprsPacket.parse('${r['wire']}')?['lx'] == lx);
-            if (ids.isEmpty || !current) {
-              final scalar = XprsGroupKeys.instance.scalarFor(g);
-              final npub = XprsGroupKeys.instance.npubFor(g);
-              if (scalar != null && npub != null) {
+            if ((ids.isEmpty || !current) &&
+                XprsGroups.instance.administers(g)) {
+              final scalar = xprsProfileScalar();
+              final pub = xprsProfilePubXonly();
+              if (scalar != null && pub != null) {
                 final fresh = XprsGroupAct.identity(
                     group: g,
-                    npub: npub,
+                    npub: NostrCrypto.encodeNpub(HEX.encode(pub)),
                     scalar: scalar,
-                    nick: XprsGroupKeys.instance.nickFor(g));
+                    nick: XprsGroups.instance.nickOf(g),
+                    hold: XprsGroups.instance.holdOf(g));
                 if (fresh != null) {
+                  XprsGroups.instance.offerIdentity(fresh);
                   add(fresh.encode());
                   XprsArchive.instance.admit(fresh, bearer: 'local', own: true);
                 }
               }
-            }
-            // Where the key holder pulls from (9.12), signed afresh when no
-            // declaration on record names the archivers it uses now.
-            if (XprsGroupKeys.instance.holdsKey(g)) {
-              add(_groupMailboxIfCurrent(g) ?? _signGroupMailbox(g));
             }
             final acts = XprsGroupKeys.instance.actsFor(g);
             for (final w in acts.length > 96
@@ -1796,6 +1811,8 @@ class MeshService {
       await XprsIngest.rebindFromArchiveSliced();
       var n = 0;
       for (final g in XprsGroupKeys.instance.followedGroups()) {
+        XprsGroups.instance
+            .witnessedFromStore(g, XprsGroupKeys.instance.witnessedFor(g));
         n += await XprsGroups.instance
             .hydrateSliced(XprsGroupKeys.instance.actsFor(g));
       }
@@ -3242,64 +3259,6 @@ class MeshService {
           selfBase: NostrCrypto.bareCallsign(tableCallsign), nowMs: now))
         if (!o.offGrid) o.callsign.trim().toUpperCase(),
     ];
-  }
-
-  /// The archivers a group this device holds the key of names in its
-  /// mailbox (9.12): the ones this device declares for itself (its own X3
-  /// first), then where the group's record is handed. Four at most.
-  List<String> _groupHolds() => [
-        ...XprsCatchup.instance.mailboxHoldCsv().split(','),
-        ...XprsGroupDeposit.instance.targets(),
-      ]
-          .map((c) => c.trim().toUpperCase())
-          .where((c) => c.isNotEmpty)
-          .toSet()
-          .take(4)
-          .toList();
-
-  /// The newest `t:mailbox` of [g] on record while it still names every
-  /// archiver this device keeps ([_groupHoldsKept]: its own X3 and the
-  /// chosen ones), else null. The spare in it is not compared: it rotates
-  /// with whoever is in reach, and every rotation signed the declaration
-  /// afresh and sent the whole record to every archiver again (n5's log,
-  /// three signatures of one group in forty minutes, 2026-12-14). One
-  /// indexed read.
-  String? _groupMailboxIfCurrent(String g) {
-    final kept = _groupHoldsKept();
-    if (kept.isEmpty) return _groupHolds().isEmpty ? '' : null;
-    final rows = XprsArchive.instance
-        .query(types: const ['mailbox'], from: g, limit: 1);
-    if (rows.isEmpty) return null;
-    final w = '${rows.first['wire']}';
-    final named = (XprsPacket.parse(w)?['hold'] ?? '')
-        .split(',')
-        .map((c) => c.trim().toUpperCase())
-        .toSet();
-    return named.containsAll(kept) ? w : null;
-  }
-
-  /// The archivers of [_groupHolds] that do not rotate: the device's own X3
-  /// and the ones the person chose, as [_groupHolds] would name them.
-  List<String> _groupHoldsKept() {
-    final chosen = {
-      for (final c in XprsCatchup.instance.mailboxHoldCsv().split(','))
-        c.trim().toUpperCase(),
-      for (final c in XprsGroupDeposit.instance.archivers?.call() ?? const <String>[])
-        c.trim().toUpperCase(),
-    };
-    return [for (final c in _groupHolds()) if (chosen.contains(c)) c];
-  }
-
-  /// [g]'s mailbox signed now as the group, kept here and returned; null
-  /// without its key or anything to name.
-  String? _signGroupMailbox(String g) {
-    final scalar = XprsGroupKeys.instance.scalarFor(g);
-    if (scalar == null) return null;
-    final p = XprsGroupAct.mailbox(group: g, hold: _groupHolds(), scalar: scalar);
-    if (p == null) return null;
-    XprsArchive.instance.admit(p, bearer: 'local', own: true);
-    XprsArchive.instance.recordMailboxDecl(p);
-    return p.encode();
   }
 
   /// Where one spare copy may go: [_nearbyArchivers], unless the person

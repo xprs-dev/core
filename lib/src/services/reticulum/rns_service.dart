@@ -87,6 +87,7 @@ import '../folders/piece_hashes.dart';
 import '../mesh/mesh_store.dart';
 
 import '../../storage/store_db.dart' show storeSecretFor;
+import '../../profile/device_identity.dart';
 import '../../profile/profile_service.dart';
 import '../../profile/secure_file.dart';
 import '../preferences_service.dart';
@@ -171,11 +172,9 @@ class RnsService {
     // roster. Same shape as the archive's resolver above, deliberately.
     XprsGroups.instance.keyResolver = (base) {
       var hex = pubkeyForCallsign(base);
-      if (hex == null || hex.isEmpty) {
-        // A closed group we belong to keeps its key in its own durable store
-        // (26.1). Off a cellular link the group's `t:identity` reached us only
-        // in the invite bundle and never landed in the general archive, so the
-        // in-memory map is empty after a restart -- but the store is not.
+      if ((hex == null || hex.isEmpty) && base.startsWith('X6')) {
+        // A collection keeps its key in its own durable store (10.11). A
+        // group has none (10.1): its acts are signed by people.
         final npub = XprsGroupKeys.instance.npubFor(base);
         if (npub != null && npub.isNotEmpty) {
           try {
@@ -203,12 +202,47 @@ class RnsService {
     XprsGroups.instance.onActVerified = (group, id, wire, ts) {
       final keys = XprsGroupKeys.instance;
       keys.putAct(group, id, wire, ts);
-      final hex = pubkeyForCallsign(group);
-      if (hex != null && hex.isNotEmpty) {
-        try {
-          keys.rememberGroupKey(group, NostrCrypto.encodeNpub(hex));
-        } catch (_) {}
+      if (group.startsWith('X6')) {
+        final hex = pubkeyForCallsign(group);
+        if (hex != null && hex.isNotEmpty) {
+          try {
+            keys.rememberGroupKey(group, NostrCrypto.encodeNpub(hex));
+          } catch (_) {}
+        }
       }
+    };
+    // A group's founding and its admins' identities are its record too
+    // (XPRS.md 10.1), kept with its acts; and which of them its chosen
+    // archivers recorded (10.6.1).
+    XprsGroups.instance.onIdentityKept =
+        (group, id, wire, ts) => XprsGroupKeys.instance.putAct(group, id, wire, ts);
+    XprsGroups.instance.onWitnessed =
+        (group, id) => XprsGroupKeys.instance.putWitnessed(group, id);
+    XprsGroups.instance.isOurs = (c) =>
+        XprsSelf.instance.isMine(c) ||
+        DeviceIdentity.instance.isDevice(c) ||
+        NostrCrypto.bareCallsign(c) ==
+            NostrCrypto.bareCallsign(XprsArchive.instance.archiverName);
+    XprsGroups.instance.isOurKey = (hex) {
+      final mine = xprsProfilePubXonly();
+      if (mine != null && HEX.encode(mine) == hex) return true;
+      final dev = DeviceIdentity.instance.npub;
+      if (dev.isEmpty) return false;
+      try {
+        return NostrCrypto.decodeNpub(dev) == hex;
+      } catch (_) {
+        return false;
+      }
+    };
+    XprsGroups.instance.callForKey = (hex) {
+      final mine = xprsProfilePubXonly();
+      if (mine != null && HEX.encode(mine) == hex) {
+        return XprsSelf.instance.active();
+      }
+      for (final e in _callPub.entries) {
+        if (e.value == hex && !e.key.startsWith('X5')) return e.key;
+      }
+      return null;
     };
     // And the other direction: a `t:identity` heard on any bearer teaches this
     // map a key it would otherwise only learn from an announce or a wapp.

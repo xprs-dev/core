@@ -17,13 +17,11 @@ import 'dart:async';
 import 'package:reticulum/reticulum.dart';
 import '../media/media_fetch.dart';
 import '../media/media_preview.dart';
-import '../reticulum/rns_service.dart';
 import 'xprs_archive.dart';
 import 'xprs_catchup.dart';
 import 'xprs_group_act.dart';
 import 'xprs_group_keys.dart';
 import 'xprs_groups.dart';
-import 'xprs_id.dart';
 import 'xprs_packet.dart';
 import 'xprs_profiles.dart';
 import 'xprs_publisher.dart';
@@ -45,83 +43,107 @@ class XprsGroupOpResult {
 class XprsGroupOps {
   XprsGroupOps._();
 
-  /// Mint a group and announce it (26.1). The callsign derives from the key,
-  /// so there is nothing to choose and nothing to collide with.
-  ///
-  /// [callsign] is one [XprsGroupKeys.candidates] offered, when the person
-  /// picked the group's callsign before creating it.
-  static ({String callsign, String npub, String nick})? create(
-      {String nick = '', String? callsign}) {
-    if (!XprsGroupKeys.instance.ready) return null;
-    final g = XprsGroupKeys.instance.create(nick: nick, callsign: callsign);
-    if (g == null) return null;
-    // Teach our own callsign→key map the group before we sign anything with
-    // it: a station does not hear itself, so without this the admin could not
-    // verify its own acts and its roster would stay empty.
-    try {
-      RnsService.instance
-          .recordCallsignPubkey(g.callsign, NostrCrypto.decodeNpub(g.npub));
-    } catch (_) {
-      // A malformed npub cannot happen for a key we just generated, and if it
-      // somehow did the group is still minted — it just stays unverifiable.
-    }
-    final scalar = XprsGroupKeys.instance.scalarFor(g.callsign);
-    if (scalar != null) {
-      final ann = XprsGroupAct.identity(
-          group: g.callsign, npub: g.npub, scalar: scalar, nick: g.nick);
-      // verbatim: signed by the GROUP, and publishWire signs only for our own
-      // callsign.
-      if (ann != null) unawaited(_air(ann));
-    }
-    // 26.7: membership decides what a co-member's client SHOWS, and it shows
-    // only the roster. But 26.1 makes the group its own admin — the person who
-    // holds the key is never named in `roles` — so an admin who never joins
-    // their own group is a stranger to every other member's display, and their
-    // posts get filtered out on the far side. The roster is meant to publish
-    // "everyone who belongs, including members who never speak" (26.7), so the
-    // admin records themselves as one: a self-grant, then the self-acceptance
-    // 26.3.1 requires (a grant confers nothing until the person signs for it).
-    // Both go through the same grant/accept doors a person taps, and both are
-    // one-time acts at creation.
-    //
-    // As a MODERATOR: holding the key is invisible to everybody else, so the
-    // record is the only thing their panel can show, and "Member" understated
-    // the one person running the group. A moderator on the record is what
-    // they can be seen to be (10.3).
+  /// The archivers a new group names in `hold:` (XPRS.md 10.1): set by the
+  /// host to the person's chosen archivers.
+  static List<String> Function()? chosenArchivers;
+
+  /// Found a group and announce it (XPRS.md 10.1): its first `t:identity`,
+  /// signed with this person's own key, naming it [nick] and its chosen
+  /// archivers ([hold], or the person's own). The `X5` is derived from the
+  /// founding, so there is nothing to choose. No group key is made or kept.
+  /// Null without a profile.
+  static ({String callsign, String nick})? create(
+      {String nick = '', List<String>? hold}) {
+    final scalar = xprsProfileScalar();
+    final pub = xprsProfilePubXonly();
+    if (scalar == null || pub == null) return null;
+    final npub = NostrCrypto.encodeNpub(_hex(pub));
+    final p = XprsGroupAct.found(
+        npub: npub,
+        scalar: scalar,
+        nick: nick,
+        hold: hold ?? chosenArchivers?.call() ?? const []);
+    if (p == null) return null;
+    final g = (p['f'] ?? '').toUpperCase();
+    // A station never hears itself: our own record takes it now.
+    XprsGroups.instance.offerIdentity(p);
+    XprsArchive.instance.admit(p, bearer: 'local', own: true);
+    unawaited(_air(p));
+    return (callsign: g, nick: xprsNickValue(nick));
+  }
+
+  static String _hex(List<int> b) =>
+      b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+
+  /// This person, when they are the admin of [group] now: their callsign,
+  /// key and npub.
+  static ({BigInt scalar, String me, String npub})? _asAdmin(String group) {
+    final g = group.trim().replaceFirst('#', '').toUpperCase();
+    if (!XprsGroups.instance.administers(g)) return null;
+    final d = xprsProfileScalar();
+    final pub = xprsProfilePubXonly();
     final me = XprsArchive.instance.selfCallsign.trim().toUpperCase();
-    if (me.isNotEmpty) {
-      final gr = grant(g.callsign, [me], role: 'mod');
-      final wire = gr.wire;
-      if (gr.ok && wire != null) {
-        final gid = xprsIdentifierOf(wire);
-        if (gid != null) accept(g.callsign, me, gid, role: 'mod');
-      }
+    if (d == null || pub == null || me.isEmpty) return null;
+    return (scalar: d, me: me, npub: NostrCrypto.encodeNpub(_hex(pub)));
+  }
+
+  /// Hand [group] on to [to] (XPRS.md 10.6): the admin's handover naming the
+  /// newest link of the chain. [to] becomes admin when they accept.
+  static XprsGroupOpResult handOver(String group, String to) {
+    final g = group.trim().replaceFirst('#', '').toUpperCase();
+    final a = _asAdmin(g);
+    final chain = XprsGroups.instance.chainOf(g);
+    if (a == null || chain == null) {
+      return XprsGroupOpResult.failed('only the admin of $g can do that');
     }
-    return (callsign: g.callsign, npub: g.npub, nick: g.nick);
+    return _finish(XprsGroupAct.handover(
+        group: g,
+        signer: a.me,
+        to: to,
+        link: chain.admin.id,
+        scalar: a.scalar));
+  }
+
+  /// Take [group] on (XPRS.md 10.6): this person accepting the handover
+  /// that names them.
+  static XprsGroupOpResult takeOver(String group) {
+    final g = group.trim().replaceFirst('#', '').toUpperCase();
+    final me = XprsArchive.instance.selfCallsign.trim().toUpperCase();
+    final h = XprsGroups.instance.chainOf(g)?.pending;
+    if (h == null || h.to != NostrCrypto.bareCallsign(me)) {
+      return const XprsGroupOpResult.failed('no handover names you');
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return _selfAct((scalar) => XprsGroupAct.accept(
+        group: g,
+        member: me,
+        grantId: h.id,
+        scalar: scalar,
+        role: 'admin',
+        nowMs: h.ts > now ? h.ts : now));
   }
 
   /// A folder inside [parent]: a subgroup (10.2). "A subgroup is not a new
-  /// kind of thing": its own key, its own `X5` callsign, its own roster, and
-  /// a `grant:<X5> role:sub` signed by the parent that lists it. Only the
-  /// parent's admin can sign that, and the admin keeps the folder's key too,
-  /// which is 10.2's "ordinary case": authority over a subgroup is holding
-  /// its key, never a walk up the tree.
+  /// kind of thing": its own founding, its own `X5` callsign, its own roster,
+  /// and a `grant:<X5> role:sub` signed by the parent's admin that lists it.
+  /// The admin founds the folder and stays its admin, which is 10.2's
+  /// "ordinary case"; it names the parent's chosen archivers.
   ///
   /// Null when we do not administer [parent], when the parent already sits
   /// at the fifth level (10.2: a deeper listing is ignored by every client,
   /// so minting one would make a folder nobody can see), or when nothing
   /// could be minted. Membership does not travel down: who is offered a
   /// place in the folder is the caller's to say, with [grant].
-  static ({String callsign, String npub, String nick})? createFolder(
+  static ({String callsign, String nick})? createFolder(
       String parent,
       {String nick = ''}) {
     final p = parent.trim().replaceFirst('#', '').toUpperCase();
-    if (!XprsGroupKeys.instance.holdsKey(p)) return null;
+    if (!XprsGroups.instance.administers(p)) return null;
     if (XprsGroups.depthIn(XprsGroups.instance.parents(), p) >=
         XprsGroups.maxDepth) {
       return null;
     }
-    final g = create(nick: nick);
+    final g = create(nick: nick, hold: XprsGroups.instance.holdOf(p));
     if (g == null) return null;
     final listed = grant(p, [g.callsign], role: 'sub');
     if (!listed.ok) {
@@ -132,16 +154,16 @@ class XprsGroupOps {
     return g;
   }
 
-  /// A group's name, changed by its admin: the `nick:` of the group's own
-  /// `t:identity` (6.3.2, a group being a station, 10.1), signed with the
-  /// group's key. A folder is a group (10.2), so this renames a folder too.
+  /// A group's name, changed by its admin: the `nick:` of the group's
+  /// `t:identity` (6.3.2, 10.1), signed with the admin's own key, which `k:`
+  /// names. A folder is a group (10.2), so this renames a folder too.
   ///
   /// The picture goes out with it, as the name goes out with the picture
   /// ([setPicture]): a decoration states every field it has.
   static XprsGroupOpResult rename(String group, String nick) {
     final g = group.trim().replaceFirst('#', '').toUpperCase();
-    final scalar = XprsGroupKeys.instance.scalarFor(g);
-    if (scalar == null) {
+    final a = _asAdmin(g);
+    if (a == null) {
       return XprsGroupOpResult.failed('only the admin of $g can do that');
     }
     final n = xprsNickValue(nick);
@@ -152,16 +174,17 @@ class XprsGroupOps {
       fileToken: XprsProfiles.instance.pictureFor(g)?.token ?? '',
       about: '',
       ts: xprsNowTs(),
-      signingKey: scalar,
+      signingKey: a.scalar,
+      key: a.npub,
     );
     if (wires.isEmpty) {
       return const XprsGroupOpResult.failed('the act did not compose or fit');
     }
-    XprsGroupKeys.instance.setNick(g, n);
     final airs = <Future<void>>[];
     for (final w in wires) {
       final p = XprsPacket.parse(w);
       if (p == null) continue;
+      XprsGroups.instance.offerIdentity(p);
       XprsProfiles.instance.own(g, p); // a station never hears itself
       airs.add(_air(p));
     }
@@ -169,18 +192,18 @@ class XprsGroupOps {
     return XprsGroupOpResult.ok(wires.first);
   }
 
-  /// A group's picture (6.3.2 applied to the group's own `t:identity`, 10.1:
-  /// "a group is a station"). [token] is `file:<sha>.<ext>` of a thumbnail
-  /// already in the media archive, or empty to take the picture back with
-  /// `file:-`. Signed with the group's key, so only the admin can say it.
+  /// A group's picture (6.3.2 applied to the group's `t:identity`, 10.1).
+  /// [token] is `file:<sha>.<ext>` of a thumbnail already in the media
+  /// archive, or empty to take the picture back with `file:-`. Signed by the
+  /// admin with their own key, so only the admin can say it.
   ///
   /// The name goes out with it every time: a decoration states every field
   /// it has (6.3.2), so a picture announced without the name would read as
   /// the name being cleared.
   static XprsGroupOpResult setPicture(String group, String token) {
     final g = group.trim().replaceFirst('#', '').toUpperCase();
-    final scalar = XprsGroupKeys.instance.scalarFor(g);
-    if (scalar == null) {
+    final a = _asAdmin(g);
+    if (a == null) {
       return XprsGroupOpResult.failed('only the admin of $g can do that');
     }
     final t = token.trim();
@@ -198,11 +221,12 @@ class XprsGroupOps {
     }
     final wires = XprsPublisher.composeDecoration(
       call: g,
-      nick: XprsGroupKeys.instance.nickFor(g),
+      nick: XprsGroups.instance.nickOf(g),
       fileToken: t,
       about: '',
       ts: xprsNowTs(),
-      signingKey: scalar,
+      signingKey: a.scalar,
+      key: a.npub,
     );
     if (wires.isEmpty) {
       return const XprsGroupOpResult.failed('the act did not compose or fit');
@@ -212,6 +236,7 @@ class XprsGroupOps {
       final p = XprsPacket.parse(w);
       if (p == null) continue;
       // Our own screens see it now: a station never hears itself.
+      XprsGroups.instance.offerIdentity(p);
       XprsProfiles.instance.own(g, p);
       airs.add(_air(p));
     }
@@ -223,8 +248,8 @@ class XprsGroupOps {
     return XprsGroupOpResult.ok(wires.first);
   }
 
-  /// The group speaking about somebody (26.3): grant, or revoke. Signed with
-  /// the group key, which only the admin holds.
+  /// An act about somebody (10.3): grant, or revoke. Signed by the admin, or
+  /// by a moderator for what a moderator may do, each with their own key.
   static XprsGroupOpResult grant(String group, List<String> calls,
       {String role = '', String until = ''}) {
     // 10.3: a moderator grants membership with their own key (accepting
@@ -241,10 +266,11 @@ class XprsGroupOps {
     }
     return _adminAct(
         group,
-        (scalar) => XprsGroupAct.grant(
+        (scalar, me) => XprsGroupAct.grant(
             group: group,
             callsigns: calls,
             scalar: scalar,
+            signer: me,
             role: role,
             until: until));
   }
@@ -264,18 +290,17 @@ class XprsGroupOps {
     }
     return _adminAct(
         group,
-        (scalar) => XprsGroupAct.revoke(
+        (scalar, me) => XprsGroupAct.revoke(
             group: group,
             callsigns: calls,
             scalar: scalar,
+            signer: me,
             until: until,
             since: since));
   }
 
-  /// This station acting as a MODERATOR of [group] -- not its admin (who
-  /// signs as the group), and only while its role is `mod` now.
-  /// Close [group] to new posts, or open it again (XPRS.md 10.4.2). The
-  /// admin signs as the group; a moderator signs as themselves.
+  /// Close [group] to new posts, or open it again (XPRS.md 10.4.2), signed
+  /// by the admin or a moderator with their own key.
   static XprsGroupOpResult setClosed(String group, bool closed) {
     final mod = _asModerator(group);
     if (mod != null) {
@@ -284,13 +309,15 @@ class XprsGroupOps {
     }
     return _adminAct(
         group,
-        (scalar) =>
-            XprsGroupAct.state(group: group, closed: closed, scalar: scalar));
+        (scalar, me) => XprsGroupAct.state(
+            group: group, closed: closed, scalar: scalar, signer: me));
   }
 
+  /// This station acting as a MODERATOR of [group] -- not its admin, and
+  /// only while its role is `mod` now.
   static ({BigInt scalar, String me})? _asModerator(String group) {
     final g = group.trim().replaceFirst('#', '').toUpperCase();
-    if (XprsGroupKeys.instance.holdsKey(g)) return null;
+    if (XprsGroups.instance.administers(g)) return null;
     final me = XprsArchive.instance.selfCallsign.trim().toUpperCase();
     if (me.isEmpty || XprsGroups.instance.rosterOf(g).roles[me] != XprsRole.mod) {
       return null;
@@ -302,30 +329,23 @@ class XprsGroupOps {
   /// A moderator's or the admin's act on somebody else's publication (XPRS.md
   /// 10.4.1): [edit] replaces its text, [remove] destroys it.
   ///
-  /// Signed with the group key when this station holds it (the admin), else by
-  /// this station itself when its own role in the group is moderator. Anybody
-  /// else is refused here as every receiver would refuse it. Whether the act
+  /// Signed by this person with their own key, as the admin or as a
+  /// moderator. Anybody else is refused here as every receiver would refuse
+  /// it. Whether the act
   /// BINDS the publication's author is the receivers' judgement, made against
   /// the author's role at the act's `ts:`.
   static XprsGroupOpResult moderate(String group, String messageId,
       {String? edit}) {
     final g = group.trim().replaceFirst('#', '').toUpperCase();
-    final groupScalar = XprsGroupKeys.instance.scalarFor(g);
-    BigInt? scalar;
-    String? signer;
-    if (groupScalar != null) {
-      scalar = groupScalar; // the admin: the group signs as itself
-    } else {
-      final me = XprsArchive.instance.selfCallsign.trim().toUpperCase();
-      final role = XprsGroups.instance.rosterOf(g).roles[me];
-      if (role != XprsRole.mod) {
-        return XprsGroupOpResult.failed(
-            'only a moderator or the admin of $g can do that');
-      }
-      scalar = xprsProfileScalar();
-      signer = me;
-      if (scalar == null) return const XprsGroupOpResult.failed('no profile open');
+    final me = XprsArchive.instance.selfCallsign.trim().toUpperCase();
+    final role = XprsGroups.instance.rosterOf(g).roles[me];
+    if (!XprsGroups.instance.administers(g) && role != XprsRole.mod) {
+      return XprsGroupOpResult.failed(
+          'only a moderator or the admin of $g can do that');
     }
+    final scalar = xprsProfileScalar();
+    final signer = me;
+    if (scalar == null) return const XprsGroupOpResult.failed('no profile open');
     final p = edit == null
         ? XprsGroupAct.moderateRemove(
             group: g, messageId: messageId, scalar: scalar, signer: signer)
@@ -372,14 +392,11 @@ class XprsGroupOps {
   static XprsGroupOpResult leave(String group, String me) => _selfAct(
       (scalar) => XprsGroupAct.leave(group: group, member: me, scalar: scalar));
 
-  /// Forget a group entirely: its record, its archived acts, and the key if
-  /// we hold one.
+  /// Forget a group entirely: its record and its archived acts.
   ///
-  /// This is local and it is not a deletion. Section 26 has no packet for
+  /// This is local and it is not a deletion. Section 10 has no packet for
   /// "this group is over" and could not honour one — the record is signed and
-  /// held by whoever heard it, which is the point. Dropping the key is the
-  /// only half 26.6 says a holder can actually do, and even then "the previous
-  /// holder keeping a copy is a cost with no protocol answer".
+  /// held by whoever heard it, which is the point.
   ///
   /// The archive goes too. The roster is replayed from those rows at startup,
   /// so a group forgotten in memory alone reappears on the next launch, which
@@ -392,14 +409,12 @@ class XprsGroupOps {
   }
 
   static XprsGroupOpResult _adminAct(
-      String group, XprsPacket? Function(BigInt scalar) compose) {
-    final scalar = XprsGroupKeys.instance.scalarFor(group);
-    if (scalar == null) {
-      // 26.3: a moderator's revoke is signed by THEM, which this does not yet
-      // compose. Say which of the two it is rather than "failed".
+      String group, XprsPacket? Function(BigInt scalar, String me) compose) {
+    final a = _asAdmin(group);
+    if (a == null) {
       return XprsGroupOpResult.failed('only the admin of $group can do that');
     }
-    return _finish(compose(scalar));
+    return _finish(compose(a.scalar, a.me));
   }
 
   static XprsGroupOpResult _selfAct(

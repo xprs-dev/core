@@ -1,9 +1,12 @@
 /*
  * Closed groups: who belongs, who may act (docs/XPRS.md section 26).
  *
- * A group is a station. It holds a keypair, so it gets an `X5` callsign and
- * announces itself with the ordinary `t:identity` -- there is no group packet,
- * no registry and no creation ceremony (26.1). Everything else is one type:
+ * A group has no key (XPRS.md 10.1). A person founds it by signing its first
+ * `t:identity` with their own key, and the `X5` is derived from that founding
+ * (xprs_group_chain.dart). Its admin is whoever the chain of handovers has
+ * reached (10.6), and an act counts as the admin's only when it is signed by
+ * that admin's key and one of the group's chosen archivers recorded it
+ * (10.6.1). Everything else is one type:
  *
  *   t:moderate f:<signer> d:<group> ts:<when> grant:<calls> [role:mod|sub]
  *                                             [until:<when>] [since:<when>]
@@ -11,7 +14,7 @@
  *
  * `f:` is always the signer and `d:` is always the group the act concerns, so
  * an admin's act and a moderator's act have the same shape and differ only in
- * who signed (26.3).
+ * who signed (10.3).
  *
  * WHY THE ROSTER IS MATERIALISED, not replayed per message. The question this
  * answers -- "may this callsign post in this group?" -- is asked once per
@@ -24,7 +27,11 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:hex/hex.dart';
+import 'package:reticulum/reticulum.dart' show NostrCrypto;
+
 import 'xprs_archive.dart';
+import 'xprs_group_chain.dart';
 import 'xprs_id.dart';
 import '../receive/core_state.dart';
 import 'xprs_packet.dart';
@@ -52,9 +59,20 @@ enum XprsRole {
   /// no authority and membership does not travel down.
   sub,
 
-  /// The group signing as itself: `f:` equals `d:`. The admin is whoever holds
-  /// the group's private key (26.1).
+  /// The admin the group's chain has reached (XPRS.md 10.6).
   admin,
+}
+
+/// A group identity packet after the founding, signed by an admin (10.1):
+/// what it says of the group's name and chosen archivers.
+class _Ident {
+  _Ident(this.id, this.keyHex, this.ts, this.nick, this.hold);
+  final String id;
+  final String keyHex;
+  final int ts;
+  final String? nick;
+  final List<String>? hold;
+  final Set<String> carriers = {};
 }
 
 /// One `t:moderate` act, kept so the replay can be redone when a later act
@@ -62,7 +80,16 @@ enum XprsRole {
 class _Act {
   _Act(this.id, this.signer, this.ts, this.grant, this.revoke, this.role,
       this.until, this.since, this.hideRef, this.hide, this.accept, this.leave,
-      {this.edit = '', this.remove = '', this.text = '', this.state = ''});
+      {this.edit = '', this.remove = '', this.text = '', this.state = '',
+      this.signerKey = ''});
+
+  /// The key the act verified under, hex: what the chain of admins compares
+  /// (10.6). A callsign is a label; the admin is a key.
+  final String signerKey;
+
+  /// The stations it reached this one from (XPRS.md 10.6.1: an act counts
+  /// as the admin's once one of the group's chosen archivers served it).
+  final Set<String> carriers = {};
 
   /// `state:closed` / `state:open` -- whether the group takes new posts
   /// (XPRS.md 10.4.2). Empty for any other act.
@@ -183,11 +210,18 @@ class XprsRoster {
   /// Section 5 identifiers a moderator asked clients not to display.
   final Set<String> hidden;
 
-  /// False when we hold no key for the group. Section 26.7: a client that
-  /// cannot verify FAILS OPEN -- it shows everything and says so, because a
-  /// closed group whose announcements have not arrived must look broken rather
-  /// than empty.
+  /// False when the group's founding or its chosen archivers are not known
+  /// (XPRS.md 10.6.2, 10.7): a client that cannot verify FAILS OPEN -- it
+  /// shows everything and says so, because a closed group whose record has
+  /// not arrived must look broken rather than empty.
   final bool verified;
+
+  /// The admin's callsign now, empty when not known (10.6).
+  String admin = '';
+
+  /// The handover still waiting on its acceptance (10.6): the grant's
+  /// identifier and who it names; null when none.
+  ({String id, String to, int ts})? handover;
 }
 
 class XprsGroups {
@@ -217,11 +251,42 @@ class XprsGroups {
   /// due. 0 = nothing pending, so the common case costs one map read.
   final Map<String, int> _nextChange = {};
 
-  /// Every group this station has heard an act for. Discovery, in the sense
-  /// section 26 allows one: there is no directory and no registry, so what a
-  /// station knows is exactly what has reached it. Groups it administers are
-  /// added by whoever holds the keys, not from here.
-  Iterable<String> get known => _acts.keys;
+  /// Each group's founding (10.1) and the later identity packets of its
+  /// admins, which say its name and its chosen archivers.
+  final Map<String, XprsFounding> _founding = {};
+  final Map<String, List<_Ident>> _idents = {};
+
+  /// Acts and identities known to have been recorded by one of the group's
+  /// chosen archivers (10.6.1), by group: kept across restarts by the store
+  /// ([onWitnessed]), learned here from who carried them.
+  final Map<String, Set<String>> _witnessed = {};
+
+  /// Whether a callsign is one of this install's own names (the person, the
+  /// device's station). Our own acts count for us; our station named in a
+  /// group's `hold:` makes us one of its witnesses.
+  bool Function(String call)? isOurs;
+
+  /// Whether a key (hex) is one of this install's own.
+  bool Function(String keyHex)? isOurKey;
+
+  /// The callsign a key goes by, when this station knows it: the founder's,
+  /// before the founder has signed an act here.
+  String? Function(String keyHex)? callForKey;
+
+  /// An act or identity was found recorded by a chosen archiver: keep that.
+  void Function(String group, String id)? onWitnessed;
+
+  /// A group identity packet was taken (a founding, or an admin's): keep it.
+  void Function(String group, String id, String wire, int ts)? onIdentityKept;
+
+  /// Every group this station has heard a founding or an act for. Discovery,
+  /// in the sense section 10 allows one: there is no directory and no
+  /// registry, so what a station knows is exactly what has reached it.
+  Iterable<String> get known => {..._acts.keys, ..._founding.keys};
+
+  /// The founding of [group], when held.
+  XprsFounding? foundingOf(String group) =>
+      _founding[group.trim().toUpperCase()];
 
   /// Fires with a group's callsign whenever its record moved, so a screen can
   /// redraw on the packet rather than on a timer. A roster changes when an act
@@ -246,8 +311,10 @@ class XprsGroups {
   void Function(String group, String id, String wire, int ts)? onActVerified;
 
   /// Feed one `t:moderate`. Returns false when the packet is not one, or when
-  /// its signature does not stand up.
-  bool offer(XprsPacket p, {int? nowMs}) {
+  /// its signature does not stand up. [carrier]: the station it came from,
+  /// which makes it witnessed when that is one of the group's chosen
+  /// archivers (10.6.1).
+  bool offer(XprsPacket p, {int? nowMs, String carrier = ''}) {
     if (p.type != 'moderate') return false;
     final group = (p['d'] ?? '').trim().toUpperCase();
     final signer = (p['f'] ?? '').trim().toUpperCase();
@@ -265,7 +332,8 @@ class XprsGroups {
     // apart from `forged` on purpose: the first is an ordinary bootstrap state
     // that resolves when the group's `t:identity` arrives, the second is a lie.
     // Neither may change a roster, but only one of them is anybody's fault.
-    final state = xprsVerify(p, keyResolver?.call(signer));
+    final signerPub = keyResolver?.call(signer);
+    final state = xprsVerify(p, signerPub);
     if (state != XprsSigState.verified) {
       if (state == XprsSigState.forged) {
         rejected++;
@@ -296,7 +364,10 @@ class XprsGroups {
       remove: (p['remove'] ?? '').trim().toLowerCase(),
       text: p['m'] ?? '',
       state: _state(p['state']),
+      signerKey: signerPub == null ? '' : HEX.encode(signerPub),
     );
+    final via = _base(carrier);
+    if (via.isNotEmpty) act.carriers.add(via);
 
     final list = _acts.putIfAbsent(group, () {
       if (_acts.length >= _maxGroups) {
@@ -311,7 +382,12 @@ class XprsGroups {
       }
       return <_Act>[];
     });
-    if (list.any((a) => a.id == act.id)) return true; // heard it already
+    for (final a in list) {
+      if (a.id != act.id) continue;
+      // Heard it already; but heard now from a chosen archiver, it counts.
+      if (via.isNotEmpty && a.carriers.add(via)) _witnessChanged(group, a.id);
+      return true;
+    }
     list.add(act);
     if (list.length > _maxActs) {
       // Section 26.5: "losing a grant is safe and losing a revocation is not",
@@ -333,6 +409,7 @@ class XprsGroups {
     onActVerified?.call(group, act.id, p.encode(), ts);
     _cache.remove(group);
     _nextChange.remove(group);
+    _noteWitnessed(group, act.id, act.carriers, signer);
     if (_changes.hasListener) _changes.add(group);
     // And onto the wapp bus. This stream's own doc says polling it "would be
     // work per tick to discover that nothing happened" — and the chat wapp
@@ -393,6 +470,261 @@ class XprsGroups {
     }
   }
 
+  static String _base(String c) => NostrCrypto.bareCallsign(c.trim().toUpperCase());
+
+  /// A group's identity packet (XPRS.md 10.1): its founding, signed by the
+  /// founder's own `k:` and deriving the callsign, or a later one signed by
+  /// whoever was admin at its moment. A group has no key, so nothing here
+  /// binds the `X5` to `k:`. False when it is neither, or does not verify.
+  bool offerIdentity(XprsPacket p, {String carrier = ''}) {
+    if (p.type != 'identity') return false;
+    final g = (p['f'] ?? '').trim().toUpperCase();
+    if (!g.startsWith('X5')) return false;
+    final k = (p['k'] ?? '').trim();
+    final ts = xprsParseTs(p['ts']);
+    if (!k.startsWith('npub1') || ts == null) return false;
+    String hex;
+    try {
+      hex = NostrCrypto.decodeNpub(k);
+      if (hex.length != 64) return false;
+      if (xprsVerify(p, Uint8List.fromList(HEX.decode(hex))) !=
+          XprsSigState.verified) {
+        rejected++;
+        return false;
+      }
+    } catch (_) {
+      return false;
+    }
+    final id = xprsIdentifier(p);
+    final via = _base(carrier);
+    final f = XprsFounding.of(p, id);
+    if (f != null) {
+      final had = _founding[g];
+      // Two foundings wearing one callsign are two groups; this station
+      // keeps the older, the same one everywhere.
+      if (had != null && (had.id == id || had.tsMs < f.tsMs)) return true;
+      _founding[g] = f;
+    } else {
+      final list = _idents.putIfAbsent(g, () => <_Ident>[]);
+      for (final i in list) {
+        if (i.id != id) continue;
+        if (via.isNotEmpty && i.carriers.add(via)) _witnessChanged(g, id);
+        return true;
+      }
+      final i = _Ident(id, hex, ts, p['nick'], p.has('hold') ? xprsHoldOf(p) : null);
+      if (via.isNotEmpty) i.carriers.add(via);
+      list.add(i);
+      if (list.length > 16) list.removeAt(0);
+      if (via.isNotEmpty && holdOf(g).contains(via)) _markWitnessed(g, id);
+    }
+    onIdentityKept?.call(g, id, p.encode(), ts);
+    _cache.remove(g);
+    if (_changes.hasListener) _changes.add(g);
+    CoreState.instance.changed(CoreState.groups);
+    return true;
+  }
+
+  /// The group's chosen archivers now (10.1, 10.6.1): the founding's
+  /// `hold:`, or the newest an admin of its moment changed it to with the
+  /// witnesses then in force recording it.
+  List<String> holdOf(String group) {
+    final g = group.trim().toUpperCase();
+    final f = _founding[g];
+    if (f == null) return const [];
+    final idents = _idents[g];
+    if (idents == null || idents.isEmpty) return f.hold;
+    final chain = _chainOf(g, f.hold);
+    var hold = f.hold;
+    for (final i in [...idents]..sort((a, b) => a.ts - b.ts)) {
+      if (i.hold == null) continue;
+      if (i.keyHex != chain.adminAt(i.ts).keyHex) continue;
+      if (!_witnessedUnder(g, i.id, i.carriers, hold, ours: isOurKey?.call(i.keyHex) ?? false)) {
+        continue;
+      }
+      hold = i.hold!;
+    }
+    return hold;
+  }
+
+  /// The group's name now: the newest `nick:` its admins gave it.
+  String nickOf(String group) {
+    final g = group.trim().toUpperCase();
+    final f = _founding[g];
+    if (f == null) return '';
+    var nick = f.nick;
+    final idents = _idents[g];
+    if (idents == null || idents.isEmpty) return nick;
+    final hold = holdOf(g);
+    final chain = _chainOf(g, hold);
+    for (final i in [...idents]..sort((a, b) => a.ts - b.ts)) {
+      if (i.nick == null || i.keyHex != chain.adminAt(i.ts).keyHex) continue;
+      if (!_witnessedUnder(g, i.id, i.carriers, hold, ours: isOurKey?.call(i.keyHex) ?? false)) {
+        continue;
+      }
+      nick = i.nick!;
+    }
+    return nick;
+  }
+
+  /// Whether this install is the admin of [group] now (XPRS.md 10.6): the
+  /// chain has reached one of our keys.
+  bool administers(String group) {
+    final g = group.trim().toUpperCase();
+    if (!g.startsWith('X5')) return false;
+    final c = chainOf(g);
+    return c != null && (isOurKey?.call(c.admin.keyHex) ?? false);
+  }
+
+  /// Every group this install is the admin of now, newest founding first.
+  List<({String call, String nick, int founded})> administered() {
+    final out = [
+      for (final g in _founding.keys)
+        if (administers(g))
+          (call: g, nick: nickOf(g), founded: _founding[g]!.tsMs)
+    ]..sort((a, b) => b.founded - a.founded);
+    return out;
+  }
+
+  /// Whether this station is one of [group]'s chosen archivers.
+  bool witnessFor(String group) =>
+      holdOf(group).any((h) => isOurs?.call(h) ?? false);
+
+  bool _witnessedUnder(String g, String id, Set<String> carriers,
+      List<String> hold, {bool ours = false}) {
+    if (ours) return true;
+    if (_witnessed[g]?.contains(id) ?? false) return true;
+    if (hold.any((h) => isOurs?.call(h) ?? false)) return true;
+    for (final c in carriers) {
+      if (hold.contains(c)) return true;
+    }
+    return false;
+  }
+
+  bool _actWitnessed(String g, _Act a, List<String> hold) =>
+      _witnessedUnder(g, a.id, a.carriers, hold,
+          ours: isOurs?.call(a.signer) ?? false);
+
+  void _markWitnessed(String g, String id) {
+    if (_witnessed.putIfAbsent(g, () => <String>{}).add(id)) {
+      onWitnessed?.call(g, id);
+    }
+  }
+
+  void _noteWitnessed(String g, String id, Set<String> carriers, String signer) {
+    final hold = holdOf(g);
+    for (final c in carriers) {
+      if (hold.contains(c)) {
+        _markWitnessed(g, id);
+        return;
+      }
+    }
+  }
+
+  void _witnessChanged(String g, String id) {
+    final hold = holdOf(g);
+    final list = _acts[g];
+    final a = list == null ? null : [for (final x in list) if (x.id == id) x];
+    final carriers = a == null || a.isEmpty
+        ? (_idents[g]?.firstWhere((i) => i.id == id).carriers ?? const <String>{})
+        : a.first.carriers;
+    if (!carriers.any(hold.contains)) return;
+    _markWitnessed(g, id);
+    _cache.remove(g);
+    _nextChange.remove(g);
+    if (_changes.hasListener) _changes.add(g);
+    CoreState.instance.changed(CoreState.groups);
+  }
+
+  /// The chain of admins of [g] (10.6) under [hold] as its witnesses.
+  XprsChain _chainOf(String g, List<String> hold, {int? upTo}) {
+    final f = _founding[g]!;
+    return XprsChain.resolve(f, [
+      for (final a in _acts[g] ?? const <_Act>[])
+        ChainAct(
+          id: a.id,
+          signer: a.signer,
+          signerKey: a.signerKey,
+          tsMs: a.ts,
+          grant: a.grant,
+          role: a.role,
+          accept: a.accept,
+          ref: a.hideRef,
+          witnessed: _actWitnessed(g, a, hold),
+        )
+    ], founderCall: callForKey?.call(f.keyHex) ?? '', upTo: upTo);
+  }
+
+  /// The chain of admins of [group] as this station holds it, or null when
+  /// its founding is not held.
+  XprsChain? chainOf(String group) {
+    final g = group.trim().toUpperCase();
+    if (!_founding.containsKey(g)) return null;
+    return _chainOf(g, holdOf(g));
+  }
+
+  /// Whether this station, as one of the group's chosen archivers, refuses
+  /// to record [p] (XPRS.md 10.6.1): an act of authority not signed by the
+  /// admin the chain has reached (or a moderator of the moment, for what a
+  /// moderator may do), a handover that does not name the newest link, an
+  /// acceptance of a handover nobody offered, or an admin's act dated more
+  /// than a few minutes from now. False for anything this station is no
+  /// witness for, and for a member's own acceptance or leaving.
+  bool refusesAsWitness(XprsPacket p, {int? nowMs}) {
+    if (p.type != 'moderate') return false;
+    final g = (p['d'] ?? '').trim().toUpperCase();
+    if (!g.startsWith('X5') || !_founding.containsKey(g)) return false;
+    final hold = holdOf(g);
+    if (!hold.any((h) => isOurs?.call(h) ?? false)) return false;
+    final signer = _base(p['f'] ?? '');
+    final pub = keyResolver?.call(signer);
+    // An act this witness cannot check is not recorded: what it records is
+    // what every client takes as the group's (10.6.1).
+    if (pub == null) return true;
+    final key = HEX.encode(pub);
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final ts = xprsParseTs(p['ts']) ?? 0;
+    final chain = _chainOf(g, hold);
+    final accept = (p['accept'] ?? '').trim().toLowerCase();
+    final ref = (p['r'] ?? '').trim();
+    if (accept == 'admin') {
+      final h = chain.pending;
+      return h == null || h.to != signer || h.id != ref;
+    }
+    if (accept.isNotEmpty || (p['leave'] ?? '').trim().isNotEmpty) return false;
+    final role = (p['role'] ?? '').trim().toLowerCase();
+    if (key == chain.admin.keyHex) {
+      if ((ts - now).abs() > _futureSlackMs) return true;
+      if (role == 'admin') {
+        return _calls(p['grant']).length != 1 || ref != chain.admin.id;
+      }
+      return false;
+    }
+    // Not the admin: a moderator's act, under 10.3 and 10.4.
+    final r = rosterOf(g, nowMs: now);
+    if (r.roles[signer] != XprsRole.mod) return true;
+    return role == 'mod' || role == 'sub' || role == 'admin';
+  }
+
+  /// The groups this station belongs to or administers, each with the chosen
+  /// archivers to ask for its record (10.6.1), never ourselves.
+  List<({String group, String peer})> witnessPairs(String me) {
+    final out = <({String group, String peer})>[];
+    for (final g in known) {
+      final r = rosterOf(g);
+      final role = r.roles[_base(me)];
+      final mine = role == XprsRole.member ||
+          role == XprsRole.mod ||
+          role == XprsRole.admin ||
+          role == XprsRole.invited;
+      if (!mine) continue;
+      for (final h in holdOf(g)) {
+        if (isOurs?.call(h) ?? false) continue;
+        out.add((group: g, peer: h));
+      }
+    }
+    return out;
+  }
+
   /// Does this `t:moderate` belong to a group THIS station is part of?
   ///
   /// A group act is addressed to the group, never to a person, so the funnel's
@@ -410,14 +742,14 @@ class XprsGroups {
       // the addressee, so the funnel's person-shaped test never matches it,
       // and a room whose messages are not kept has no history to show and
       // nothing to replay to anybody who asks.
-      if (me.isEmpty || !_acts.containsKey(group)) return false;
+      if (me.isEmpty || !known.contains(group)) return false;
       final role = rosterOf(group).roles[me];
       return role == XprsRole.member ||
           role == XprsRole.mod ||
           role == XprsRole.admin;
     }
     // A group whose record we already keep is ours outright.
-    if (_acts.containsKey(group)) return true;
+    if (_acts.containsKey(group) || _founding.containsKey(group)) return true;
     if (me.isEmpty) return false;
     // Named in the act, or speaking in it — an invitation, a revocation, or
     // our own acceptance coming back.
@@ -431,7 +763,7 @@ class XprsGroups {
     final m = me.trim().toUpperCase();
     if (m.isEmpty) return const [];
     return [
-      for (final g in _acts.keys)
+      for (final g in known)
         if (switch (rosterOf(g).roles[m]) {
           XprsRole.member || XprsRole.mod || XprsRole.admin => true,
           _ => false,
@@ -451,10 +783,22 @@ class XprsGroups {
     var n = 0;
     for (final w in wires) {
       final p = XprsPacket.parse(w);
-      if (p == null || p.type != 'moderate') continue;
-      if (offer(p)) n++;
+      if (p == null) continue;
+      if (p.type == 'identity') {
+        if (offerIdentity(p)) n++;
+      } else if (p.type == 'moderate') {
+        if (offer(p)) n++;
+      }
     }
     return n;
+  }
+
+  /// What the store kept as recorded by a chosen archiver (10.6.1), given
+  /// back at start.
+  void witnessedFromStore(String group, Iterable<String> ids) {
+    final g = group.trim().toUpperCase();
+    _witnessed.putIfAbsent(g, () => <String>{}).addAll(ids);
+    _cache.remove(g);
   }
 
   /// [hydrate] without checking signatures on this isolate: each batch's
@@ -467,10 +811,15 @@ class XprsGroups {
     var n = 0;
     final slice = Stopwatch()..start();
     for (var i = 0; i < wires.length; i += batch) {
-      final acts = <XprsPacket>[
+      final all = [
         for (final w in wires.skip(i).take(batch))
-          if (XprsPacket.parse(w) case final p? when p.type == 'moderate') p,
+          if (XprsPacket.parse(w) case final p?) p,
       ];
+      // The founding first: what the acts are judged against (10.1).
+      for (final p in all) {
+        if (p.type == 'identity' && offerIdentity(p)) n++;
+      }
+      final acts = [for (final p in all) if (p.type == 'moderate') p];
       final resolve = keyResolver;
       if (resolve != null) {
         await Future.wait([
@@ -497,6 +846,9 @@ class XprsGroups {
 
   void _forget(String group) {
     _acts.remove(group);
+    _founding.remove(group);
+    _idents.remove(group);
+    _witnessed.remove(group);
     _cache.remove(group);
     _nextChange.remove(group);
   }
@@ -593,7 +945,9 @@ class XprsGroups {
     final g = group.trim().toUpperCase();
     final c = callsign.trim().toUpperCase();
     if (g.isEmpty || c.isEmpty) return false;
-    if (c == g) return true;
+    // A station's open rooms: the station is their admin (10.10). A group
+    // has no key, so nothing signs as an `X5`.
+    if (c == g && !g.startsWith('X5')) return true;
     final r = _replay(g, tsMs, true, upTo: tsMs);
     final role = r.roles[c] ?? XprsRole.none;
     if (role == XprsRole.mod || role == XprsRole.admin) return true;
@@ -609,7 +963,7 @@ class XprsGroups {
     final g = group.trim().toUpperCase();
     final c = callsign.trim().toUpperCase();
     if (g.isEmpty || c.isEmpty) return XprsRole.none;
-    if (c == g) return XprsRole.admin;
+    if (c == g) return g.startsWith('X5') ? XprsRole.none : XprsRole.admin;
     final r = _replay(g, tsMs, true, upTo: tsMs);
     return r.roles[c] ?? XprsRole.none;
   }
@@ -622,17 +976,33 @@ class XprsGroups {
   /// implementations reach the same answer from the same packets (26.4).
   XprsRoster _replay(String group, int now, bool haveKey, {int? upTo}) {
     final acts = _acts[group] ?? const <_Act>[];
-    // No act held at all is a record this station knows to be incomplete:
+    final founding = _founding[group];
+    // 10.10: a station is the group of its own open rooms; only an `X5` is a
+    // closed group with a member list and a chain of admins (10.1, 10.6).
+    final openRooms = !group.startsWith('X5');
+    // No record held at all is a record this station knows to be incomplete:
     // 10.7 fails open and says so, rather than showing the group empty.
-    if (acts.isEmpty) return XprsRoster({}, {}, false);
+    if (acts.isEmpty && founding == null) return XprsRoster({}, {}, false);
+
+    // The chain of admins (10.6), and with it who the admin was at the
+    // moment of each act. An act is the admin's when it is signed by that
+    // admin's key and one of the chosen archivers recorded it (10.6.1).
+    final hold = openRooms ? const <String>[] : holdOf(group);
+    final chain = founding == null ? null : _chainOf(group, hold, upTo: upTo);
+    bool adminAct(_Act a) {
+      if (openRooms) return a.signer == group;
+      if (chain == null || a.signerKey.isEmpty) return false;
+      return a.signerKey == chain.adminAt(a.ts).keyHex &&
+          _actWitnessed(group, a, hold);
+    }
 
     // PASS A -- what the admin voided. "The admin can void a moderator's
     // record": `revoke:X since:T` withdraws X and everything they did from T.
-    // Only the group signing as itself can do this, and that test needs no
-    // roster, so it can be settled before the walk.
+    // Only the admin can do this, and that test needs no roster, so it can
+    // be settled before the walk.
     final voids = <String, int>{};
     for (final a in acts) {
-      if (a.signer != group || a.since == null) continue;
+      if (a.since == null || !adminAct(a)) continue;
       for (final c in a.revoke) {
         final at = a.since!;
         final prev = voids[c];
@@ -684,12 +1054,32 @@ class XprsGroups {
     // Offers awaiting an acceptance: callsign -> the grant that made them.
     final offered = <String, ({String id, XprsRole role, int ts})>{};
     var nextChange = 0;
-    // 10.10: a station is the group of its own open rooms; only an `X5` is a
-    // closed group with a member list (26).
-    final openRooms = !group.startsWith('X5');
+    // Who the chain has made admin so far in the walk: the founder, then
+    // each admin from their acceptance on; the one before keeps a member's
+    // place (10.6).
+    var link = 0;
+    void advance(int ms) {
+      if (chain == null) return;
+      while (link + 1 < chain.links.length && chain.links[link + 1].fromMs <= ms) {
+        final was = chain.links[link].call;
+        link++;
+        if (was.isNotEmpty && roles[was] == XprsRole.admin) {
+          roles[was] = XprsRole.member;
+        }
+        final now0 = chain.links[link].call;
+        if (now0.isNotEmpty) {
+          roles[now0] = XprsRole.admin;
+          offered.remove(now0);
+        }
+      }
+    }
+    if (chain != null && chain.links.first.call.isNotEmpty) {
+      roles[chain.links.first.call] = XprsRole.admin;
+    }
 
     for (final a in live) {
-      final isAdmin = a.signer == group;
+      advance(a.ts);
+      final isAdmin = adminAct(a);
       final signerRole = roles[a.signer] ?? XprsRole.none;
       // A moderator suspended at this moment holds no authority in it (10.4).
       final away0 = suspended[a.signer];
@@ -705,8 +1095,11 @@ class XprsGroups {
       // to join), revoke and hide; only the admin appoints moderators and
       // lists folders. A moderator's grant never touches somebody who
       // already holds a place, so it cannot demote a moderator to invited.
-      final modGrant =
-          !isAdmin && isMod && a.role != 'mod' && a.role != 'sub';
+      final modGrant = !isAdmin &&
+          isMod &&
+          a.role != 'mod' &&
+          a.role != 'sub' &&
+          a.role != 'admin';
       // 10.5: a grant with `until:` stands until then; one already past it
       // grants nothing, and the roster is recomputed when it lapses.
       final lapsed = a.until != null && a.until! <= now;
@@ -716,7 +1109,8 @@ class XprsGroups {
           (nextChange == 0 || a.until! < nextChange)) {
         nextChange = a.until!;
       }
-      if (a.grant.isNotEmpty && !lapsed && (isAdmin || modGrant)) {
+      // A handover (`role:admin`) is the chain's, read above (10.6).
+      if (a.grant.isNotEmpty && !lapsed && a.role != 'admin' && (isAdmin || modGrant)) {
         final sub = a.role == 'sub';
         final role = a.role == 'mod' ? XprsRole.mod : XprsRole.member;
         for (final c in a.grant) {
@@ -775,7 +1169,7 @@ class XprsGroups {
       // The member answering (26.3.1), signed by themselves -- so `isAdmin`
       // and `isMod` are irrelevant here and the authority test above must not
       // have skipped it.
-      if (a.accept.isNotEmpty) {
+      if (a.accept.isNotEmpty && a.accept != 'admin') {
         final o = offered[a.signer];
         // Bound to a SPECIFIC offer: `r:` names the grant accepted, so a
         // withdrawn grant cannot be accepted after the fact and a stray
@@ -841,10 +1235,18 @@ class XprsGroups {
             isAdmin ? XprsRole.admin : XprsRole.mod, a.ts, ''));
       }
     }
+    advance(upTo ?? now);
     for (final c in suspended.keys) {
       roles[c] = XprsRole.none;
     }
-    roles[group] = XprsRole.admin;
+    String admin = '';
+    if (openRooms) {
+      roles[group] = XprsRole.admin;
+      admin = group;
+    } else if (chain != null) {
+      admin = chain.adminAt(upTo ?? now).call;
+      if (admin.isNotEmpty) roles[admin] = XprsRole.admin;
+    }
 
     if (upTo == null) {
       if (nextChange != 0) {
@@ -853,16 +1255,21 @@ class XprsGroups {
         _nextChange.remove(group);
       }
     }
+    // 10.6.2: a group with no founding held or no chosen archiver has no
+    // confirmed admin; the client fails open and says so (10.7).
+    final verified = openRooms ? haveKey : (founding != null && hold.isNotEmpty);
     return XprsRoster(
         roles,
         hidden,
-        haveKey,
+        verified,
         {for (final e in offered.entries) e.key: e.value.id},
         moderation,
         away,
         {for (final e in offered.entries) e.key: e.value.role},
         closedSince,
-        {for (final e in offered.entries) e.key: e.value.ts});
+        {for (final e in offered.entries) e.key: e.value.ts})
+      ..admin = admin
+      ..handover = chain?.pending;
   }
 
   /// The tree the `role:sub` listings make (26.2): each listed group mapped
@@ -960,11 +1367,25 @@ class XprsGroups {
       'hidden': r.hidden.toList(),
       // What an invitee needs in order to consent (26.3.1).
       'offers': r.offers,
+      // Who runs it, by the chain its witnesses recorded (10.6), and who
+      // they are.
+      'admin': r.admin,
+      'handover': r.handover == null
+          ? null
+          : {'id': r.handover!.id, 'to': r.handover!.to},
+      'hold': holdOf(g),
+      'chain': [
+        for (final l in chainOf(g)?.links ?? const <ChainLink>[])
+          {'id': l.id, 'admin': l.call, 'from': l.fromMs},
+      ],
     };
   }
 
   void clear() {
     _acts.clear();
+    _founding.clear();
+    _idents.clear();
+    _witnessed.clear();
     _parked.clear();
     _parkedCount = 0;
     _cache.clear();

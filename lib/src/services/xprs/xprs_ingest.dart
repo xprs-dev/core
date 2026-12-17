@@ -424,6 +424,10 @@ class XprsIngest {
   /// open (performance.md 4.2).
   static bool Function(XprsPacket p)? askedFor;
 
+  /// Group acts this station, as one of a group's chosen archivers, would
+  /// not record (XPRS.md 10.6.1).
+  static int witnessRefused = 0;
+
   static Tier _shelfFor(String fromBase, bool forUs, XprsPacket p,
       {bool served = false}) {
     final t = _tierOf(fromBase, forUs);
@@ -630,6 +634,10 @@ class XprsIngest {
     // else is a key offered for somebody else's name.
     if (p.type == 'identity') {
       _bindIdentity(from, p);
+      // A group's founding or its admin's identity (XPRS.md 10.1).
+      if (from.startsWith('X5')) {
+        XprsGroups.instance.offerIdentity(p, carrier: peer);
+      }
       // The decoration (6.3.2): a name, a picture, a line. Checked against the
       // key just bound or already held; the bytes are fetched on a budget.
       XprsProfiles.instance.offer(from, p);
@@ -659,7 +667,15 @@ class XprsIngest {
     // to it. One prefix test for anything else.
     final forBot = XprsBots.instance.offer(p, bearer: _archiveBearer(bearer));
 
-    if (p.type == 'moderate') XprsGroups.instance.offer(p);
+    if (p.type == 'moderate') {
+      // One of the group's chosen archivers records only what extends its
+      // chain (XPRS.md 10.6.1); anything else is not kept, nor served.
+      if (XprsGroups.instance.refusesAsWitness(p)) {
+        witnessRefused++;
+        return;
+      }
+      XprsGroups.instance.offer(p, carrier: peer);
+    }
     final publicAct = _publicAct(p) || _openGroupAct(p);
     // 12.9.8: what an always-on archiver takes first-hand, the others get.
     XprsArchiverPush.instance.offer(p, bearer: bearer);
@@ -1099,6 +1115,9 @@ class XprsIngest {
   }
 
   static void _bindIdentityKey(String callsign, XprsPacket p) {
+    // A group has no key (XPRS.md 10.1): its identity names the founder's or
+    // an admin's, which is never the group's own.
+    if (callsign.startsWith('X5')) return;
     final hook = onIdentity;
     final npub = p['k'];
     if (hook == null || npub == null || !npub.startsWith('npub1')) return;
@@ -1352,6 +1371,9 @@ class XprsIngest {
     // two strangers meeting on the internet could not bootstrap at all.
     if (p.type == 'identity') {
       _bindIdentity(fromC, p);
+      if (fromC.startsWith('X5')) {
+        XprsGroups.instance.offerIdentity(p, carrier: from);
+      }
       XprsProfiles.instance.offer(fromC, p);
     }
 
@@ -1370,7 +1392,13 @@ class XprsIngest {
     _noteOwner(p, fromC, self);
     final forBot = XprsBots.instance.offer(p, bearer: 'rns');
 
-    if (p.type == 'moderate') XprsGroups.instance.offer(p);
+    if (p.type == 'moderate') {
+      if (XprsGroups.instance.refusesAsWitness(p)) {
+        witnessRefused++;
+        return;
+      }
+      XprsGroups.instance.offer(p, carrier: from);
+    }
     final publicAct = _publicAct(p) || _openGroupAct(p);
     XprsArchiverPush.instance.offer(p, bearer: 'rns');
     if (p.type == 'file') XprsFileIndex.instance.offer(p);

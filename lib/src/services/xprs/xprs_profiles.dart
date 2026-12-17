@@ -266,11 +266,38 @@ class XprsProfiles {
     final id = xprsIdentifier(p);
     final known = _verdict[id];
     if (known != null) return known;
+    if (call.startsWith('X5')) return _groupVerified(p, call, id);
     final key = (keyResolver ?? XprsArchive.instance.keyResolver)?.call(call);
     if (key == null) return false; // not remembered: a key may come later
     final ok = xprsVerify(p, key) == XprsSigState.verified;
     _verdict[id] = ok;
     if (_verdict.length > 512) _verdict.remove(_verdict.keys.first);
+    return ok;
+  }
+
+  /// A group has no key (XPRS.md 10.1): its decoration is signed by its
+  /// admin, whose key it names in `k:`, and stands only when that key was
+  /// the admin's at its `ts:` by the chain the witnesses recorded (10.6).
+  /// A refusal is not remembered: the chain may arrive later.
+  bool _groupVerified(XprsPacket p, String call, String id) {
+    final k = p['k'] ?? '';
+    if (!k.startsWith('npub1')) return false;
+    final String hex;
+    try {
+      hex = NostrCrypto.decodeNpub(k);
+    } catch (_) {
+      return false;
+    }
+    final chain = XprsGroups.instance.chainOf(call);
+    if (chain == null) return false;
+    final at = xprsParseTs(p['ts']) ?? 0;
+    if (chain.adminAt(at).keyHex != hex) return false;
+    final ok = xprsVerify(p, Uint8List.fromList(HEX.decode(hex))) ==
+        XprsSigState.verified;
+    if (ok) {
+      _verdict[id] = true;
+      if (_verdict.length > 512) _verdict.remove(_verdict.keys.first);
+    }
     return ok;
   }
 

@@ -19,6 +19,7 @@ import 'package:xprs_core/src/services/station/station_share.dart';
 import 'package:xprs_core/src/services/web_chat_api.dart';
 import 'package:xprs_core/src/services/web_chat_rns.dart';
 import 'package:xprs_core/src/services/xprs/xprs_file_acl.dart';
+import 'package:xprs_core/src/services/xprs/xprs_group_act.dart';
 import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
@@ -69,6 +70,12 @@ void main() {
     roomKeys = {};
     kept = [];
     groups.keyResolver = (c) => keys[c];
+    // The station founds its rooms with its own key and is their witness
+    // (XPRS.md 10.10.1).
+    final stationHex = HEX.encode(XprsCrypto.publicKeyXOnly(_station));
+    groups.isOurs = (c) => c == 'X3STAT';
+    groups.isOurKey = (h) => h == stationHex;
+    groups.callForKey = (h) => h == stationHex ? 'X3STAT' : null;
     dir = Directory.systemTemp.createTempSync('station_api_');
     store = MediaArchive.forDirectory('${dir.path}/media');
     XprsFileAcl.instance.init('${dir.path}/acl.zx');
@@ -93,15 +100,14 @@ void main() {
       signAsStation: (c) => xprsSign(XprsPacket.parse(c)!, _station),
       publish: (_) {},
       roomKeys: WebChatRoomKeys(
-        create: (nick) {
-          final d = BigInt.from(seed++) * BigInt.parse('1000003');
-          final pub = XprsCrypto.publicKeyXOnly(d);
-          final call = 'X5${NostrCrypto.deriveCallsign(HEX.encode(pub))}';
-          keys[call] = pub;
-          roomKeys[call] = d;
-          return call;
-        },
-        scalar: (c) => roomKeys[c],
+        found: (nick) => XprsGroupAct.found(
+            npub: NostrCrypto.encodeNpub(HEX.encode(XprsCrypto.publicKeyXOnly(_station))),
+            scalar: _station,
+            nick: nick,
+            hold: const ['X3STAT'],
+            nowMs: t0.millisecondsSinceEpoch),
+        scalar: (c) => groups.administers(c) ? _station : null,
+        npub: () => NostrCrypto.encodeNpub(HEX.encode(XprsCrypto.publicKeyXOnly(_station))),
       ),
       keep: kept.add,
       roomRows: ({required room, sinceMs, untilMs, required types, required limit}) => [

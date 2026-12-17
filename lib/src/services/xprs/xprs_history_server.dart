@@ -36,7 +36,6 @@ import 'xprs_files.dart';
 import 'xprs_folder.dart' show xprsFileShaOf;
 import '../social/archiver_service.dart';
 import 'xprs_gossip.dart';
-import 'xprs_group_keys.dart';
 import 'xprs_group_read.dart';
 import 'xprs_group_index.dart' show xprsIsOpenGroupName;
 import 'xprs_groups.dart';
@@ -915,8 +914,13 @@ class XprsHistoryServer {
       final r = roster.roles[_base(c)];
       return r == XprsRole.member || r == XprsRole.mod || r == XprsRole.admin;
     }
+    // One of the group's chosen archivers serves its record to whoever is
+    // in it or invited to it (XPRS.md 10.6.1).
+    if (XprsGroups.instance.witnessFor(g)) {
+      return member(from) || roster.roles[_base(from)] == XprsRole.invited;
+    }
     return member(from) &&
-        (member(selfBase) || XprsGroupKeys.instance.holdsKey(g));
+        (member(selfBase) || XprsGroups.instance.administers(g));
   }
 
   /// Set by the host in `peers_mode: named`: is [call] a trusted peer?

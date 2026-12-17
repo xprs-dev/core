@@ -1,21 +1,15 @@
 /*
- * The groups this station administers -- their keys (docs/XPRS.md section 26).
+ * Collections' keys, and every closed group's record (XPRS.md 10.11, 10).
  *
- * "A closed group holds a keypair, so it gets a callsign like anything else.
- * The admin is whoever holds the matching private key. THAT KEY BELONGS TO THE
- * GROUP, NOT TO THE PERSON, which is the property everything else in this
- * section rests on: an admin hands the group on by handing over the group's
- * key, and never has to share the private key of their own callsign to do it."
+ * A COLLECTION holds a keypair, because its archive is signed (10.11): its
+ * private key lives here, in a profile store, encrypted in an encrypted
+ * profile, apart from the profile's own nsec.
  *
- * So this is a second key store, deliberately separate from the profile's own
- * nsec. `xprsProfileScalar()` is documented as the one implementation of "which
- * key signs XPRS", and it stays that -- for the STATION. A group signs as
- * itself, and [scalarFor] is that key.
- *
- * It lives in a profile store, encrypted in an encrypted profile, because a
- * group's private key is exactly as sensitive as the profile's own: section
- * 26.6 says a leaked one is permanent, cannot be rotated (the callsign derives
- * from it), and its holder is indistinguishable from the admin.
+ * A GROUP has no key (10.1): it is founded by a person and run by the chain
+ * of admins its chosen archivers record (10.6). What this store keeps of a
+ * group is its record: its founding and its admins' identity packets and its
+ * `t:moderate` acts (xprs_group_acts), and which of them a chosen archiver
+ * recorded (xprs_group_witnessed), so a restart replays the same roster.
  */
 import 'package:hex/hex.dart';
 
@@ -68,6 +62,14 @@ class XprsGroupKeys {
         ts       INTEGER NOT NULL,
         PRIMARY KEY(callsign, id)
       )''');
+    // The acts and identities of a group one of its chosen archivers
+    // recorded (XPRS.md 10.6.1): only those count as its admin's.
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS xprs_group_witnessed(
+        callsign TEXT NOT NULL,
+        id       TEXT NOT NULL,
+        PRIMARY KEY(callsign, id)
+      )''');
     _db = db;
   }
 
@@ -80,36 +82,16 @@ class XprsGroupKeys {
     _db = null;
   }
 
-  /// Mint a group: a keypair, and the `X5` callsign that key produces.
-  ///
-  /// There is no registry and no creation ceremony (26.1) -- a group "exists
-  /// once somebody generates a key and says so", and saying so is the
-  /// `t:identity` the caller airs next.
-  ///
-  /// [callsign] picks one of the keys [candidates] offered, so the person
-  /// creates the group whose callsign they chose; one not in the pool (or
-  /// none) mints a fresh key as before. Either way the pool is spent.
-  ///
-  /// [prefix] `X6` mints a collection's key instead (plan-collections §2b.1):
-  /// the same store, because that key is exactly as sensitive and belongs to
-  /// the collection as a group's belongs to the group.
-  ///
-  /// [pair]: a key minted already (off the isolate that draws: a curve
-  /// operation there pauses the screen).
-  XprsOwnGroup? create(
-      {String nick = '', String? callsign, String prefix = 'X5', NostrKeyPair? pair}) {
+  /// Mint a collection's key and the `X6` callsign it produces (10.11,
+  /// plan-collections §2b.1). [pair]: a key minted already (off the isolate
+  /// that draws: a curve operation there pauses the screen). A group is not
+  /// made here: it has no key (10.1, XprsGroupOps.create).
+  XprsOwnGroup? create({String nick = '', String prefix = 'X6', NostrKeyPair? pair}) {
     final db = _db;
-    if (db == null) return null;
-    final want = callsign?.trim().replaceFirst('#', '').toUpperCase();
-    final kp = pair ?? (want == null ? null : _candidates[want]) ??
-        NostrCrypto.generateKeyPair();
-    _candidates.clear();
+    if (db == null || prefix != 'X6') return null;
+    final kp = pair ?? NostrCrypto.generateKeyPair();
     final call = '$prefix${NostrCrypto.deriveCallsign(kp.publicKeyHex)}';
     final now = DateTime.now().millisecondsSinceEpoch;
-    // A collision means somebody already holds a group whose key produced
-    // these characters. Section 26.1: the group is its full public key, and
-    // two groups wearing the same characters are two groups -- but this
-    // station cannot hold both under one id, so try again for a new key.
     if (db.select('SELECT 1 FROM xprs_groups WHERE callsign = ? LIMIT 1', [call])
         .isNotEmpty) {
       return null;
@@ -121,64 +103,7 @@ class XprsGroupKeys {
     return XprsOwnGroup(call, kp.npub, nick.trim(), now);
   }
 
-  /// Keys minted for a group not created yet, by their callsign: what
-  /// [candidates] offered. Memory only and bounded, never written to the
-  /// store, so a callsign nobody picked leaves nothing behind (26.6: a group
-  /// key is exactly as sensitive as a profile's).
-  final Map<String, NostrKeyPair> _candidates = {};
-
-  /// [count] callsigns a new group could have, each from a key minted now and
-  /// held until [create] picks one or the next call replaces the pool. The
-  /// callsign derives from the key (26.1), so choosing a callsign means
-  /// choosing among keys; none collides with a group already held here.
-  ///
-  /// With [more], the pool is kept and [count] new ones are added (only those
-  /// are returned): a person turning through callsigns gets fresh ones for as
-  /// long as they like, and can still go back to and create any shown before.
-  /// No limit: the pool lives in memory only, a few hundred bytes a key, and
-  /// a new dialog (a call without [more]) starts it afresh.
-  List<String> candidates(int count, {bool more = false}) {
-    if (!more) _candidates.clear();
-    final db = _db;
-    if (db == null) return const [];
-    final n = count.clamp(1, 64);
-    final fresh = <String>[];
-    for (var tries = 0; fresh.length < n && tries < n * 4; tries++) {
-      final kp = NostrCrypto.generateKeyPair();
-      final call = 'X5${NostrCrypto.deriveCallsign(kp.publicKeyHex)}';
-      if (_candidates.containsKey(call)) continue;
-      if (db.select('SELECT 1 FROM xprs_groups WHERE callsign = ? LIMIT 1', [call])
-          .isNotEmpty) {
-        continue;
-      }
-      _candidates[call] = kp;
-      fresh.add(call);
-    }
-    return fresh;
-  }
-
-  /// Put one key minted elsewhere into the pool [candidates] fills, so
-  /// [create] can pick it by its callsign. The host's callsign search mints
-  /// its keys on a worker isolate (the app's docs/performance.md 8.1) and
-  /// offers only the one the person chose, instead of asking [candidates]
-  /// for thousands of keys on the caller's isolate. Memory only, like the
-  /// rest of the pool; a new dialog (a call to [candidates] without `more`)
-  /// clears it. Returns the key's `X5` callsign, or null when no store is
-  /// open or a group already held here wears that callsign.
-  String? offer(NostrKeyPair kp) {
-    final db = _db;
-    if (db == null) return null;
-    final call = 'X5${NostrCrypto.deriveCallsign(kp.publicKeyHex)}';
-    if (db.select('SELECT 1 FROM xprs_groups WHERE callsign = ? LIMIT 1', [call])
-        .isNotEmpty) {
-      return null;
-    }
-    _candidates[call] = kp;
-    return call;
-  }
-
-  /// The private scalar this group signs with, or null when we do not hold it
-  /// -- i.e. we are a member or a bystander rather than the admin.
+  /// The private scalar a collection this station holds signs with, or null.
   BigInt? scalarFor(String callsign) {
     final db = _db;
     if (db == null) return null;
@@ -208,7 +133,7 @@ class XprsGroupKeys {
     return (rows.first['nsec'] ?? '').toString();
   }
 
-  /// The npub for a group we hold, so its `t:identity` can carry `k:`.
+  /// The npub of a collection we hold, so its `t:identity` can carry `k:`.
   String? npubFor(String callsign) {
     final rows = _db?.select(
         'SELECT npub FROM xprs_groups WHERE callsign = ?',
@@ -217,29 +142,7 @@ class XprsGroupKeys {
     return (rows.first['npub'] ?? '').toString();
   }
 
-  /// The name we gave a group we hold, so a later announcement keeps it.
-  /// One indexed row; empty when we hold no such group.
-  String nickFor(String callsign) {
-    final rows = _db?.select(
-        'SELECT nick FROM xprs_groups WHERE callsign = ?',
-        [callsign.trim().toUpperCase()]);
-    if (rows == null || rows.isEmpty) return '';
-    return (rows.first['nick'] ?? '').toString();
-  }
-
-  /// A new name for a group this station administers ([XprsGroupOps.rename]
-  /// announces it). False when we hold no key for [callsign].
-  bool setNick(String callsign, String nick) {
-    final db = _db;
-    final c = callsign.trim().toUpperCase();
-    if (db == null || !holdsKey(c)) return false;
-    db.execute('UPDATE xprs_groups SET nick = ? WHERE callsign = ?', [nick, c]);
-    return true;
-  }
-
-  /// Whether this station holds the group's PRIVATE key, i.e. administers
-  /// it. One indexed row. [npubFor] is no answer to this: a member keeps the
-  /// group's public key too ([rememberGroupKey]), with an empty nsec.
+  /// Whether this station holds a collection's private key. One indexed row.
   bool holdsKey(String callsign) {
     final rows = _db?.select(
         "SELECT 1 FROM xprs_groups WHERE callsign = ? AND nsec != ''",
@@ -247,26 +150,8 @@ class XprsGroupKeys {
     return rows != null && rows.isNotEmpty;
   }
 
-  /// Every group this station administers.
-  List<XprsOwnGroup> mine() {
-    final rows = _db?.select(
-        "SELECT callsign, npub, nick, created FROM xprs_groups "
-        "WHERE nsec != '' AND callsign LIKE 'X5%' ORDER BY created DESC");
-    if (rows == null) return const [];
-    return [
-      for (final r in rows)
-        XprsOwnGroup(
-          (r['callsign'] ?? '').toString(),
-          (r['npub'] ?? '').toString(),
-          (r['nick'] ?? '').toString(),
-          (r['created'] as int?) ?? 0,
-        )
-    ];
-  }
-
-  /// Remember a group's PUBLIC key for a group we are a member of (no private
-  /// key). Insert-or-ignore, so it never clobbers an admin row's `nsec`, and
-  /// the callsign derives from the key (26.1) so the npub is stable per row.
+  /// Remember a collection's PUBLIC key (no private key). Insert-or-ignore,
+  /// so it never clobbers an owner's row.
   void rememberGroupKey(String callsign, String npub) {
     final db = _db;
     final c = callsign.trim().toUpperCase();
@@ -290,8 +175,26 @@ class XprsGroupKeys {
         [c, id, wire, ts]);
   }
 
-  /// The stored acts for one group, oldest first -- the wires `XprsGroups`
-  /// replays to rebuild the roster at startup.
+  /// One act or identity of [callsign] a chosen archiver recorded (10.6.1).
+  void putWitnessed(String callsign, String id) {
+    final c = callsign.trim().toUpperCase();
+    if (c.isEmpty || id.isEmpty) return;
+    _db?.execute(
+        'INSERT OR IGNORE INTO xprs_group_witnessed(callsign, id) VALUES(?,?)',
+        [c, id]);
+  }
+
+  /// What a chosen archiver of [callsign] was found to have recorded.
+  List<String> witnessedFor(String callsign) {
+    final rows = _db?.select(
+        'SELECT id FROM xprs_group_witnessed WHERE callsign = ? LIMIT 4096',
+        [callsign.trim().toUpperCase()]);
+    if (rows == null) return const [];
+    return [for (final r in rows) (r['id'] ?? '').toString()];
+  }
+
+  /// The stored record of one group, oldest first -- the wires `XprsGroups`
+  /// replays to rebuild the roster at startup: its identities and acts.
   List<String> actsFor(String callsign) {
     final rows = _db?.select(
         'SELECT wire FROM xprs_group_acts WHERE callsign = ? ORDER BY ts ASC',
@@ -300,24 +203,22 @@ class XprsGroupKeys {
     return [for (final r in rows) (r['wire'] ?? '').toString()];
   }
 
-  /// Every X5 group this station keeps state for -- administered OR a member of.
+  /// Every X5 group this station keeps a record for.
   List<String> followedGroups() {
     final rows = _db?.select(
-        "SELECT callsign FROM xprs_groups WHERE callsign LIKE 'X5%' "
-        "UNION SELECT DISTINCT callsign FROM xprs_group_acts WHERE callsign LIKE 'X5%'");
+        "SELECT DISTINCT callsign FROM xprs_group_acts WHERE callsign LIKE 'X5%'");
     if (rows == null) return const [];
     return [for (final r in rows) (r['callsign'] ?? '').toString()];
   }
 
-  /// Hand the group on: section 26.6's succession is handing over the key, and
-  /// dropping our copy is the half of that we can actually do. The previous
-  /// holder keeping a copy is named there as a cost with no protocol answer.
+  /// Forget a group's record, or a collection and its key, on this station.
   bool forget(String callsign) {
     final db = _db;
     if (db == null) return false;
     final c = callsign.trim().toUpperCase();
     db.execute('DELETE FROM xprs_groups WHERE callsign = ?', [c]);
     db.execute('DELETE FROM xprs_group_acts WHERE callsign = ?', [c]);
+    db.execute('DELETE FROM xprs_group_witnessed WHERE callsign = ?', [c]);
     return true;
   }
 }

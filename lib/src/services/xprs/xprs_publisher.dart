@@ -51,7 +51,6 @@ import 'xprs_send.dart';
 import 'xprs_archive.dart';
 import 'xprs_callsign.dart';
 import 'xprs_body.dart';
-import 'xprs_group_keys.dart';
 import 'xprs_id.dart';
 import 'xprs_monitor.dart';
 import 'xprs_same_station.dart';
@@ -464,7 +463,7 @@ class _ReticulumBearer implements XprsBearer {
     // Only for what this station says, as itself or as a group whose key it
     // holds: a copy of somebody else's act passed on (26.8) was left where
     // its author chose.
-    final ours = author == me || XprsGroupKeys.instance.holdsKey(author);
+    final ours = author == me || XprsGroups.instance.administers(author);
     if (ours && asking) {
       leaveFor(group);
       holders.addAll(foundThrough(group).take(3));
@@ -1996,6 +1995,7 @@ class XprsPublisher {
     String? url,
     String? place,
     int placeAcc = 0,
+    String? key,
   }) {
     final c = call.trim().toUpperCase();
     if (c.isEmpty || signingKey == null) return const [];
@@ -2007,7 +2007,8 @@ class XprsPublisher {
         xprsSign(XprsPacket.of({...head, 'm': body}), signingKey).encode();
 
     int bytes(String w) => utf8.encode(w).length;
-    final env = <String, String?>{'t': 'identity', 'f': c, 'ts': ts};
+    // A group's identity names the admin's key that signs it (XPRS.md 10.1).
+    final env = <String, String?>{'t': 'identity', 'f': c, 'ts': ts, 'k': key};
     // The address and the place travel together: with the name and the
     // picture when they fit, else in a packet of their own.
     final u = <String, String?>{
@@ -2502,7 +2503,7 @@ class XprsPublisher {
     // `invited` while the admin still had it as a member, because the one
     // station that had to keep that consent was the one that gave it.
     final ours = !verbatim ||
-        XprsGroupKeys.instance.scalarFor(from) != null ||
+        XprsGroups.instance.administers(from) ||
         from ==
             NostrCrypto.bareCallsign(XprsArchive.instance.selfCallsign)
                 .toUpperCase();

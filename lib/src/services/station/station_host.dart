@@ -37,7 +37,7 @@ import '../xprs/xprs_group_rank_rows.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_archivers_known.dart';
 import '../xprs/xprs_digipeat.dart';
-import '../xprs/xprs_group_keys.dart';
+import '../xprs/xprs_group_act.dart';
 import '../xprs/xprs_group_mirror.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_mesh_policy.dart';
@@ -57,6 +57,13 @@ import 'station_visits.dart';
 Uint8List? stationKeyFor(String call) {
   final heard = XprsArchive.instance.keyResolver?.call(call);
   if (heard != null) return heard;
+  // The device's own X3, which signs the rooms it founded (10.10.1).
+  final dev = DeviceIdentity.instance;
+  if (dev.ready && dev.isDevice(call) && dev.npub.startsWith('npub1')) {
+    try {
+      return Uint8List.fromList(HEX.decode(NostrCrypto.decodeNpub(dev.npub)));
+    } catch (_) {}
+  }
   final me = MeshService.instance.tableCallsign.trim().toUpperCase().split('-').first;
   if (me.isEmpty || call.trim().toUpperCase().split('-').first != me) return null;
   final npub = ProfileService.instance.activeProfile?.npub ?? '';
@@ -66,6 +73,15 @@ Uint8List? stationKeyFor(String call) {
   } catch (_) {
     return null;
   }
+}
+
+/// The npub the station signs its rooms' acts with: the device's X3, or a
+/// headless server's own profile (10.10.1).
+String? _stationNpub() {
+  final dev = DeviceIdentity.instance;
+  if (dev.ready && dev.npub.startsWith('npub1')) return dev.npub;
+  final npub = ProfileService.instance.activeProfile?.npub ?? '';
+  return npub.startsWith('npub1') ? npub : null;
 }
 
 /// The visitor API of this node, with hosted rooms (galleries, music, files,
@@ -141,21 +157,27 @@ WebChatApi stationWebChatApi({
         return p == null || d == null ? null : xprsSign(p, d);
       },
       publish: (w) => unawaited(XprsPublisher.instance.publishWire(w)),
-      // Rooms the node hosts (XPRS.md 10.10.1): their keys in the group
-      // store, their traffic filed here and never aired, read back by `d:`.
+      // Rooms the node hosts (XPRS.md 10.10.1): founded by the station with
+      // its own key, naming itself their chosen archiver, and run with it;
+      // their traffic filed here and never aired, read back by `d:`.
       roomKeys: WebChatRoomKeys(
-        create: (nick) {
-          final g = XprsGroupKeys.instance.create(nick: nick);
-          if (g == null) return null;
-          // Teach the callsign->key map the room before anything is signed
-          // with it: a node does not hear itself (XprsGroupOps.create).
-          try {
-            RnsService.instance
-                .recordCallsignPubkey(g.callsign, NostrCrypto.decodeNpub(g.npub));
-          } catch (_) {}
-          return g.callsign;
+        found: (nick) {
+          final dev = DeviceIdentity.instance;
+          final d = dev.ready ? dev.scalar : xprsProfileScalar();
+          final npub = _stationNpub();
+          if (d == null || npub == null) return null;
+          return XprsGroupAct.found(
+              npub: npub,
+              scalar: d,
+              nick: nick,
+              hold: [XprsArchive.instance.archiverName]);
         },
-        scalar: XprsGroupKeys.instance.scalarFor,
+        scalar: (call) {
+          if (!XprsGroups.instance.administers(call)) return null;
+          final dev = DeviceIdentity.instance;
+          return dev.ready ? dev.scalar : xprsProfileScalar();
+        },
+        npub: _stationNpub,
       ),
       keep: (w) {
         final p = XprsPacket.parse(w);
@@ -305,8 +327,16 @@ class StationHost {
     final mirror = XprsGroupMirror.instance;
     mirror.store = a.store;
     mirror.selfCallsign = selfCall;
-    mirror.pairs = a.mirrorPairs;
-    mirror.haveKey = (g) => stationKeyFor(g) != null;
+    // The rooms it shares, and every group this person is in, kept in step
+    // with that group's chosen archivers: only what they recorded counts as
+    // the admin's (XPRS.md 10.6.1).
+    mirror.pairs = () => [
+          ...a.mirrorPairs(),
+          for (final w in XprsGroups.instance
+              .witnessPairs(XprsArchive.instance.selfCallsign))
+            MirrorPair(group: w.group, peer: w.peer),
+        ];
+    mirror.haveKey = (g) => XprsGroups.instance.foundingOf(g) != null;
     mirror.onMeshRoom = a.autoMirror;
     a.onSync = mirror.poke;
     final prevResult = XprsIngest.onResult;

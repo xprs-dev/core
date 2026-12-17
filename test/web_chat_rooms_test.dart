@@ -10,11 +10,14 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/web_chat_api.dart';
 import 'package:xprs_core/src/services/xprs/xprs_file_acl.dart';
 import 'package:xprs_core/src/services/xprs/xprs_files.dart';
+import 'package:xprs_core/src/services/xprs/xprs_group_act.dart';
 import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
 import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsParseTs;
+
+import 'support/founded_group.dart';
 
 final _station = BigInt.parse('5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a', radix: 16);
 final _alice = BigInt.parse('1234567890abcdef1234567890abcdef', radix: 16);
@@ -55,15 +58,14 @@ void main() {
         signAsStation: (c) => xprsSign(XprsPacket.parse(c)!, _station),
         publish: received.add,
         roomKeys: WebChatRoomKeys(
-          create: (nick) {
-            final d = BigInt.from(seed++) * BigInt.parse('1000003');
-            final pub = XprsCrypto.publicKeyXOnly(d);
-            final call = 'X5${NostrCrypto.deriveCallsign(HEX.encode(pub))}';
-            keys[call] = pub;
-            roomKeys[call] = d;
-            return call;
-          },
-          scalar: (c) => roomKeys[c],
+          found: (nick) => XprsGroupAct.found(
+              npub: NostrCrypto.encodeNpub(HEX.encode(XprsCrypto.publicKeyXOnly(_station))),
+              scalar: _station,
+              nick: nick,
+              hold: const ['X3STAT'],
+              nowMs: clock.millisecondsSinceEpoch),
+          scalar: (c) => groups.administers(c) ? _station : null,
+          npub: () => NostrCrypto.encodeNpub(HEX.encode(XprsCrypto.publicKeyXOnly(_station))),
         ),
         keep: kept.add,
         roomRows: ({required room, sinceMs, untilMs, required types, required limit}) => [
@@ -90,6 +92,12 @@ void main() {
     };
     roomKeys = {};
     groups.keyResolver = (c) => keys[c];
+    // The station founds its rooms with its own key and is their witness
+    // (XPRS.md 10.10.1).
+    final stationHex = HEX.encode(XprsCrypto.publicKeyXOnly(_station));
+    groups.isOurs = (c) => c == 'X3STAT';
+    groups.isOurKey = (h) => h == stationHex;
+    groups.callForKey = (h) => h == stationHex ? 'X3STAT' : null;
     received = [];
     kept = [];
     airedAsIs = [];
@@ -137,17 +145,19 @@ void main() {
     expect(r.status, 200);
     final call = r.json['room'] as String;
     expect(call, startsWith('X5'));
-    expect(groups.rosterOf(call).roles[call], XprsRole.admin);
-    // The room announces itself (10.1), signed by its own key, so a mirror
-    // learns the key from the record; then the administrator is offered the
-    // room's moderator role, signed by the room.
+    expect(groups.rosterOf(call).roles['X3STAT'], XprsRole.admin);
+    expect(groups.rosterOf(call).admin, 'X3STAT');
+    // The station founds the room with its own key, naming itself as the
+    // room's archiver (10.10.1); then the administrator is offered the
+    // room's moderator role, signed by the station.
     expect(kept, hasLength(2));
     final ident = XprsPacket.parse(kept.first)!;
     expect(ident.type, 'identity');
     expect(ident['f'], call);
-    expect(ident['nick'], 'block-c');
-    expect(xprsVerify(ident, keys[call]), XprsSigState.verified);
-    expect(kept.last, contains('f:$call d:$call'));
+    expect(ident['nick'], 'Block_C', reason: 'the group nick form (10.1)');
+    expect(ident['hold'], 'X3STAT');
+    expect(xprsVerify(ident, keys['X3STAT']), XprsSigState.verified);
+    expect(kept.last, contains('f:X3STAT d:$call'));
     expect(kept.last, contains('grant:X1ALIC role:mod'));
     expect(received.where((w) => w.contains(call)), isEmpty,
         reason: 'a hosted room is never aired (10.10.1)');
@@ -278,44 +288,44 @@ void main() {
   test('a closed group this station does not host shows what members said (10.7)',
       () async {
     final a = make();
-    // X5REMO is somebody else's group: Alice is its member, Carol is not.
-    final d = BigInt.parse('777777777');
-    keys['X5REMO'] = XprsCrypto.publicKeyXOnly(d);
-    final gr = xprsSign(XprsPacket.parse('t:moderate f:X5REMO d:X5REMO ts:${ts(-10)} grant:X1ALIC')!, d);
+    // Somebody else's group: Alice is its member, Carol is not.
+    final dave = TestPerson('X1DAVE');
+    keys[dave.call] = dave.pub;
+    final remo = TestGroup.found(dave,
+        nowMs: clock.millisecondsSinceEpoch - 3600 * 1000);
+    final rc = remo.call;
+    final gr = remo.act('grant:X1ALIC', ts(-10));
     groups.offer(gr);
     groups.offer(XprsPacket.parse(_signed(
-        't:moderate f:X1ALIC d:X5REMO ts:${ts(-9)} r:${xprsIdentifier(gr)} accept:member', _alice))!);
-    final member = _signed('t:message f:X1ALIC d:X5REMO ts:${ts(-5)} m:hello', _alice);
-    final stranger = _signed('t:message f:X1CARO d:X5REMO ts:${ts(-4)} m:spam', _carol);
+        't:moderate f:X1ALIC d:$rc ts:${ts(-9)} r:${xprsIdentifier(gr)} accept:member', _alice))!);
+    final member = _signed('t:message f:X1ALIC d:$rc ts:${ts(-5)} m:hello', _alice);
+    final stranger = _signed('t:message f:X1CARO d:$rc ts:${ts(-4)} m:spam', _carol);
     kept..add(member)..add(stranger);
-    final h = await a.handle('GET', '/api/xprs/history', {'room': 'X5REMO'}, '', peer: lan);
+    final h = await a.handle('GET', '/api/xprs/history', {'room': rc}, '', peer: lan);
     expect((h.json['rows'] as List).map((r) => r['wire']).toList(), [member]);
     expect(h.json['group'], {'state': 'open', 'verified': true});
 
     // The group lists two folders (10.2): the page is told, to draw them.
-    groups.offer(xprsSign(
-        XprsPacket.parse(
-            't:moderate f:X5REMO d:X5REMO ts:${ts(-8)} grant:X5K2M9,X5T4WD role:sub')!,
-        d));
-    final tree = await a.handle('GET', '/api/xprs/history', {'room': 'X5REMO'}, '', peer: lan);
+    groups.offer(remo.act('grant:X5K2M9,X5T4WD role:sub', ts(-8)));
+    final tree = await a.handle('GET', '/api/xprs/history', {'room': '$rc'}, '', peer: lan);
     expect(((tree.json['group'] as Map)['subs'] as List).map((x) => x['g']).toSet(),
         {'X5K2M9', 'X5T4WD'});
 
     // The group invites Carol; her page sees it and her acceptance, signed
     // by her, goes out through this station like a post to the group.
-    final inv = xprsSign(XprsPacket.parse('t:moderate f:X5REMO d:X5REMO ts:${ts(-3)} grant:X1CARO')!, d);
+    final inv = remo.act('grant:X1CARO', ts(-3));
     groups.offer(inv);
     final c = await session(a, 'X1CARO', _carol);
-    final g1 = (await a.handle('GET', '/api/xprs/history', {'room': 'X5REMO', 'session': c}, '', peer: lan))
+    final g1 = (await a.handle('GET', '/api/xprs/history', {'room': '$rc', 'session': c}, '', peer: lan))
         .json['group'] as Map;
     expect([g1['role'], g1['offer']], ['invited', xprsIdentifier(inv)]);
-    final acc = _signed('t:moderate f:X1CARO d:X5REMO ts:${ts(-2)} r:${xprsIdentifier(inv)} accept:member', _carol);
+    final acc = _signed('t:moderate f:X1CARO d:$rc ts:${ts(-2)} r:${xprsIdentifier(inv)} accept:member', _carol);
     expect((await send(a, acc)).status, 200);
     expect(received, contains(acc), reason: 'aired for the group and its members');
-    final g2 = (await a.handle('GET', '/api/xprs/history', {'room': 'X5REMO', 'session': c}, '', peer: lan))
+    final g2 = (await a.handle('GET', '/api/xprs/history', {'room': '$rc', 'session': c}, '', peer: lan))
         .json['group'] as Map;
     expect(g2['role'], 'member');
-    final forged = _signed('t:moderate f:X1CARO d:X5REMO ts:${ts(-1)} leave:group', _bob);
+    final forged = _signed('t:moderate f:X1CARO d:$rc ts:${ts(-1)} leave:group', _bob);
     expect((await send(a, forged)).status, 400, reason: 'signed by somebody else');
   });
 

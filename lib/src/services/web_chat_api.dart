@@ -53,7 +53,7 @@ import 'dart:typed_data';
 
 import 'package:hex/hex.dart';
 import 'package:crypto/crypto.dart' as crypto;
-import 'package:reticulum/reticulum.dart' show HostedWriter, MediaArchive, NostrCrypto;
+import 'package:reticulum/reticulum.dart' show HostedWriter, MediaArchive;
 
 import '../platform/key_value_store.dart';
 import '../util/observable.dart';
@@ -82,17 +82,25 @@ import 'web_chat_forum.dart';
 import 'bridges/xprs_bridges.dart';
 import 'xprs/xprs_shared_position.dart'
     show XprsSharedPosition, kXprsPosRangesM, xprsParseLatLon;
-import 'xprs/xprs_vocab.dart' show xprsParseTs, xprsNowTs, xprsScope, XprsScope;
+import 'xprs/xprs_vocab.dart' show xprsParseTs, xprsScope, XprsScope;
 
-/// The keys of the rooms a station hosts (XPRS.md 10.10.1): the host's store.
+/// How a station founds and runs the rooms it hosts (XPRS.md 10.10.1): a
+/// room is a group the station founded with its own key, naming itself as
+/// its chosen archiver, and administers with that key. No room has a key.
 class WebChatRoomKeys {
-  const WebChatRoomKeys({required this.create, required this.scalar});
+  const WebChatRoomKeys(
+      {required this.found, required this.scalar, required this.npub});
 
-  /// Make a new group keypair named [nick]; its `X5` callsign, or null.
-  final String? Function(String nick) create;
+  /// The founding of a new room named [nick], signed by the station; its
+  /// `f:` is the room's `X5`. Null when nothing could be signed.
+  final XprsPacket? Function(String nick) found;
 
-  /// The private scalar of a room this station holds, or null.
+  /// The station's own private scalar, when it is the admin of [call] now;
+  /// null otherwise.
   final BigInt? Function(String call) scalar;
+
+  /// The station's own npub, which a room's later identities name in `k:`.
+  final String? Function() npub;
 }
 
 /// One answer: a status and a JSON body.
@@ -2297,35 +2305,19 @@ class WebChatApi {
     });
   }
 
-  /// File the room's `t:identity` (10.1), signed with its own key.
-  void _roomIdentity(String call, String name) {
-    final scalar = roomKeys!.scalar(call);
-    final pub = keyOf(call);
-    if (scalar == null || pub == null) return;
-    final npub = NostrCrypto.encodeNpub(HEX.encode(pub));
-    final nick = name
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
-        .replaceAll(RegExp(r'^-+|-+$'), '');
-    final p = XprsPacket.of({
-      't': 'identity', 'f': call, 'ts': xprsNowTs(now().millisecondsSinceEpoch),
-      'k': npub, 'nick': nick,
-    });
-    keep!(xprsSign(p, scalar).encode());
-  }
-
-  /// Sign [act] (the fields after `ts:`) as [room] (the station holds its
-  /// key) and file it.
+  /// Sign [act] (the fields after `ts:`) as the station, the admin of
+  /// [room], and file it.
   String? _roomSign(String room, Map<String, String?> act) {
     final scalar = roomKeys!.scalar(room);
-    if (scalar == null) return 'this station does not hold that room';
+    if (scalar == null) return 'this station is not the admin of that room';
     final ts = now().toUtc();
     String two(int n) => n.toString().padLeft(2, '0');
     final stamp = '${ts.year}-${two(ts.month)}-${two(ts.day)}_'
         '${two(ts.hour)}:${two(ts.minute)}:${two(ts.second)}';
     final XprsPacket p;
     try {
-      p = XprsPacket.of({'t': 'moderate', 'f': room, 'd': room, 'ts': stamp, ...act});
+      p = XprsPacket.of(
+          {'t': 'moderate', 'f': _station, 'd': room, 'ts': stamp, ...act});
     } on ArgumentError {
       return 'malformed';
     }
@@ -2445,8 +2437,13 @@ class WebChatApi {
     if (action == 'create') {
       final name = clean(b['name'], 32);
       if (name.isEmpty) return no(400, 'a room needs a name');
-      final call = roomKeys!.create(name);
-      if (call == null) return no(503, 'could not make a key; try again');
+      final founding = roomKeys!.found(name);
+      final call = founding?['f'];
+      if (founding == null || call == null) {
+        return no(503, 'could not found the room; try again');
+      }
+      groups!.offerIdentity(founding);
+      keep!(founding.encode());
       if (kind == 'mesh' && _meshCall() != null) return no(409, 'this station is already in a mesh');
       rooms[call] = {
         'name': name,
@@ -2457,10 +2454,6 @@ class WebChatApi {
         'created': now().millisecondsSinceEpoch,
       };
       _saveRooms(rooms);
-      // The room's own announcement first (10.1): a station that mirrors the
-      // room learns its key from the record itself, ahead of the acts the
-      // key signed, which nothing verifies without it.
-      _roomIdentity(call, name);
       // The administrator moderates the room too: offered, and accepted by
       // their own signature in the page (10.3.1).
       final admin = adminCall;

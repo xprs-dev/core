@@ -983,10 +983,13 @@ class MeshCourier {
     // nothing.
     if (body.isEmpty && (p['file'] ?? '').isEmpty) return false;
 
-    // A closed group handing this station its reading key (xprs_group_read):
-    // the unseal against the GROUP's key is what proves the group said it.
-    // Taken, and never shown to anyone as a message.
-    if (wasSealed && XprsGroupRead.instance.takeKeyMessage(f.from, body)) {
+    // A closed group's admin handing this station its reading key
+    // (xprs_group_read, XPRS.md 10.7.1): sealed and signed by the admin with
+    // their own key, a sealed `r:` naming the group. Taken, and never shown
+    // to anyone as a message.
+    if (wasSealed &&
+        XprsGroupRead.instance
+            .takeKeyMessage(f.from, body, tsMs: xprsParseTs(p['ts']))) {
       _noteDelivered(xprsIdentifier(p));
       return true;
     }

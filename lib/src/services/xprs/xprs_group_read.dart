@@ -3,18 +3,18 @@
  * 13.11.3: "a group is an address, not a boundary, only `x:` keeps content
  * private").
  *
- * `x:` seals to the addressee's key (6.2), and a group's own key is its
- * authority (10.1): whoever holds it can grant, revoke and appoint. Handing it
- * to every member would make every member the admin. So a group has a second
- * key, its READING KEY, that only ever opens and seals posts:
+ * `x:` seals to the addressee's key (6.2), and a group has no key (10.1). So a
+ * private group has a READING KEY, which confers no authority and only ever
+ * opens and seals posts:
  *
  *   - the admin's device mints it, and a new one whenever somebody leaves or
  *     is removed, so what is said afterwards is closed to them;
- *   - it reaches each member as a sealed message FROM THE GROUP, signed with
- *     the group's key: `t:message f:<X5> d:<member> x:<sealed "nsec:...">`,
- *     the `nsec:` line of 11.10 ("a private key a station is to take, only
- *     ever sealed"). The unseal against the group's own key proves who sent
- *     it; nothing else is believed;
+ *   - it reaches each member as a sealed message from the ADMIN, signed with
+ *     the admin's own key, sealed `nsec:` and `r:` naming the group:
+ *     `t:message f:<admin> d:<member> x:<sealed "nsec:... r:<X5>">`, the
+ *     `nsec:` line of 11.10. Two parts when it does not fit one packet,
+ *     split at the space before `r:` (7.6), so the key is never cut. A member takes it only when its signer was the
+ *     group's admin at its `ts:` (the chain, 10.6); nothing else is believed;
  *   - a member seals a post with `x:` to the reading key's public half, and
  *     every holder opens it with the private half (ECDH is symmetric). The
  *     newest key is tried first, then the older ones a member was given, so
@@ -28,12 +28,10 @@
  * again sends `nsec:-`. A member's device keeps the newest word it was given.
  *
  * The record of authority stays where it was: grants, acceptances and
- * revocations are public (10.7) and signed with the group's key or the
- * person's. Only the words move behind the reading key. Reactions,
+ * revocations are public (10.7) and signed by the people who made them. Only the words move behind the reading key. Reactions,
  * withdrawals and moderation acts carry no words and stay as they are.
  *
- * Keys live in the profile's encrypted store, beside the group keys (26.6):
- * a reading key is a secret of the same kind.
+ * Keys live in the profile's encrypted store: a reading key is a secret.
  */
 import 'dart:async';
 import 'dart:convert';
@@ -47,7 +45,6 @@ import '../log_service.dart';
 import '../receive/core_state.dart';
 import 'xprs_body.dart';
 import 'xprs_group_act.dart';
-import 'xprs_group_keys.dart';
 import 'xprs_groups.dart';
 import 'xprs_packet.dart';
 import 'xprs_vocab.dart' show xprsNowTs;
@@ -76,6 +73,11 @@ class XprsGroupRead {
   /// key of a callsign, as the host knows them. Injected so a test needs no
   /// node.
   String Function() self = () => '';
+
+  /// The person's own key and npub: the admin signs what a group's members
+  /// are handed with it (XPRS.md 10.7.1). Set by the host.
+  BigInt? Function()? adminScalar;
+  String? Function()? adminNpub;
   String? Function(String call) keyOf = (_) => null;
 
   /// Air a wire exactly as given (signed by the group). Injected for tests.
@@ -169,7 +171,7 @@ class XprsGroupRead {
     final rows = _db?.select(
         'SELECT mode FROM xprs_group_mode WHERE grp = ? LIMIT 1', [g]);
     if (rows != null && rows.isNotEmpty) return '${rows.first['mode']}';
-    if (XprsGroupKeys.instance.holdsKey(g)) {
+    if (XprsGroups.instance.administers(g)) {
       return keysOf(g).isEmpty ? 'public' : 'private';
     }
     return null;
@@ -186,7 +188,7 @@ class XprsGroupRead {
   void noteSeen(String group, {required bool sealed, int? tsMs}) {
     final g = _g(group);
     final db = _db;
-    if (db == null || XprsGroupKeys.instance.holdsKey(g)) return;
+    if (db == null || XprsGroups.instance.administers(g)) return;
     final ts = tsMs ?? DateTime.now().millisecondsSinceEpoch;
     final want = sealed ? 'private' : 'public';
     final rows = db.select(
@@ -216,7 +218,7 @@ class XprsGroupRead {
   bool setPrivate(String group, bool private) {
     final g = _g(group);
     final db = _db;
-    if (db == null || !XprsGroupKeys.instance.holdsKey(g)) return false;
+    if (db == null || !XprsGroups.instance.administers(g)) return false;
     if ((modeOf(g) == 'private') == private) return true;
     _setMode(g, private ? 'private' : 'public');
     if (private) {
@@ -282,19 +284,20 @@ class XprsGroupRead {
     return null;
   }
 
-  /// A sealed message from a group whose body is a reading key: taken, and
-  /// true so the caller hands it to no wapp. [body] is the opened text and
-  /// [from] the group it came from; the unseal against the group's own key is
-  /// what proves the group said it.
-  bool takeKeyMessage(String from, String body) {
-    final g = _g(from);
+  /// A sealed message from a group's admin whose body is a reading key:
+  /// taken, and true so the caller hands it to no wapp. [body] is the opened
+  /// text, `nsec:<key> r:<X5>`, and [from] its signer; taken only when [from]
+  /// was the group's admin at [tsMs] (XPRS.md 10.7.1, 10.6).
+  bool takeKeyMessage(String from, String body, {int? tsMs}) {
+    final words = body.trim().split(RegExp(r'\s+'));
+    if (words.isEmpty || !words.first.startsWith('nsec:')) return false;
+    final line = words.first;
+    final r = words.skip(1).firstWhere((w) => w.startsWith('r:'),
+        orElse: () => '');
+    final g = _g(r.isEmpty ? '' : r.substring(2));
     if (!g.startsWith('X5')) return false;
-    final line = body.trim();
-    if (!line.startsWith('nsec:')) return false;
-    if (!XprsGroups.instance.known.contains(g) &&
-        !XprsGroupKeys.instance.holdsKey(g)) {
-      return false;
-    }
+    final at = tsMs ?? DateTime.now().millisecondsSinceEpoch;
+    if (XprsGroups.instance.roleAt(g, from, at) != XprsRole.admin) return false;
     final value = line.substring(5).trim();
     if (value == '-') {
       // The group is public: its words travel in the clear, and a post that
@@ -330,10 +333,11 @@ class XprsGroupRead {
     final db = _db;
     if (db == null) return;
     final me = self().trim().toUpperCase().split('-').first;
-    for (final own in XprsGroupKeys.instance.mine()) {
-      final g = own.callsign;
-      final scalar = XprsGroupKeys.instance.scalarFor(g);
-      if (scalar == null) continue;
+    final scalar = adminScalar?.call();
+    final npub = adminNpub?.call() ?? '';
+    if (scalar == null || me.isEmpty) return;
+    for (final own in XprsGroups.instance.administered()) {
+      final g = own.call;
       final roster = XprsGroups.instance.rosterOf(g);
       final members = <String>{
         for (final e in roster.roles.entries)
@@ -357,19 +361,25 @@ class XprsGroupRead {
               [g, m]).isNotEmpty) {
             continue;
           }
-          final wire = publicMessage(g, m, memberKey, scalar);
-          if (wire == null) continue;
+          final wires = publicMessage(g, m, memberKey, scalar, me);
+          if (wires == null) continue;
           db.execute(
               "INSERT OR IGNORE INTO xprs_group_readsent(grp, member, pub) "
               "VALUES(?,?,'-')",
               [g, m]);
-          await air(wire);
+          for (final w in wires) {
+            await air(w);
+          }
           told = true;
         }
         if (told) {
           final id = XprsGroupAct.identity(
-              group: g, npub: own.npub, scalar: scalar, nick: own.nick);
-          if (id != null) await air(id.encode());
+              group: g, npub: npub, scalar: scalar, nick: own.nick,
+              hold: XprsGroups.instance.holdOf(g));
+          if (id != null) {
+            XprsGroups.instance.offerIdentity(id);
+            await air(id.encode());
+          }
         }
         continue;
       }
@@ -408,13 +418,15 @@ class XprsGroupRead {
         // Oldest first, so the newest lands last and is the one in force.
         for (final k in keys.reversed) {
           if (sent.contains(k.pubHex)) continue;
-          final wire = keyMessage(g, m, memberKey, k, scalar);
-          if (wire == null) continue;
+          final wires = keyMessage(g, m, memberKey, k, scalar, me);
+          if (wires == null) continue;
           db.execute(
               'INSERT OR IGNORE INTO xprs_group_readsent(grp, member, pub) '
               'VALUES(?,?,?)',
               [g, m, k.pubHex]);
-          await air(wire);
+          for (final w in wires) {
+            await air(w);
+          }
           handed = true;
         }
       }
@@ -424,44 +436,54 @@ class XprsGroupRead {
       // callsign.
       if (handed) {
         final id = XprsGroupAct.identity(
-            group: g, npub: own.npub, scalar: scalar, nick: own.nick);
-        if (id != null) await air(id.encode());
+            group: g, npub: npub, scalar: scalar, nick: own.nick,
+            hold: XprsGroups.instance.holdOf(g));
+        if (id != null) {
+          XprsGroups.instance.offerIdentity(id);
+          await air(id.encode());
+        }
       }
     }
   }
 
-  /// `t:message f:<group> d:<member> x:<sealed "nsec:...">`, signed and
-  /// sealed with the group's own key.
-  static String? keyMessage(String group, String member, String memberKeyHex,
-      XprsReadKey key, BigInt groupScalar) {
+  /// `t:message f:<admin> d:<member> x:<sealed "nsec:... r:<group>">`,
+  /// signed and sealed with the admin's own key (10.7.1). Two parts (7.6)
+  /// when it does not fit one packet, split at the space; the receiver joins
+  /// them.
+  static List<String>? keyMessage(String group, String member, String memberKeyHex,
+      XprsReadKey key, BigInt adminScalar, String admin) {
     final head = XprsPacket.of(
-        {'t': 'message', 'f': group, 'd': member, 'ts': xprsNowTs()});
+        {'t': 'message', 'f': admin, 'd': member, 'ts': xprsNowTs()});
     final built = xprsBuildDirect(
       head: head,
-      text: 'nsec:${key.nsec}',
+      text: 'nsec:${key.nsec} r:$group',
       private: true,
       recipientKeyHex: memberKeyHex,
-      signingKey: groupScalar,
+      signingKey: adminScalar,
     );
-    if (!built.ok || built.packets.length != 1) return null;
-    return built.packets.first.encode();
+    if (!built.ok || built.packets.isEmpty || built.packets.length > 2) {
+      return null;
+    }
+    return [for (final p in built.packets) p.encode()];
   }
 
-  /// `nsec:-`, sealed from the group: "this group has no reading key, its
+  /// `nsec:-`, sealed from the admin: "this group has no reading key, its
   /// words are public".
-  static String? publicMessage(
-      String group, String member, String memberKeyHex, BigInt groupScalar) {
+  static List<String>? publicMessage(String group, String member,
+      String memberKeyHex, BigInt adminScalar, String admin) {
     final head = XprsPacket.of(
-        {'t': 'message', 'f': group, 'd': member, 'ts': xprsNowTs()});
+        {'t': 'message', 'f': admin, 'd': member, 'ts': xprsNowTs()});
     final built = xprsBuildDirect(
       head: head,
-      text: 'nsec:-',
+      text: 'nsec:- r:$group',
       private: true,
       recipientKeyHex: memberKeyHex,
-      signingKey: groupScalar,
+      signingKey: adminScalar,
     );
-    if (!built.ok || built.packets.length != 1) return null;
-    return built.packets.first.encode();
+    if (!built.ok || built.packets.isEmpty || built.packets.length > 2) {
+      return null;
+    }
+    return [for (final p in built.packets) p.encode()];
   }
 
   static BigInt? _scalarOf(String nsec) {

@@ -39,6 +39,8 @@ import 'package:xprs_core/src/services/collections/collection_pool_io.dart';
 import 'package:xprs_core/src/services/collections/collection.dart';
 import 'package:xprs_core/src/storage/store_db.dart' show openStoreDb;
 
+import 'support/founded_group.dart';
+
 void main() {
   late Directory dir;
   final shelf = XprsCollectionShelf.instance;
@@ -145,7 +147,6 @@ void main() {
     // Its id is its own X6, whose key signs it (plan-collections §2b.1).
     expect(id, startsWith('X6'));
     expect(XprsGroupKeys.instance.nsecFor(id), isNotNull);
-    expect(XprsGroupKeys.instance.mine(), isEmpty, reason: 'not a group');
     expect(File(made['path'] as String).existsSync(), isTrue);
     await settled();
     expect(events.any((e) => e.containsKey('list')), isTrue);
@@ -945,14 +946,15 @@ void main() {
     }
 
     String hex(Uint8List b) => [for (final x in b) x.toRadixString(16).padLeft(2, '0')].join();
-    final friend = key(21), member = key(22), stranger = key(23), group = key(24);
+    final friend = key(21), member = key(22), stranger = key(23);
+    final adm = TestPerson('X1ADMN');
     final friendNpub = NostrCrypto.encodeNpub(hex(XprsCrypto.publicKeyXOnly(friend)));
     final friendCall = NostrKeyGenerator.deriveCallsign(friendNpub);
     final keys = {
       friendCall: XprsCrypto.publicKeyXOnly(friend),
       'X1MEMB': XprsCrypto.publicKeyXOnly(member),
       'X1STRG': XprsCrypto.publicKeyXOnly(stranger),
-      'X5CLUB': XprsCrypto.publicKeyXOnly(group),
+      adm.call: adm.pub,
     };
     shelf.keyFor = (c) => keys[c];
     shelf.self = () => 'X1OWNR';
@@ -988,16 +990,18 @@ void main() {
 
     // A group this device has no record of cannot be checked: refused.
     expect(await shelf.invite(x6, 'X5CLUB'), contains('not known'));
+    final club = TestGroup.found(adm);
+    final clubCall = club.call;
     final ts = xprsNowTs();
-    final grant = xprsSign(XprsPacket.parse('t:moderate f:X5CLUB d:X5CLUB ts:$ts grant:X1MEMB')!, group);
+    final grant = club.act('grant:X1MEMB', ts);
     groups.offer(grant);
     groups.offer(xprsSign(
-        XprsPacket.parse('t:moderate f:X1MEMB d:X5CLUB ts:$ts r:${xprsIdentifier(grant)} accept:member')!,
+        XprsPacket.parse('t:moderate f:X1MEMB d:$clubCall ts:$ts r:${xprsIdentifier(grant)} accept:member')!,
         member));
-    expect(await shelf.invite(x6, 'x5club'), isNull);
+    expect(await shelf.invite(x6, clubCall.toLowerCase()), isNull);
     expect(sealed, [friendCall], reason: 'a group is sent nothing');
     final rows = {for (final m in shelf.members(x6)['members'] as List) (m as Map)['call']: m};
-    expect(rows['X5CLUB']?['group'], isTrue);
+    expect(rows[clubCall]?['group'], isTrue);
 
     Future<int> door(BigInt d, String from) async => (await CollectionDoor.handle([
           xprsSign(XprsPacket.of({'t': 'command', 'f': from, 'd': 'X1OWNR', 'ts': xprsNowTs(),

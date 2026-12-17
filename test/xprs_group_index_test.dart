@@ -15,6 +15,8 @@ import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
 
+import 'support/founded_group.dart';
+
 final _keys = <String, ({BigInt d, Uint8List pub})>{};
 ({BigInt d, Uint8List pub}) _keyFor(String c) => _keys.putIfAbsent(c, () {
       final kp = NostrCrypto.generateKeyPair();
@@ -25,12 +27,10 @@ final _keys = <String, ({BigInt d, Uint8List pub})>{};
       return (d: d, pub: Uint8List.fromList(HEX.decode(kp.publicKeyHex)));
     });
 
-/// [member] joins [g]: the group's grant and the member's acceptance.
-void _join(String g, String member) {
-  final gr = xprsSign(
-      XprsPacket.parse('t:moderate f:$g d:$g ts:2026-11-01_10:00:00 '
-          'grant:$member')!,
-      _keyFor(g).d);
+/// [member] joins [g]: the admin's grant and the member's acceptance.
+void _join(TestGroup group, String member) {
+  final g = group.call;
+  final gr = group.act('grant:$member', '2026-11-01_10:00:00');
   XprsGroups.instance.offer(gr);
   XprsGroups.instance.offer(xprsSign(
       XprsPacket.parse('t:moderate f:$member d:$g ts:2026-11-01_10:01:00 '
@@ -196,9 +196,13 @@ void main() {
     test('a stranger\'s post does not decide public or private', () {
       // X1RD89 is the only member; a stranger's sealed post must not hide the
       // group, nor a post dated ahead.
-      final g = 'X5PUBL';
-      XprsGroups.instance.keyResolver = (c) => _keys[c]?.pub;
-      _join(g, 'X1RD89');
+      final adm = TestPerson('X1ADMN');
+      XprsGroups.instance.keyResolver =
+          (c) => c == adm.call ? adm.pub : _keys[c]?.pub;
+      final group = TestGroup.found(adm,
+          nowMs: _ms('2026-10-01T00:00:00'));
+      final g = group.call;
+      _join(group, 'X1RD89');
       file(_post('X1RD89', g, '2026-11-19_10:00:00', 'in the clear'));
       file(_post('X1NOPE', g, '2026-11-19_11:00:00', '', sealed: true));
       file(_post('X1RD89', g, '2030-01-01_00:00:00', '', sealed: true));
