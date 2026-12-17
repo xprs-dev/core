@@ -234,6 +234,14 @@ class RnsService {
         return false;
       }
     };
+    // A group act or identity that came over the internet names its carrier
+    // by the sender's LXMF address: it came from one of the group's chosen
+    // archivers when that is the archiver's address (XPRS.md 10.6.1).
+    XprsGroups.instance.carrierIs = (carrier, call) {
+      final c = carrier.trim().toLowerCase();
+      if (c.length != 32) return false;
+      return lxmfDestForCallsign(call).trim().toLowerCase() == c;
+    };
     XprsGroups.instance.callForKey = (hex) {
       final mine = xprsProfilePubXonly();
       if (mine != null && HEX.encode(mine) == hex) {

@@ -274,6 +274,11 @@ class XprsGroups {
   /// before the founder has signed an act here.
   String? Function(String keyHex)? callForKey;
 
+  /// Whether a packet that came from [carrier] (an internet source address)
+  /// came from station [call]: its known delivery address. Set by the
+  /// Reticulum service; a callsign carrier needs no help.
+  bool Function(String carrier, String call)? carrierIs;
+
   /// An act or identity was found recorded by a chosen archiver: keep that.
   void Function(String group, String id)? onWitnessed;
 
@@ -539,7 +544,7 @@ class XprsGroups {
       if (via.isNotEmpty) i.carriers.add(via);
       list.add(i);
       if (list.length > 16) list.removeAt(0);
-      if (via.isNotEmpty && holdOf(g).contains(via)) _markWitnessed(g, id);
+      if (via.isNotEmpty && _carriedBy(via, holdOf(g))) _markWitnessed(g, id);
     }
     onIdentityKept?.call(g, id, p.encode(), ts);
     _cache.remove(g);
@@ -623,11 +628,14 @@ class XprsGroups {
     if (ours) return true;
     if (_witnessed[g]?.contains(id) ?? false) return true;
     if (hold.any((h) => isOurs?.call(h) ?? false)) return true;
-    for (final c in carriers) {
-      if (hold.contains(c)) return true;
-    }
-    return false;
+    return carriers.any((c) => _carriedBy(c, hold));
   }
+
+  /// Whether [carrier] (a callsign, or the address a packet came from over
+  /// the internet) is one of the stations in [hold].
+  bool _carriedBy(String carrier, List<String> hold) =>
+      hold.contains(carrier) ||
+      hold.any((h) => carrierIs?.call(carrier, h) ?? false);
 
   bool _actWitnessed(String g, _Act a, List<String> hold) =>
       _witnessedUnder(g, a.id, a.carriers, hold,
@@ -641,12 +649,7 @@ class XprsGroups {
 
   void _noteWitnessed(String g, String id, Set<String> carriers, String signer) {
     final hold = holdOf(g);
-    for (final c in carriers) {
-      if (hold.contains(c)) {
-        _markWitnessed(g, id);
-        return;
-      }
-    }
+    if (carriers.any((c) => _carriedBy(c, hold))) _markWitnessed(g, id);
   }
 
   void _witnessChanged(String g, String id) {
@@ -656,7 +659,7 @@ class XprsGroups {
     final carriers = a == null || a.isEmpty
         ? (_idents[g]?.firstWhere((i) => i.id == id).carriers ?? const <String>{})
         : a.first.carriers;
-    if (!carriers.any(hold.contains)) return;
+    if (!carriers.any((c) => _carriedBy(c, hold))) return;
     _markWitnessed(g, id);
     _cache.remove(g);
     _nextChange.remove(g);
