@@ -31,6 +31,7 @@ import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 
 import 'xprs_archive.dart';
+import 'xprs_group_act.dart' show xprsGroupNickShown;
 import 'xprs_group_chain.dart';
 import 'xprs_id.dart';
 import '../receive/core_state.dart';
@@ -332,7 +333,7 @@ class XprsGroups {
     // apart from `forged` on purpose: the first is an ordinary bootstrap state
     // that resolves when the group's `t:identity` arrives, the second is a lie.
     // Neither may change a roster, but only one of them is anybody's fault.
-    final signerPub = keyResolver?.call(signer);
+    final signerPub = _signerKey(signer, group, p);
     final state = xprsVerify(p, signerPub);
     if (state != XprsSigState.verified) {
       if (state == XprsSigState.forged) {
@@ -472,6 +473,23 @@ class XprsGroups {
 
   static String _base(String c) => NostrCrypto.bareCallsign(c.trim().toUpperCase());
 
+  /// The key [signer] signed [p] for [group] with: what this station knows
+  /// it by, else an admin's key the group's chain names that [p] verifies
+  /// under (the founding carries the founder's in `k:`, 10.1), so a member
+  /// or a witness that never met the admin still checks the admin's acts.
+  Uint8List? _signerKey(String signer, String group, XprsPacket p) {
+    final known = keyResolver?.call(signer);
+    if (known != null) return known;
+    if (!_founding.containsKey(group)) return null;
+    final links = chainOf(group)?.links ?? const <ChainLink>[];
+    for (final l in links.reversed) {
+      if (l.keyHex.isEmpty) continue;
+      final key = Uint8List.fromList(HEX.decode(l.keyHex));
+      if (xprsVerify(p, key) == XprsSigState.verified) return key;
+    }
+    return null;
+  }
+
   /// A group's identity packet (XPRS.md 10.1): its founding, signed by the
   /// founder's own `k:` and deriving the callsign, or a later one signed by
   /// whoever was admin at its moment. A group has no key, so nothing here
@@ -504,6 +522,12 @@ class XprsGroups {
       // keeps the older, the same one everywhere.
       if (had != null && (had.id == id || had.tsMs < f.tsMs)) return true;
       _founding[g] = f;
+      // The founder's acts that came first could not be checked: the
+      // founding names the key (10.1).
+      if (had == null) {
+        final founder = _founderCall(g, hex);
+        if (founder.isNotEmpty) scheduleMicrotask(() => keyLearned(founder));
+      }
     } else {
       final list = _idents.putIfAbsent(g, () => <_Ident>[]);
       for (final i in list) {
@@ -575,12 +599,17 @@ class XprsGroups {
     return c != null && (isOurKey?.call(c.admin.keyHex) ?? false);
   }
 
-  /// Every group this install is the admin of now, newest founding first.
+  /// Every group this install is the admin of now, newest founding first,
+  /// each with its name as a screen shows it ([nickOf] is the wire form).
   List<({String call, String nick, int founded})> administered() {
     final out = [
       for (final g in _founding.keys)
         if (administers(g))
-          (call: g, nick: nickOf(g), founded: _founding[g]!.tsMs)
+          (
+            call: g,
+            nick: xprsGroupNickShown(nickOf(g)),
+            founded: _founding[g]!.tsMs
+          )
     ]..sort((a, b) => b.founded - a.founded);
     return out;
   }
@@ -651,7 +680,23 @@ class XprsGroups {
           ref: a.hideRef,
           witnessed: _actWitnessed(g, a, hold),
         )
-    ], founderCall: callForKey?.call(f.keyHex) ?? '', upTo: upTo);
+    ], founderCall: _founderCall(g, f.keyHex), upTo: upTo);
+  }
+
+  /// The callsign the founder goes by: what this station knows the key as,
+  /// else the `f:` of an act that key signed here, else the person's
+  /// callsign the key derives (XPRS.md 3.0).
+  String _founderCall(String g, String keyHex) {
+    final known = callForKey?.call(keyHex);
+    if (known != null && known.isNotEmpty) return known;
+    for (final a in _acts[g] ?? const <_Act>[]) {
+      if (a.signerKey == keyHex && a.signer.isNotEmpty) return a.signer;
+    }
+    try {
+      return 'X1${NostrCrypto.deriveCallsign(keyHex)}';
+    } catch (_) {
+      return '';
+    }
   }
 
   /// The chain of admins of [group] as this station holds it, or null when
@@ -676,7 +721,7 @@ class XprsGroups {
     final hold = holdOf(g);
     if (!hold.any((h) => isOurs?.call(h) ?? false)) return false;
     final signer = _base(p['f'] ?? '');
-    final pub = keyResolver?.call(signer);
+    final pub = _signerKey(signer, g, p);
     // An act this witness cannot check is not recorded: what it records is
     // what every client takes as the group's (10.6.1).
     if (pub == null) return true;

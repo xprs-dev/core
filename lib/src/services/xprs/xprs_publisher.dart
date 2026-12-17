@@ -446,7 +446,13 @@ class _ReticulumBearer implements XprsBearer {
     // below, and the copy follows the answer. And always where the thing
     // came from: the archivers the group was found through, and those that
     // brought the request being answered.
-    final holders = <String>{};
+    // First, the group's chosen archivers (XPRS.md 10.1, `hold:`): they keep
+    // its record and witness its acts (10.6.1), and every member reads the
+    // group from them. A folder's acts go to its own.
+    final holders = <String>{
+      for (final h in XprsGroups.instance.holdOf(group))
+        if (h != me && !DeviceIdentity.instance.isDevice(h)) h,
+    };
     final unplaced = <String>[];
     void leaveFor(String c) {
       final declared = XprsArchive.instance.holdersFor(c);
