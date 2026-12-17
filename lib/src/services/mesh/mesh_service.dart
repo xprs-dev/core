@@ -91,6 +91,7 @@ import '../xprs/xprs_key_wait.dart';
 import '../xprs/xprs_receipt.dart';
 import '../xprs/xprs_bridge.dart';
 import '../xprs/xprs_digipeat.dart';
+import '../xprs/xprs_group_mirror.dart';
 import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_forwarder.dart';
 import 'mesh_transfer_scheduler.dart';
@@ -923,7 +924,11 @@ class MeshService {
         // rows it brings are counted at the door and kept because they were
         // asked for; the poller and the fetch wait for each other's asks.
         XprsIngest.askedFor = XprsFetch.instance.askedFor;
-        XprsCatchup.instance.externalBusy = () => XprsFetch.instance.askOut;
+        // So does a group's standing ask to its witness, made as the person.
+        XprsCatchup.instance.externalBusy = () =>
+            XprsFetch.instance.askOut || XprsGroupMirror.instance.askOut;
+        XprsGroupMirror.instance.peerBusy =
+            (peer) => XprsCatchup.instance.busyWith(peer);
         // A history page is counted at the receive door, every packet of it
         // whoever wrote it and whether or not this station keeps it: the
         // cursor of a 206 continuation is the oldest packet received

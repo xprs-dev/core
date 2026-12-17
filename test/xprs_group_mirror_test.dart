@@ -62,6 +62,33 @@ void main() {
         reason: 'the answer still closes the window');
   });
 
+  // One requester, one slot at the archiver: the person's catch-up and a
+  // witness ask made as that person wait for each other (a 429 busy every
+  // minute on the desktop, 2026-12-17).
+  test('a witness ask waits for the person\'s catch-up, and holds it back while out', () async {
+    var busy = true;
+    m.peerBusy = (_) => busy;
+    addTearDown(() => m.peerBusy = null);
+    m.pairs = () => const [MirrorPair(group: group, peer: owner, asker: 'X1MEMB')];
+    await m.tick();
+    expect(sent, isEmpty, reason: 'the catch-up is talking to the witness');
+    expect(m.askOut, false);
+    busy = false;
+    await m.tick();
+    expect(sent, hasLength(1), reason: 'asked as soon as the slot is free');
+    expect(m.askOut, true);
+    result(200);
+    expect(m.askOut, false);
+  });
+
+  test('a station\'s own ask is not held back by the person\'s catch-up', () async {
+    m.peerBusy = (_) => true;
+    addTearDown(() => m.peerBusy = null);
+    await m.tick();
+    expect(sent, hasLength(1));
+    expect(m.askOut, false);
+  });
+
   test('without the group\'s key only its identity is asked, and the mark stays', () async {
     key = false;
     await m.tick();

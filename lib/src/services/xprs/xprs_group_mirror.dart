@@ -68,6 +68,10 @@ class _State {
   int intervalMs = XprsGroupMirror.interval.inMilliseconds;
   int nextAtMs = 0;
   bool identityOnly = false;
+
+  /// The ask went out as a person ([MirrorPair.asker]), so it shares that
+  /// person's one slot at the archiver with their catch-up.
+  bool byPerson = false;
 }
 
 class XprsGroupMirror {
@@ -105,6 +109,21 @@ class XprsGroupMirror {
   Set<String> _groups = {};
 
   int asks = 0, pagesIn = 0, rows = 0, refused = 0, closed = 0, keyAsks = 0;
+
+  /// Is the person's own catch-up talking to [peer]? Two asks from one
+  /// requester to one archiver are not two replays: the second supersedes
+  /// the first or is refused busy (XprsHistoryServer), so an ask made as
+  /// the person waits for it (docs/architecture.md, "Two askers, one gate").
+  bool Function(String peer)? peerBusy;
+
+  /// An ask made as the person is out: their catch-up waits for it.
+  bool get askOut {
+    final now = nowMs();
+    return _state.values.any((s) =>
+        s.byPerson &&
+        s.askId != null &&
+        now - s.askedAtMs < askGrace.inMilliseconds);
+  }
 
   /// How often one callsign's key is asked for, at most.
   static const Duration keyAskEvery = Duration(minutes: 10);
@@ -190,6 +209,10 @@ class XprsGroupMirror {
         s.askId = null;
       }
       if (now < s.nextAtMs) continue;
+      if (_base(pair.asker ?? '').isNotEmpty &&
+          (peerBusy?.call(pair.peer) ?? false)) {
+        continue; // due, and asked at the next tick the slot is free
+      }
       s.pages = 0;
       await _ask(pair, s, now, continuation: s.untilMs != null);
     }
@@ -233,6 +256,7 @@ class XprsGroupMirror {
     final id = xprsIdentifier(p);
     s
       ..askId = id
+      ..byPerson = _base(pair.asker ?? '').isNotEmpty
       ..askedAtMs = now
       ..rowsThisAsk = 0
       ..nextAtMs = now + s.intervalMs;
