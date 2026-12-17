@@ -121,10 +121,76 @@ class XprsGroupRead {
         pub    TEXT NOT NULL,
         PRIMARY KEY(grp, member, pub)
       )''');
+    // A key message from somebody this station does not yet know as the
+    // group's admin (a handover it has not heard confirmed): held, never
+    // shown as words, and taken when the group's record moves. Kept on disk
+    // because the admin sends each member its word once.
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS xprs_group_readheld(
+        grp  TEXT NOT NULL,
+        sndr TEXT NOT NULL,
+        body TEXT NOT NULL,
+        ts   INTEGER NOT NULL,
+        PRIMARY KEY(grp, sndr, body)
+      )''');
     _db = db;
+    _watchHeld();
+  }
+
+  /// How many held key messages are kept at most (newest win).
+  static const int heldMax = 32;
+  StreamSubscription<String>? _heldSub;
+
+  /// Listen to the group record only while something is held.
+  void _watchHeld() {
+    final db = _db;
+    if (db == null) return;
+    final any = ((db.select('SELECT COUNT(*) AS n FROM xprs_group_readheld LIMIT 1')
+                    .first['n'] as int?) ??
+                0) >
+        0;
+    if (!any) {
+      unawaited(_heldSub?.cancel());
+      _heldSub = null;
+      return;
+    }
+    _heldSub ??= XprsGroups.instance.changes.listen(_retryHeld);
+  }
+
+  void _hold(String g, String from, String body, int ts) {
+    final db = _db;
+    if (db == null) return;
+    db.execute(
+        'INSERT OR REPLACE INTO xprs_group_readheld(grp, sndr, body, ts) VALUES(?,?,?,?)',
+        [g, from, body, ts]);
+    db.execute('DELETE FROM xprs_group_readheld WHERE rowid NOT IN '
+        '(SELECT rowid FROM xprs_group_readheld ORDER BY ts DESC LIMIT $heldMax)');
+    _watchHeld();
+  }
+
+  void _retryHeld(String group) {
+    final db = _db;
+    if (db == null) return;
+    final g = _g(group);
+    final rows = db.select(
+        'SELECT sndr, body, ts FROM xprs_group_readheld WHERE grp = ? ORDER BY ts',
+        [g]);
+    if (rows.isEmpty) return;
+    for (final r in rows) {
+      final from = '${r['sndr']}', body = '${r['body']}';
+      final ts = r['ts'] as int;
+      if (XprsGroups.instance.roleAt(g, from, ts) != XprsRole.admin) continue;
+      db.execute(
+          'DELETE FROM xprs_group_readheld WHERE grp = ? AND sndr = ? AND body = ?',
+          [g, from, body]);
+      takeKeyMessage(from, body, tsMs: ts);
+    }
+    _watchHeld();
   }
 
   void close() {
+    unawaited(_heldSub?.cancel());
+    _heldSub = null;
     try {
       _db?.dispose();
     } catch (_) {}
@@ -297,7 +363,13 @@ class XprsGroupRead {
     final g = _g(r.isEmpty ? '' : r.substring(2));
     if (!g.startsWith('X5')) return false;
     final at = tsMs ?? DateTime.now().millisecondsSinceEpoch;
-    if (XprsGroups.instance.roleAt(g, from, at) != XprsRole.admin) return false;
+    if (XprsGroups.instance.roleAt(g, from, at) != XprsRole.admin) {
+      // Not the admin as far as this station knows yet: a handover it has
+      // not heard confirmed (10.6). Held, not shown; taken if the record
+      // later says they were.
+      _hold(g, from.trim().toUpperCase(), body.trim(), at);
+      return true;
+    }
     final value = line.substring(5).trim();
     if (value == '-') {
       // The group is public: its words travel in the clear, and a post that
