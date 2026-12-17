@@ -50,6 +50,14 @@ class XprsLineClient {
   Socket? _sock;
   StreamSubscription<Uint8List>? _sub;
   final StringBuffer _buf = StringBuffer();
+
+  // Lines read and not yet handed to the receive door: one per turn of the
+  // event loop, the socket paused while any wait. A catch-up page came as
+  // one chunk of lines, all of them through the door (and a receipt signed
+  // for each) in one turn: 1.2 s on TANK2 (performance.md 8.44, 8.42).
+  final List<String> _lines = [];
+  int _lineAt = 0;
+  bool _draining = false;
   bool _wanted = false;
   bool _connecting = false;
   Timer? _retry;
@@ -203,12 +211,31 @@ class XprsLineClient {
     while (nl >= 0) {
       final line = s.substring(0, nl);
       s = s.substring(nl + 1);
-      if (line.length <= _maxLine) _onLine(line);
+      if (line.length <= _maxLine) _lines.add(line);
       nl = s.indexOf('\n');
     }
     _buf
       ..clear()
       ..write(s);
+    if (_lineAt < _lines.length && !_draining) unawaited(_drain());
+  }
+
+  Future<void> _drain() async {
+    _draining = true;
+    final sub = _sub;
+    sub?.pause();
+    try {
+      while (_lineAt < _lines.length) {
+        _onLine(_lines[_lineAt++]);
+        if (_lineAt < _lines.length) await Future<void>.delayed(Duration.zero);
+        if (!identical(_sub, sub)) break; // dropped meanwhile
+      }
+    } finally {
+      _lines.clear();
+      _lineAt = 0;
+      _draining = false;
+      if (identical(_sub, sub)) sub?.resume();
+    }
   }
 
   void _onLine(String line) {

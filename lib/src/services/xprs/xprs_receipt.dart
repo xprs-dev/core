@@ -174,6 +174,46 @@ class XprsReceipt {
       {required String selfCallsign,
       BigInt? signingKey,
       String state = 'ack',
+      String? forId}) {
+    final u = _unsigned(p,
+        selfCallsign: selfCallsign,
+        signingKey: signingKey,
+        state: state,
+        forId: forId);
+    if (u == null) return null;
+    final signed = xprsSign(u.r, u.d);
+    return signed.fits ? signed : null;
+  }
+
+  /// [compose], signed on the crypto worker (inline when it is not there).
+  /// For a receipt nobody waits on: the one repeated for a copy heard again,
+  /// a dozen of them in one catch-up page held a phone 1.2 s
+  /// (performance.md 8.44).
+  static Future<XprsPacket?> composeOffThread(XprsPacket p,
+      {required String selfCallsign, String state = 'ack', String? forId}) async {
+    final u = _unsigned(p, selfCallsign: selfCallsign, state: state, forId: forId);
+    if (u == null) return null;
+    final dBytes = Uint8List(32);
+    var v = u.d;
+    for (var i = 31; i >= 0; i--) {
+      dBytes[i] = (v & _byte).toInt();
+      v >>= 8;
+    }
+    final sig = await RnsCrypto.xprsSign(dBytes, xprsSignedDigest(u.r));
+    final signed = sig == null
+        ? xprsSign(u.r, u.d)
+        : u.r.with_('sig', XprsCrypto.b85encode(sig));
+    return signed.fits ? signed : null;
+  }
+
+  static final BigInt _byte = BigInt.from(0xff);
+
+  /// The receipt [compose] signs, and the key it signs with; null when no
+  /// receipt is owed (13.7.1).
+  static ({XprsPacket r, BigInt d})? _unsigned(XprsPacket p,
+      {required String selfCallsign,
+      BigInt? signingKey,
+      String state = 'ack',
       /// Name this identifier instead of the message's own.
       ///
       /// For the PARTS of a split message (7.6: "each part has its own
@@ -240,8 +280,7 @@ class XprsReceipt {
       'ts': _nowIso(),
       's': state,
     });
-    final signed = xprsSign(r, d);
-    return signed.fits ? signed : null;
+    return (r: r, d: d);
   }
 
   /// Read an inbound `t:receipt`. Returns the identifier it releases, or null

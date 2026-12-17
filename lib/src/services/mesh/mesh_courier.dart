@@ -1366,13 +1366,26 @@ class MeshCourier {
       _acknowledge(p, via, id: id);
       return;
     }
-    var wire = _receiptWires.remove(id);
-    if (wire == null) {
-      final r = XprsReceipt.compose(p, selfCallsign: self, forId: id);
-      if (r == null) return;
-      wire = r.encode();
+    final wire = _receiptWires.remove(id);
+    if (wire != null) {
+      _keepReceipt(id, wire);
+      _fanOutReceipt(p, self, wire);
+      return;
     }
-    _keepReceipt(id, wire);
+    // Never signed here before (a copy from a catch-up page, older than what
+    // is remembered): signed on the crypto worker, then sent. A page of them
+    // signed one after another in one turn held a phone 1.2 s
+    // (performance.md 8.44). Nobody waits on a repeated receipt.
+    unawaited(XprsReceipt.composeOffThread(p, selfCallsign: self, forId: id)
+        .then((r) {
+      if (r == null) return;
+      final w = r.encode();
+      _keepReceipt(id, w);
+      _fanOutReceipt(p, self, w);
+    }));
+  }
+
+  void _fanOutReceipt(XprsPacket p, String self, String wire) {
     for (final h in XprsMailbox.instance.receiptFanout(p, selfBase: self)) {
       XprsReceiptCounters.partReceipts++;
       unawaited(XprsMailbox.instance.sendTo?.call(h, wire) ??
