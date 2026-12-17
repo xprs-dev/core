@@ -102,6 +102,18 @@ void main() {
     expect(XprsPacket.parse(sent.last)!['only'], 'X5CCCC');
   });
 
+  // Two owners pass results on (the mesh and the station host): an answer
+  // heard twice settles the ask once.
+  test('an answer delivered twice counts once', () async {
+    await m.tick();
+    final r = XprsPacket.parse(
+        't:result f:$owner d:X3MIRR ts:${xprsNowTs(now)} r:${askId()} code:200')!;
+    m.onResult(r);
+    final closed = m.closed;
+    m.onResult(r);
+    expect(m.closed, closed);
+  });
+
   test('a station\'s own ask is not held back by the person\'s catch-up', () async {
     m.peerBusy = (_) => true;
     addTearDown(() => m.peerBusy = null);

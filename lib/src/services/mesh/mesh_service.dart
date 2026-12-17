@@ -919,6 +919,12 @@ class MeshService {
           XprsFileFetch.instance.onResult(p);
           XprsCommandCourier.instance.onResult(p);
           XprsFetch.instance.onResult(p);
+          // A group's standing ask to its witness. StationHost.run chains
+          // it too, but this assignment replaced that hook whenever the mesh
+          // started second (the desktop), and the mirror never heard an
+          // answer: the same group was asked again every minute and the
+          // others never. An answer it already settled is ignored.
+          XprsGroupMirror.instance.onResult(p);
         };
         // A station's archived conversation, fetched on demand (12.6): the
         // rows it brings are counted at the door and kept because they were
