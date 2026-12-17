@@ -72,6 +72,9 @@ class _State {
   /// The ask went out as a person ([MirrorPair.asker]), so it shares that
   /// person's one slot at the archiver with their catch-up.
   bool byPerson = false;
+
+  /// Who asked and whom: an archiver serves one ask per asker at a time.
+  String slot = '';
 }
 
 class XprsGroupMirror {
@@ -162,6 +165,11 @@ class XprsGroupMirror {
 
   String get _self => _base(selfCallsign?.call() ?? '');
 
+  String _slotOf(MirrorPair pair) {
+    final a = _base(pair.asker ?? '');
+    return '${a.isEmpty ? _self : a}>${pair.peer}';
+  }
+
   /// Every heard packet: is it a mirrored group's? The funnel's admission
   /// keeps such a row on the followed shelf (XprsIngest.askedFor), because
   /// this station asked for it: what you asked for, you keep.
@@ -213,6 +221,17 @@ class XprsGroupMirror {
           (peerBusy?.call(pair.peer) ?? false)) {
         continue; // due, and asked at the next tick the slot is free
       }
+      // One ask out per asker and archiver: a second in the same second is
+      // answered `429 busy`, so of three groups at one witness only the
+      // first was ever served. The others follow as each one lands.
+      final slot = _slotOf(pair);
+      if (_state.values.any((o) =>
+          !identical(o, s) &&
+          o.slot == slot &&
+          o.askId != null &&
+          now - o.askedAtMs < askGrace.inMilliseconds)) {
+        continue;
+      }
       s.pages = 0;
       await _ask(pair, s, now, continuation: s.untilMs != null);
     }
@@ -257,6 +276,7 @@ class XprsGroupMirror {
     s
       ..askId = id
       ..byPerson = _base(pair.asker ?? '').isNotEmpty
+      ..slot = _slotOf(pair)
       ..askedAtMs = now
       ..rowsThisAsk = 0
       ..nextAtMs = now + s.intervalMs;
@@ -308,6 +328,9 @@ class XprsGroupMirror {
       case 404:
         if (code == 200) pagesIn++;
         _close(pair, s, now, news: s.rowsWindow > 0);
+        // The slot at that archiver is free: the next group waiting for it
+        // is asked now, not at the next tick.
+        unawaited(tick());
         return;
       default:
         return;

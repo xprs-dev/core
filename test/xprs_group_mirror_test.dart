@@ -81,6 +81,27 @@ void main() {
     expect(m.askOut, false);
   });
 
+  // Three groups at one witness, asked in the same second: the archiver
+  // serves one ask per asker, so two came back `429 busy` every minute and
+  // the third group was never read (the desktop, 2026-12-17).
+  test('groups at one archiver are asked one at a time, the next as each lands', () async {
+    m.pairs = () => const [
+          MirrorPair(group: 'X5AAAA', peer: owner, asker: 'X1MEMB'),
+          MirrorPair(group: 'X5BBBB', peer: owner, asker: 'X1MEMB'),
+          MirrorPair(group: 'X5CCCC', peer: owner, asker: 'X1MEMB'),
+        ];
+    await m.tick();
+    expect(sent, hasLength(1));
+    expect(XprsPacket.parse(sent.last)!['only'], 'X5AAAA');
+    result(200);
+    await Future<void>.delayed(Duration.zero);
+    expect(sent, hasLength(2));
+    expect(XprsPacket.parse(sent.last)!['only'], 'X5BBBB');
+    result(404);
+    await Future<void>.delayed(Duration.zero);
+    expect(XprsPacket.parse(sent.last)!['only'], 'X5CCCC');
+  });
+
   test('a station\'s own ask is not held back by the person\'s catch-up', () async {
     m.peerBusy = (_) => true;
     addTearDown(() => m.peerBusy = null);
