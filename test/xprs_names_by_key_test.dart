@@ -4,7 +4,10 @@
 // found nobody and offered nothing.
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
 import 'package:xprs_core/src/services/xprs/xprs_names.dart';
+
+import 'support/founded_group.dart';
 
 void main() {
   const npub = 'npub1py6rgw9ldpd97a8xmua456nj2ehnfxfdxg3xfq8d555pzfkuuvmserx254';
@@ -45,5 +48,17 @@ void main() {
     final hex = NostrCrypto.decodeNpub(npub);
     final me = 'X1${NostrCrypto.deriveCallsign(hex)}';
     expect(XprsNames.find(query: npub, self: me), isEmpty);
+  });
+
+  test('a group is found by its name, words typed with spaces', () {
+    XprsGroups.instance.clear();
+    addTearDown(XprsGroups.instance.clear);
+    final a = TestPerson('X2KARM');
+    final g = TestGroup.found(a, nick: 'XPRS_bridge_test', ours: true);
+    final rows = XprsNames.find(query: 'bridge test', self: 'X1ME');
+    expect(rows.where((r) => r['call'] == g.call), hasLength(1));
+    expect(rows.firstWhere((r) => r['call'] == g.call)['kind'], 'group');
+    expect(XprsNames.find(query: 'bridge test', kind: 'user', self: 'X1ME')
+        .where((r) => r['call'] == g.call), isEmpty);
   });
 }

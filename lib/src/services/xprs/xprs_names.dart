@@ -22,6 +22,7 @@ import '../reticulum/rns_service.dart';
 import 'xprs_archive.dart';
 import 'xprs_catchup.dart';
 import 'xprs_group_act.dart' show xprsGroupNickShown;
+import 'xprs_groups.dart';
 import 'xprs_presence.dart';
 
 class XprsNames {
@@ -141,6 +142,25 @@ class XprsNames {
         'ts': r.tsMs ~/ 1000,
       });
       if (out.length >= n) break;
+    }
+    // Groups by their name: a group has no key, so its identity never
+    // verifies on its own and is not in the archive's name index. Its name
+    // is what its chain of admins gave it (XprsGroups.nickOf, 10.1).
+    final q = XprsArchive.nameKey(query);
+    if (q.length >= 2 && (kind.isEmpty || kind == 'group')) {
+      final listed = {for (final r in out) r['call']};
+      for (final g in XprsGroups.instance.known) {
+        if (out.length >= n) break;
+        if (listed.contains(g) || !g.startsWith('X5')) continue;
+        final nick = XprsGroups.instance.nickOf(g);
+        if (!XprsArchive.nameKey('$g $nick').contains(q)) continue;
+        out.add({
+          'call': g,
+          'nick': xprsGroupNickShown(nick),
+          'kind': 'group',
+          'ts': 0,
+        });
+      }
     }
     return out;
   }
