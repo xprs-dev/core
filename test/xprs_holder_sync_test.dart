@@ -134,7 +134,8 @@ void main() {
       XprsIngest.onCommand!(q, selfBase: me, bearer: 'rns');
       bool done() => aired.any((p) =>
           p.type == 'result' && (p['code'] ?? '202') != '202');
-      for (var i = 0; i < 200 && !done(); i++) {
+      // The rows are paced (interPacket) and the result comes last.
+      for (var i = 0; i < 1200 && !done(); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
       return [
@@ -152,6 +153,26 @@ void main() {
       // The copies are the originals: they verify on their authors' keys.
       final mail = aired.firstWhere((p) => p['m'] == 'for alice');
       expect(xprsVerify(mail, pubs['X1BOBB']), XprsSigState.verified);
+    });
+
+    test("Alice's mail rides the first page even behind a page of talk",
+        () async {
+      // Newer than her mail: more public talk than one page carries.
+      for (var i = 0; i < 40; i++) {
+        a.admit(signed('X1ZEDD', 'message', 'm:talk $i'), bearer: 'rns');
+      }
+      await a.flushNow();
+      final got = await ask('X3PART');
+      expect(got, contains('talk 39'), reason: 'the page itself, newest first');
+      expect(got, isNot(contains('talk 0')),
+          reason: 'the talk still pages; only her records ride along');
+      expect(got, containsAll(['for alice', 'alice wrote']),
+          reason: 'a message left with one archive reaches the other at '
+              'once, not pages later (12.9.9)');
+      final result = aired.lastWhere((p) => p.type == 'result');
+      expect(result['code'], '206');
+      expect(result['until'], isNotNull,
+          reason: 'the cursor is the talk page, so nothing is skipped');
     });
 
     test('an archive Alice did not name gets none of it', () async {

@@ -117,7 +117,14 @@ Map<String, dynamic> xprsArchiverStatusMap() {
       'followRows': XprsCatchup.instance.followRows,
       'followRefused': XprsCatchup.instance.followRefused,
       'directoryAsks': XprsCatchup.instance.directoryAsks,
+      // The conversation poll's state: who was asked when, who refused,
+      // what is owed. A server has no /api/status; without this a poll
+      // that never reaches one archiver looked exactly like a quiet one.
+      'poll': XprsCatchup.instance.statusJson(),
     },
+    // 12.9.9: the other archives of the people this one holds for, and
+    // what was served to them of those people.
+    'history': XprsHistoryServer.instance.statusJson(),
     'gossip': XprsGossip.instance.statusJson(),
     // 12.8.1: held mail moved toward where its recipient is.
     'forwarder': XprsForwarder.instance.json,

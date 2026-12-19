@@ -173,6 +173,10 @@ class XprsHistoryServer {
   /// partners this station keeps in step with.
   int coHeldServed = 0;
 
+  /// At most this many records of the shared people ride a partner's first
+  /// page beside its ordinary page (12.9.9).
+  static const int kCoHeldFirstPage = 48;
+
   Map<String, dynamic> statusJson() => {
         'coHeldServed': coHeldServed,
         'partners': XprsArchive.instance.partners(max: 8),
@@ -1085,26 +1089,24 @@ class XprsHistoryServer {
     // declaration is the permission, so a station they did not name, or
     // dropped from their newest one, gets nothing of it. Each row still
     // verifies on its author's key and passes the asker's own admission.
+    var coHeld = const <Map<String, dynamic>>[];
     if (!servingRoom && onlyBase.isEmpty) {
       final shared = archive.sharedWith(from, nowMs: now);
       if (shared.isNotEmpty) {
+        coHeld = archive.query(
+            sinceMs: sinceMs,
+            untilMs: untilMs,
+            types: kinds,
+            about: shared,
+            limit: kCoHeldFirstPage);
         final have = {for (final r in raw) r['id']};
-        final before = raw.length;
         raw
           ..addAll([
-            for (final r in archive.query(
-                sinceMs: sinceMs,
-                untilMs: untilMs,
-                types: kinds,
-                about: shared,
-                limit: size + 1))
+            for (final r in coHeld)
               if (have.add(r['id'])) r
           ])
           ..sort((a, b) =>
               ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
-        if (raw.length > before) {
-          coHeldServed += raw.length - before;
-        }
       }
     }
     // A file this station holds the bytes of is served with its author's
@@ -1161,6 +1163,22 @@ class XprsHistoryServer {
         if (t != null && (oldest == null || t < oldest)) oldest = t;
       }
       if (oldest != null) until = xprsNowTs(oldest * 1000);
+    }
+    // A partner's first page (no `until:` asked) carries the shared people's
+    // records of the whole window, not only those as new as the page's
+    // public talk: in a busy network their mail sat many pages back, and a
+    // message left with one archive reached the other an hour later (n5 and
+    // a second archive, 2026-12-20). The cursor above is taken before, so
+    // the public talk still pages on from where it stopped.
+    if (coHeld.isNotEmpty) {
+      final ids = {for (final r in coHeld) r['id']};
+      if (p['until'] == null) {
+        final have = {for (final r in covered) r['id']};
+        for (final r in coHeld) {
+          if (have.add(r['id'])) covered.add(r);
+        }
+      }
+      coHeldServed += covered.where((r) => ids.contains(r['id'])).length;
     }
     // XPRS.md 9.11: never served out of range. A record whose scope does
     // not admit the bearer this answer leaves on stays here (a Local-room
