@@ -782,7 +782,9 @@ class XprsGroups {
   List<({String group, String peer})> witnessPairs(String me) {
     final out = <({String group, String peer})>[];
     final up = parents();
-    for (final g in known) {
+    // A folder listed under one of ours is asked for before its founding is
+    // held: that founding is one of the things its archivers hand back.
+    for (final g in {...known, ...up.keys}) {
       final r = rosterOf(g);
       final role = r.roles[_base(me)];
       final mine = role == XprsRole.member ||
@@ -791,7 +793,13 @@ class XprsGroups {
           role == XprsRole.invited ||
           _underOurs(g, _base(me), up, invited: true);
       if (!mine) continue;
-      for (final h in holdOf(g)) {
+      // Until its founding is here, a folder is where its group is.
+      var hold = holdOf(g);
+      for (var p = up[g], d = 0; hold.isEmpty && p != null && d < maxDepth; d++) {
+        hold = holdOf(p);
+        p = up[p];
+      }
+      for (final h in hold) {
         if (isOurs?.call(h) ?? false) continue;
         out.add((group: g, peer: h));
       }

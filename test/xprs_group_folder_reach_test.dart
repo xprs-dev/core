@@ -38,6 +38,12 @@ void main() {
     final said = XprsPacket.parse('t:message f:TG512345678 d:${f.call} '
         'ts:${xprsNowTs(now - 60000)} zmid:5234567890-21 m:words via:X2KARM')!;
     expect(groups.concernsUs(said, m.call), isTrue);
+    // A folder whose founding is not here yet is asked of the group's
+    // archivers all the same: they hand the founding back with the rest.
+    expect(groups.offer(g.act('grant:X5LATE role:sub', xprsNowTs(now - 1500000))),
+        isTrue);
+    expect(groups.witnessPairs(m.call),
+        contains((group: 'X5LATE', peer: 'X3HOLD')));
     // Somebody outside the group is not asked for the folder.
     expect(groups.witnessPairs('X1OUTS').map((p) => p.group), isNot(contains(f.call)));
     expect(groups.concernsUs(said, 'X1OUTS'), isFalse);
