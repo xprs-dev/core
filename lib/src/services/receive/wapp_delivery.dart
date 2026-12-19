@@ -452,6 +452,12 @@ class WappDelivery {
       // address as its own (6.3.3). One way only: shown as that person,
       // still carried, still unsigned.
       if (!p.has('sig')) 'person': personOf(p['f'] ?? '') ?? '',
+      // The network a gateway carried it from (9.11.5): the other network
+      // vouched for its author, XPRS signatures do not apply. Empty for
+      // anything said on XPRS itself.
+      'carried': !p.has('sig') && (p['via'] ?? '').isNotEmpty
+          ? xprsNetworkOf(p['f'] ?? '') ?? ''
+          : '',
       'to': p['d'] ?? '',
       'ts': p['ts'] ?? '',
       'forUs': forUs,

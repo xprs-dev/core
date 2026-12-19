@@ -248,8 +248,11 @@ class XprsTelegram {
   void _bump() => revision.value++;
 
   /// A chat's name as Telegram shows it. The network is said beside it
-  /// (Chat's tag), not in it.
-  static String _nameOf(TgPeer p) => p.isSelf ? 'Saved Messages' : p.title;
+  /// (Chat's tag), not in it. The account itself is named by its own name,
+  /// not "Saved Messages": the same name is its author name in every group
+  /// a gateway carries its words from.
+  static String _nameOf(TgPeer p) =>
+      p.isSelf && p.title.trim().isEmpty ? 'Saved Messages' : p.title;
 
   // ── storage ────────────────────────────────────────────────────────────
 

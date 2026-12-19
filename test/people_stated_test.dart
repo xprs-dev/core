@@ -7,7 +7,9 @@ import 'dart:convert';
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/bridges/telegram/xprs_telegram.dart';
+import 'package:xprs_core/src/services/events/wapp_event_broker.dart';
 import 'package:xprs_core/src/services/people/xprs_people.dart';
+import 'package:xprs_core/src/services/receive/wapp_delivery.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_profiles.dart';
 import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
@@ -203,6 +205,29 @@ void main() {
     expect(XprsTelegram.statedCallOf('TG9299246817'), isNull);
     profiles.offer('X1QZ3N', _say('telegram', ['TG9299246817']));
     expect(XprsTelegram.statedCallOf('TG9299246817'), 'X1QZ3N');
+    // Their words carried in by a gateway: the row names the person and the
+    // network that vouched for them. Said on XPRS, nothing is carried.
+    final rows = <Map<String, dynamic>>[];
+    WappDelivery.onPublish = (t, r) => rows.add(r);
+    WappEventBroker.instance.registerEngine('stated-test');
+    WappEventBroker.instance.subscribe('stated-test', rxTopicFor('message'));
+    WappEventBroker.instance.subscribe('stated-test', rxTopicFor('identity'));
+    WappDelivery.instance.deliverPacket(
+        XprsPacket.parse('t:message f:TG9299246817 ts:2026-11-21_10:01:00 '
+            'm:hello via:X2KARMA')!,
+        bearer: 'rns',
+        forUs: false);
+    WappDelivery.instance.deliverPacket(
+        _say('telegram', ['TG9299246817'], ts: '2026-11-21_10:02:00'),
+        bearer: 'rns',
+        forUs: false);
+    WappDelivery.debugReset();
+    WappEventBroker.instance.unregisterEngine('stated-test');
+    expect(rows.first['person'], 'X1QZ3N');
+    expect(rows.first['carried'], 'telegram');
+    expect(rows.last['carried'], '');
+    expect(rows.last.containsKey('person'), isFalse);
+    // Never the other way: X1QZ3N's own words are not Telegram words.
     // A second key stating the same account: both kept, neither merged.
     final d2 = _d + BigInt.one;
     final pub2 = XprsCrypto.publicKeyXOnly(d2);
