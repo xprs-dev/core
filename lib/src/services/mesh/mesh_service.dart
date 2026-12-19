@@ -774,6 +774,9 @@ class MeshService {
           ..air = ((w) async {
             await XprsPublisher.instance.publishWire(w);
           })
+          ..airAsIs = ((w) async {
+            await XprsPublisher.instance.publishWire(w, verbatim: true);
+          })
           ..bind = ((c, k) => XprsIngest.onIdentity?.call(c, k))
           ..lx = (() => ourLxmfDest?.call())
           ..holds = (() => [

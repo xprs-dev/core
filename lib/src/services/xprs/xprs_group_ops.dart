@@ -40,8 +40,19 @@ class XprsGroupOpResult {
   bool get ok => error == null;
 }
 
+/// Somebody other than this person who acts in a group with their own key:
+/// a bot this station runs (XPRS.md 3.3). [me] is its callsign.
+typedef XprsGroupSigner = ({BigInt scalar, String me, String npub});
+
 class XprsGroupOps {
   XprsGroupOps._();
+
+  /// [d] as a signer: its callsign [me] and the npub of its key.
+  static XprsGroupSigner signer(BigInt d, String me) => (
+        scalar: d,
+        me: me.trim().toUpperCase(),
+        npub: NostrCrypto.encodeNpub(_hex(XprsCrypto.publicKeyXOnly(d))),
+      );
 
   /// The archivers a new group names in `hold:` (XPRS.md 10.1): set by the
   /// host to the person's chosen archivers.
@@ -52,17 +63,30 @@ class XprsGroupOps {
   /// archivers ([hold], or the person's own). The `X5` is derived from the
   /// founding, so there is nothing to choose. No group key is made or kept.
   /// Null without a profile.
+  ///
+  /// With [as], the group is founded by that signer (a bot): its key is the
+  /// founder's, and this station's own archiver witnesses it beside the
+  /// chosen ones, since the signer is not this device.
   static ({String callsign, String nick})? create(
-      {String nick = '', List<String>? hold}) {
-    final scalar = xprsProfileScalar();
-    final pub = xprsProfilePubXonly();
-    if (scalar == null || pub == null) return null;
-    final npub = NostrCrypto.encodeNpub(_hex(pub));
+      {String nick = '', List<String>? hold, XprsGroupSigner? as}) {
+    final scalar = as?.scalar ?? xprsProfileScalar();
+    var npub = as?.npub;
+    if (npub == null) {
+      final pub = xprsProfilePubXonly();
+      if (pub != null) npub = NostrCrypto.encodeNpub(_hex(pub));
+    }
+    if (scalar == null || npub == null) return null;
+    final witnesses = hold ??
+        [
+          ...?chosenArchivers?.call(),
+          if (as != null && XprsArchive.instance.archiverName.isNotEmpty)
+            XprsArchive.instance.archiverName.trim().toUpperCase(),
+        ];
     final p = XprsGroupAct.found(
         npub: npub,
         scalar: scalar,
         nick: nick,
-        hold: hold ?? chosenArchivers?.call() ?? const []);
+        hold: witnesses.toSet().toList());
     if (p == null) return null;
     final g = (p['f'] ?? '').toUpperCase();
     // A station never hears itself: our own record takes it now.
@@ -77,8 +101,14 @@ class XprsGroupOps {
 
   /// This person, when they are the admin of [group] now: their callsign,
   /// key and npub.
-  static ({BigInt scalar, String me, String npub})? _asAdmin(String group) {
+  static XprsGroupSigner? _asAdmin(String group, {XprsGroupSigner? as}) {
     final g = group.trim().replaceFirst('#', '').toUpperCase();
+    if (as != null) {
+      // The signer is admin when the chain has reached its key.
+      final admin = XprsGroups.instance.chainOf(g)?.admin.keyHex;
+      final mine = _hex(XprsCrypto.publicKeyXOnly(as.scalar));
+      return admin != null && admin.toLowerCase() == mine ? as : null;
+    }
     if (!XprsGroups.instance.administers(g)) return null;
     final d = xprsProfileScalar();
     final pub = xprsProfilePubXonly();
@@ -197,9 +227,10 @@ class XprsGroupOps {
   /// for example the Telegram group it is (`telegram`, `TG1234567890H`).
   /// Signed by the admin with their own key, `k:` naming it.
   static XprsGroupOpResult stateIdentity(
-      String group, String idtype, List<String> values) {
+      String group, String idtype, List<String> values,
+      {XprsGroupSigner? as}) {
     final g = group.trim().replaceFirst('#', '').toUpperCase();
-    final a = _asAdmin(g);
+    final a = _asAdmin(g, as: as);
     if (a == null) {
       return XprsGroupOpResult.failed('only the admin of $g can do that');
     }
@@ -280,10 +311,10 @@ class XprsGroupOps {
   /// An act about somebody (10.3): grant, or revoke. Signed by the admin, or
   /// by a moderator for what a moderator may do, each with their own key.
   static XprsGroupOpResult grant(String group, List<String> calls,
-      {String role = '', String until = ''}) {
+      {String role = '', String until = '', XprsGroupSigner? as}) {
     // 10.3: a moderator grants membership with their own key (accepting
     // somebody who asked to join); appointing is the admin's alone.
-    final mod = _asModerator(group);
+    final mod = as == null ? _asModerator(group) : null;
     if (mod != null && role != 'mod' && role != 'sub') {
       return _finish(XprsGroupAct.grant(
           group: group,
@@ -301,7 +332,8 @@ class XprsGroupOps {
             scalar: scalar,
             signer: me,
             role: role,
-            until: until));
+            until: until),
+        as: as);
   }
 
   static XprsGroupOpResult revoke(String group, List<String> calls,
@@ -438,8 +470,9 @@ class XprsGroupOps {
   }
 
   static XprsGroupOpResult _adminAct(
-      String group, XprsPacket? Function(BigInt scalar, String me) compose) {
-    final a = _asAdmin(group);
+      String group, XprsPacket? Function(BigInt scalar, String me) compose,
+      {XprsGroupSigner? as}) {
+    final a = _asAdmin(group, as: as);
     if (a == null) {
       return XprsGroupOpResult.failed('only the admin of $group can do that');
     }

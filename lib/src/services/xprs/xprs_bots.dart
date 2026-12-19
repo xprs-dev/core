@@ -41,11 +41,13 @@ import '../../profile/device_identity.dart';
 import '../../profile/profile_service.dart';
 import '../events/wapp_event_broker.dart';
 import '../log_service.dart';
+import '../receive/wapp_delivery.dart';
 import 'xprs_archive.dart';
 import 'xprs_bot_archive.dart';
 import 'xprs_body.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
+import 'xprs_presence.dart' show xprsNetworkOf;
 import 'xprs_publisher.dart';
 import 'xprs_sig.dart';
 import 'xprs_vocab.dart';
@@ -157,6 +159,10 @@ class XprsBots {
 
   /// Air one composed wire (the publisher signs it by its `f:`).
   Future<void> Function(String wire)? air;
+
+  /// Air a wire exactly as it is, unsigned: another network's words a bot
+  /// carried in as a gateway (XPRS.md 9.11.5).
+  Future<void> Function(String wire)? airAsIs;
 
   /// The sender's public key (x-only), or null when it is not known.
   Uint8List? Function(String callsign) keyOf =
@@ -592,11 +598,22 @@ class XprsBots {
   /// the command it names, to be said again if the command is repeated
   /// (11.4). Returns 0, or -1 (does not parse), -2 (not a running bot of
   /// ours), -3 (not a bot's to say: its key binding, or a wire that brings
-  /// a signature), -4 (the answer to a sealed message could not be sealed).
-  int say(String wire) {
+  /// a signature), -4 (the answer to a sealed message could not be sealed),
+  /// -5 (carried words the group does not take from this gateway).
+  ///
+  /// [gateway] is the running bot saying it. When `f:` is somebody of
+  /// another network (a `TG…` callsign), the bot is a gateway (9.11.5): the
+  /// words go to the closed group in `d:` only, unsigned, with `via:` naming
+  /// the bot, and only where that group states the other network's group
+  /// and takes posts from the bot (the group door, [WappDelivery]).
+  int say(String wire, {String gateway = ''}) {
     var p = XprsPacket.parse(wire.trim());
     if (p == null) return -1;
     final from = _norm(p['f'] ?? '');
+    final gw = _norm(gateway);
+    if (gw.isNotEmpty && gw != from && xprsNetworkOf(from) != null) {
+      return _carry(p, gw);
+    }
     if (!runs(from)) return -2;
     if (p.type == 'identity' || p.has('sig')) return -3;
     // The time is the core's to write: a runner has no clock of its own.
@@ -646,6 +663,26 @@ class XprsBots {
       return -4; // it cannot be sealed, so it is not said
     }
     f?.call(p.encode());
+    return 0;
+  }
+
+  /// Another network's words into a group, carried by bot [gw] (9.11.5).
+  int _carry(XprsPacket p, String gw) {
+    if (!runs(gw)) return -2;
+    if (p.has('sig') || p.has('x') || p.has('via')) return -3;
+    if (p.type != 'message' && p.type != 'reaction') return -3;
+    final to = _norm(p['d'] ?? '');
+    if (!to.startsWith('X5')) return -5;
+    if (!p.has('ts')) p = p.with_('ts', xprsNowTs(nowMs()));
+    final from = _norm(p['f'] ?? '');
+    if (!WappDelivery.groupAuthorMayPost(to, from,
+        tsMs: xprsParseTs(p['ts']), gateway: gw)) {
+      return -5;
+    }
+    p = p.with_('via', gw);
+    // Ours to keep and serve, as everything this station says (12).
+    XprsArchive.instance.admit(p, bearer: 'local', own: true);
+    airAsIs?.call(p.encode());
     return 0;
   }
 

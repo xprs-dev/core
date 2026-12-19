@@ -1,0 +1,92 @@
+// A bot this station runs founds a closed group with its own key, states
+// another identity of it, finds it again by that identity, and carries
+// another network's words into it as a gateway (XPRS.md 3.3, 6.3.3, 9.11.5,
+// 10.1).
+import 'dart:convert';
+
+import 'package:test/test.dart';
+import 'package:xprs_core/src/services/people/xprs_people.dart';
+import 'package:xprs_core/src/services/xprs/xprs_bot_groups.dart';
+import 'package:xprs_core/src/services/xprs/xprs_bots.dart';
+import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
+import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+
+void main() {
+  final bots = XprsBots.instance;
+  late List<String> asIs;
+  Map<String, dynamic>? stored;
+
+  setUp(() {
+    XprsGroups.instance.clear();
+    bots.resetForTest();
+    stored = null;
+    asIs = [];
+    bots
+      ..read = (() async => stored)
+      ..write = ((d) async => stored = jsonDecode(jsonEncode(d)))
+      ..air = ((w) async {})
+      ..airAsIs = ((w) async => asIs.add(w))
+      ..owners = (() => const [])
+      ..bind = null
+      ..lx = null;
+  });
+
+  Map<String, dynamic> ask(String bot, Map<String, Object> req) =>
+      jsonDecode(xprsBotGroup(bot, jsonEncode(req))) as Map<String, dynamic>;
+
+  test('a bot founds a group, states what else it is and finds it by that',
+      () async {
+    final b = (await bots.create(nick: 'Bridge'))!;
+    await bots.update(b.callsign, on: true);
+    final f = ask(b.callsign, {'op': 'found', 'nick': 'Bridge test'});
+    expect(f['ok'], isTrue, reason: '$f');
+    final g = f['group'] as String;
+    expect(g, startsWith('X5'));
+    expect(ask(b.callsign, {'op': 'mine'})['groups'], [g]);
+    final st = ask(b.callsign, {
+      'op': 'state',
+      'group': g,
+      'idtype': 'telegram',
+      'data': 'TG5234567890H',
+    });
+    expect(st['ok'], isTrue, reason: '$st');
+    expect(XprsPeople.instance.valuesOf(g, 'telegram'), ['TG5234567890H']);
+    expect(
+        ask(b.callsign,
+            {'op': 'stating', 'idtype': 'telegram', 'data': 'TG5234567890H'})[
+            'group'],
+        g);
+    // Another network's words, carried in: unsigned, via: the bot.
+    final r = bots.say(
+        't:message f:TG512345678 d:$g zmid:5234567890-7 m:hello from there',
+        gateway: b.callsign);
+    expect(r, 0);
+    final p = XprsPacket.parse(asIs.single)!;
+    expect(p['via'], b.callsign);
+    expect(p.has('sig'), isFalse);
+    expect(p.has('ts'), isTrue);
+  });
+
+  test('a bot that is not the admin cannot act, nor carry into a group that '
+      'does not state the network', () async {
+    final a = (await bots.create(nick: 'One'))!;
+    final o = (await bots.create(nick: 'Two'))!;
+    await bots.update(a.callsign, on: true);
+    await bots.update(o.callsign, on: true);
+    final g = ask(a.callsign, {'op': 'found', 'nick': 'Mine'})['group'];
+    expect(
+        ask(o.callsign, {
+          'op': 'state',
+          'group': g,
+          'idtype': 'telegram',
+          'data': 'TG6234567890H',
+        })['ok'],
+        isFalse);
+    expect(
+        bots.say('t:message f:TG512345678 d:$g m:hello', gateway: a.callsign),
+        -5,
+        reason: 'the group states no Telegram group');
+    expect(asIs, isEmpty);
+    expect(ask('X2NOPE', {'op': 'mine'})['ok'], isFalse);
+  });
+}
