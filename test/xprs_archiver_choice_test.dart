@@ -1,4 +1,5 @@
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/preferences_service.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archiver_choice.dart';
 
 void main() {
@@ -175,6 +176,52 @@ void main() {
           ['X3LIVE', 'X3NEW']);
     });
 
+    test('one archive heard now, the second place filled when another is',
+        () {
+      var picks = XprsArchiverChoice.fill([o('X3A', 'rns')],
+          selfBase: 'X1ME', nowMs: now, named: const [], adoptedNow: const []);
+      expect(picks, ['X3A']);
+      picks = XprsArchiverChoice.fill([o('X3B', 'rns')],
+          selfBase: 'X1ME', nowMs: now, named: const [], adoptedNow: picks);
+      expect(picks, ['X3A', 'X3B'],
+          reason: 'X3A kept although it is not heard this round');
+    });
+
+    test('an archive the operator named is never replaced, however long gone',
+        () {
+      const week = 7 * 24 * 3600 * 1000;
+      final list = XprsArchiverChoice.instance.reconsider(
+          offers: [
+            ArchiverOffer(
+                callsign: 'X3NEW', lastHeardMs: now + 5 * week, bearer: 'rns')
+          ],
+          selfBase: 'X1ME',
+          autoEnabled: true,
+          configured: const ['X3MINE'],
+          adoptedNow: const ['X3LIVE'],
+          lastReachMs: {'X3MINE': now, 'X3LIVE': now + 5 * week},
+          nowMs: now + 5 * week + 1000,
+          adopt: (_) {});
+      expect(list, ['X3MINE', 'X3LIVE']);
+    });
+
+    test('a replaced pick is replaced by the best one in reach', () {
+      const week = 7 * 24 * 3600 * 1000;
+      final t = now + week + 60000;
+      ArchiverOffer at(String c, {int up = 0, String bearer = 'rns'}) =>
+          ArchiverOffer(
+              callsign: c, lastHeardMs: t - 1000, bearer: bearer, uptimeS: up);
+      expect(
+          XprsArchiverChoice.fill(
+              [at('X3RADIO', bearer: 'ble', up: 9999999), at('X3NET', up: 10)],
+              selfBase: 'X1ME',
+              nowMs: t,
+              named: const [],
+              adoptedNow: const ['X3GONE', 'X3LIVE'],
+              lastReachMs: {'X3GONE': now, 'X3LIVE': t}),
+          ['X3LIVE', 'X3NET']);
+    });
+
     test('everything out of reach: nothing is replaced', () {
       const week = 7 * 24 * 3600 * 1000;
       expect(
@@ -186,6 +233,18 @@ void main() {
               lastReachMs: {'X3A': now, 'X3B': now}),
           ['X3A', 'X3B'],
           reason: 'offline is no evidence against any of them');
+    });
+
+    test('a restart keeps the picks and when each was last reachable',
+        () async {
+      final prefs = await PreferencesService.instance();
+      prefs.xprsArchiverAdopted = 'X3N5K5'; // one value, as before 2026-12-19
+      expect(prefs.xprsArchiversAdopted, ['X3N5K5']);
+      prefs.xprsArchiversAdopted = ['X3N5K5', 'X36XK2'];
+      prefs.xprsArchiverReachMs = {'X3N5K5': 1000, 'X36XK2': 2000};
+      final again = await PreferencesService.instance();
+      expect(again.xprsArchiversAdopted, ['X3N5K5', 'X36XK2']);
+      expect(again.xprsArchiverReachMs, {'X3N5K5': 1000, 'X36XK2': 2000});
     });
 
     test('auto-selection off: the picks stand down', () {

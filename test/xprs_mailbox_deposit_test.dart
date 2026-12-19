@@ -178,6 +178,62 @@ void main() {
       expect(gave, isEmpty);
     });
 
+    test('an archive that does not take the copy gets it later', () async {
+      preferred = ['X3HOME', 'X3WORK'];
+      inReach = {'X3HOME', 'X3WORK'};
+      var refuse = true;
+      XprsMailbox.instance.sendTo = (c, w) async {
+        if (c == 'X3WORK' && refuse) return false;
+        gave.add(c);
+        return true;
+      };
+      expect(await XprsMailbox.instance.depositCopies(wire), 1);
+      expect(gave, ['X3HOME']);
+      expect(XprsMailboxCounters.depositFailed, 1);
+      expect(XprsMailbox.instance.waitingCount, 1);
+      refuse = false;
+      expect(await XprsMailbox.instance.flushWaiting(), 1);
+      expect(gave, ['X3HOME', 'X3WORK']);
+    });
+
+    test('every archive down and the device offline: nothing is lost',
+        () async {
+      preferred = ['X3HOME', 'X3WORK'];
+      recipientHolds = ['X3YOURS'];
+      inReach = {};
+      for (var i = 0; i < 5; i++) {
+        await XprsMailbox.instance.depositCopies(
+            't:message f:X1ME d:X1YOU ts:2026-12-07_09:00:0$i m:n$i');
+      }
+      expect(gave, isEmpty);
+      expect(XprsMailbox.instance.waitingCount, 10,
+          reason: 'five messages, each owed to both chosen archives');
+      inReach = {'X3HOME'};
+      expect(await XprsMailbox.instance.flushWaiting(), 5);
+      inReach = {'X3HOME', 'X3WORK'};
+      expect(await XprsMailbox.instance.flushWaiting(), 5);
+      expect(XprsMailbox.instance.waitingCount, 0);
+    });
+
+    test('the same message is never given twice, however often it is sent',
+        () async {
+      inReach = {'X3HOME'};
+      await XprsMailbox.instance.depositCopies(wire);
+      await XprsMailbox.instance.depositCopies(wire);
+      XprsMailbox.instance.armDeposit(wire);
+      await Future<void>.delayed(Duration.zero);
+      expect(gave, ['X3HOME']);
+    });
+
+    test('the waiting list is bounded: the oldest copy goes first', () async {
+      inReach = {};
+      for (var i = 0; i < XprsMailbox.waitingMax + 3; i++) {
+        await XprsMailbox.instance.depositCopies(
+            't:message f:X1ME d:X1YOU ts:2026-12-07_09:00:00 m:n$i');
+      }
+      expect(XprsMailbox.instance.waitingCount, XprsMailbox.waitingMax);
+    });
+
     test('a message is deposited as soon as it is sent', () async {
       inReach = {'X3HOME'};
       XprsMailbox.instance.armDeposit(wire);
