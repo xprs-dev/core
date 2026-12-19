@@ -916,11 +916,17 @@ class XprsHistoryServer {
     }
     // One of the group's chosen archivers serves its record to whoever is
     // in it or invited to it (XPRS.md 10.6.1).
+    // A folder (10.2) is read by whoever is in its group: it keeps its
+    // messages with the group's archivers, and nobody is invited to it.
     if (XprsGroups.instance.witnessFor(g)) {
-      return member(from) || roster.roles[_base(from)] == XprsRole.invited;
+      return member(from) ||
+          roster.roles[_base(from)] == XprsRole.invited ||
+          XprsGroups.instance.inFolderOf(g, from, invited: true);
     }
-    return member(from) &&
-        (member(selfBase) || XprsGroups.instance.administers(g));
+    return (member(from) || XprsGroups.instance.inFolderOf(g, from)) &&
+        (member(selfBase) ||
+            XprsGroups.instance.administers(g) ||
+            XprsGroups.instance.inFolderOf(g, selfBase));
   }
 
   /// Set by the host in `peers_mode: named`: is [call] a trusted peer?

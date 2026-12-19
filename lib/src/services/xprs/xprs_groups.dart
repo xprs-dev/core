@@ -839,6 +839,13 @@ class XprsGroups {
     return out;
   }
 
+  /// Whether [call] reads [group] as a folder of a group they are in (or,
+  /// with [invited], invited to): what a witness asks before serving a
+  /// folder's record to them.
+  bool inFolderOf(String group, String call, {bool invited = false}) =>
+      _underOurs(group.trim().toUpperCase(), _base(call), parents(),
+          invited: invited);
+
   /// Whether [group] is a folder (10.2, listed `role:sub`) somewhere under a
   /// group [me] is in, as [up] (from [parents]) draws the tree. A folder
   /// keeps its messages with the archivers its group chose, so whoever is in

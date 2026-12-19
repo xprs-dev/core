@@ -47,6 +47,8 @@ void main() {
     expect(groups.keptWith('X5LATE'), hold);
     expect(groups.foldersUnder([g.call]), containsAll([f.call, 'X5LATE']));
     expect(groups.foldersUnder(['X5OTHR']), isEmpty);
+    expect(groups.inFolderOf(f.call, m.call), isTrue);
+    expect(groups.inFolderOf(f.call, 'X1OUTS', invited: true), isFalse);
     // Somebody outside the group is not asked for the folder.
     expect(groups.witnessPairs('X1OUTS').map((p) => p.group), isNot(contains(f.call)));
     expect(groups.concernsUs(said, 'X1OUTS'), isFalse);
