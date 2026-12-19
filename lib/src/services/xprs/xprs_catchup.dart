@@ -365,9 +365,13 @@ class XprsCatchup {
   void askNow(String group) {
     final g = group.trim().replaceFirst('#', '').toUpperCase();
     if (g.isEmpty) return;
-    _urgent.add(g);
-    _followAskedAtMs.remove(g);
-    _followAskedAtMs.removeWhere((k, _) => k.startsWith('$g@'));
+    // Its folders (10.2) are drawn under it, kept where it is, and asked
+    // with it: behind an urgent group, nothing else is asked.
+    for (final x in [g, ...XprsGroups.instance.foldersUnder([g])]) {
+      _urgent.add(x);
+      _followAskedAtMs.remove(x);
+      _followAskedAtMs.removeWhere((k, _) => k.startsWith('$x@'));
+    }
     if (_selfCallsign.isNotEmpty) unawaited(tick(_selfCallsign));
   }
 
