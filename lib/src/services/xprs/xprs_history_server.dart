@@ -918,7 +918,7 @@ class XprsHistoryServer {
     // in it or invited to it (XPRS.md 10.6.1).
     // A folder (10.2) is read by whoever is in its group: it keeps its
     // messages with the group's archivers, and nobody is invited to it.
-    if (XprsGroups.instance.witnessFor(g)) {
+    if (XprsGroups.instance.keeps(g)) {
       return member(from) ||
           roster.roles[_base(from)] == XprsRole.invited ||
           XprsGroups.instance.inFolderOf(g, from, invited: true);

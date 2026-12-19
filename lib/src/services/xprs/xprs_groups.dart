@@ -818,6 +818,11 @@ class XprsGroups {
     return hold;
   }
 
+  /// Whether this station keeps [group] as [keptWith] names its archivers:
+  /// one of its chosen ones, or of its group's for a folder that names none.
+  bool keeps(String group) =>
+      keptWith(group).any((h) => isOurs?.call(h) ?? false);
+
   /// The folders (10.2, listed `role:sub`) under any of [roots], at every
   /// depth. They keep their messages where their group does, so whoever
   /// reads a group asks the same archivers for them.

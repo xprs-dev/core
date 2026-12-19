@@ -45,6 +45,8 @@ void main() {
     expect(groups.witnessPairs(m.call),
         contains((group: 'X5LATE', peer: 'X3HOLD')));
     expect(groups.keptWith('X5LATE'), hold);
+    expect(groups.keeps('X5LATE'), isTrue);
+    expect(groups.keeps('X5NONE'), isFalse);
     expect(groups.foldersUnder([g.call]), containsAll([f.call, 'X5LATE']));
     expect(groups.foldersUnder(['X5OTHR']), isEmpty);
     expect(groups.inFolderOf(f.call, m.call), isTrue);
