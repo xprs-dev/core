@@ -115,9 +115,13 @@ void main() {
         as String;
     ask(b.callsign,
         {'op': 'state', 'group': g, 'idtype': 'telegram', 'data': 'TG5234567890H'});
+    expect(ask(b.callsign, {'op': 'add', 'group': g, 'calls': 'X1AAAAAA'})['ok'],
+        isTrue);
     final f = ask(b.callsign, {'op': 'folder', 'group': g, 'nick': 'Antennas'});
     expect(f['ok'], isTrue, reason: '$f');
     final folder = f['group'] as String;
+    // The folder keeps its messages where its group does.
+    expect(XprsGroups.instance.holdOf(folder), XprsGroups.instance.holdOf(g));
     expect(folder, startsWith('X5'));
     expect(folder, isNot(g));
     expect(

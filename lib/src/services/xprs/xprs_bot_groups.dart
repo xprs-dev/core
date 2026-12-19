@@ -61,17 +61,9 @@ Map<String, dynamic> _op(XprsGroupSigner as, Map j) {
       // A folder inside a group the bot administers (10.2).
       final f = XprsGroupOps.createFolder(group, nick: s('nick'), as: as);
       if (f == null) return {'ok': false, 'error': 'the folder could not be made'};
-      // Whoever the group has offered a place is offered one in it too
-      // (membership does not travel down by itself, 10.2): its members and
-      // the people invited who have not answered yet.
-      final offer = [
-        for (final e in XprsGroups.instance.rosterOf(group).roles.entries)
-          if (e.value == XprsRole.member ||
-              e.value == XprsRole.mod ||
-              e.value == XprsRole.invited)
-            e.key,
-      ];
-      if (offer.isNotEmpty) XprsGroupOps.grant(f.callsign, offer, as: as);
+      // Its messages are kept by the archivers its group chose (the
+      // folder is founded with the group's hold), so whoever is in the
+      // group reads it there: nobody is invited folder by folder.
       return {'ok': true, 'group': f.callsign, 'nick': f.nick};
     case 'held':
       // One packet this station holds of a group the bot administers, by

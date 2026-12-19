@@ -781,13 +781,15 @@ class XprsGroups {
   /// archivers to ask for its record (10.6.1), never ourselves.
   List<({String group, String peer})> witnessPairs(String me) {
     final out = <({String group, String peer})>[];
+    final up = parents();
     for (final g in known) {
       final r = rosterOf(g);
       final role = r.roles[_base(me)];
       final mine = role == XprsRole.member ||
           role == XprsRole.mod ||
           role == XprsRole.admin ||
-          role == XprsRole.invited;
+          role == XprsRole.invited ||
+          _underOurs(g, _base(me), up, invited: true);
       if (!mine) continue;
       for (final h in holdOf(g)) {
         if (isOurs?.call(h) ?? false) continue;
@@ -795,6 +797,26 @@ class XprsGroups {
       }
     }
     return out;
+  }
+
+  /// Whether [group] is a folder (10.2, listed `role:sub`) somewhere under a
+  /// group [me] is in, as [up] (from [parents]) draws the tree. A folder
+  /// keeps its messages with the archivers its group chose, so whoever is in
+  /// the group reads it from them; nobody is invited folder by folder.
+  bool _underOurs(String group, String me, Map<String, String> up,
+      {bool invited = false}) {
+    var g = up[group];
+    for (var depth = 0; g != null && depth < maxDepth; depth++) {
+      final role = rosterOf(g).roles[me];
+      if (role == XprsRole.member ||
+          role == XprsRole.mod ||
+          role == XprsRole.admin ||
+          (invited && role == XprsRole.invited)) {
+        return true;
+      }
+      g = up[g];
+    }
+    return false;
   }
 
   /// Does this `t:moderate` belong to a group THIS station is part of?
@@ -818,7 +840,8 @@ class XprsGroups {
       final role = rosterOf(group).roles[me];
       return role == XprsRole.member ||
           role == XprsRole.mod ||
-          role == XprsRole.admin;
+          role == XprsRole.admin ||
+          _underOurs(group, me, parents());
     }
     // A group whose record we already keep is ours outright.
     if (_acts.containsKey(group) || _founding.containsKey(group)) return true;
