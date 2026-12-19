@@ -84,12 +84,106 @@ void main() {
     expect(XprsMailbox.instance.waitingCount, 1);
   });
 
-  test('a receipt before the archiver is back: nothing is sent', () async {
+  test('a message delivered before the archiver is back: its copy still goes',
+      () async {
     await XprsMailbox.instance.depositIfUnanswered(wire);
+    state = 'delivered';
+    inReach.add('X3HOME');
+    expect(await XprsMailbox.instance.flushWaiting(), 1,
+        reason: 'the archive keeps the conversation, delivered or not');
+    expect(gave, ['X3HOME']);
+  });
+
+  test('an ask answered before the archiver is back: nothing is sent',
+      () async {
+    const ask = 't:command f:X1ME d:X3FAR ts:2026-12-07_09:00:00 cmd:history';
+    await XprsMailbox.instance.depositIfUnanswered(ask);
     state = 'delivered';
     inReach.add('X3HOME');
     expect(await XprsMailbox.instance.flushWaiting(), 0);
     expect(gave, isEmpty);
+  });
+
+  group('every archive, delivered or not (2026-12-19)', () {
+    test('all of mine and all of theirs, no spare with a stranger', () async {
+      preferred = ['X3PHONE', 'X3HOME', 'X3WORK'];
+      recipientHolds = ['X3YOURS', 'X3HOME', 'X3YOURS2'];
+      nearby = ['X3CAFE'];
+      inReach = {'X3PHONE', 'X3HOME', 'X3WORK', 'X3YOURS', 'X3YOURS2', 'X3CAFE'};
+      state = 'delivered';
+      expect(await XprsMailbox.instance.depositCopies(wire), 5);
+      expect(gave,
+          ['X3PHONE', 'X3HOME', 'X3WORK', 'X3YOURS', 'X3YOURS2']);
+      expect(XprsMailboxCounters.depositTheirs, 2);
+    });
+
+    test('nothing answered and none of theirs known: one spare in reach',
+        () async {
+      inReach = {'X3HOME', 'X3CAFE', 'X3PARK'};
+      nearby = ['X3CAFE', 'X3PARK'];
+      expect(await XprsMailbox.instance.depositCopies(wire), 2);
+      expect(gave, ['X3HOME', 'X3CAFE']);
+    });
+
+    test('one of theirs out of reach is left to our archives', () async {
+      recipientHolds = ['X3YOURS'];
+      inReach = {'X3HOME'};
+      expect(await XprsMailbox.instance.depositCopies(wire), 1);
+      expect(gave, ['X3HOME']);
+      expect(XprsMailbox.instance.waitingCount, 0);
+    });
+
+    test('only with the archives I chose: none for theirs', () async {
+      recipientHolds = ['X3YOURS'];
+      inReach = {'X3HOME', 'X3YOURS'};
+      XprsMailbox.instance.onlyChosen = () => true;
+      state = 'delivered';
+      await XprsMailbox.instance.depositCopies(wire);
+      expect(gave, ['X3HOME']);
+    });
+
+    test('delivered on mobile data: the copies wait for Wi-Fi', () async {
+      var cellular = true;
+      XprsMailbox.instance.metered = () => cellular;
+      recipientHolds = ['X3YOURS'];
+      inReach = {'X3HOME', 'X3YOURS'};
+      state = 'delivered';
+      expect(await XprsMailbox.instance.depositCopies(wire), 0);
+      expect(gave, isEmpty);
+      expect(XprsMailbox.instance.waitingCount, 2);
+      expect(await XprsMailbox.instance.flushWaiting(), 0,
+          reason: 'still on mobile data');
+      cellular = false;
+      expect(await XprsMailbox.instance.flushWaiting(), 2);
+      expect(gave, ['X3HOME', 'X3YOURS']);
+    });
+
+    test('not answered on mobile data: the copies go at once', () async {
+      XprsMailbox.instance.metered = () => true;
+      inReach = {'X3HOME'};
+      expect(await XprsMailbox.instance.depositCopies(wire), 1);
+      expect(gave, ['X3HOME']);
+    });
+
+    test('a group post goes to nobody personal archives', () async {
+      // Group traffic (d:X5, folders included) is kept by the archives the
+      // group named, not by the writer or a member (10.9).
+      inReach = {'X3HOME', 'X3YOURS'};
+      recipientHolds = ['X3YOURS'];
+      XprsMailbox.instance.armDeposit(
+          't:message f:X1ME d:X5GRUP ts:2026-12-07_09:00:00 m:hello all');
+      XprsMailbox.instance.armDeposit('t:message f:X1ME d:X1YOU '
+          'ts:2026-12-07_09:00:00 m:carried via:X2KARMA');
+      await Future<void>.delayed(Duration.zero);
+      expect(gave, isEmpty);
+    });
+
+    test('a message is deposited as soon as it is sent', () async {
+      inReach = {'X3HOME'};
+      XprsMailbox.instance.armDeposit(wire);
+      await Future<void>.delayed(Duration.zero);
+      expect(gave, ['X3HOME']);
+    });
   });
 
   test('a copy waiting longer than three days is not sent', () async {

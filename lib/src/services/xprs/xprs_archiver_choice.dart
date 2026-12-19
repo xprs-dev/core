@@ -1,6 +1,6 @@
 /*
- * xprs_archiver_choice — the archiver a station leans on when its operator
- * named none.
+ * xprs_archiver_choice — the archivers a station leans on besides the ones
+ * its operator named.
  *
  * XPRS.md 12.3 leaves this open on purpose: "A station naming none MAY let one
  * be auto-selected, a volunteer advertising `serve:archive` that accepts it;
@@ -11,11 +11,11 @@
  * lock.
  *
  * The choice is deliberately dull. It is not a ranking of who is BEST — a
- * station cannot know that — it is a rule for picking one volunteer and
- * sticking with it, because the value of an archiver is entirely in being the
- * same one tomorrow. The rule, in order:
+ * station cannot know that — it is a rule for picking volunteers and
+ * sticking with them, because the value of an archiver is entirely in being
+ * the same one tomorrow. The rule, in order:
  *
- *   1. never ourselves, and never a group;
+ *   1. never ourselves, never this device's own `X3`, and never a group;
  *   2. it must claim `serve:archive` (24) in something we heard;
  *   3. an internet bearer beats a radio one — the point of leaning on an
  *      archiver is that it is there when we are not, and a station we only
@@ -24,19 +24,29 @@
  *   5. room for new stations (13.0.2), then what keeps it going (13.0.4:
  *      survives an outage, the uplink, an unlimited plan), from the cache
  *      of announcements (13.0.5);
- *   6. longest uptime where it is stated (10.6), then freshest.
+ *   6. measured speed (`bw:`, 13.0.5), then fewer Reticulum hops, then
+ *      less distance (`pos:` against this station's own place);
+ *   7. longest uptime where it is stated (10.6), then freshest.
+ *
+ * How many (2026-12-19). A person's words live on their device's own `X3`
+ * and on at least [XprsArchiverChoice.kAutoTarget] archives besides it, so
+ * three places hold everything. Archives the operator named count toward
+ * that; automatic picks fill what is left, and stand down when the operator
+ * names enough of their own.
  *
  * Keeping the choice is as important as making it: a station that re-picks
  * spreads its mail over every volunteer it ever heard, and none of them holds
- * the whole conversation. So an adopted archiver is NEVER replaced
- * automatically: not after a silence, not for a better one heard later. Only
- * the operator naming their own stands it down (12.3: "the depositor chooses
- * too"). A chosen archiver out of reach is not a reason to drop it: on the
- * road the copies go to the stations in reach as well (XprsMailbox, one more
- * archiver; every station met over Bluetooth), and the chosen one gets its
- * copy when it is back in reach. Replacing it on a silence once cost real
- * mail: the heard table starts empty at every start, and a desktop swapped
- * the archiver it had declared for one it could not reach (2026-12-07).
+ * the whole conversation. So an adopted archiver is not replaced for a better
+ * one heard later, nor after a short silence. A chosen archiver out of reach
+ * is not a reason to drop it: on the road the copies go to the stations in
+ * reach as well (XprsMailbox; every station met over Bluetooth), and the
+ * chosen one gets its copy when it is back in reach. Replacing it on a
+ * silence once cost real mail: the heard table starts empty at every start,
+ * and a desktop swapped the archiver it had declared for one it could not
+ * reach (2026-12-07). The one exception: an automatic pick not reachable for
+ * [XprsArchiverChoice.kReplaceAfter] while another archive of the list was
+ * is gone, and its place is filled. One the operator named is never
+ * replaced.
  */
 library;
 
@@ -49,6 +59,9 @@ class ArchiverOffer {
     this.uptimeS = 0,
     this.room = true,
     this.rank = 0,
+    this.bwBytesPerS = 0,
+    this.hops = 0,
+    this.metres,
   });
 
   final String callsign;
@@ -67,10 +80,42 @@ class ArchiverOffer {
   /// higher is better. Zero when nothing is known.
   final int rank;
 
+  /// `bw:`, its measured internet speed (13.0.5); 0 when not said.
+  final int bwBytesPerS;
+
+  /// Reticulum hops to it (1 = a neighbour); 0 when not known.
+  final int hops;
+
+  /// Metres from this station to where it says it is; null when either
+  /// place is unknown.
+  final int? metres;
+
   /// An archiver reached over the internet is one we can lean on while we are
   /// nowhere near it. A LAN peer is the same argument at village scale; a
   /// radio one is not, and is only ever a fallback.
   bool get offGrid => bearer == 'ble' || bearer == 'ble5' || bearer == 'lora';
+
+  /// Speed in steps, higher is better: unknown, under 1, 10, 100 Mbit/s,
+  /// more. Steps, so two archives a few percent apart do not reorder.
+  int get speedStep {
+    final b = bwBytesPerS;
+    if (b <= 0) return 0;
+    if (b < 125000) return 1;
+    if (b < 1250000) return 2;
+    if (b < 12500000) return 3;
+    return 4;
+  }
+
+  /// Distance in steps, lower is nearer: under 50 km, 500 km, 2000 km,
+  /// further, unknown.
+  int get distanceStep {
+    final m = metres;
+    if (m == null) return 4;
+    if (m < 50000) return 0;
+    if (m < 500000) return 1;
+    if (m < 2000000) return 2;
+    return 3;
+  }
 }
 
 class XprsArchiverChoice {
@@ -80,12 +125,35 @@ class XprsArchiverChoice {
   /// How stale a claim may be and still count as an offer.
   static const Duration kFreshFor = Duration(hours: 6);
 
-  int adopted = 0, dropped = 0, kept = 0;
+  /// Archives a person leans on besides their device's own `X3`.
+  static const int kAutoTarget = 2;
 
-  /// The volunteers worth a copy now, best first (rules 1 to 6 above).
+  /// How long an automatic pick may stay out of reach, while another archive
+  /// of the list is in reach, before its place is given to another.
+  static const Duration kReplaceAfter = Duration(days: 7);
+
+  int adopted = 0, dropped = 0, kept = 0, replaced = 0;
+
+  /// Best first: rules 3 and 5 to 7 above.
+  static int compare(ArchiverOffer a, ArchiverOffer b) {
+    if (a.offGrid != b.offGrid) return a.offGrid ? 1 : -1;
+    if (a.room != b.room) return a.room ? -1 : 1;
+    if (a.rank != b.rank) return b.rank.compareTo(a.rank);
+    if (a.speedStep != b.speedStep) return b.speedStep.compareTo(a.speedStep);
+    final ah = a.hops <= 0 ? 99 : a.hops, bh = b.hops <= 0 ? 99 : b.hops;
+    if (ah != bh) return ah.compareTo(bh);
+    if (a.distanceStep != b.distanceStep) {
+      return a.distanceStep.compareTo(b.distanceStep);
+    }
+    if (a.uptimeS != b.uptimeS) return b.uptimeS.compareTo(a.uptimeS);
+    return b.lastHeardMs.compareTo(a.lastHeardMs);
+  }
+
+  /// The volunteers worth a copy now, best first (rules 1 to 7 above), each
+  /// callsign once (its best sighting).
   ///
-  /// Shared by the choice of the one archiver this station leans on and by
-  /// the one extra copy XprsMailbox leaves with a station in reach.
+  /// Shared by the choice of the archivers this station leans on and by the
+  /// spare copy XprsMailbox leaves with a station in reach.
   static List<ArchiverOffer> ranked(
     List<ArchiverOffer> offers, {
     required String selfBase,
@@ -98,15 +166,12 @@ class XprsArchiverChoice {
             o.callsign.trim().toUpperCase() != self &&
             nowMs - o.lastHeardMs <= kFreshFor.inMilliseconds)
           o,
+    ]..sort(compare);
+    final seen = <String>{};
+    return [
+      for (final o in fresh)
+        if (seen.add(o.callsign.trim().toUpperCase())) o,
     ];
-    fresh.sort((a, b) {
-      if (a.offGrid != b.offGrid) return a.offGrid ? 1 : -1;
-      if (a.room != b.room) return a.room ? -1 : 1;
-      if (a.rank != b.rank) return b.rank.compareTo(a.rank);
-      if (a.uptimeS != b.uptimeS) return b.uptimeS.compareTo(a.uptimeS);
-      return b.lastHeardMs.compareTo(a.lastHeardMs);
-    });
-    return fresh;
   }
 
   /// Pick one volunteer, or null when none qualifies.
@@ -126,46 +191,124 @@ class XprsArchiverChoice {
     return r.isEmpty ? null : r.first.callsign.trim().toUpperCase();
   }
 
-  /// Apply [pick] to this station's configuration.
+  /// The automatic picks after this round, in the order they were adopted.
   ///
-  /// Returns the callsign now in force, or null when the station has (and
-  /// should have) none. Does nothing at all when the operator named an
-  /// archiver — an explicit choice is never second-guessed — or when they
-  /// turned auto-selection off.
-  String? reconsider({
+  /// [named] are the operator's own (never touched here), [adoptedNow] the
+  /// picks of earlier rounds. Picks fill [target] places together with
+  /// [named]. A pick more than needed stands down, the newest first. A pick
+  /// not reachable for [kReplaceAfter] while another archive of the list is
+  /// reachable now goes ([lastReachMs]: when each was last reachable; absent
+  /// means not known yet, which is never a reason to drop one). [exclude]
+  /// is never picked (this device's own `X3`).
+  static List<String> fill(
+    List<ArchiverOffer> offers, {
+    required String selfBase,
+    required int nowMs,
+    required List<String> named,
+    required List<String> adoptedNow,
+    Map<String, int> lastReachMs = const {},
+    Set<String> exclude = const {},
+    int target = kAutoTarget,
+  }) {
+    String up(String c) => c.trim().toUpperCase();
+    final self = up(selfBase);
+    final ex = {self, for (final c in exclude) up(c)};
+    final namedU = <String>[];
+    for (final c in named.map(up)) {
+      if (c.isNotEmpty && !ex.contains(c) && !namedU.contains(c)) {
+        namedU.add(c);
+      }
+    }
+    final need = target - namedU.length;
+    final keep = <String>[];
+    for (final c in adoptedNow.map(up)) {
+      if (c.isEmpty ||
+          ex.contains(c) ||
+          namedU.contains(c) ||
+          keep.contains(c)) {
+        continue;
+      }
+      keep.add(c);
+    }
+    bool reachableNow(String c) {
+      final at = lastReachMs[c];
+      return at != null && nowMs - at < kFreshFor.inMilliseconds;
+    }
+
+    keep.removeWhere((c) {
+      final at = lastReachMs[c];
+      if (at == null || nowMs - at <= kReplaceAfter.inMilliseconds) {
+        return false;
+      }
+      return [...namedU, ...keep].any((o) => o != c && reachableNow(o));
+    });
+    while (keep.length > (need < 0 ? 0 : need)) {
+      keep.removeLast();
+    }
+    if (keep.length < need) {
+      for (final o in ranked(offers, selfBase: self, nowMs: nowMs)) {
+        if (keep.length >= need) break;
+        final c = up(o.callsign);
+        if (ex.contains(c) || namedU.contains(c) || keep.contains(c)) continue;
+        if (!o.room) continue; // room:no takes no new stations (13.0.2)
+        keep.add(c);
+      }
+    }
+    return keep;
+  }
+
+  /// Apply [fill] to this station's configuration.
+  ///
+  /// [configured] are the archivers the operator named (the adopted ones
+  /// left out), [adoptedNow] the automatic picks in force. Calls [adopt]
+  /// with the new picks when they changed. Returns the whole list in force,
+  /// the operator's first. With auto-selection off, the picks stand down.
+  List<String> reconsider({
     required List<ArchiverOffer> offers,
     required String selfBase,
     required bool autoEnabled,
     required List<String> configured,
-    required String? adoptedNow,
-    required void Function(String? callsign) adopt,
+    required List<String> adoptedNow,
+    required void Function(List<String> adopted) adopt,
+    Map<String, int> lastReachMs = const {},
+    Set<String> exclude = const {},
+    int target = kAutoTarget,
     int? nowMs,
   }) {
-    final explicit = configured
-        .map((c) => c.trim().toUpperCase())
-        .where((c) => c.isNotEmpty && c != adoptedNow?.toUpperCase())
-        .toList();
-    if (!autoEnabled || explicit.isNotEmpty) {
-      if (adoptedNow != null) {
-        // The operator has spoken since we adopted one; stand down.
-        adopt(null);
-        dropped++;
-      }
-      return explicit.isEmpty ? null : explicit.first;
+    String up(String c) => c.trim().toUpperCase();
+    final named = <String>[];
+    for (final c in configured.map(up)) {
+      if (c.isNotEmpty && !named.contains(c)) named.add(c);
     }
+    final before = [
+      for (final c in adoptedNow.map(up))
+        if (c.isNotEmpty) c,
+    ];
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    final choice =
-        pick(offers, selfBase: selfBase, nowMs: now, current: adoptedNow);
-    if (choice == adoptedNow) {
-      if (choice != null) kept++;
-      return choice;
+    final after = autoEnabled
+        ? fill(offers,
+            selfBase: selfBase,
+            nowMs: now,
+            named: named,
+            adoptedNow: before,
+            lastReachMs: lastReachMs,
+            exclude: exclude,
+            target: target)
+        : const <String>[];
+    var same = before.length == after.length;
+    for (var i = 0; same && i < after.length; i++) {
+      same = before[i] == after[i];
     }
-    adopt(choice);
-    if (choice == null) {
-      dropped++;
+    if (same) {
+      if (after.isNotEmpty) kept++;
     } else {
-      adopted++;
+      final gone = before.where((c) => !after.contains(c)).length;
+      final added = after.where((c) => !before.contains(c)).length;
+      dropped += gone;
+      adopted += added;
+      if (gone > 0 && added > 0) replaced += gone < added ? gone : added;
+      adopt(after);
     }
-    return choice;
+    return [...named, ...after.where((c) => !named.contains(c))];
   }
 }

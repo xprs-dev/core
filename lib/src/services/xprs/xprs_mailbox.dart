@@ -63,6 +63,7 @@ class XprsMailboxCounters {
   static int asksSuperseded = 0;
   static int receiptsExpired = 0;
   static int depositExtra = 0;
+  static int depositTheirs = 0;
   static int depositWaiting = 0;
   static int depositLate = 0;
 
@@ -79,6 +80,7 @@ class XprsMailboxCounters {
         'asksSuperseded': asksSuperseded,
         'receiptsExpired': receiptsExpired,
         'depositExtra': depositExtra,
+        'depositTheirs': depositTheirs,
         'depositWaiting': depositWaiting,
         'depositLate': depositLate,
       };
@@ -87,7 +89,7 @@ class XprsMailboxCounters {
     deposited = depositFailed = depositSkipped = depositNoArchiver = 0;
     declared = receiptsToHolders = sweepDelivered = sweepSkipped = 0;
     asksHandedOver = asksSuperseded = receiptsExpired = 0;
-    depositExtra = depositWaiting = depositLate = 0;
+    depositExtra = depositTheirs = depositWaiting = depositLate = 0;
   }
 }
 
@@ -153,6 +155,13 @@ class XprsMailbox {
   /// LAN), best first: the ones a travelling station can leave one more
   /// copy with when its own are out of reach.
   List<String> Function()? nearbyArchivers;
+
+  /// On a link somebody pays for by the megabyte now. Null answers no.
+  bool Function()? metered;
+
+  /// The person keeps their words only with the archives they chose
+  /// (`xprsOnlyChosenArchivers`): no copy for the recipient's archives.
+  bool Function()? onlyChosen;
 
   /// The clock, for the age of a copy still waiting for its archiver.
   int Function() nowMs = () => DateTime.now().millisecondsSinceEpoch;
@@ -227,9 +236,21 @@ class XprsMailbox {
     if (!worthKeeping(p)) return;
     final id = xprsIdentifier(p);
     if (_armed.containsKey(id) || _deposited.contains(id)) return;
+    // What a person says to a person (2026-12-19): every archive of the
+    // writer, and every archive the recipient declared, gets a copy now,
+    // delivered or not, so each of them holds the whole conversation. On a
+    // metered link the copy waits the [depositAfter] window: unanswered it
+    // goes then (the sender may be leaving), answered it waits for a link
+    // that is not metered ([flushWaiting]).
+    if (worthCarrying(p) && !(metered?.call() ?? false)) {
+      unawaited(depositCopies(wire, id: id));
+      return;
+    }
     _armed[id] = Timer(depositAfter, () {
       _armed.remove(id);
-      unawaited(depositIfUnanswered(wire, id: id));
+      unawaited(worthCarrying(p)
+          ? depositCopies(wire, id: id)
+          : depositIfUnanswered(wire, id: id));
     });
   }
 
@@ -287,9 +308,23 @@ class XprsMailbox {
     return true;
   }
 
-  /// The deposit itself. Public so a station that knows it has no path can
-  /// deposit at once rather than wait out the window.
-  Future<int> depositIfUnanswered(String wire, {String? id}) async {
+  /// The deposit for an ask or another packet between two stations: only
+  /// when nothing answered it inside the window. Public so a station that
+  /// knows it has no path can deposit at once rather than wait out the
+  /// window.
+  Future<int> depositIfUnanswered(String wire, {String? id}) =>
+      _deposit(wire, id: id, keepAnswered: false);
+
+  /// The deposit for what a person says to a person ([worthCarrying]):
+  /// delivered or not, every archive of the writer and every archive the
+  /// recipient declared gets a copy, so all of them hold the same
+  /// conversation (2026-12-19). Answered already on a metered link: the
+  /// copies wait for a link that is not ([flushWaiting]).
+  Future<int> depositCopies(String wire, {String? id}) =>
+      _deposit(wire, id: id, keepAnswered: true);
+
+  Future<int> _deposit(String wire,
+      {String? id, required bool keepAnswered}) async {
     final p = XprsPacket.parse(wire);
     if (p == null) return 0;
     final ident = id ?? xprsIdentifier(p);
@@ -297,20 +332,14 @@ class XprsMailbox {
       XprsMailboxCounters.depositSkipped++;
       return 0;
     }
-    final state = outboxState?.call(ident);
-    if (state != null && state != 'sent') {
+    final answered = _answered(ident);
+    if (answered && !keepAnswered) {
       // Delivered or read: the copy would be spent on a message that arrived.
       XprsMailboxCounters.depositSkipped++;
       return 0;
     }
-    // Not ours to track in the outbox (a served visitor's packet): the
-    // custody store knows whether a verified receipt for it was heard inside
-    // the window, and a receipt cancels the deposit exactly as an outbox
-    // state would.
-    if (state == null && (receiptSeen?.call(ident) ?? false)) {
-      XprsMailboxCounters.depositSkipped++;
-      return 0;
-    }
+    // Answered on a metered link: the record can wait for Wi-Fi.
+    final later = answered && (metered?.call() ?? false);
     final self = (selfCallsign?.call() ?? '').trim().toUpperCase();
     final dest = (p['d'] ?? '').trim().toUpperCase();
     bool fit(String c) => c.isNotEmpty && c != self && c != dest;
@@ -327,8 +356,8 @@ class XprsMailbox {
     // ends up holding the whole conversation.
     for (final a in preferred) {
       if (ledger.has(ident, a)) continue;
-      if (!(canHand?.call(a) ?? true)) {
-        _wait(a, ident, wire);
+      if (later || !(canHand?.call(a) ?? true)) {
+        _wait(a, ident, wire, unmetered: later);
         waiting++;
         continue;
       }
@@ -340,32 +369,64 @@ class XprsMailbox {
       }
     }
 
-    // 2. ONE more copy, with a station in reach now: the recipient's own
-    // mailbox first (9.12: it is where they look), then the best archiver
-    // heard. On the road the chosen archivers are often out of reach and
-    // these are what keeps the message; at home they are a spare. One, and
-    // only one, because every copy is somebody else's bandwidth.
+    // 2. The recipient's own archives (9.12: it is where they look). For
+    // what a person says, every one they declared (2026-12-19): their
+    // mailbox is all of them, not the first. One out of reach is left to
+    // our own archives, which hand held mail to the recipient's declared
+    // mailboxes (12.8.1 step 1). Not for a person who keeps their words
+    // only with the archives they chose.
     final seen = {...preferred};
-    for (final c in [
-      ...?holdersOf?.call(dest),
-      ...?nearbyArchivers?.call(),
-    ]) {
+    final theirs = keepAnswered && !(onlyChosen?.call() ?? false)
+        ? (holdersOf?.call(dest) ?? const <String>[])
+        : const <String>[];
+    for (final c in theirs) {
       final e = c.trim().toUpperCase();
       if (!fit(e) || !seen.add(e) || !xprsAddressesStation(e)) continue;
       if (ledger.has(ident, e)) {
-        extra = 1; // given already
-        break;
+        extra++;
+        continue;
+      }
+      if (later) {
+        _wait(e, ident, wire, unmetered: true);
+        waiting++;
+        continue;
       }
       if (!(canHand?.call(e) ?? true)) continue;
       if (await _give(e, ident, wire, p.type, dest)) {
         sent++;
-        extra = 1;
-        XprsMailboxCounters.depositExtra++;
-        break;
+        extra++;
+        XprsMailboxCounters.depositTheirs++;
       }
     }
 
-    if (preferred.isEmpty && extra == 0 && sent == 0) {
+    // 3. ONE more copy, with a station in reach now, while nothing answered
+    // and none of the recipient's archives took one: the recipient's first
+    // mailbox (an ask's case), then the best archiver heard. On the road the
+    // chosen archivers are often out of reach and this is what keeps the
+    // message; at home it is a spare. One, because every copy is somebody
+    // else's bandwidth.
+    if (!answered && extra == 0) {
+      for (final c in [
+        if (!keepAnswered) ...?holdersOf?.call(dest),
+        ...?nearbyArchivers?.call(),
+      ]) {
+        final e = c.trim().toUpperCase();
+        if (!fit(e) || !seen.add(e) || !xprsAddressesStation(e)) continue;
+        if (ledger.has(ident, e)) {
+          extra = 1; // given already
+          break;
+        }
+        if (!(canHand?.call(e) ?? true)) continue;
+        if (await _give(e, ident, wire, p.type, dest)) {
+          sent++;
+          extra = 1;
+          XprsMailboxCounters.depositExtra++;
+          break;
+        }
+      }
+    }
+
+    if (preferred.isEmpty && extra == 0 && sent == 0 && waiting == 0) {
       XprsMailboxCounters.depositNoArchiver++;
       return 0;
     }
@@ -374,8 +435,8 @@ class XprsMailbox {
       XprsMailboxCounters.deposited += sent;
       LogService.instance.add(
           'Mailbox: ${p.type} for $dest left with $sent station(s)'
-          '${waiting > 0 ? ", $waiting chosen archiver(s) out of reach for now" : ""}'
-          ' — no receipt after ${depositAfter.inSeconds}s (12.7)');
+          '${waiting > 0 ? ", $waiting waiting for reach or Wi-Fi" : ""}'
+          '${keepAnswered ? " (a copy for every archive, 12.8.3)" : " — no answer after ${depositAfter.inSeconds}s (12.7)"}');
     }
     return sent;
   }
@@ -409,20 +470,22 @@ class XprsMailbox {
 
   // ── copies waiting for a chosen archiver to come back in reach ───────────
 
-  /// Copies owed to a chosen archiver that was out of reach, by archiver.
-  /// Bounded: past [waitingMax] the oldest goes, and a copy older than
-  /// [waitingMaxAge] or already answered by a receipt is not sent.
-  final Map<String, List<(String, String, int)>> _waiting = {};
-  static const int waitingMax = 64;
+  /// Copies owed to an archive that was out of reach, or that wait for a
+  /// link that is not metered, by archive. Bounded: past [waitingMax] the
+  /// oldest goes, and a copy older than [waitingMaxAge] is not sent. A copy
+  /// of an ask answered meanwhile is not sent either; a copy of what a
+  /// person said is (the archive keeps the conversation, delivered or not).
+  final Map<String, List<(String, String, int, bool)>> _waiting = {};
+  static const int waitingMax = 512;
   static const Duration waitingMaxAge = Duration(days: 3);
   int _waitingCount = 0;
 
   int get waitingCount => _waitingCount;
 
-  void _wait(String a, String ident, String wire) {
+  void _wait(String a, String ident, String wire, {bool unmetered = false}) {
     final list = _waiting.putIfAbsent(a, () => []);
     if (list.any((e) => e.$1 == ident)) return;
-    list.add((ident, wire, nowMs()));
+    list.add((ident, wire, nowMs(), unmetered));
     _waitingCount++;
     XprsMailboxCounters.depositWaiting++;
     while (_waitingCount > waitingMax) {
@@ -447,23 +510,33 @@ class XprsMailbox {
   Future<int> flushWaiting() async {
     if (_waitingCount == 0) return 0;
     final now = nowMs();
+    final onMetered = metered?.call() ?? false;
+    bool stale((String, String, int, bool) e) {
+      if (now - e.$3 > waitingMaxAge.inMilliseconds) return true;
+      // An ask answered meanwhile is spent; what a person said is kept.
+      final p = XprsPacket.parse(e.$2);
+      return p != null && !worthCarrying(p) && _answered(e.$1);
+    }
+
     var sent = 0;
     for (final a in _waiting.keys.toList()) {
       final list = _waiting[a]!;
+      final before = list.length;
+      list.removeWhere(stale);
+      _waitingCount -= before - list.length;
       if (!(canHand?.call(a) ?? true)) {
-        // Still away: only age out what is too old to be worth it.
-        final before = list.length;
-        list.removeWhere((e) =>
-            now - e.$3 > waitingMaxAge.inMilliseconds || _answered(e.$1));
-        _waitingCount -= before - list.length;
         if (list.isEmpty) _waiting.remove(a);
-        continue;
+        continue; // still away
       }
-      _waiting.remove(a);
-      _waitingCount -= list.length;
-      for (final (ident, wire, at) in list) {
-        if (now - at > waitingMaxAge.inMilliseconds) continue;
-        if (_answered(ident) || XprsCopyLedger.instance.has(ident, a)) continue;
+      final go = [
+        for (final e in list)
+          if (!(e.$4 && onMetered)) e,
+      ];
+      list.removeWhere((e) => go.contains(e));
+      _waitingCount -= go.length;
+      if (list.isEmpty) _waiting.remove(a);
+      for (final (ident, wire, _, _) in go) {
+        if (XprsCopyLedger.instance.has(ident, a)) continue;
         final p = XprsPacket.parse(wire);
         if (p == null) continue;
         final dest = (p['d'] ?? '').trim().toUpperCase();
@@ -701,6 +774,8 @@ class XprsMailbox {
     _sweeping = false;
     canHand = null;
     nearbyArchivers = null;
+    metered = null;
+    onlyChosen = null;
     nowMs = () => DateTime.now().millisecondsSinceEpoch;
   }
 }

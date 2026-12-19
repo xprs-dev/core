@@ -1310,9 +1310,7 @@ class MeshService {
         // What we adopted last time we ran. Restored BEFORE the first
         // reconsider, or that reconsider reads our own adoption as the
         // operator's choice and stands itself down.
-        _adoptedArchiver = (prefs.xprsArchiverAdopted).trim().isEmpty
-            ? null
-            : prefs.xprsArchiverAdopted.trim().toUpperCase();
+        _adoptedArchivers = prefs.xprsArchiversAdopted;
         // ── The archiver in the middle (12.7, 12.8.1) ────────────────────
         //
         // Three joins, and the message that started this was lost because none
@@ -1454,7 +1452,22 @@ class MeshService {
           ..canHand = XprsPublisher.instance.canHandTo
           // A person who keeps their words only with the archivers they
           // chose leaves no spare copy with whoever is in reach.
-          ..nearbyArchivers = _spareArchivers;
+          ..nearbyArchivers = _spareArchivers
+          ..onlyChosen = (() =>
+              PreferencesService.instanceSync?.xprsOnlyChosenArchivers ?? false)
+          // Mobile data: copies of a message already delivered wait for a
+          // link that is not metered (the device's own X3 holds it).
+          ..metered = (() =>
+              CapacityGovernor.instance.netKind.value == NetKind.cellular);
+        // Off mobile data: what waited for it goes now. Once per process.
+        if (!_unmeteredHooked) {
+          _unmeteredHooked = true;
+          CapacityGovernor.instance.netKind.addListener(() {
+            if (CapacityGovernor.instance.netKind.value != NetKind.cellular) {
+              unawaited(XprsMailbox.instance.flushWaiting());
+            }
+          });
+        }
         MeshStore.instance.mayMule = _mayMule;
         MeshStore.instance.handedTo = XprsCopyLedger.instance.has;
         XprsMailbox.instance
@@ -3114,7 +3127,14 @@ class MeshService {
       // joins are actually happening. A message that quietly went nowhere is
       // the whole subject, so it has to be a number and not a log line.
       'archiver': PreferencesService.instanceSync?.xprsArchivers ?? const [],
-      'archiverAdopted': _adoptedArchiver ?? '',
+      'archiverAdopted': _adoptedArchivers.join(','),
+      'archiverChoice': {
+        'adopted': XprsArchiverChoice.instance.adopted,
+        'dropped': XprsArchiverChoice.instance.dropped,
+        'replaced': XprsArchiverChoice.instance.replaced,
+        'kept': XprsArchiverChoice.instance.kept,
+        'target': XprsArchiverChoice.kAutoTarget,
+      },
       // Who is volunteering, as this station heard it. Empty here with a
       // volunteer on the air means the claim never reached the station table,
       // which is a different fault from "nobody offered".
@@ -3128,10 +3148,14 @@ class MeshService {
     });
   }
 
-  /// The archiver this station adopted for itself, so it can be told apart
-  /// from one the operator named (12.3: an explicit choice is never
-  /// second-guessed) and stood down the moment they name one.
-  String? _adoptedArchiver;
+  /// The archivers this station adopted for itself, in the order adopted, so
+  /// they can be told apart from the ones the operator named (12.3: an
+  /// explicit choice is never second-guessed) and stand down when the
+  /// operator names enough of their own.
+  List<String> _adoptedArchivers = const [];
+
+  /// The flush on leaving mobile data is hooked once per process.
+  bool _unmeteredHooked = false;
 
   /// Who this station leans on, reconsidered from what it has heard.
   ///
@@ -3223,24 +3247,64 @@ class MeshService {
   /// (xprsArchiversHeard). A desktop with no radio hears no serve:archive at
   /// all, and a relay announcement alone once had a fresh station lean on a
   /// gone archiver for hours.
+  ///
+  /// Also the archivers known only from their announcements (13.0.5) that
+  /// this station can address now: an internet-only phone hears few in
+  /// earshot, and the choice of three places needs more than one to choose
+  /// from (2026-12-19). Each offer carries what ranks it besides the
+  /// conditions: `bw:`, the Reticulum hops to it and how far away it says
+  /// it is from where this station last was.
   List<ArchiverOffer> _archiverOffers(int now) {
     final known = _knownArchivers(now);
-    return [
+    final here = _ownPlace(now);
+    final rns = RnsService.instance;
+    ArchiverOffer offer(String call, int lastMs, String bearer, int uptimeS) {
+      final c = NostrCrypto.bareCallsign(call).trim().toUpperCase();
+      final k = known[c];
+      final hops = (rns.announcedVia(c)?['hops'] as int?) ?? 0;
+      return ArchiverOffer(
+        callsign: c,
+        lastHeardMs: lastMs,
+        bearer: bearer,
+        uptimeS: uptimeS,
+        room: k?.room ?? true,
+        rank: k?.rank ?? 0,
+        bwBytesPerS: k?.bwBytesPerS ?? 0,
+        hops: hops,
+        metres: k?.metresFrom(here),
+      );
+    }
+
+    final out = [
       for (final h in xprsArchiversHeard())
-        () {
-          final k = known[NostrCrypto.bareCallsign(h.callsign)
-              .trim()
-              .toUpperCase()];
-          return ArchiverOffer(
-            callsign: NostrCrypto.bareCallsign(h.callsign),
-            lastHeardMs: h.lastMs,
-            bearer: h.bearer,
-            uptimeS: h.uptimeS,
-            room: k?.room ?? true,
-            rank: k?.rank ?? 0,
-          );
-        }(),
+        offer(h.callsign, h.lastMs, h.bearer, h.uptimeS),
     ];
+    final heard = {for (final o in out) o.callsign};
+    for (final k in known.values) {
+      final c = k.callsign.trim().toUpperCase();
+      if (k.stale || heard.contains(c)) continue;
+      if (!XprsPublisher.instance.canHandTo(c) &&
+          rns.lxmfDestForCallsign(c).isEmpty &&
+          !rns.isWappStation(c)) {
+        continue;
+      }
+      out.add(offer(c, k.announcedMs, 'rns', xprsUptimeSeconds(k.uptime)));
+    }
+    return out;
+  }
+
+  /// Where this station last was, for the distance to an archiver: the
+  /// kept fix while it is under a week old, else the place its owner typed.
+  ({double lat, double lon})? _ownPlace(int now) {
+    final pos = XprsSharedPosition.instance;
+    final fix = pos.loadFix();
+    if (fix.latLon.isNotEmpty &&
+        now - fix.ms <= XprsSharedPosition.lastFixMaxAge.inMilliseconds) {
+      final p = xprsParseLatLon(fix.latLon);
+      if (p != null) return p;
+    }
+    final typed = pos.fixed();
+    return typed.isEmpty ? null : xprsParseLatLon(typed);
   }
 
   /// May our own mail [key] go to [peer], a station met over Bluetooth that
@@ -3316,36 +3380,85 @@ class MeshService {
     final self = NostrCrypto.bareCallsign(tableCallsign);
     final now = DateTime.now().millisecondsSinceEpoch;
     final offers = _archiverOffers(now);
-    // What the operator configured, minus whatever WE adopted last time — an
-    // adopted archiver is written to the same list so every reader (the
-    // deposit, the mailbox declaration, the gossip ask) sees one list.
+    // What the operator configured, minus whatever WE adopted — an adopted
+    // archiver is written to the same list so every reader (the deposit,
+    // the mailbox declaration, the gossip ask) sees one list.
+    final adoptedNow = _adoptedArchivers;
     final configured = [
       for (final c in prefs.xprsArchivers)
-        if (c.trim().toUpperCase() != _adoptedArchiver) c,
+        if (!adoptedNow.contains(c.trim().toUpperCase())) c,
     ];
     final before = prefs.xprsArchivers;
+    final reach = _noteArchiverReach(
+        prefs, [...configured, ...adoptedNow], offers, now);
+    final dev = DeviceIdentity.instance;
     XprsArchiverChoice.instance.reconsider(
       offers: offers,
       selfBase: self,
       autoEnabled: prefs.xprsArchiverAuto,
       configured: configured,
-      adoptedNow: _adoptedArchiver,
+      adoptedNow: adoptedNow,
+      lastReachMs: reach,
+      // This device's own X3 keeps everything already: it is the archive
+      // the list is in addition to.
+      exclude: {if (dev.ready) dev.callsign},
       nowMs: now,
-      adopt: (call) {
-        _adoptedArchiver = call;
+      adopt: (calls) {
+        final gone = adoptedNow.where((c) => !calls.contains(c)).toList();
+        final added = calls.where((c) => !adoptedNow.contains(c)).toList();
+        _adoptedArchivers = List.unmodifiable(calls);
         // Persisted, or a restart turns an ADOPTED archiver into what looks
-        // like the operator's own choice: it would then never be reconsidered,
-        // and a volunteer that went away for good would be leaned on for ever.
-        prefs.xprsArchiverAdopted = call ?? '';
+        // like the operator's own choice: it would then never be
+        // reconsidered, and a volunteer that went away for good would be
+        // leaned on for ever.
+        prefs.xprsArchiversAdopted = calls;
         final list = [...configured];
-        if (call != null && !list.contains(call)) list.add(call);
+        for (final c in calls) {
+          if (!list.contains(c)) list.add(c);
+        }
         prefs.xprsArchivers = list;
-        LogService.instance.add(call == null
-            ? 'Archiver: stood down the adopted one — the operator named their own'
-            : 'Archiver: adopted $call, the volunteer this station can hear (12.3)');
+        LogService.instance.add('Archiver: '
+            '${added.isEmpty ? "" : "adopted ${added.join(",")} "}'
+            '${gone.isEmpty ? "" : "stood down ${gone.join(",")} "}'
+            '(${list.length} chosen, ${XprsArchiverChoice.kAutoTarget} '
+            'wanted besides this device, 12.3)');
       },
     );
     archiversSet(before, prefs.xprsArchivers);
+  }
+
+  /// When each archiver of the list was last reachable, kept across
+  /// restarts (XprsArchiverChoice.kReplaceAfter). Reachable: heard fresh as
+  /// an offer, or a directed lane to it now. Written at most once an hour
+  /// per archiver, and when one joins or leaves the list.
+  Map<String, int> _noteArchiverReach(PreferencesService prefs,
+      List<String> list, List<ArchiverOffer> offers, int now) {
+    final was = prefs.xprsArchiverReachMs;
+    final out = <String, int>{};
+    var changed = false;
+    for (final raw in list) {
+      final c = raw.trim().toUpperCase();
+      if (c.isEmpty || out.containsKey(c)) continue;
+      final heard = offers.any((o) =>
+          o.callsign.trim().toUpperCase() == c &&
+          now - o.lastHeardMs < XprsArchiverChoice.kFreshFor.inMilliseconds);
+      final prev = was[c];
+      if (heard || XprsPublisher.instance.canHandTo(c)) {
+        if (prev == null ||
+            now - prev > const Duration(hours: 1).inMilliseconds) {
+          out[c] = now;
+          changed = true;
+        } else {
+          out[c] = prev;
+        }
+      } else {
+        // First seen in the list: its week starts now.
+        out[c] = prev ?? now;
+        if (prev == null) changed = true;
+      }
+    }
+    if (changed || out.length != was.length) prefs.xprsArchiverReachMs = out;
+    return out;
   }
 
   /// The person's other devices (XprsOwnDevices): their words kept here,

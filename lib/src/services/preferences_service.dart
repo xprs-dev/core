@@ -541,6 +541,33 @@ class PreferencesService {
   String get xprsArchiverAdopted => _prefs.getString('xprs.archiverAdopted') ?? '';
   set xprsArchiverAdopted(String v) => _prefs.setString('xprs.archiverAdopted', v);
 
+  /// [xprsArchiverAdopted] as a list, in the order they were adopted (one
+  /// value before 2026-12-19, a comma list since: XprsArchiverChoice.fill).
+  List<String> get xprsArchiversAdopted => [
+        for (final c in xprsArchiverAdopted.split(','))
+          if (c.trim().isNotEmpty) c.trim().toUpperCase(),
+      ];
+  set xprsArchiversAdopted(List<String> v) => xprsArchiverAdopted = v.join(',');
+
+  /// When each adopted archiver was last reachable (epoch ms), so one gone
+  /// for a week can be replaced (XprsArchiverChoice.kReplaceAfter). Kept
+  /// across restarts: the heard table starts empty at every start.
+  Map<String, int> get xprsArchiverReachMs {
+    final raw = _prefs.getString('xprs.archiverReachMs') ?? '';
+    final out = <String, int>{};
+    for (final kv in raw.split(',')) {
+      final i = kv.indexOf('=');
+      if (i <= 0) continue;
+      final ms = int.tryParse(kv.substring(i + 1));
+      if (ms != null) out[kv.substring(0, i)] = ms;
+    }
+    return out;
+  }
+
+  set xprsArchiverReachMs(Map<String, int> v) => _prefs.setString(
+      'xprs.archiverReachMs',
+      [for (final e in v.entries) '${e.key}=${e.value}'].join(','));
+
   bool get xprsArchiverAuto => _prefs.getBool('xprs.archiverAuto') ?? true;
   set xprsArchiverAuto(bool v) => _prefs.setBool('xprs.archiverAuto', v);
 

@@ -254,9 +254,21 @@ into a device. Use it rather than reading advert bytes yourself.
 
 `XprsStationPolicy` (what a station airs about itself, each builder returning
 the unsigned wire or null when it does not fit 250 bytes), `XprsArchivePolicy`
-(what is kept and for whom), `XprsArchiverChoice` (which archive to lean on),
-`XprsCadence` (how often to ask it), `XprsOwnedStations` (stations an operator
-owns).
+(what is kept and for whom), `XprsArchiverChoice` (which archives to lean
+on: `fill` keeps the picks and tops them up to `kAutoTarget` besides the
+named ones, `ranked`/`compare` order any list of `ArchiverOffer`s by bearer,
+room, conditions, `bw:`, hops and distance, so a new "best archive for X"
+reuses it), `XprsCadence` (how often to ask it), `XprsOwnedStations`
+(stations an operator owns).
+
+### Every archive of both people — `XprsMailbox.depositCopies`
+
+What a person says to a person goes to every archive the writer chose and
+every archive the recipient declared, delivered or not; `depositIfUnanswered`
+is the older rule for asks. Anything else that must reach "all the places
+that keep this person" calls one of the two, never a loop of its own: the
+copy ledger, the waiting list (out of reach, or waiting for Wi-Fi) and the
+counters come with it.
 
 ### Who may use this archive — `XprsArchiverAccess.admits` / `admitsTraffic`
 
