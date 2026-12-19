@@ -169,7 +169,13 @@ class XprsHistoryServer {
   /// (XprsArchiverAccess).
   int refusedClosed = 0;
 
+  /// Records served to another holder of the same people (12.9.9), and the
+  /// partners this station keeps in step with.
+  int coHeldServed = 0;
+
   Map<String, dynamic> statusJson() => {
+        'coHeldServed': coHeldServed,
+        'partners': XprsArchive.instance.partners(max: 8),
         // Who answers as the archiver: the device's X3 where the install has
         // one; asks to the person's X1 are still served for old choosers.
         'archiver': XprsArchive.instance.archiverName,
@@ -1071,6 +1077,34 @@ class XprsHistoryServer {
           ])
           ..sort((a, b) =>
               ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
+      }
+    }
+    // The other holder of the same people (12.9.9): somebody who named both
+    // this station and the asker as their archives is served to the asker,
+    // their words and their mail, public archiver or not. Their own signed
+    // declaration is the permission, so a station they did not name, or
+    // dropped from their newest one, gets nothing of it. Each row still
+    // verifies on its author's key and passes the asker's own admission.
+    if (!servingRoom && onlyBase.isEmpty) {
+      final shared = archive.sharedWith(from, nowMs: now);
+      if (shared.isNotEmpty) {
+        final have = {for (final r in raw) r['id']};
+        final before = raw.length;
+        raw
+          ..addAll([
+            for (final r in archive.query(
+                sinceMs: sinceMs,
+                untilMs: untilMs,
+                types: kinds,
+                about: shared,
+                limit: size + 1))
+              if (have.add(r['id'])) r
+          ])
+          ..sort((a, b) =>
+              ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
+        if (raw.length > before) {
+          coHeldServed += raw.length - before;
+        }
       }
     }
     // A file this station holds the bytes of is served with its author's

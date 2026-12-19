@@ -113,6 +113,11 @@ class XprsCatchup {
   @visibleForTesting
   List<String> Function()? remoteOverride;
 
+  /// The partner archives to keep in step with (12.9.9), for a test
+  /// (XprsArchive.partners, those this station can address, otherwise).
+  @visibleForTesting
+  List<String> Function()? partnersOverride;
+
   /// A station's callsign: shaped like one (a bare word such as `XPRS`, which
   /// some node announces as its name, is not), and a station rather than a
   /// person, a device or a group.
@@ -579,6 +584,7 @@ class XprsCatchup {
   /// Test seam: forget every station's news, ask history and pending page.
   /// Singleton, same reason as XprsMonitor.debugReset.
   void debugReset() {
+    partnersOverride = null;
     _directoryAskedAtMs.clear();
     _directoryPending.clear();
     _directoryAnswered.clear();
@@ -789,6 +795,18 @@ class XprsCatchup {
     final knownAlwaysOn = <String>[];
     for (final c in [
       ...prefs.xprsNamedArchivers,
+      // The other holders of the people this station holds for (12.9.9),
+      // the ones it can address: asked like any archiver, and served what
+      // they hold of the people both hold for. A message left with one of a
+      // person's archives reaches the others this way, so the sender needs
+      // to reach only one (XprsMailbox).
+      ...partnersOverride?.call() ??
+          [
+            for (final p in XprsArchive.instance.partners(nowMs: now))
+              if (XprsPublisher.instance.canHandTo(p) ||
+                  RnsService.instance.lxmfDestForCallsign(p).isNotEmpty)
+                p
+          ],
       // Every station this node has learned from a Reticulum ANNOUNCE.
       //
       // This is the list that makes a fresh install work, and the one that was

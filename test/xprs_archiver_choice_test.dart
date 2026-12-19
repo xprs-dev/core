@@ -246,6 +246,69 @@ void main() {
           reason: 'X3BOARD has settled; X3PI is still young and gives way');
     });
 
+    test('reliability first: an always-on server beats a phone with a battery',
+        () {
+      // 13.0.4 alone ranks "survives an outage" first, and a phone says it
+      // has a battery (2026-12-19, a fresh desktop dropped n5 for one).
+      final phone = ArchiverOffer(
+          callsign: 'X3PHON', lastHeardMs: now, bearer: 'rns', rank: 121);
+      final server = ArchiverOffer(
+          callsign: 'X3SERV',
+          lastHeardMs: now,
+          bearer: 'rns',
+          rank: 21,
+          looksAlwaysOn: true);
+      expect(
+          XprsArchiverChoice.ranked([phone, server],
+                  selfBase: 'X1ME', nowMs: now)
+              .map((o) => o.callsign),
+          ['X3SERV', 'X3PHON']);
+    });
+
+    test('measured beats claimed: heard all week beats a large store', () {
+      final steady = ArchiverOffer(
+          callsign: 'X3STDY', lastHeardMs: now, bearer: 'rns', seenSlots: 27);
+      final claims = ArchiverOffer(
+          callsign: 'X3CLAI',
+          lastHeardMs: now,
+          bearer: 'rns',
+          looksAlwaysOn: true);
+      expect(steady.reliability, 3);
+      expect(claims.reliability, 2);
+      expect(XprsArchiverChoice.compare(steady, claims), lessThan(0));
+    });
+
+    test('the week of slots: marked once per slot, forgotten after a week, '
+        'kept across a restart', () {
+      final c = XprsArchiverChoice.instance..importSeen('');
+      const slot = 6 * 3600 * 1000;
+      var t = 1000 * slot;
+      ArchiverOffer heard(String call) =>
+          ArchiverOffer(callsign: call, lastHeardMs: t, bearer: 'rns');
+      expect(c.noteHeard([heard('X3A')], t), isTrue);
+      expect(c.noteHeard([heard('X3A')], t + 60000), isFalse,
+          reason: 'the same slot again');
+      for (var i = 1; i < 10; i++) {
+        t += slot;
+        c.noteHeard([heard('X3A')], t);
+      }
+      expect(c.seenSlots('X3A', t), 10);
+      final kept = c.exportSeen();
+      c.importSeen(kept);
+      expect(c.seenSlots('X3A', t), 10, reason: 'kept across a restart');
+      expect(c.seenSlots('X3A', t + 25 * slot), 3,
+          reason: 'only the slots still inside the week count');
+      expect(c.seenSlots('X3A', t + 40 * slot), 0);
+      // Not heard lately: nothing is marked.
+      expect(
+          c.noteHeard([
+            ArchiverOffer(
+                callsign: 'X3OLD', lastHeardMs: t - 3600000, bearer: 'rns')
+          ], t),
+          isFalse);
+      c.importSeen('');
+    });
+
     test('everything out of reach: nothing is replaced', () {
       const week = 7 * 24 * 3600 * 1000;
       expect(

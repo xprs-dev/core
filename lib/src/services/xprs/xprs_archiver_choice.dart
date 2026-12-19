@@ -21,9 +21,15 @@
  *      archiver is that it is there when we are not, and a station we only
  *      ever heard over BLE is by definition one we have to be near;
  *   4. heard recently, or the claim is a memory rather than an offer;
- *   5. room for new stations (13.0.2), then what keeps it going (13.0.4:
+ *   5. room for new stations (13.0.2), then how reliably it was there:
+ *      the six-hour slots of the last week in which this station heard it
+ *      ([XprsArchiverChoice.seenSlots]), or what it says of itself where
+ *      nothing was measured yet (an always-on look: a large store or a week
+ *      of uptime, xprsLooksAlwaysOn), then what keeps it going (13.0.4:
  *      survives an outage, the uplink, an unlimited plan), from the cache
- *      of announcements (13.0.5);
+ *      of announcements (13.0.5). Reliability first (2026-12-19): a phone
+ *      that says it has a battery outranked an always-on server on 13.0.4
+ *      alone, and a phone moves and sleeps;
  *   6. measured speed (`bw:`, 13.0.5), then fewer Reticulum hops, then
  *      less distance (`pos:` against this station's own place);
  *   7. longest uptime where it is stated (10.6), then freshest.
@@ -62,6 +68,8 @@ class ArchiverOffer {
     this.bwBytesPerS = 0,
     this.hops = 0,
     this.metres,
+    this.seenSlots = 0,
+    this.looksAlwaysOn = false,
   });
 
   final String callsign;
@@ -89,6 +97,23 @@ class ArchiverOffer {
   /// Metres from this station to where it says it is; null when either
   /// place is unknown.
   final int? metres;
+
+  /// In how many of the last week's 28 six-hour slots this station heard it
+  /// ([XprsArchiverChoice.seenSlots]).
+  final int seenSlots;
+
+  /// What it says of itself looks always-on (xprsLooksAlwaysOn: an archive,
+  /// addressable, a large store or a week of uptime).
+  final bool looksAlwaysOn;
+
+  /// How reliably it is there, in steps, higher is better: heard in under a
+  /// quarter of the week's slots, a quarter, a half, nearly all. An
+  /// always-on look counts as a half until measured better.
+  int get reliability {
+    final s = seenSlots;
+    final measured = s >= 24 ? 3 : s >= 14 ? 2 : s >= 7 ? 1 : 0;
+    return looksAlwaysOn && measured < 2 ? 2 : measured;
+  }
 
   /// An archiver reached over the internet is one we can lean on while we are
   /// nowhere near it. A LAN peer is the same argument at village scale; a
@@ -147,7 +172,85 @@ class XprsArchiverChoice {
   static int compareConditions(ArchiverOffer a, ArchiverOffer b) {
     if (a.offGrid != b.offGrid) return a.offGrid ? 1 : -1;
     if (a.room != b.room) return a.room ? -1 : 1;
+    if (a.reliability != b.reliability) {
+      return b.reliability.compareTo(a.reliability);
+    }
     return b.rank.compareTo(a.rank);
+  }
+
+  // ── how reliably each archive was there ────────────────────────────────
+
+  /// One slot is six hours; a week is [kSlotsKept] of them.
+  static const Duration kSlot = Duration(hours: 6);
+  static const int kSlotsKept = 28;
+
+  /// The archives measured, at most [kSeenMax]: callsign to (the newest slot
+  /// heard, a bit per slot back from it).
+  final Map<String, (int, int)> _seen = {};
+  static const int kSeenMax = 64;
+
+  /// Note which offers were heard within [heardWithin] of [nowMs]. Called
+  /// by the minute sweep with the offers the choice is made from. True when
+  /// a slot was newly marked (at most once per archive per slot), the
+  /// moment worth saving ([exportSeen]).
+  bool noteHeard(Iterable<ArchiverOffer> offers, int nowMs,
+      {Duration heardWithin = const Duration(minutes: 15)}) {
+    final slot = nowMs ~/ kSlot.inMilliseconds;
+    var changed = false;
+    for (final o in offers) {
+      if (nowMs - o.lastHeardMs > heardWithin.inMilliseconds) continue;
+      final c = o.callsign.trim().toUpperCase();
+      if (c.isEmpty) continue;
+      final was = _seen[c];
+      if (was != null && was.$1 == slot && was.$2 & 1 == 1) continue;
+      final mask = was == null ? 0 : _shift(was.$2, slot - was.$1);
+      _seen[c] = (slot, mask | 1);
+      changed = true;
+    }
+    while (_seen.length > kSeenMax) {
+      final oldest =
+          _seen.entries.reduce((a, b) => a.value.$1 <= b.value.$1 ? a : b);
+      _seen.remove(oldest.key);
+    }
+    return changed;
+  }
+
+  static int _shift(int mask, int by) {
+    if (by <= 0) return mask;
+    if (by >= kSlotsKept) return 0;
+    return (mask << by) & ((1 << kSlotsKept) - 1);
+  }
+
+  /// In how many of the last [kSlotsKept] slots [callsign] was heard.
+  int seenSlots(String callsign, int nowMs) {
+    final e = _seen[callsign.trim().toUpperCase()];
+    if (e == null) return 0;
+    var m = _shift(e.$2, nowMs ~/ kSlot.inMilliseconds - e.$1);
+    var n = 0;
+    while (m != 0) {
+      n += m & 1;
+      m >>= 1;
+    }
+    return n;
+  }
+
+  /// The measurements as one line, `CALL=slot:mask,...`, kept between
+  /// starts.
+  String exportSeen() => [
+        for (final e in _seen.entries) '${e.key}=${e.value.$1}:${e.value.$2}'
+      ].join(',');
+
+  void importSeen(String line) {
+    _seen.clear();
+    for (final kv in line.split(',')) {
+      final i = kv.indexOf('='), j = kv.indexOf(':');
+      if (i <= 0 || j <= i) continue;
+      final slot = int.tryParse(kv.substring(i + 1, j));
+      final mask = int.tryParse(kv.substring(j + 1));
+      if (slot != null && mask != null) {
+        _seen[kv.substring(0, i)] = (slot, mask);
+      }
+    }
   }
 
   /// Best first: rules 3 and 5 to 7 above.

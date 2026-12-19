@@ -258,17 +258,36 @@ the unsigned wire or null when it does not fit 250 bytes), `XprsArchivePolicy`
 on: `fill` keeps the picks and tops them up to `kAutoTarget` besides the
 named ones, `ranked`/`compare` order any list of `ArchiverOffer`s by bearer,
 room, conditions, `bw:`, hops and distance, so a new "best archive for X"
-reuses it), `XprsCadence` (how often to ask it), `XprsOwnedStations`
+reuses it; reliability over the week comes before the conditions),
+`XprsCadence` (how often to ask it), `XprsOwnedStations`
 (stations an operator owns).
 
-### Every archive of both people — `XprsMailbox.depositCopies`
+### One archive of each person — `XprsMailbox.depositCopies`
 
-What a person says to a person goes to every archive the writer chose and
-every archive the recipient declared, delivered or not; `depositIfUnanswered`
-is the older rule for asks. Anything else that must reach "all the places
-that keep this person" calls one of the two, never a loop of its own: the
-copy ledger, the waiting list (out of reach, or waiting for Wi-Fi) and the
-counters come with it.
+What a person says to a person goes to ONE archive of the writer and ONE of
+the recipient, the first in each list that is in reach and takes it,
+delivered or not; the others are handed it by that one (12.9.9).
+`depositIfUnanswered` is the older rule for asks. Anything else that must
+reach "the places that keep this person" calls one of the two, never a loop
+of its own: the copy ledger, the waiting list (out of reach, or waiting for
+Wi-Fi; the first of a side back takes it, the rest drop it) and the counters
+come with it.
+
+### A person's archives in step — `XprsArchive.coHeld` / `sharedWith` / `partners`
+
+Who else holds the people this archive holds for, read from the signed
+declarations that name it (cached five minutes). `sharedWith(holder)` is the
+permission the history server uses to serve a partner those people's words
+and mail (`query(about:)`); `partners()` is the list `XprsCatchup` asks.
+Anything that must act "for the other archives of the same person" starts
+here, not from a list of its own.
+
+### How reliably an archive is there — `XprsArchiverChoice.noteHeard` / `seenSlots`
+
+The 28 six-hour slots of the last week in which an archive was heard, kept
+in one preference line (`exportSeen`/`importSeen`). `ArchiverOffer.reliability`
+turns it into steps (an always-on look counts until measured). Reuse it for
+any "is this station usually there" question rather than a new counter.
 
 ### Who may use this archive — `XprsArchiverAccess.admits` / `admitsTraffic`
 

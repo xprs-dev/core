@@ -2561,6 +2561,72 @@ class XprsArchive {
         [_base(baseCallsign), now, now]).isNotEmpty;
   }
 
+  /// The holders of the same people, read from the active declarations that
+  /// name this station (12.9.9): for each other holder, the people who named
+  /// both. A person's archives keep each other in step through it: each asks
+  /// the others for what they hold of the people they share, and each serves
+  /// the others exactly that. Read again at most every [_coHeldFor], so a
+  /// busy archive does not parse its declarations for every history ask;
+  /// a new partner waits that long at most. Bounded by [caredForCalls]'
+  /// ceiling, one parse per declaration.
+  Map<String, Set<String>> coHeld({int? nowMs}) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final held = _coHeld;
+    if (held != null && now - _coHeldAtMs < _coHeldFor.inMilliseconds) {
+      return held;
+    }
+    final db = _db;
+    if (db == null) return const {};
+    final me = {
+      for (final n in [archiverName, selfCallsign, ...selfAlsoKnownAs])
+        _base(n),
+    }..remove('');
+    final access = XprsArchiverAccess.instance;
+    final out = <String, Set<String>>{};
+    final seen = <String>{};
+    // Newest active declaration per person, as holdersFor reads it.
+    for (final r in db.select(
+        'SELECT fromc, wire FROM mailbox_decl WHERE pos>=0 '
+        'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
+        'ORDER BY fromc, (until IS NULL) ASC, ts DESC LIMIT 4000',
+        [now, now])) {
+      final person = r['fromc'] as String;
+      if (!seen.add(person) || !access.admits(person)) continue;
+      final p = XprsPacket.parse(r['wire'] as String);
+      if (p == null) continue;
+      for (final h in (p['hold'] ?? '').split(',')) {
+        final c = _base(h);
+        if (c.isEmpty || me.contains(c) || c == person) continue;
+        (out[c] ??= <String>{}).add(person);
+      }
+    }
+    _coHeldAtMs = now;
+    return _coHeld = out;
+  }
+
+  Map<String, Set<String>>? _coHeld;
+  int _coHeldAtMs = 0;
+  static const Duration _coHeldFor = Duration(minutes: 5);
+
+  /// The people whose words and mail [holder] may be served here as their
+  /// other holder (12.9.9): they named both this station and [holder].
+  Set<String> sharedWith(String holder, {int? nowMs}) =>
+      coHeld(nowMs: nowMs)[_base(holder)] ?? const {};
+
+  /// The other holders of the people this station holds for, those shared
+  /// with the most people first (12.9.9): the archives this one keeps in
+  /// step with.
+  List<String> partners({int? nowMs, int max = 32}) {
+    final e = coHeld(nowMs: nowMs).entries.toList()
+      ..sort((a, b) => b.value.length != a.value.length
+          ? b.value.length.compareTo(a.value.length)
+          : a.key.compareTo(b.key));
+    return [for (final x in e.take(max)) x.key];
+  }
+
+  /// For a test: read the declarations again on the next ask.
+  void debugForgetCoHeld() => _coHeld = null;
+
   int get declCount {
     final db = _db;
     if (db == null) return 0;
@@ -2869,6 +2935,10 @@ class XprsArchive {
     /// the group's own business (10.9.3). Anybody else's mail is held for its
     /// addressee and "never offered to a third party".
     String? mailFor,
+    /// Only what these people said or were sent (12.9.9): rows whose author
+    /// or addressee is one of them. What a person's other holder is served.
+    /// At most 500 callsigns; more selects nothing.
+    Set<String>? about,
     /// One chat room (XPRS.md 9.11): `local`, `regional` or `global`, by the
     /// scope word its author wrote before `m:`. Global is everything that is
     /// neither local nor regional (no scope, `scope:global`, a country). The
@@ -2900,6 +2970,7 @@ class XprsArchive {
         rankFor == null &&
         fromKind == null &&
         mailFor == null &&
+        about == null &&
         (from == null || from.trim().isEmpty) &&
         to != null &&
         types != null &&
@@ -2960,6 +3031,16 @@ class XprsArchive {
     if (from != null && from.trim().isNotEmpty) {
       where.write(' AND fromc = ?');
       args.add(_base(from));
+    }
+    if (about != null) {
+      final calls = [for (final c in about) _base(c)]
+        ..removeWhere((c) => c.isEmpty);
+      if (calls.isEmpty || calls.length > 500) return const [];
+      final marks = List.filled(calls.length, '?').join(',');
+      where.write(' AND (fromc IN ($marks) OR toc IN ($marks))');
+      args
+        ..addAll(calls)
+        ..addAll(calls);
     }
     if (mailFor != null && mailFor.trim().isNotEmpty) {
       final a = _base(mailFor);

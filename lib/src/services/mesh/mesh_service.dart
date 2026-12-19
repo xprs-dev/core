@@ -1311,6 +1311,7 @@ class MeshService {
         // reconsider, or that reconsider reads our own adoption as the
         // operator's choice and stands itself down.
         _adoptedArchivers = prefs.xprsArchiversAdopted;
+        XprsArchiverChoice.instance.importSeen(prefs.xprsArchiverSeen);
         // ── The archiver in the middle (12.7, 12.8.1) ────────────────────
         //
         // Three joins, and the message that started this was lost because none
@@ -3281,6 +3282,15 @@ class MeshService {
         bwBytesPerS: k?.bwBytesPerS ?? 0,
         hops: hops,
         metres: k?.metresFrom(here),
+        seenSlots: XprsArchiverChoice.instance.seenSlots(c, now),
+        looksAlwaysOn: xprsLooksAlwaysOn(
+          callsign: c,
+          services: const ['archive'],
+          bearer: bearer == 'lan' ? 'lan' : 'rns',
+          count: k?.count ?? 0,
+          uptimeSeconds: uptimeS,
+          named: const {},
+        ),
       );
     }
 
@@ -3389,6 +3399,11 @@ class MeshService {
     final self = NostrCrypto.bareCallsign(tableCallsign);
     final now = DateTime.now().millisecondsSinceEpoch;
     final offers = _archiverOffers(now);
+    // How reliably each one is there, measured here: saved when a slot of
+    // the week is newly marked, at most once per archive per six hours.
+    if (XprsArchiverChoice.instance.noteHeard(offers, now)) {
+      prefs.xprsArchiverSeen = XprsArchiverChoice.instance.exportSeen();
+    }
     // What the operator configured, minus whatever WE adopted — an adopted
     // archiver is written to the same list so every reader (the deposit,
     // the mailbox declaration, the gossip ask) sees one list.

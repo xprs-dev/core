@@ -316,10 +316,11 @@ class XprsMailbox {
       _deposit(wire, id: id, keepAnswered: false);
 
   /// The deposit for what a person says to a person ([worthCarrying]):
-  /// delivered or not, every archive of the writer and every archive the
-  /// recipient declared gets a copy, so all of them hold the same
-  /// conversation (2026-12-19). Answered already on a metered link: the
-  /// copies wait for a link that is not ([flushWaiting]).
+  /// delivered or not, one archive of the writer and one archive the
+  /// recipient declared get a copy, and each hands it to the other archives
+  /// of its person (12.9.9), so all of them hold the same conversation
+  /// (2026-12-19). Answered already on a metered link: the copies wait for
+  /// a link that is not ([flushWaiting]).
   Future<int> depositCopies(String wire, {String? id}) =>
       _deposit(wire, id: id, keepAnswered: true);
 
@@ -350,53 +351,62 @@ class XprsMailbox {
     final ledger = XprsCopyLedger.instance;
     var sent = 0, waiting = 0, extra = 0;
 
-    // 1. EVERY archiver the operator chose, never fewer. One out of reach is
-    // not dropped and not tried into the void: its copy waits for it
-    // ([flushWaiting]), because the point of naming an archiver is that it
-    // ends up holding the whole conversation.
-    for (final a in preferred) {
-      if (ledger.has(ident, a)) continue;
-      if (later || !(canHand?.call(a) ?? true)) {
-        _wait(a, ident, wire, unmetered: later);
+    // ONE archive of a side takes the copy: the first in its order that is
+    // in reach and accepts it. The side's other archives get it from that
+    // one (12.9.9: a person's archives keep each other in step), so in an
+    // emergency one contact is enough, and nobody's bandwidth carries the
+    // same copy three times. When none of them takes it now, the copy waits
+    // for whichever comes back first ([flushWaiting]); the others then drop
+    // it, as they will be handed it by that one.
+    Future<bool> oneOf(List<String> side, {required bool waits}) async {
+      if (side.isEmpty) return false;
+      if (side.any((a) => ledger.has(ident, a))) return true;
+      if (later) {
+        for (final a in side) {
+          _wait(a, ident, wire, unmetered: true, side: side);
+        }
         waiting++;
-        continue;
+        return false;
       }
-      if (await _give(a, ident, wire, p.type, dest)) {
-        sent++;
-      } else {
-        _wait(a, ident, wire);
+      for (final a in side) {
+        if (!(canHand?.call(a) ?? true)) continue;
+        if (await _give(a, ident, wire, p.type, dest)) {
+          sent++;
+          return true;
+        }
+      }
+      if (waits) {
+        for (final a in side) {
+          _wait(a, ident, wire, side: side);
+        }
         waiting++;
       }
+      return false;
     }
 
-    // 2. The recipient's own archives (9.12: it is where they look). For
-    // what a person says, every one they declared (2026-12-19): their
-    // mailbox is all of them, not the first. One out of reach is left to
-    // our own archives, which hand held mail to the recipient's declared
-    // mailboxes (12.8.1 step 1). Not for a person who keeps their words
-    // only with the archives they chose.
+    // 1. One of the archives the operator chose, never none: the point of
+    // naming them is that they end up holding the whole conversation.
+    await oneOf(preferred, waits: true);
+
+    // 2. One of the recipient's own archives (9.12: it is where they look),
+    // for what a person says. Out of reach, it is left to our own archive,
+    // which hands held mail to the recipient's declared mailboxes (12.8.1
+    // step 1). Not for a person who keeps their words only with the
+    // archives they chose.
     final seen = {...preferred};
     final theirs = keepAnswered && !(onlyChosen?.call() ?? false)
-        ? (holdersOf?.call(dest) ?? const <String>[])
+        ? [
+            for (final c in holdersOf?.call(dest) ?? const <String>[])
+              if (fit(c.trim().toUpperCase()) &&
+                  xprsAddressesStation(c.trim().toUpperCase()) &&
+                  seen.add(c.trim().toUpperCase()))
+                c.trim().toUpperCase(),
+          ]
         : const <String>[];
-    for (final c in theirs) {
-      final e = c.trim().toUpperCase();
-      if (!fit(e) || !seen.add(e) || !xprsAddressesStation(e)) continue;
-      if (ledger.has(ident, e)) {
-        extra++;
-        continue;
-      }
-      if (later) {
-        _wait(e, ident, wire, unmetered: true);
-        waiting++;
-        continue;
-      }
-      if (!(canHand?.call(e) ?? true)) continue;
-      if (await _give(e, ident, wire, p.type, dest)) {
-        sent++;
-        extra++;
-        XprsMailboxCounters.depositTheirs++;
-      }
+    final sentBefore = sent;
+    if (await oneOf(theirs, waits: false)) {
+      extra++;
+      if (sent > sentBefore) XprsMailboxCounters.depositTheirs++;
     }
 
     // 3. ONE more copy, with a station in reach now, while nothing answered
@@ -436,7 +446,7 @@ class XprsMailbox {
       LogService.instance.add(
           'Mailbox: ${p.type} for $dest left with $sent station(s)'
           '${waiting > 0 ? ", $waiting waiting for reach or Wi-Fi" : ""}'
-          '${keepAnswered ? " (a copy for every archive, 12.8.3)" : " — no answer after ${depositAfter.inSeconds}s (12.7)"}');
+          '${keepAnswered ? " (one archive of each person, 12.8.3)" : " — no answer after ${depositAfter.inSeconds}s (12.7)"}');
     }
     return sent;
   }
@@ -475,17 +485,23 @@ class XprsMailbox {
   /// oldest goes, and a copy older than [waitingMaxAge] is not sent. A copy
   /// of an ask answered meanwhile is not sent either; a copy of what a
   /// person said is (the archive keeps the conversation, delivered or not).
-  final Map<String, List<(String, String, int, bool)>> _waiting = {};
+  ///
+  /// Each copy names its side (the archives of one person, 12.9.9): once one
+  /// of them holds it, the others' entries are dropped, because that one
+  /// hands it on.
+  final Map<String, List<(String, String, int, bool, List<String>)>>
+      _waiting = {};
   static const int waitingMax = 512;
   static const Duration waitingMaxAge = Duration(days: 3);
   int _waitingCount = 0;
 
   int get waitingCount => _waitingCount;
 
-  void _wait(String a, String ident, String wire, {bool unmetered = false}) {
+  void _wait(String a, String ident, String wire,
+      {bool unmetered = false, List<String> side = const []}) {
     final list = _waiting.putIfAbsent(a, () => []);
     if (list.any((e) => e.$1 == ident)) return;
-    list.add((ident, wire, nowMs(), unmetered));
+    list.add((ident, wire, nowMs(), unmetered, side));
     _waitingCount++;
     XprsMailboxCounters.depositWaiting++;
     while (_waitingCount > waitingMax) {
@@ -511,8 +527,11 @@ class XprsMailbox {
     if (_waitingCount == 0) return 0;
     final now = nowMs();
     final onMetered = metered?.call() ?? false;
-    bool stale((String, String, int, bool) e) {
+    final ledger = XprsCopyLedger.instance;
+    bool stale((String, String, int, bool, List<String>) e) {
       if (now - e.$3 > waitingMaxAge.inMilliseconds) return true;
+      // Another archive of the same side took it: it hands it on.
+      if (e.$5.any((s) => ledger.has(e.$1, s))) return true;
       // An ask answered meanwhile is spent; what a person said is kept.
       final p = XprsPacket.parse(e.$2);
       return p != null && !worthCarrying(p) && _answered(e.$1);
@@ -535,8 +554,10 @@ class XprsMailbox {
       list.removeWhere((e) => go.contains(e));
       _waitingCount -= go.length;
       if (list.isEmpty) _waiting.remove(a);
-      for (final (ident, wire, _, _) in go) {
-        if (XprsCopyLedger.instance.has(ident, a)) continue;
+      for (final (ident, wire, _, _, side) in go) {
+        if (ledger.has(ident, a)) continue;
+        // Taken by another of its side earlier in this same pass.
+        if (side.any((s) => ledger.has(ident, s))) continue;
         final p = XprsPacket.parse(wire);
         if (p == null) continue;
         final dest = (p['d'] ?? '').trim().toUpperCase();

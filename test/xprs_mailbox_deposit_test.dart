@@ -1,7 +1,8 @@
 // Where a copy of unanswered mail is left (XPRS.md 12.8.3 step 1, 9.12).
 //
-// Every archiver the operator chose gets one, never fewer: one out of reach
-// waits for it and is not dropped. One more copy goes to a station in reach,
+// One archive the operator chose takes it, the first in reach; none in reach,
+// the copy waits for whichever comes back first, and the person's archives
+// keep each other in step (12.9.9). One more copy goes to a station in reach,
 // the recipient's own mailbox first. Nobody gets the same message twice.
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/xprs/xprs_copy_ledger.dart';
@@ -76,12 +77,13 @@ void main() {
     expect(await XprsMailbox.instance.flushWaiting(), 0);
   });
 
-  test('a chosen archiver is never dropped, only waited for', () async {
+  test('the first chosen archive in reach takes it for all of them', () async {
     preferred = ['X3HOME', 'X3WORK'];
     inReach = {'X3WORK'};
     await XprsMailbox.instance.depositIfUnanswered(wire);
     expect(gave, ['X3WORK']);
-    expect(XprsMailbox.instance.waitingCount, 1);
+    expect(XprsMailbox.instance.waitingCount, 0,
+        reason: 'X3HOME is handed it by X3WORK (12.9.9)');
   });
 
   test('a message delivered before the archiver is back: its copy still goes',
@@ -104,17 +106,25 @@ void main() {
     expect(gave, isEmpty);
   });
 
-  group('every archive, delivered or not (2026-12-19)', () {
-    test('all of mine and all of theirs, no spare with a stranger', () async {
+  group('one archive of each person, delivered or not (2026-12-19)', () {
+    test('one of mine and one of theirs, no spare with a stranger', () async {
       preferred = ['X3PHONE', 'X3HOME', 'X3WORK'];
-      recipientHolds = ['X3YOURS', 'X3HOME', 'X3YOURS2'];
+      recipientHolds = ['X3HOME', 'X3YOURS', 'X3YOURS2'];
       nearby = ['X3CAFE'];
       inReach = {'X3PHONE', 'X3HOME', 'X3WORK', 'X3YOURS', 'X3YOURS2', 'X3CAFE'};
       state = 'delivered';
-      expect(await XprsMailbox.instance.depositCopies(wire), 5);
-      expect(gave,
-          ['X3PHONE', 'X3HOME', 'X3WORK', 'X3YOURS', 'X3YOURS2']);
-      expect(XprsMailboxCounters.depositTheirs, 2);
+      expect(await XprsMailbox.instance.depositCopies(wire), 2);
+      expect(gave, ['X3PHONE', 'X3YOURS'],
+          reason: 'X3HOME is one of mine already; theirs start at X3YOURS');
+      expect(XprsMailboxCounters.depositTheirs, 1);
+    });
+
+    test('the first of theirs out of reach: the next one takes it', () async {
+      recipientHolds = ['X3YOURS', 'X3YOURS2'];
+      inReach = {'X3HOME', 'X3YOURS2'};
+      state = 'delivered';
+      await XprsMailbox.instance.depositCopies(wire);
+      expect(gave, ['X3HOME', 'X3YOURS2']);
     });
 
     test('nothing answered and none of theirs known: one spare in reach',
@@ -178,22 +188,35 @@ void main() {
       expect(gave, isEmpty);
     });
 
-    test('an archive that does not take the copy gets it later', () async {
+    test('an archive that refuses the copy: the next one takes it', () async {
       preferred = ['X3HOME', 'X3WORK'];
       inReach = {'X3HOME', 'X3WORK'};
-      var refuse = true;
       XprsMailbox.instance.sendTo = (c, w) async {
-        if (c == 'X3WORK' && refuse) return false;
+        if (c == 'X3HOME') return false;
         gave.add(c);
         return true;
       };
       expect(await XprsMailbox.instance.depositCopies(wire), 1);
-      expect(gave, ['X3HOME']);
+      expect(gave, ['X3WORK']);
       expect(XprsMailboxCounters.depositFailed, 1);
-      expect(XprsMailbox.instance.waitingCount, 1);
+      expect(XprsMailbox.instance.waitingCount, 0);
+    });
+
+    test('every archive refuses: the copy waits and goes later', () async {
+      preferred = ['X3HOME', 'X3WORK'];
+      inReach = {'X3HOME', 'X3WORK'};
+      var refuse = true;
+      XprsMailbox.instance.sendTo = (c, w) async {
+        if (refuse) return false;
+        gave.add(c);
+        return true;
+      };
+      expect(await XprsMailbox.instance.depositCopies(wire), 0);
+      expect(XprsMailboxCounters.depositFailed, 2);
       refuse = false;
       expect(await XprsMailbox.instance.flushWaiting(), 1);
-      expect(gave, ['X3HOME', 'X3WORK']);
+      expect(gave, ['X3HOME'], reason: 'one takes it; the other drops it');
+      expect(XprsMailbox.instance.waitingCount, 0);
     });
 
     test('every archive down and the device offline: nothing is lost',
@@ -207,11 +230,14 @@ void main() {
       }
       expect(gave, isEmpty);
       expect(XprsMailbox.instance.waitingCount, 10,
-          reason: 'five messages, each owed to both chosen archives');
-      inReach = {'X3HOME'};
-      expect(await XprsMailbox.instance.flushWaiting(), 5);
+          reason: 'five messages, each waiting at both chosen archives');
+      inReach = {'X3WORK'};
+      expect(await XprsMailbox.instance.flushWaiting(), 5,
+          reason: 'whichever comes back first takes them');
+      expect(gave.toSet(), {'X3WORK'});
       inReach = {'X3HOME', 'X3WORK'};
-      expect(await XprsMailbox.instance.flushWaiting(), 5);
+      expect(await XprsMailbox.instance.flushWaiting(), 0,
+          reason: 'X3HOME is handed them by X3WORK (12.9.9)');
       expect(XprsMailbox.instance.waitingCount, 0);
     });
 

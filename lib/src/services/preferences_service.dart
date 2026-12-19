@@ -552,6 +552,11 @@ class PreferencesService {
   /// When each adopted archiver was last reachable (epoch ms), so one gone
   /// for a week can be replaced (XprsArchiverChoice.kReplaceAfter). Kept
   /// across restarts: the heard table starts empty at every start.
+  /// How reliably each archive was heard over the last week
+  /// (XprsArchiverChoice.exportSeen).
+  String get xprsArchiverSeen => _prefs.getString('xprs.archiverSeen') ?? '';
+  set xprsArchiverSeen(String v) => _prefs.setString('xprs.archiverSeen', v);
+
   Map<String, int> get xprsArchiverReachMs => _msMap('xprs.archiverReachMs');
   set xprsArchiverReachMs(Map<String, int> v) =>
       _setMsMap('xprs.archiverReachMs', v);
