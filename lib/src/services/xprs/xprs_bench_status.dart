@@ -3,7 +3,8 @@
  * machinery, for a test or an operator on the machine itself.
  *
  * Read-only, numbers and names, the same on every host: the app's remote API
- * and the server edition both answer `/api/xprs/archiver` and
+ * and the server edition both answer `/api/xprs/archive` (and its old name
+ * `/api/xprs/archiver`) and
  * `/api/xprs/files` from here, so a conformance run reads one shape whatever
  * it is driving (app docs/plan-archiver-tests.md, section 8). The server had
  * neither, which left its archiver a black box to every test.
@@ -39,6 +40,13 @@ import 'xprs_publisher.dart';
 import 'xprs_tcp.dart';
 
 /// The paths answered here.
+///
+/// `/api/xprs/archive` is the name since 2026-12-19, when the machine was
+/// renamed from "archiver" to "archive" in everything people read. The old
+/// path answers the same for installations that still call it (1.16 is the
+/// last stable); remove [kXprsArchiverStatusPath] once they have updated,
+/// about 2027-01-19 (app docs/renaming-archive.md).
+const String kXprsArchiveStatusPath = '/api/xprs/archive';
 const String kXprsArchiverStatusPath = '/api/xprs/archiver';
 const String kXprsFilesStatusPath = '/api/xprs/files';
 
@@ -134,7 +142,7 @@ Map<String, dynamic> xprsFilesStatusMap() => {
 Map<String, dynamic>? xprsBenchStatus(String path,
         {Map<String, String> query = const {}}) =>
     switch (path) {
-      kXprsArchiverStatusPath => {
+      kXprsArchiveStatusPath || kXprsArchiverStatusPath => {
           ...xprsArchiverStatusMap(),
           // `?call=X1ABCD`: where this station believes that callsign is:
           // the archivers it declared its mailbox (12.9.5) and the stations

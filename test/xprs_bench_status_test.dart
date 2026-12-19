@@ -9,6 +9,7 @@ import 'package:xprs_core/src/services/xprs/xprs_bench_status.dart';
 void main() {
   test('the two readings are answered, anything else is not', () {
     expect(xprsBenchStatus('/api/xprs/archiver'), isNotNull);
+    expect(xprsBenchStatus('/api/xprs/archive'), isNotNull);
     expect(xprsBenchStatus('/api/xprs/files'), isNotNull);
     expect(xprsBenchStatus('/api/xprs/history'), isNull);
     expect(xprsBenchStatus('/api/admin'), isNull);

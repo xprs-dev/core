@@ -3997,10 +3997,12 @@ class RnsService {
             // which xprsServices can never return because `index` is not in
             // kXprsServices -- so the role was unreachable and every archiver
             // on the air rendered as an ordinary station.
+            // Shown as words in the mesh view: the machine is an archive
+            // (2026-12-19), the person running it may be an archiver.
             'role': isAlwaysOn
-                ? 'always-on archiver'
+                ? 'always-on archive'
                 : s.services.contains('archive')
-                    ? 'archiver'
+                    ? 'archive'
                     : '',
             'caps': const <String>[],
             'capacity': 0,
