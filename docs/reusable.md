@@ -114,7 +114,7 @@ on other continents in every phone's Nearby list (2026-12-07). Firmware twin:
 
 `offer` returns whether the packet was heard first-hand: no `via:`, composed
 in the last ten minutes, and on the LAN from the author's own address
-(`_lanOwn`; an address airing many people's beacons is an archiver). Read
+(`_lanOwn`; an address airing many people's beacons is an archive). Read
 that answer, or `XprsStation.bearersFirstHand` / `direct`, for anything that
 concludes an author is here (presence, Nearby, `hears:`, gossip, mail
 release); `bearers` / `bearersFresh` are only "how a copy reached us".
@@ -156,9 +156,9 @@ returns `[self]` until a real declaration, `hasActiveDecl` is true,
 `caredFor` counts it toward `room:`. The funnel shelves their mail
 `Tier.followed` (protected), `XprsForwarder` never forwards it away, and
 `XprsMailbox.armDeposit(onBehalf: true)` deposits their outgoing mail
-with the station's archivers (12.8.3 step 1 for somebody who has no
-archiver). The seam that decides whether to offer is
-`MeshService.offerMailbox` (public archiver with room, `_hasRoom`).
+with the station's archives (12.8.3 step 1 for somebody who has no
+archive). The seam that decides whether to offer is
+`MeshService.offerMailbox` (public archive with room, `_hasRoom`).
 
 ### `WebChatApi` visitor seams — `receiveFrom`, `onVisitor`, `holdersOf`, `offerMailbox`, `mailFor`
 
@@ -172,7 +172,7 @@ key the station knows (409 `identity unknown`, 400 `forged`), because
 both are acted on by whoever hears them. Both hosts (server `Station`,
 app `ShareAppService`) wire the same five lines.
 
-### `XprsDirectory` — who keeps what, between archivers (XPRS.md 12.9)
+### `XprsDirectory` — who keeps what, between archives (XPRS.md 12.9)
 
 `services/xprs/xprs_directory.dart`: `XprsDirectory.compose/parse` (the
 `XDIR1` listing, sorted, one line per callsign), `shaOf`, `refOf`,
@@ -180,7 +180,7 @@ app `ShareAppService`) wire the same five lines.
 sweep every ten minutes, only when the digest changed, as a signed
 `t:service … file:<ref>.xdir` aired and deposited; every side effect is a
 seam (`entries`, `count`, `store`, `air`, `deposit`, …). `XprsDirectoryConsumer`
-reads a named archiver's announcement once per (archiver, digest) through
+reads a named archive's announcement once per (archive, digest) through
 an injected `fetchText` and keeps POINTERS in `XprsGossip.notePointers` /
 `keepersOf` (`directory_ptr`, bounded by `directoryMaxRows`). The archive's
 lines are `XprsArchive.directoryEntries`. `XprsHistoryServer.tryFor` is
@@ -190,7 +190,7 @@ the one composer of a 404's `m:try`: holders, keepers, then gossip.
 
 `XprsHistoryServer` decides who is answered and on what (XPRS.md 12.9.4
 "concurrent"): `_radio` is the one replay on the broadcast bearers; an
-always-on archiver runs up to `directedMax` more in `_directed`, sent only by
+always-on archive runs up to `directedMax` more in `_directed`, sent only by
 `_sendDirected` (the LXMF destination for the callsign) at
 `directedInterPacket`, `perAskerMax` questions per asker (`_question`:
 kinds + `only:`). Tests drive it through `directedPathOverride` /
@@ -254,13 +254,13 @@ into a device. Use it rather than reading advert bytes yourself.
 
 `XprsStationPolicy` (what a station airs about itself, each builder returning
 the unsigned wire or null when it does not fit 250 bytes), `XprsArchivePolicy`
-(what is kept and for whom), `XprsArchiverChoice` (which archiver to lean on),
+(what is kept and for whom), `XprsArchiverChoice` (which archive to lean on),
 `XprsCadence` (how often to ask it), `XprsOwnedStations` (stations an operator
 owns).
 
-### Who may use this archiver — `XprsArchiverAccess.admits` / `admitsTraffic`
+### Who may use this archive — `XprsArchiverAccess.admits` / `admitsTraffic`
 
-The owner's answer to "may this person use my archiver": open (everybody but
+The owner's answer to "may this person use my archive": open (everybody but
 the people put out) or closed (owners plus the people let in, `use:listed`
 with `first:` on the wire, `room:no` announced). Every door that stores or
 serves FOR somebody asks it: `xprsAdmitTier(admitted:)`, `hasActiveDecl`,
@@ -268,7 +268,7 @@ serves FOR somebody asks it: `xprsAdmitTier(admitted:)`, `hasActiveDecl`,
 `offerMailbox`. A new door that keeps or serves something for another person
 asks it too, rather than reading the lists. Never asked for custody (a
 message left with the station is carried for anybody). `revision` says it
-changed; `XprsArchive.caredForCalls` lists who declared the archiver;
+changed; `XprsArchive.caredForCalls` lists who declared the archive;
 `forgetDepositor` drops what was kept for someone put out.
 
 ### Which country a place is in — `xprsCountryAt` / `xprsCountryOfPos`
@@ -282,20 +282,20 @@ network. `xprsCountryOfPos` takes a `pos:` value and remembers the answer;
 for anything that needs a country from a place, such as XPRS.md 9.11.2's
 "does this station relay a `scope:PT` packet", rather than a lookup service.
 
-### How good an archiver is for me, and how far — `XprsKnownArchiver.marks` / `metresFrom`
+### How good an archive is for me, and how far — `XprsKnownArchiver.marks` / `metresFrom`
 
 `lib/src/services/xprs/xprs_archivers_known.dart`: `marks` gives three yes/no
 verdicts (power that survives a cut, an unmetered line, room of 1 GB or more),
 `markCount` 0-3, and `metresFrom(here)` the distance from its announced place.
-They read the archiver's observation, then its `t:service`, which now carries
+They read the archive's observation, then its `t:service`, which now carries
 `pos:`/`acc:` and the conditions a reader would not assume, when they fit
 (`XprsDirectoryAnnouncer.place` / `conditions`). `xprsPosOfStation(call)`
 gives the place of a station that is only heard. Use these for any list of
-archivers rather than re-reading the fields.
+archives rather than re-reading the fields.
 
-### Which archivers to ask for something — `xprsMapSources` and `DeviceIdentity.asker`
+### Which archives to ask for something — `xprsMapSources` and `DeviceIdentity.asker`
 
-Anything a device did not hear itself is asked of archivers (app
+Anything a device did not hear itself is asked of archives (app
 `docs/archiver.md`): the chosen ones first (`prefs.xprsArchivers`), then the
 known always-on ones in choosing order (`xprsKnownArchivers()`), stations
 only. `xprsMapSources(chosen:, known:)` (`xprs_archivers_known.dart`) builds
@@ -313,18 +313,18 @@ when it lands and after a restart, never on a clock.
 ### Files go where their publications go (XPRS.md 12.9.2)
 
 `XprsPublisher.depositArchivers` hands a copy of each of this station's own
-publications to its chosen archivers, and now also the BYTES behind a `file:`
-the publication references (`_placeFile`): once per archiver and file, retried
+publications to its chosen archives, and now also the BYTES behind a `file:`
+the publication references (`_placeFile`): once per archive and file, retried
 on the next airing when refused, files up to `XprsPublisher.archiverFileMax`.
 The deposit itself is the injectable `depositFileTo(archiver, fileValue)`,
-wired by `MeshService` to `RnsService.depositFileToCallsign`; the archiver
+wired by `MeshService` to `RnsService.depositFileToCallsign`; the archive
 stores the file and advertises itself on the DHT, so the hash is found while
 the author sleeps. A wapp that wants its picture fetchable later describes it
 in a `t:file` publication and does nothing else. `publishWire` also
 advertises any `file:` a caller-composed wire carries (hash only, never a
 push to `d:`), as the conversation paths always did.
 
-**Waiting for an archiver to be known:** listen to `xprsArchiverNews` (`xprs_archivers_known.dart`). It rises when a `t:service` claiming `serve:archive` is filed for the first time (fed from `XprsArchive.onFiled` in mesh_service). Use it instead of a retry clock for anything that has nobody to ask yet; `WebChatApi.archiversChanged` is the example.
+**Waiting for an archive to be known:** listen to `xprsArchiverNews` (`xprs_archivers_known.dart`). It rises when a `t:service` claiming `serve:archive` is filed for the first time (fed from `XprsArchive.onFiled` in mesh_service). Use it instead of a retry clock for anything that has nobody to ask yet; `WebChatApi.archiversChanged` is the example.
 
 ## Mesh (BLE street mesh, docs/mesh.md in the app)
 
@@ -516,7 +516,7 @@ sources is the bug "Who is on the mesh, decided once" (architecture.md) names.
 ### Who is better to ask, by what keeps it going — `xprsConditionsRank`
 
 13.0.4's order (survives an outage, then the uplink, then an unlimited plan)
-as one number, from a station's newest `t:observation`. The archiver choice
+as one number, from a station's newest `t:observation`. The archive choice
 (`XprsKnownArchiver.rank`) and a torrent's holders in `m:try`
 (`XprsHistoryServer.tryFor`) both use it; anything else that picks among
 stations holding the same thing uses it too, never its own order.
@@ -546,14 +546,14 @@ A collection's catalog is a content-addressed archive checked against its
 ref and its admin's seals, so it may be read from any station that keeps a
 copy. `keepNow(key, also: [...])` asks the holder first, then each of
 `also` in order, and takes the first that has more than the local copy.
-The archiver passes `XprsCollectionIndexer.keepersOf(ref)`: the record's
+The archive passes `XprsCollectionIndexer.keepersOf(ref)`: the record's
 `via:` nearest first, then `MediaFetch.archivers`. The indexer is itself an
 `AsyncRangedFileSource` serving the catalogs it keeps by ref.
 
 ### Name others on a miss — `XprsFileServer.triesFor`
 
 A `q:have` or `cmd:file` miss names holders from the index; with none known,
-up to three other archivers (`otherArchivers`), never the asker or itself.
+up to three other archives (`otherArchivers`), never the asker or itself.
 Reuse it for any answer that should point onwards instead of fetching for
 the asker.
 
@@ -769,7 +769,7 @@ settings directly.
   `radioGranted()` when it turns true; a node up on a hub adds its BLE side
   then. Default: allowed (the server edition never asks).
 - **The line lane** (`xprs_dial.dart`, `xprs_line.dart` with its `_io`/`_stub`
-  halves): one idle socket from a phone to its archiver (XPRS.md 13.0.2), the
+  halves): one idle socket from a phone to its archive (XPRS.md 13.0.2), the
   conditional export keeping `dart:io` off the web build. Moved here from the
   app with the battery work.
 
@@ -802,7 +802,7 @@ JavaScript, in Dart, one client for every deployment that serves the API
   `ensureOwner()` (the owner is the administrator before a guest can claim),
   `serve(on)` (answer visitors over Reticulum; off answers "not here" at
   once). `StationVisits.to(<own callsign>)` returns `own()`.
-- `StationHost.instance.run(api)` (2026-11-29): the archiver its
+- `StationHost.instance.run(api)` (2026-11-29): the archive its
   administrator runs, the same on a server and a phone: Administration's
   mesh settings applied now and on every change (`applyMesh`), shared rooms
   kept in step (`XprsGroupMirror`), a minute pass on the host's heartbeat
@@ -821,7 +821,7 @@ JavaScript, in Dart, one client for every deployment that serves the API
   the station's name from the names keeper (`NamesClient`, or the keeper it
   is), `dial:` and `url:` announced, `WebAddresses` for the page.
   `isOwnPublic(peer)` for hairpin NAT. The server runs it from its config; a
-  phone runs it while it is a public archiver (`ShareAppService.syncPublic`),
+  phone runs it while it is a public archive (`ShareAppService.syncPublic`),
   on its own ports (8642, 8443) mapped from 80/443 by the router.
 - `RnsService.pathTo(destHex, within:)`: wait for a path as an event (the
   announce that brings it), not by sleeping and looking again.
@@ -897,17 +897,17 @@ never scans the spool. `XprsNames.find(query:, kind:, self:, ask:)` reads it
 sorted into `user` / `station` / `group` and is what `hal_xprs_names` returns.
 It is filled by what this station hears AND by `XprsCatchup`'s names pull:
 `cmd:history kind:identity since:<mark>` to the named and always-on
-archivers, a persisted mark per archiver (`names@<call>` in the catch-up
+archives, a persisted mark per archive (`names@<call>` in the catch-up
 marks), a year back the first time, every 30 min, or now on `askNames()`
 (XprsNames bounds that to once a minute). `CoreState.names` fires when an
 identity is stored. Anything that lists people, stations or groups reads
 this, never only the heard table.
 
-### The archiver's name: `XprsArchive.archiverName` and `DeviceIdentity`
+### The archive's name: `XprsArchive.archiverName` and `DeviceIdentity`
 
 - `XprsArchive.instance.archiverName` is the callsign the archive answers,
   announces and holds mail under: the device's X3 where the install has one,
-  the profile otherwise. Use it for anything the archiver says about itself
+  the profile otherwise. Use it for anything the archive says about itself
   (`hold:` offers, holders, status) rather than `tableCallsign`.
 - `XprsHistoryServer._keyFor(self)` picks the signing key by the `f:` being
   written: the device scalar for the X3, `signingKey` (the person) otherwise.
@@ -919,7 +919,7 @@ this, never only the heard table.
   shared with its person; `lxmfDestForCallsign` consults it after the
   observed table. `_noteStationSender` fills it from a station's own signed
   wire that arrived over LXMF (signature checked only on a change).
-- Archiver dials: `PreferencesService.xprsArchiverDials` is the effective
+- Archive dials: `PreferencesService.xprsArchiverDials` is the effective
   map (heard, overlaid by hand); `rememberArchiverDial` writes only what was
   heard, `setArchiverDialByHand` only what the person typed (null clears).
   A setting the operator made must outrank one learned from the air; reuse
@@ -938,22 +938,22 @@ at once. Refused when the station key is the active profile (`isProfileKey`, a
 headless server). Tests point storage at a temp folder with
 `setStorageRootForTest(dir)` (storage_paths.dart) instead of the real data dir.
 
-### Archivers known from Reticulum — `RnsService.announcedArchivers()`
+### Archives known from Reticulum — `RnsService.announcedArchivers()`
 
 `lib/src/services/reticulum/rns_service.dart`. A view over the existing
 relay directory (`relayDirectory.archivers()`, fed by
 `_observeRelayAnnouncement` from the dedicated `xprs/relay` announce and the
-relay announcement riding the chat announce after a NUL): the archivers that
+relay announcement riding the chat announce after a NUL): the archives that
 are stations (X2, X3) and announced a callsign, freshest first, with uptime.
-Use it wherever a station needs an archiver it cannot hear on the air:
+Use it wherever a station needs an archive it cannot hear on the air:
 `MeshService._reconsiderArchiver` offers them to `XprsArchiverChoice` as
-`rns` offers. Never hard-code an archiver, and never keep a second list of
+`rns` offers. Never hard-code an archive, and never keep a second list of
 them: the relay directory is the one record of who archives.
 
-### An archiver's directory over the internet — `cmd:history kind:service only:<archiver>`
+### An archive's directory over the internet — `cmd:history kind:service only:<archiver>`
 
-`XprsCatchup._askDirectories`. An archiver's `t:service` (which names its
-directory and groups index) rides its radio and LAN only; a chosen archiver
+`XprsCatchup._askDirectories`. An archive's `t:service` (which names its
+directory and groups index) rides its radio and LAN only; a chosen archive
 not heard on the air is asked for its own announcements of the last hour,
 at most every 30 minutes. The replay enters through the receive door and
 `XprsDirectoryConsumer.offer` reads it like a heard one. The same shape
@@ -983,7 +983,7 @@ its holder" need.
   `RnsService.recordCallsignPubkey`. Anything that waits for a key listens
   there instead of polling.
 - `XprsGroupDeposit` (`xprs_group_deposit.dart`): a group's record handed to
-  this station's archivers (10.9.2), one group and one archiver a turn, each
+  this station's archives (10.9.2), one group and one archive a turn, each
   pair once a week, due again after a new act (and then without waiting
   out the start-up settle, so a group made just now reaches them at once). The pattern for anything that
   must reach a station that is not an addressee: injected seams, driven from
@@ -995,7 +995,7 @@ its holder" need.
   that filters on `wire` or on several types without going through it.
   `tool/room_time.dart <archive.zx>` times the page's questions on a real file.
 - `XprsFetch.requestKey(call, first: [...])`: ask named stations before the
-  archivers. The carriers in a packet's `via:` are in reach by construction;
+  archives. The carriers in a packet's `via:` are in reach by construction;
   use this whenever the thing needed is likely to be where the packet came
   from.
 - A placeholder is not a delivery (`MeshCourier.deliverXprs(notice: true)`):
@@ -1006,7 +1006,7 @@ its holder" need.
   share this isolate). `flush()` stays for a caller that needs it written
   now. `tool/flush_time.dart <archive.zx>` measures a flush on a real file.
 - `XprsOutbox.noteKept` / `keptAt`: where a message this station sent is kept
-  (`held`: a station said so, `handed`: a copy was sent to an archiver).
+  (`held`: a station said so, `handed`: a copy was sent to an archive).
   `XprsIngest.noteHeld` takes a station's signed `t:observation s:held r:<id>`.
 
 ## A periodic job that names its own slow step
@@ -1053,7 +1053,7 @@ example; data crosses as maps (`MeshCandidate.toMap`/`fromMap`).
 
 `services/xprs/xprs_mailbox.dart`: what a person said to a person (message,
 receipt, like, file description, group act, alert), as opposed to
-`worthKeeping` (what an archiver keeps). Ask it before parking anything
+`worthKeeping` (what an archive keeps). Ask it before parking anything
 for later or handing it to another station over a shared radio; asks,
 answers and file pieces are handed over now or never (`MeshStore` `live`
 rows, `liveFor`).
@@ -1167,7 +1167,7 @@ pattern for "these binaries believe a published list of npubs":
   `listChanges` to it. `xprsSetHonourPublicModerators(on)` is the settings
   switch: kept, applied, announced.
 
-## One archiver telling the others: `XprsArchiverPush`, `XprsFileIndex`, `handTo`
+## One archive telling the others: `XprsArchiverPush`, `XprsFileIndex`, `handTo`
 
 XPRS.md 12.9.8 and 12.9.2. Three pieces, each reusable on its own:
 
@@ -1195,13 +1195,13 @@ XPRS.md 12.9.8 and 12.9.2. Three pieces, each reusable on its own:
   verified before it is acted on and may arrive before its key.
 - **`XprsArchiverPush.offer(packet, bearer:)`** (`xprs_archiver_push.dart`):
   the funnel feeds it every accepted packet; it hands the ones that are this
-  archiver's to hand on (a publication of global scope, fresh, first-hand,
+  archive's to hand on (a publication of global scope, fresh, first-hand,
   verified, of the listed kinds) to its peers, once, marked with `via:`.
   `wants()` is the pure rule. Peers, the key check and the send are injected.
-  A new kind that every archiver should have at once is one word in `kinds`.
+  A new kind that every archive should have at once is one word in `kinds`.
 - **`XprsFileIndex`** (`xprs_file_index.dart`): `landed(sha, size, ext)` makes
-  the `t:file` record of a file this archiver holds (bounded per minute),
-  `offer(packet)` notes another archiver's record as a holder
+  the `t:file` record of a file this archive holds (bounded per minute),
+  `offer(packet)` notes another archive's record as a holder
   (`MediaArchive.addSource`, pruned with `pruneSources`). `xprsKnownHolders`
   then answers "who has this hash".
 - **`XprsMonitor.noteRemote(call, present: false)`**: learn what a station
@@ -1214,7 +1214,7 @@ XPRS.md 12.9.8 and 12.9.2. Three pieces, each reusable on its own:
   (`handedOn` with why a packet was not handed on, `forwarder`, `index`).
 - **The test**: `portal/test/interop_federation.py` starts three real server
   stations and plays visitors at each. Add a scenario there for anything two
-  archivers owe each other.
+  archives owe each other.
 
 ## A device as a station its owners administer (2026-11-28)
 
@@ -1223,7 +1223,7 @@ station side of XPRS.md 11.9 for a phone, a desktop or a server. It decides
 an owner's `cmd:set` (`owner:`, `serve:`) with the pure rules already in
 `xprs_station_policy.dart` (`xprsPolicyCode`, `xprsClaimCode`,
 `xprsPolicyReplayCode`) and returns the unsigned `t:result`; persistence and
-the archiver switch are injected. Reuse it, and those three functions, for
+the archive switch are injected. Reuse it, and those three functions, for
 any new settable station fact rather than writing another gate.
 `DeviceIdentity.localOwners()` is the profiles on the device,
 `owners()` adds the ones named on the wire. `XprsCommandCourier.toSelf` is
@@ -1288,7 +1288,7 @@ and whoever one of the group's moderators named.
   (`StationReply.json`), anything else as `bytes`.
 - `WebChatApi.visitGet` is that, injected by `stationWebChatApi`
   (`station_host.dart`), so the API itself stays free of transport. First
-  use: a station without a world map borrows an archiver's
+  use: a station without a world map borrows an archive's
   (`borrowMaps` lists it in `/api/services maps` with `from`;
   `borrowedPart` passes `/api/xprs/file/<ref>` ranges through, ≤256 KB).
   Reuse it for anything a station should show its visitors from a station
@@ -1360,7 +1360,7 @@ and whoever one of the group's moderators named.
   names), and the collection's name from its version-1 descriptor.
 - `collectionAnnouncement(...)` (`collection_served_io.dart`): the signed
   `t:file tag:collection` that makes a collection findable through the
-  archivers' `kind:file` replay; drops `name:`, then the description, to
+  archives' `kind:file` replay; drops `name:`, then the description, to
   fit one packet.
 - `CollectionBookPool.instance.use(path, (book) async {...})`
   (`collection_pool_io.dart`): the open catalogs (each an
@@ -1446,7 +1446,7 @@ identifier. The firmware's twin is `xauth_back(id)`.
 
 **A published file without the web.** `XprsFileCatalog`
 (`xprs_file_catalog.dart`): `newest(publisher, key, tag:, name:)` reads the
-publisher's verified `t:file` descriptions (asking the archivers
+publisher's verified `t:file` descriptions (asking the archives
 `kind:file only:` through `XprsFetch.requestFiles` when none matches here),
 `fetch(found)` gets the bytes by digest from the holders in order, and
 `keep(wire, key)` is what a mirror calls so its own archive can answer for
@@ -1469,7 +1469,7 @@ online), filtered by `xprsKindOf` (no groups, no other networks) and without
 this station's own callsign, cached for a minute. Every "how many people"
 number reads it: the launcher card and the Mesh wapp
 (`hal_station_read {"get":"active"}`). History older than a day is the
-archivers' (a search asks them), never a count here. Test seams:
+archives' (a search asks them), never a count here. Test seams:
 `onlineCalls`, `archiveSince`, `nowMs`, `me`; `reset()`.
 
 ## Who already has a copy: `XprsCopyLedger` (2026-12-07)
@@ -1477,7 +1477,7 @@ archivers' (a search asks them), never a count here. Test seams:
 `lib/src/services/xprs/xprs_copy_ledger.dart`. One bounded, in-memory record
 of which stations took a copy of one of our packets (`note`, `has`, `count`),
 and each station's hourly share of Bluetooth copies (`bluetoothRoom`,
-`countBluetooth`). The archiver deposit (`XprsMailbox`) and the Bluetooth
+`countBluetooth`). The archive deposit (`XprsMailbox`) and the Bluetooth
 hand-over (`MeshStore.mayMule`) both read and write it, so a packet is never
 handed to the same station twice whichever lane got there first. Reuse it for
 any new lane that hands our packets to other stations, instead of a second
@@ -1508,7 +1508,7 @@ holders; totals per holder and per collection. Writes on a `StoreWorker`,
 reads direct; bounded per holder; soft state (`prune`, `maxAge`). Fed by
 `XprsCollectionIndexer` (`collections/collection_index_io.dart`) from
 `XprsFileIndex.onRecord`, which every lane reaches. Reuse it for any new
-"where is file X" question (search on archivers, the piece engine choosing
+"where is file X" question (search on archives, the piece engine choosing
 holders) instead of a second holder table; the old DHT provider records are
 to leave (plan-collections step 16).
 
@@ -1526,7 +1526,7 @@ A claim the other side forgets unless renewed: said on change, again after
 `reconfirmEvery` (well inside the other side's `maxAge`), and at once on an
 event that means the other side never heard it (`MeshService.archiversChanged`).
 The decision is a pure function, tested without a profile. Fits any record a
-holder keeps alive at the archivers.
+holder keeps alive at the archives.
 
 ## Say it again once there is a path: `RnsService.awaitReachable` + `tellWhenReachable` (2026-12-10)
 
@@ -1534,7 +1534,7 @@ An unacknowledged copy sent before the path exists is lost, and a lease
 that records "said" never sends it again. `awaitReachable(call, within)`
 completes at once when a path is held, else after one path request on the
 transport's path event (no clock); `XprsServedCollection.tellWhenReachable`
-uses it once per archiver per run, re-armed by `uplinkUps`, `relayPeerFound`
+uses it once per archive per run, re-armed by `uplinkUps`, `relayPeerFound`
 and `RnsService.peerLearned` (a callsign whose key this run heard first).
 Reuse it for anything else a holder deposits at start (identity, mailbox
 declaration) if the bench shows the same loss.
@@ -1548,11 +1548,11 @@ serves ranges and pieces only (a collection's files served where they lie)
 and has published no piece list. Capped by `rangeFetchMaxBytes`; past it, the
 piece engine. `fetchFileFromCallsign` falls back to it on both of its paths.
 
-### Ask an archiver about a holder it named — `XprsFileFetch.holderNamed`
+### Ask an archive about a holder it named — `XprsFileFetch.holderNamed`
 
 A `404 m:try <holder>` names a device the reader may have no address for.
 `holderNamed(holder, namedBy)` (wired to `XprsFetch.requestKey(holder,
-first: [namedBy])`) fetches its identity records from the archiver that named
+first: [namedBy])`) fetches its identity records from the archive that named
 it, and the internet lane is started for the holder at once; its one-shot
 retries pick the identity up when it lands. Reuse for any reference that
 names a callsign the reader has never heard.
@@ -1676,10 +1676,10 @@ groups, instead of a new mechanism.
 
 A torrent link names only its X6. Its key signs `t:mailbox f:X6 hold:<device>`
 (`collectionHolderDeclaration`, key from `_collectionKey`: group key store or
-the station's `<zx>.key`), deposited with the archivers after its
-`t:identity`; archivers keep it (`XprsArchive.recordMailboxDecl`) and answer
+the station's `<zx>.key`), deposited with the archives after its
+`t:identity`; archives keep it (`XprsArchive.recordMailboxDecl`) and answer
 `holdersFor(x6)` — in a 404 `m:try` to `cmd:history only:X6` and in
-`/api/xprs/groups?g=X6…`. A follower with no holder asks an archiver
+`/api/xprs/groups?g=X6…`. A follower with no holder asks an archive
 (`XprsCollectionFollows._askWhere`) and follows the `try`
 (`xprsTryCallsigns`). Reuse this for anything else that must be found by a
 callsign alone; no new words.
@@ -1765,7 +1765,7 @@ apart with one keyed read (`XprsArchive.wireById`) and checks the
 signature against our own key only for what is not held. Both receive doors
 hand it every own-callsign packet instead of dropping it. Anything that
 should travel between a person's devices (settings, lists) rides an
-existing signed publication of theirs and is decided there; the archiver
+existing signed publication of theirs and is decided there; the archive
 list is the first (`t:mailbox hold:` with `since:` = when it was chosen,
 `xprsMailboxSince`; newer choice replaces, a default merges).
 
@@ -1779,7 +1779,7 @@ for a word or a cut npub, so the field says what is wrong instead of saving
 a name nobody has. A roster entry that is an `X5` lets in each member of the
 group by its verified record (`XprsGroups.rosterOf`): access does not fail
 open as display does (`mayPost`). Reuse it for any list of people a device
-keeps (an archiver's `first:`, a bot's allow list).
+keeps (an archive's `first:`, a bot's allow list).
 
 ## A file's description beside a listing: `XprsCollectionBook.described` + `XprsServedCollection.aboutFiles` (2026-12-13)
 
@@ -1893,20 +1893,20 @@ store's `StoreWorkerTarget.handle`.
 - One-off store repair: `XprsArchive._repairVia` — bounded per start in the
   once-per-session housekeeping, remembered by name in the `fixes` table so
   no later start scans again. Copy it for the next data fix-up.
-- `XprsGroupDeposit.spares` + `canName`: one spare archiver for a group's
+- `XprsGroupDeposit.spares` + `canName`: one spare archive for a group's
   record beside the chosen ones, the first the station can address
   (`MeshService._groupSpareArchivers`: in reach first, then the announced
-  archivers by rank). `statusJson()` is `groupDeposit` in
+  archives by rank). `statusJson()` is `groupDeposit` in
   `/api/xprs/archiver`: targets, spares (named or not), handed counts.
 - `MeshService._spareArchivers`: the one rule for a spare copy (respects
-  "Only with the archivers I chose"); letters and group records share it.
+  "Only with the archives I chose"); letters and group records share it.
 - Where somebody reads, for leaving them something
   (`XprsPublisher.whereToLeave(call)`): their own `t:mailbox hold:` (9.12),
-  then live gossip sightings, then the archivers whose directories list them.
+  then live gossip sightings, then the archives whose directories list them.
   Empty means ask: `XprsFetch.requestMailbox(call, first:)`
   (`cmd:history kind:mailbox only:<call>`, one page, completes when the fetch
   closes), then read `whereToLeave` again.
-- `XprsPublisher.foundThrough(group)`: the archivers a group reached this
+- `XprsPublisher.foundThrough(group)`: the archives a group reached this
   station through (`via:` of its own rows, the ranking's holders, directory
   keepers). `cameThrough(group, author)`: the way somebody's words to the
   group came, so the answer goes back the same way.

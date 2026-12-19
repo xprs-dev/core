@@ -144,7 +144,7 @@ the zx call inside the worker, as `openStoreDbWithSecret` does today.
 - **Retries listen for a holder.** They retry on `RnsService.uplinkUps` and
   `relayPeerFound`. The `CoreHost.keepAlive` minute pass only retries
   fetches that are pending, and does nothing when none are.
-- **Budget.** It uses the archiver's pinned class (§12.11.1), with one
+- **Budget.** It uses the archive's pinned class (§12.11.1), with one
   budget per keeper. A version over budget is refused and the log says so.
 
 ### 3.7 Answers that carry metadata (done 2026-11-30, in `collection_served_io.dart`)
@@ -165,12 +165,12 @@ A plain byte request (`cmd:file`, a Range read) and `q:have` get bytes and
 `have:` only, exactly as from a disk folder.
 
 ### 3.8 Search (decided 2026-11-30)
-XPRS.md 12.9.6 rules out a query by words on the wire ("an archiver is
+XPRS.md 12.9.6 rules out a query by words on the wire ("an archive is
 asked for records, never asked to search"), and no word is added. So:
 - **finding a collection**: its holder announces it, once per new version,
   with one signed `t:file file:<id>.zx size: count: tag:collection
-  m:<name: description>`, aired and left with the archivers like a shared
-  folder's description. Archivers replay it for `cmd:history kind:file`,
+  m:<name: description>`, aired and left with the archives like a shared
+  folder's description. Archives replay it for `cmd:history kind:file`,
   and the device filters by words (as for names, 12.9.6);
 - **finding inside a collection**: on the device, over what it holds:
   `XprsCollectionBook.search` on a kept copy (zx's full-text index on
@@ -188,7 +188,7 @@ asked for records, never asked to search"), and no word is added. So:
   into §3.2 and §3.6.
 - **The first collection.** `/srv/maps` stays a shared folder, served as
   it is. `maps_monthly.sh` also writes `maps.zx` (each month a generation,
-  sealed with the server's key), so other archivers can follow it.
+  sealed with the server's key), so other archives can follow it.
 - **Remote owner.** The Devices wapp's station page shows "collections
   kept" from `cmd:zstore`. That is an API addition outside the spec
   (architecture.md, "What an owner asks a station is an API").

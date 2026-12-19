@@ -1,7 +1,7 @@
 # Plan: large files over Reticulum (2026-11-26)
 
-The goal: an archiver holds large files (the Protomaps planet, 140 GB; world
-maps of 45 MB to 4 GB; release artifacts), says so, other archivers mirror
+The goal: an archive holds large files (the Protomaps planet, 140 GB; world
+maps of 45 MB to 4 GB; release artifacts), says so, other archives mirror
 them, and a browser or a phone reads byte ranges of them over Reticulum.
 Every download resumes where it broke, after a dropped link or a restart.
 
@@ -17,16 +17,16 @@ The first files are the maps the Pi keeps in `/srv/maps`
 | Piece swarm: 4 holders, rarest first, verified | reticulum-dart `file_node.dart` `fetchFilePieces` | works, measured | the scheduler. Its output into one `Uint8List(size)` is replaced (§2.2) |
 | Piece lists (§7.7.2) and piece hashing in bounded reads | `folders/piece_hashes.dart`, `DiskFolderManager` | works | how pieces are verified, unchanged |
 | Disk folders served from disk, ranged | `folders/disk_folder.dart` `readRange` | works | where large files live (a path, not zx: performance.md §8.9) |
-| Finding holders: DHT provider records, archivers' pointer sync | reticulum-dart `files/dht/*`, `social/pointer_sync_service.dart` | live | discovery, unchanged |
+| Finding holders: DHT provider records, archives' pointer sync | reticulum-dart `files/dht/*`, `social/pointer_sync_service.dart` | live | discovery, unchanged |
 | `q:have` answered `full`, `bitfield` or `n/m` | `xprs/xprs_files.dart` | answered, never asked | asking a holder what it has, a partial holder included |
-| XFL1 folder snapshots, `t:file kind:folder` (§7.7.3) | `xprs/xprs_folder.dart` | published, never read for sync | THE listing archivers mirror from (XPRS words, nothing new) |
+| XFL1 folder snapshots, `t:file kind:folder` (§7.7.3) | `xprs/xprs_folder.dart` | published, never read for sync | THE listing archives mirror from (XPRS words, nothing new) |
 | HTTPS to disk to seed (update mirror) | app `update_mirror_service.dart` | validated, 456 MB | the pattern of the maps job; the server gains it too |
 
 Not reused for large files:
 - `GET_FILE`: the whole file in one Resource, stalls on large files.
 - `fetchContentAddressed`'s whole-file path, and copying into the zx store (both hold the file on the heap).
 - `PartialStore`: whole-file segments, capped at about 64 GiB.
-- The NOSTR op-log folders: they stay for collaborative folders in the app, but archivers sync with XFL1.
+- The NOSTR op-log folders: they stay for collaborative folders in the app, but archives sync with XFL1.
 
 ## 2. What is built
 
@@ -52,23 +52,23 @@ written at its offset into `<sha>.part`, and a bitmap of verified pieces
 `fetchContentAddressed` uses it for any file above a threshold (one piece
 list's worth). Small files keep today's path.
 
-### 2.3 Archivers mirror each other's folders
-An archiver follows a folder by its XFL1 snapshot: it compares the newest
+### 2.3 Archives mirror each other's folders
+An archive follows a folder by its XFL1 snapshot: it compares the newest
 snapshot with what it holds and fetches the missing files with §2.2.
 - It is opt-in per folder, with a size budget.
 - It is newest first. A file dropped from the snapshot is dropped after a grace period.
-- This is §12.9.2 ("the archiver is the seeder") made real for files. Partial
+- This is §12.9.2 ("the archive is the seeder") made real for files. Partial
   holders seed as they fill.
 
 The maps are the first folder: the Pi publishes `/srv/maps` as a snapshot
-after each monthly run, and other archivers follow it within their budget.
+after each monthly run, and other archives follow it within their budget.
 
 ### 2.4 Readers
 - **Browser (portal):** a PMTiles `Source` whose reads are ranged requests to
   `/api/xprs/file/<sha>.pmtiles`.
   - On a station's own page, by HTTP.
   - On xprs.dev/in, through the shell's `ask` over the gateway.
-  - It tries the station in use, then other archivers in reach, then xprs.dev's world file.
+  - It tries the station in use, then other archives in reach, then xprs.dev's world file.
   - protomaps-leaflet draws it with `flavor:'black'`.
 - **Phone:** the same ranged reads for browsing. "Keep this area" fetches a
   regional file with §2.2, for use with no internet.
@@ -85,7 +85,7 @@ after each monthly run, and other archivers follow it within their budget.
    - Test: two server processes and a 1 GB file. The reader is killed halfway,
      restarted, finishes, and the sha is verified (`portal/test/interop_archivers.py`).
    - Then the same with two holders, one of them lying.
-3. **Folder mirroring between archivers** (§2.3), with a budget, from XFL1
+3. **Folder mirroring between archives** (§2.3), with a budget, from XFL1
    snapshots. Test: a second server follows the Pi's maps folder.
 4. **The app.**
    - Map regions kept offline, drawn with the black theme.
