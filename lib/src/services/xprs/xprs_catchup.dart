@@ -1633,17 +1633,24 @@ class XprsCatchup {
   Future<void> _pullFollowed(String self, List<String> archivers, int now,
       PreferencesService prefs, {bool groups = false, bool names = false}) async {
     archivers = oneNameEach(archivers);
+    // The closed groups we are in, and those that name us in an act not
+    // confirmed here yet (an invitation, a handover): their witnesses hold
+    // the record (26.4, 10.6.1).
+    final ours = groups
+        ? [
+            ...XprsGroups.instance.memberGroups(_base(self)),
+            ...XprsGroups.instance.namingGroups(_base(self)),
+          ]
+        : const <String>[];
     final followed = names
         ? const <String>[namesTarget]
         : groups
         ? <String>[
             // The closed groups we are in: what was said while we were away,
             // or before we joined, is held by the other members (26.4).
-            ...XprsGroups.instance.memberGroups(_base(self)),
-            // And those that name us in an act not confirmed here yet (an
-            // invitation, a handover): their witnesses hold the record
-            // (10.6.1).
-            ...XprsGroups.instance.namingGroups(_base(self)),
+            ...ours,
+            // And their folders (10.2): kept where their group is.
+            ...XprsGroups.instance.foldersUnder(ours),
             // And the open groups this station follows (7.3): somebody who
             // joins one sees what was said before they came.
             ...XprsArchive.instance.followedGroups,
@@ -1902,7 +1909,7 @@ class XprsCatchup {
       final h = {
         for (final c in [
           // The group's own chosen archivers (10.1 `hold:`): its witnesses.
-          ...XprsGroups.instance.holdOf(g),
+          ...XprsGroups.instance.keptWith(g),
           ...XprsGroupRanking.instance.othersHolding(g),
           // The archivers the group's key holder said it pulls from.
           ...XprsArchive.instance.holdersFor(g),

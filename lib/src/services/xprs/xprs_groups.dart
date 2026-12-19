@@ -793,15 +793,47 @@ class XprsGroups {
           role == XprsRole.invited ||
           _underOurs(g, _base(me), up, invited: true);
       if (!mine) continue;
-      // Until its founding is here, a folder is where its group is.
-      var hold = holdOf(g);
-      for (var p = up[g], d = 0; hold.isEmpty && p != null && d < maxDepth; d++) {
-        hold = holdOf(p);
-        p = up[p];
-      }
-      for (final h in hold) {
+      for (final h in keptWith(g, up: up)) {
         if (isOurs?.call(h) ?? false) continue;
         out.add((group: g, peer: h));
+      }
+    }
+    return out;
+  }
+
+  /// The archivers that keep [group]: its own chosen ones (10.1 `hold:`),
+  /// or, for a folder whose founding is not here yet, its group's, which
+  /// hand that founding back with the rest.
+  List<String> keptWith(String group, {Map<String, String>? up}) {
+    var g = group.trim().toUpperCase();
+    var hold = holdOf(g);
+    if (hold.isNotEmpty) return hold;
+    final tree = up ?? parents();
+    for (var d = 0; hold.isEmpty && d < maxDepth; d++) {
+      final p = tree[g];
+      if (p == null) break;
+      hold = holdOf(p);
+      g = p;
+    }
+    return hold;
+  }
+
+  /// The folders (10.2, listed `role:sub`) under any of [roots], at every
+  /// depth. They keep their messages where their group does, so whoever
+  /// reads a group asks the same archivers for them.
+  List<String> foldersUnder(Iterable<String> roots) {
+    final up = parents();
+    if (up.isEmpty) return const [];
+    final top = {for (final r in roots) r.trim().toUpperCase()};
+    final out = <String>[];
+    for (final c in up.keys) {
+      var p = up[c];
+      for (var d = 0; p != null && d < maxDepth; d++) {
+        if (top.contains(p)) {
+          out.add(c);
+          break;
+        }
+        p = up[p];
       }
     }
     return out;
