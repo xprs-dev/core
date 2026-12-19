@@ -87,6 +87,45 @@ void main() {
       expect(c.wanted, isFalse);
     });
 
+    test('a burst of good lines larger than the buffer keeps the line up',
+        () async {
+      final up = Completer<void>();
+      final got = <String>[];
+      String? downWhy;
+      final c = XprsLineClient(
+        callsign: 'X3ARC1',
+        dial: XprsDial('127.0.0.1', server.port),
+      )
+        ..onUp = up.complete
+        ..onDown = ((why) => downWhy = why)
+        ..onPacket = ((p, wire) => got.add(p['m'] ?? ''));
+      await c.open();
+      await up.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      // An archive answering a page: ~40 KB of valid lines in one write.
+      final burst = StringBuffer();
+      for (var i = 0; i < 400; i++) {
+        burst.write('t:status f:X3ARC1 ts:2026-12-20_00:00:00 '
+            'm:${'x' * 60} $i\n');
+      }
+      accepted.single.add(utf8.encode(burst.toString()));
+      await accepted.single.flush();
+      for (var i = 0; i < 100 && got.length < 400; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(downWhy, isNull, reason: 'good lines are not a protocol error');
+      expect(got, hasLength(400));
+      expect(c.connected, isTrue);
+      // A tail with no newline in sight still is.
+      accepted.single.add(utf8.encode('y' * 20000));
+      await accepted.single.flush();
+      for (var i = 0; i < 100 && downWhy == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(downWhy, 'not line-oriented text');
+      c.close();
+    });
+
     test('a refused dial is retried later, and close() stops that', () async {
       final free = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       final port = free.port;

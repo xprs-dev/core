@@ -56,6 +56,13 @@ import 'package:xprs_core/src/platform/os.dart' as platform;
 import 'package:meta/meta.dart';
 import 'package:xprs_core/src/platform/core_host.dart';
 
+/// Did the declaration [report] (publishMailboxDecl's) leave? A bearer sent
+/// it, or an archive it names was handed a copy (`archives`). Retried on
+/// `sent` alone, a station with no bearer up queued one more copy for its
+/// archives every tick (a desktop with only its line, 2026-12-20).
+bool xprsMailboxDeclTaken(Map<String, String> report) =>
+    report.values.any((v) => v == 'sent') || report.containsKey('archives');
+
 class XprsCatchup {
   XprsCatchup._();
   static final XprsCatchup instance = XprsCatchup._();
@@ -712,7 +719,7 @@ class XprsCatchup {
     if (list.isEmpty) return;
     try {
       final report = await XprsPublisher.instance.publishMailboxDecl(list);
-      if (!report.values.any((v) => v == 'sent')) {
+      if (!xprsMailboxDeclTaken(report)) {
         _mailboxAtMs = 0; // nothing took it: retry on the next tick
       }
     } catch (e) {

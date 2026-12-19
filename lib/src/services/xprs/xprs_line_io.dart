@@ -202,10 +202,6 @@ class XprsLineClient {
 
   void _onData(Uint8List data) {
     _buf.write(utf8.decode(data, allowMalformed: true));
-    if (_buf.length > _maxBuffered) {
-      _drop('not line-oriented text');
-      return;
-    }
     var s = _buf.toString();
     var nl = s.indexOf('\n');
     while (nl >= 0) {
@@ -213,6 +209,14 @@ class XprsLineClient {
       s = s.substring(nl + 1);
       if (line.length <= _maxLine) _lines.add(line);
       nl = s.indexOf('\n');
+    }
+    // Only the unfinished tail is bounded. One read carries many good lines
+    // when an archive answers a page (64 KB at a time on loopback, often
+    // more than 8 KB over the internet), and counting the whole read
+    // dropped the socket mid-answer, every time, on a busy archive.
+    if (s.length > _maxBuffered) {
+      _drop('not line-oriented text');
+      return;
     }
     _buf
       ..clear()
