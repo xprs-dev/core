@@ -264,6 +264,20 @@ class WappDelivery {
     return 1;
   }
 
+  /// The XPRS callsign of somebody of another network ([foreign], a `TG…`
+  /// or `MT…` callsign): the one person whose key states that address as
+  /// theirs (6.3.3), null when nobody or more than one does.
+  static String? personOf(String foreign) {
+    final c = foreign.trim().toUpperCase();
+    final net = xprsNetworkOf(c);
+    if (net == null) return null;
+    final people = XprsPeople.instance;
+    final hs = people.holders(net, c, min: XprsIdEvidence.signed, people: true);
+    if (hs.length != 1) return null;
+    final calls = people.valuesOf(hs.first, XprsIdType.callsign);
+    return calls.isEmpty ? null : calls.first.trim().toUpperCase();
+  }
+
   /// Closed-group posts from a proven non-member, stopped at this door.
   static int refusedGroupAuthor = 0;
 
@@ -433,6 +447,11 @@ class WappDelivery {
       'id': xprsIdentifier(p),
       'type': p.type,
       'from': p['f'] ?? '',
+      // Somebody of another network (a gateway carried their words in,
+      // 9.11.5) who is also an XPRS person: the callsign that states that
+      // address as its own (6.3.3). One way only: shown as that person,
+      // still carried, still unsigned.
+      if (!p.has('sig')) 'person': personOf(p['f'] ?? '') ?? '',
       'to': p['d'] ?? '',
       'ts': p['ts'] ?? '',
       'forUs': forUs,

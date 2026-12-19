@@ -311,14 +311,7 @@ class XprsTelegram {
   /// stating one account are both kept and neither is merged.
   static String? Function(String tgCall) statedCallOf = _statedCall;
 
-  static String? _statedCall(String tgCall) {
-    final people = XprsPeople.instance;
-    final hs = people.holders(XprsIdType.telegram, tgCall,
-        min: XprsIdEvidence.signed, people: true);
-    if (hs.length != 1) return null;
-    final calls = people.valuesOf(hs.first, XprsIdType.callsign);
-    return calls.isEmpty ? null : calls.first.trim().toUpperCase();
-  }
+  static String? _statedCall(String tgCall) => WappDelivery.personOf(tgCall);
 
   // ── life ───────────────────────────────────────────────────────────────
 
