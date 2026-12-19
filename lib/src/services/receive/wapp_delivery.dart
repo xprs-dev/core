@@ -302,7 +302,7 @@ class WappDelivery {
   /// (`sos`/`warning`/`info`) never come through this test — it only ever sees
   /// `t:message`.
   static bool groupAuthorMayPost(String dest, String author,
-      {int? tsMs, String gateway = ''}) {
+      {int? tsMs, String gateway = '', bool ownSession = false}) {
     final g = dest.trim().toUpperCase();
     if (!g.startsWith('X5')) return true;
     final a = author.trim().toUpperCase();
@@ -313,6 +313,9 @@ class WappDelivery {
     // the roster; the gateway answers for the crossing.
     final net = xprsNetworkOf(a);
     if (net != null) {
+      // Or through this person's own session there ([ownSession]): the
+      // other network signed it to us, and the group states that group.
+      if (ownSession) return XprsPeople.instance.valuesOf(g, net).isNotEmpty;
       final gw = gateway.trim().toUpperCase();
       if (gw.isEmpty ||
           XprsPeople.instance.valuesOf(g, net).isEmpty) {
@@ -383,7 +386,8 @@ class WappDelivery {
         !groupAuthorMayPost(
             p['d'] ?? '', NostrCrypto.bareCallsign(p['f'] ?? ''),
             tsMs: xprsParseTs(p['ts']),
-            gateway: (p['via'] ?? '').split(',').first)) {
+            gateway: (p['via'] ?? '').split(',').first,
+            ownSession: bearer == 'telegram' && !p.has('sig'))) {
       if (p.type == 'message' && mayAcceptFor(p['d'] ?? '')) {
         request = true;
       } else {

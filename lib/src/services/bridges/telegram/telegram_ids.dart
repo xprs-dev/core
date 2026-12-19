@@ -15,6 +15,15 @@
  * at most one closing letter. No key derives them and nobody signs as them.
  */
 
+/// Telegram's own id of message [id] in the group at [groupCall] (`TG<n>G`,
+/// `TG<n>H`), as a gateway writes it in `zmid:` (XPRS.md 9.11.5): the
+/// chat's number and the message's, `6022650135-41`. Every copy of one
+/// Telegram message names it the same way, whoever carried it.
+String telegramMessageId(String groupCall, int id) {
+  final n = RegExp(r'^TG([0-9]+)').firstMatch(groupCall)?.group(1) ?? '';
+  return '$n-$id';
+}
+
 /// The XPRS address of a Telegram peer key (`u<id>`, `c<id>`, `ch<id>`);
 /// with [topic] (not the General one, 1), that topic of the group.
 String? telegramCallOf(String peerKey, {int? topic}) {

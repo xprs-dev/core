@@ -42,6 +42,7 @@ import '../../profile/profile_service.dart';
 import '../events/wapp_event_broker.dart';
 import '../log_service.dart';
 import '../receive/wapp_delivery.dart';
+import 'xprs_lxmf_bridge.dart';
 import 'xprs_archive.dart';
 import 'xprs_bot_archive.dart';
 import 'xprs_body.dart';
@@ -689,6 +690,13 @@ class XprsBots {
     final to = _norm(p['d'] ?? '');
     if (!to.startsWith('X5')) return -5;
     if (!p.has('ts')) p = p.with_('ts', xprsNowTs(nowMs()));
+    // Their words in XPRS lines (7.6), as every bridge writes them, so a
+    // copy carried by a person's own session is the same packet.
+    if (p.has('m')) {
+      final words = XprsLxmfBridge.wordsOf(p['m']!);
+      if (words.isEmpty) return -1;
+      p = p.with_('m', words);
+    }
     final from = _norm(p['f'] ?? '');
     if (!WappDelivery.groupAuthorMayPost(to, from,
         tsMs: xprsParseTs(p['ts']), gateway: gw)) {

@@ -97,6 +97,28 @@ void main() {
     expect(p.has('sig'), isFalse);
   });
 
+  test('a group an X5 states goes in as its gateway carries it: one packet',
+      () {
+    final grp = TgPeer(PeerKind.channel, 1234567890, 9, 'Hams', isGroup: true);
+    final ann = TgPeer(PeerKind.user, 42424242, 1, 'Ann');
+    final p = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u42424242', 'hi all\nsee you at nine'), grp,
+        author: ann,
+        self: 'X1TEST',
+        via: 'X3MINE',
+        replyId: 'abc123',
+        x5: 'X5ABCD',
+        authorCall: 'TG42424242')!;
+    // What the gateway writes for the same Telegram message (9.11.5).
+    final carried = XprsPacket.parse('t:message f:TG42424242 d:X5ABCD '
+        'ts:2026-12-15_03:04:05 zmid:1234567890-77 '
+        'm:hi all\u2028see you at nine via:X2KARMA')!;
+    expect(p['m'], 'hi all\u2028see you at nine', reason: 'no author prefix');
+    expect(p.has('r'), isFalse, reason: 'the gateway has no reply link');
+    expect(xprsIdentifier(p), xprsIdentifier(carried));
+    expect(telegramMessageId('TG4512345678G', 5), '4512345678-5');
+  });
+
   test('in a group the author leads; my own words from elsewhere are mine', () {
     final grp = TgPeer(PeerKind.channel, 1234567890, 9, 'Hams', isGroup: true);
     final ann = TgPeer(PeerKind.user, 42424242, 1, 'Ann');

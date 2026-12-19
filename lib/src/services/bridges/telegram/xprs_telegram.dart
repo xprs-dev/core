@@ -52,6 +52,7 @@ import '../../receive/core_state.dart';
 import '../../receive/packet_gateway.dart';
 import '../../receive/wapp_delivery.dart';
 import '../../people/xprs_people.dart';
+import '../../xprs/xprs_groups.dart';
 import '../../xprs/xprs_archive.dart';
 import '../../xprs/xprs_publisher.dart';
 import '../../xprs/xprs_fetch.dart';
@@ -993,6 +994,23 @@ class XprsTelegram {
     // A person whose account an XPRS callsign states is that callsign's
     // conversation, here as on XPRS.
     final call = chat.kind == PeerKind.user ? statedCallOf(tgCall) ?? tgCall : tgCall;
+    // A group an XPRS group states as its own (6.3.3) is that group's
+    // conversation, here as on XPRS: its words go in exactly as its gateway
+    // carries them (9.11.5), so the two copies are one packet, one message.
+    final x5 = chat.kind == PeerKind.user
+        ? null
+        : XprsGroups.instance.statingGroup(XprsIdType.telegram, group);
+    String? authorCall;
+    if (x5 != null) {
+      final author = m.out
+          ? a.peers.all.where((p) => p.isSelf).firstOrNull
+          : a.peers[m.from];
+      authorCall = author == null ? null : telegramCallOf(author.key);
+      if (authorCall == null) return false;
+      // A bot that is on XPRS too (its account stated by a callsign): what it
+      // says there came from XPRS, and is there already.
+      if (author!.isBot && statedCallOf(authorCall) != null) return true;
+    }
     if (m.out && !history) {
       final now = DateTime.now().millisecondsSinceEpoch;
       _echo.removeWhere((e) => now - e.$3 > 120000);
@@ -1011,7 +1029,10 @@ class XprsTelegram {
     String? stale; // the identifier of a copy said before that this one replaces
     if (said != null) {
       final q = XprsPacket.parse(said);
-      if (q != null && saidStale(q, m, fileToken)) {
+      if (q != null &&
+          (saidStale(q, m, fileToken) || (x5 != null) != (q['d'] == x5))) {
+        // Media known better now, or said before as the other conversation
+        // (the group mapped or no longer mapped since).
         stale = xprsIdentifier(q);
       } else if (q != null) {
         final id = xprsIdentifier(q);
@@ -1032,7 +1053,9 @@ class XprsTelegram {
         replyId: r,
         file: fileToken,
         cap: autoFileBytes,
-        as: call);
+        as: call,
+        x5: x5,
+        authorCall: authorCall);
     if (p == null) return false;
     final id = xprsIdentifier(p);
     _remember(id, m.chat, m.id, m.topic);
@@ -1049,6 +1072,8 @@ class XprsTelegram {
           self: self,
           via: XprsArchive.instance.archiverName,
           replyId: r,
+          x5: x5,
+          authorCall: authorCall,
           cap: autoFileBytes,
           fileInWords: true);
       if (before != null) {
@@ -1063,6 +1088,8 @@ class XprsTelegram {
           self: self,
           via: XprsArchive.instance.archiverName,
           replyId: r,
+          x5: x5,
+          authorCall: authorCall,
           cap: 1 << 62,
           fileInWords: true);
       if (before != null) {
@@ -1106,9 +1133,17 @@ class XprsTelegram {
       String? file,
       int cap = fileCap,
       bool fileInWords = false,
-      String? as}) {
-    final call =
-        as ?? telegramCallOf(m.chat, topic: chat.isForum ? m.topic : null);
+      String? as,
+      String? x5,
+      String? authorCall}) {
+    // [x5]: the group an XPRS group states, so the message goes in as its
+    // gateway carries it (9.11.5): from its author [authorCall], to the
+    // X5, Telegram's own id of it in zmid:, no reply link (the gateway has
+    // none to give).
+    final folded = x5 != null && authorCall != null;
+    final call = folded
+        ? authorCall
+        : as ?? telegramCallOf(m.chat, topic: chat.isForum ? m.topic : null);
     if (call == null || self.isEmpty) return null;
     final ref = file == null ? null : MediaRef.parse(file);
     final f = m.file;
@@ -1121,17 +1156,19 @@ class XprsTelegram {
             : mediaWords(m);
     var text = [m.text, media].where((s) => s.isNotEmpty).join(' ');
     if (text.isEmpty && ref == null && !undescribed) return null;
-    if (!m.out && chat.kind != PeerKind.user) {
+    if (!m.out && chat.kind != PeerKind.user && !folded) {
       final who = author?.title ?? 'Someone';
       text = text.isEmpty ? '$who:' : '$who: $text';
     }
     return _packet({
       't': 'message',
       'f': call,
-      'd': self,
+      'd': folded ? x5 : self,
       'ts': _ts(m.date),
-      'r': replyId,
-      'zmid': 'tg${m.chat}.${m.id}',
+      'r': folded ? null : replyId,
+      'zmid': folded
+          ? telegramMessageId(telegramCallOf(m.chat) ?? '', m.id)
+          : 'tg${m.chat}.${m.id}',
       if (ref != null) 'file': '${ref.sha256}.${ref.ext}',
       if ((ref != null || undescribed) && f != null && f.size > 0)
         'size': '${f.size}',

@@ -91,11 +91,20 @@ void gatewayTests() {
         WappDelivery.groupAuthorMayPost(g.call, 'TG512345678',
             gateway: 'X2KARM'),
         isFalse);
+    expect(
+        WappDelivery.groupAuthorMayPost(g.call, 'TG512345678',
+            ownSession: true),
+        isFalse);
     XprsProfiles.instance
         .offer(g.call, statement(g, a, 'TG4234567890H', now - 60000));
     expect(
         WappDelivery.groupAuthorMayPost(g.call, 'TG512345678',
             gateway: 'X2KARM'),
+        isTrue);
+    // Through this person's own Telegram session: the group states it.
+    expect(
+        WappDelivery.groupAuthorMayPost(g.call, 'TG512345678',
+            ownSession: true),
         isTrue);
     // No gateway named: refused. (A gateway nobody can check against the
     // roster passes, as every author does while the roster is unverified.)
