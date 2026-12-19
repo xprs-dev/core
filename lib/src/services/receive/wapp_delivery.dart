@@ -40,7 +40,9 @@ import '../xprs/xprs_names.dart';
 import 'package:reticulum/reticulum.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_group_read.dart';
+import '../people/xprs_people.dart';
 import '../xprs/xprs_groups.dart';
+import '../xprs/xprs_presence.dart' show xprsNetworkOf;
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_parts.dart';
 import '../xprs/xprs_sig.dart';
@@ -285,11 +287,25 @@ class WappDelivery {
   /// [XprsGroups.mayPost]: an unverifiable roster hides nothing. Safety types
   /// (`sos`/`warning`/`info`) never come through this test — it only ever sees
   /// `t:message`.
-  static bool groupAuthorMayPost(String dest, String author, {int? tsMs}) {
+  static bool groupAuthorMayPost(String dest, String author,
+      {int? tsMs, String gateway = ''}) {
     final g = dest.trim().toUpperCase();
     if (!g.startsWith('X5')) return true;
     final a = author.trim().toUpperCase();
     if (a.isEmpty) return true;
+    // Another network's words, carried in by a gateway (9.11.5): they stand
+    // when the group says it is that network's group too (6.3.3, 10.1) and
+    // the gateway that carried them may post here. The author is nobody on
+    // the roster; the gateway answers for the crossing.
+    final net = xprsNetworkOf(a);
+    if (net != null) {
+      final gw = gateway.trim().toUpperCase();
+      if (gw.isEmpty ||
+          XprsPeople.instance.valuesOf(g, net).isEmpty) {
+        return false;
+      }
+      return groupAuthorMayPost(g, gw, tsMs: tsMs);
+    }
     final haveKey = XprsGroups.instance.keyResolver?.call(g) != null;
     if (!XprsGroups.instance.mayPostNow(g, a, haveKey: haveKey) &&
         tsMs == null) {
@@ -352,7 +368,8 @@ class WappDelivery {
     if ((p.type == 'message' || p.type == 'reaction') &&
         !groupAuthorMayPost(
             p['d'] ?? '', NostrCrypto.bareCallsign(p['f'] ?? ''),
-            tsMs: xprsParseTs(p['ts']))) {
+            tsMs: xprsParseTs(p['ts']),
+            gateway: (p['via'] ?? '').split(',').first)) {
       if (p.type == 'message' && mayAcceptFor(p['d'] ?? '')) {
         request = true;
       } else {

@@ -30,6 +30,7 @@ import 'dart:typed_data';
 import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 
+import '../people/xprs_people.dart';
 import 'xprs_archive.dart';
 import 'xprs_group_act.dart' show xprsGroupNickShown;
 import 'xprs_group_chain.dart';
@@ -293,6 +294,29 @@ class XprsGroups {
   /// The founding of [group], when held.
   XprsFounding? foundingOf(String group) =>
       _founding[group.trim().toUpperCase()];
+
+  /// The group whose admin stated [type]:[value] as the group's own (6.3.3,
+  /// 10.1), for example the X5 of a Telegram group. When several groups
+  /// state it, the one founded first is the group, as the oldest order wins
+  /// between witnesses (10.6.2): everybody who holds the same foundings
+  /// names the same group. Null when no group with a held founding does.
+  String? statingGroup(String type, String value) {
+    String? best;
+    var bestTs = 0;
+    for (final h in XprsPeople.instance
+        .holders(type, value, min: XprsIdEvidence.signed)) {
+      if (!h.startsWith('X5')) continue;
+      final f = _founding[h];
+      if (f == null) continue;
+      if (best == null ||
+          f.tsMs < bestTs ||
+          (f.tsMs == bestTs && h.compareTo(best) < 0)) {
+        best = h;
+        bestTs = f.tsMs;
+      }
+    }
+    return best;
+  }
 
   /// Fires with a group's callsign whenever its record moved, so a screen can
   /// redraw on the packet rather than on a timer. A roster changes when an act

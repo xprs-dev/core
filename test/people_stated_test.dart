@@ -195,8 +195,11 @@ void main() {
         'TG9299246817');
     expect(XprsIdType.normalise(XprsIdType.telegram, 'tg9299246817'),
         'TG9299246817');
-    expect(XprsIdType.normalise(XprsIdType.telegram, 'TG4512345678G'), '',
-        reason: 'a group is not a person');
+    // A group's address is a Telegram identity, but a group's, never a
+    // person's account.
+    expect(XprsIdType.isTelegramGroup(
+            XprsIdType.normalise(XprsIdType.telegram, 'TG4512345678G')),
+        isTrue);
     expect(XprsTelegram.statedCallOf('TG9299246817'), isNull);
     profiles.offer('X1QZ3N', _say('telegram', ['TG9299246817']));
     expect(XprsTelegram.statedCallOf('TG9299246817'), 'X1QZ3N');
@@ -213,5 +216,15 @@ void main() {
             ts: '2026-11-21_10:00:00',
             signingKey: d2)!)!);
     expect(XprsTelegram.statedCallOf('TG9299246817'), isNull);
+    // A person stating a group's address claims nothing.
+    profiles.offer('X1OTHR',
+        XprsPacket.parse(XprsPublisher.composeIdentityStatement(
+            call: 'X1OTHR',
+            idtype: 'telegram',
+            values: ['TG4512345678G'],
+            ts: '2026-11-22_10:00:00',
+            signingKey: d2)!)!);
+    expect(XprsTelegram.statedCallOf('TG4512345678G'), isNull,
+        reason: 'a group is not a person');
   });
 }

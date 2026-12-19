@@ -2077,6 +2077,7 @@ class XprsPublisher {
     required String ts,
     required BigInt? signingKey,
     String scope = '',
+    String? key,
   }) {
     final c = call.trim().toUpperCase();
     final type = idtype.trim().toLowerCase();
@@ -2096,6 +2097,8 @@ class XprsPublisher {
             't': 'identity',
             'f': c,
             'ts': ts,
+            // A group's statement names its admin's key (10.1).
+            'k': key,
             'scope': sc.isEmpty || sc.toLowerCase() == 'global' ? null : sc,
             'idtype': type,
             'data': set.isEmpty ? '-' : set.join(','),

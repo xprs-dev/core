@@ -335,7 +335,9 @@ class XprsProfiles {
     final idtype = p['idtype'];
     final data = p['data'];
     if (idtype != null && data != null && idtype.isNotEmpty) {
-      final holder = _personOf(call);
+      // A group has no key (10.1): what its admin states of it is filed
+      // under the group's callsign, checked above against the chain.
+      final holder = call.startsWith('X5') ? call : _personOf(call);
       if (holder != null &&
           XprsPeople.instance.stated(holder, idtype, data,
               tsMs: ts, scope: p['scope'] ?? '')) {

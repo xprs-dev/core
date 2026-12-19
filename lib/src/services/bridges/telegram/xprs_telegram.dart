@@ -659,11 +659,21 @@ class XprsTelegram {
       _loadShown();
       if (!_shownLoaded) return null;
     }
+    // A group split into topics: its folders, each its own conversation
+    // (the General topic is the group itself), so a page can list them
+    // before any of them has spoken here.
+    final topics = telegramTopicOf(call) == null ? _topics[key] : null;
     return {
       'call': call,
       'kind': 'foreign:telegram',
       if (p != null) 'name': _nameOf(p),
       'carried': _delivers(key),
+      if (topics != null && topics.isNotEmpty)
+        'folders': [
+          for (final e in topics.entries)
+            if (e.key != 1)
+              {'call': telegramCallOf(key, topic: e.key), 'name': e.value},
+        ],
     };
   }
 

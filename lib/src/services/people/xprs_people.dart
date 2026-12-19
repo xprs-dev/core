@@ -120,6 +120,12 @@ abstract final class XprsIdType {
       type == ble || type == wlan ? 'local' : 'global';
 
   /// [value] as this type is always written, or '' when it cannot be one.
+  /// Whether a normalised Telegram identity is a group's address
+  /// (`TG<id>G`, `TG<id>H`, a topic) rather than a person's account.
+  static bool isTelegramGroup(String v) =>
+      v.length > 2 && !RegExp(r'[0-9]').hasMatch(v[v.length - 1]) ||
+      RegExp(r'^TG[0-9]+H[0-9]+$').hasMatch(v);
+
   static String normalise(String type, String value) {
     final v = value.trim();
     if (v.isEmpty) return '';
@@ -163,10 +169,14 @@ abstract final class XprsIdType {
         final hex = v.toLowerCase();
         return _key.hasMatch(hex) ? hex : '';
       case telegram:
-        // `TG` and the user id, or the id alone; a group is not a person.
+        // `TG` and the user id, or the id alone; a group's address
+        // (`TG<id>G`, `TG<id>H`, a topic `TG<id>H<topic>`) is what an X5
+        // states as its own (XPRS.md 10.1). The address names the kind.
         final up = v.toUpperCase();
         final id = up.startsWith('TG') ? up.substring(2) : up;
-        return RegExp(r'^[0-9]{5,12}$').hasMatch(id) ? 'TG$id' : '';
+        return RegExp(r'^[0-9]{5,12}(G|H[0-9]{0,9})?$').hasMatch(id)
+            ? 'TG$id'
+            : '';
       case email:
         final e = v.toLowerCase();
         return e.contains('@') && !e.contains(' ') ? e : '';
@@ -776,6 +786,12 @@ class XprsPeople {
     if (data.trim() != '-') {
       for (final raw in data.split(',')) {
         final v = XprsIdType.normalise(type, raw);
+        // A Telegram group is a group's identity, an account a person's:
+        // neither claims the other's (XPRS.md 6.3.3, 10.1).
+        if (type == XprsIdType.telegram &&
+            XprsIdType.isTelegramGroup(v) != h.startsWith('X5')) {
+          continue;
+        }
         if (v.isNotEmpty && !want.contains(v)) want.add(v);
         if (want.length >= perType) break;
       }

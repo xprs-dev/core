@@ -192,6 +192,35 @@ class XprsGroupOps {
     return XprsGroupOpResult.ok(wires.first);
   }
 
+  /// Another identity of [group] (6.3.3 applied to the group, 10.1): the
+  /// identities of kind [idtype] are [values] (empty withdraws the kind),
+  /// for example the Telegram group it is (`telegram`, `TG1234567890H`).
+  /// Signed by the admin with their own key, `k:` naming it.
+  static XprsGroupOpResult stateIdentity(
+      String group, String idtype, List<String> values) {
+    final g = group.trim().replaceFirst('#', '').toUpperCase();
+    final a = _asAdmin(g);
+    if (a == null) {
+      return XprsGroupOpResult.failed('only the admin of $g can do that');
+    }
+    final w = XprsPublisher.composeIdentityStatement(
+      call: g,
+      idtype: idtype,
+      values: values,
+      ts: xprsNowTs(),
+      signingKey: a.scalar,
+      key: a.npub,
+    );
+    final p = w == null ? null : XprsPacket.parse(w);
+    if (p == null) {
+      return const XprsGroupOpResult.failed('the act did not compose or fit');
+    }
+    XprsGroups.instance.offerIdentity(p);
+    XprsProfiles.instance.own(g, p); // a station never hears itself
+    unawaited(_air(p).then((_) => XprsArchive.instance.flushNow()));
+    return XprsGroupOpResult.ok(w!);
+  }
+
   /// A group's picture (6.3.2 applied to the group's `t:identity`, 10.1).
   /// [token] is `file:<sha>.<ext>` of a thumbnail already in the media
   /// archive, or empty to take the picture back with `file:-`. Signed by the
