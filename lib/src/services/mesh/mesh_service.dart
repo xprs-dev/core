@@ -3232,8 +3232,17 @@ class MeshService {
   /// every ten minutes rather than on every minute's reconsideration.
   Map<String, XprsKnownArchiver> _known = const {};
   int _knownMs = 0;
+  int _knownNews = -1;
 
   Map<String, XprsKnownArchiver> _knownArchivers(int now) {
+    // Read again when an archiver became known (xprsArchiverNews): a fresh
+    // device learns what keeps each archive going in its first minutes, and
+    // its first picks must see it.
+    final news = xprsArchiverNews.value;
+    if (news != _knownNews) {
+      _knownNews = news;
+      _knownMs = 0;
+    }
     if (now - _knownMs >= 10 * 60000) {
       _knownMs = now;
       _known = {for (final k in xprsKnownArchivers(nowMs: now)) k.callsign: k};
@@ -3399,6 +3408,7 @@ class MeshService {
       configured: configured,
       adoptedNow: adoptedNow,
       lastReachMs: reach,
+      adoptedAtMs: prefs.xprsArchiverAdoptedAtMs,
       // This device's own X3 keeps everything already: it is the archive
       // the list is in addition to.
       exclude: {if (dev.ready) dev.callsign},
@@ -3412,6 +3422,10 @@ class MeshService {
         // reconsidered, and a volunteer that went away for good would be
         // leaned on for ever.
         prefs.xprsArchiversAdopted = calls;
+        final was = prefs.xprsArchiverAdoptedAtMs;
+        prefs.xprsArchiverAdoptedAtMs = {
+          for (final c in calls) c: was[c] ?? now,
+        };
         final list = [...configured];
         for (final c in calls) {
           if (!list.contains(c)) list.add(c);

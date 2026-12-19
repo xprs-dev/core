@@ -552,10 +552,21 @@ class PreferencesService {
   /// When each adopted archiver was last reachable (epoch ms), so one gone
   /// for a week can be replaced (XprsArchiverChoice.kReplaceAfter). Kept
   /// across restarts: the heard table starts empty at every start.
-  Map<String, int> get xprsArchiverReachMs {
-    final raw = _prefs.getString('xprs.archiverReachMs') ?? '';
+  Map<String, int> get xprsArchiverReachMs => _msMap('xprs.archiverReachMs');
+  set xprsArchiverReachMs(Map<String, int> v) =>
+      _setMsMap('xprs.archiverReachMs', v);
+
+  /// When each adopted archiver was picked (epoch ms): a pick younger than
+  /// XprsArchiverChoice.kSettle may still give way to a clearly better one.
+  Map<String, int> get xprsArchiverAdoptedAtMs =>
+      _msMap('xprs.archiverAdoptedAtMs');
+  set xprsArchiverAdoptedAtMs(Map<String, int> v) =>
+      _setMsMap('xprs.archiverAdoptedAtMs', v);
+
+  /// A small callsign → epoch-ms map kept as `CALL=ms,CALL=ms`.
+  Map<String, int> _msMap(String key) {
     final out = <String, int>{};
-    for (final kv in raw.split(',')) {
+    for (final kv in (_prefs.getString(key) ?? '').split(',')) {
       final i = kv.indexOf('=');
       if (i <= 0) continue;
       final ms = int.tryParse(kv.substring(i + 1));
@@ -564,9 +575,8 @@ class PreferencesService {
     return out;
   }
 
-  set xprsArchiverReachMs(Map<String, int> v) => _prefs.setString(
-      'xprs.archiverReachMs',
-      [for (final e in v.entries) '${e.key}=${e.value}'].join(','));
+  void _setMsMap(String key, Map<String, int> v) => _prefs.setString(
+      key, [for (final e in v.entries) '${e.key}=${e.value}'].join(','));
 
   bool get xprsArchiverAuto => _prefs.getBool('xprs.archiverAuto') ?? true;
   set xprsArchiverAuto(bool v) => _prefs.setBool('xprs.archiverAuto', v);

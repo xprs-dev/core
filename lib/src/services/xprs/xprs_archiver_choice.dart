@@ -132,13 +132,28 @@ class XprsArchiverChoice {
   /// of the list is in reach, before its place is given to another.
   static const Duration kReplaceAfter = Duration(days: 7);
 
+  /// How long a fresh pick is provisional. A device that has just started
+  /// picks from offers it knows little about (the announcements saying what
+  /// keeps each archive going arrive minutes later: measured on a fresh
+  /// desktop, 2026-12-19, it adopted two boards over an always-on server).
+  /// Inside this window a pick gives way to an offer clearly better on
+  /// bearer, room or conditions ([compareConditions]); after it, it stays.
+  static const Duration kSettle = Duration(hours: 1);
+
   int adopted = 0, dropped = 0, kept = 0, replaced = 0;
+
+  /// Rules 3 and 5 alone: what a pick may still be swapped for while it
+  /// settles. Speed, hops and distance never swap a pick.
+  static int compareConditions(ArchiverOffer a, ArchiverOffer b) {
+    if (a.offGrid != b.offGrid) return a.offGrid ? 1 : -1;
+    if (a.room != b.room) return a.room ? -1 : 1;
+    return b.rank.compareTo(a.rank);
+  }
 
   /// Best first: rules 3 and 5 to 7 above.
   static int compare(ArchiverOffer a, ArchiverOffer b) {
-    if (a.offGrid != b.offGrid) return a.offGrid ? 1 : -1;
-    if (a.room != b.room) return a.room ? -1 : 1;
-    if (a.rank != b.rank) return b.rank.compareTo(a.rank);
+    final c = compareConditions(a, b);
+    if (c != 0) return c;
     if (a.speedStep != b.speedStep) return b.speedStep.compareTo(a.speedStep);
     final ah = a.hops <= 0 ? 99 : a.hops, bh = b.hops <= 0 ? 99 : b.hops;
     if (ah != bh) return ah.compareTo(bh);
@@ -207,6 +222,7 @@ class XprsArchiverChoice {
     required List<String> named,
     required List<String> adoptedNow,
     Map<String, int> lastReachMs = const {},
+    Map<String, int> adoptedAtMs = const {},
     Set<String> exclude = const {},
     int target = kAutoTarget,
   }) {
@@ -245,8 +261,27 @@ class XprsArchiverChoice {
     while (keep.length > (need < 0 ? 0 : need)) {
       keep.removeLast();
     }
+    final best = ranked(offers, selfBase: self, nowMs: nowMs);
+    // A pick still settling ([kSettle]) gives way to a clearly better offer,
+    // in its own place. Without an offer for the pick there is no evidence
+    // against it, and it stays.
+    final heardNow = {for (final o in best) up(o.callsign): o};
+    for (var i = 0; i < keep.length; i++) {
+      final at = adoptedAtMs[keep[i]];
+      final mine = heardNow[keep[i]];
+      if (at == null || mine == null || nowMs - at > kSettle.inMilliseconds) {
+        continue;
+      }
+      for (final o in best) {
+        final c = up(o.callsign);
+        if (ex.contains(c) || namedU.contains(c) || keep.contains(c)) continue;
+        if (!o.room) continue;
+        if (compareConditions(o, mine) < 0) keep[i] = c;
+        break; // only the best candidate is weighed
+      }
+    }
     if (keep.length < need) {
-      for (final o in ranked(offers, selfBase: self, nowMs: nowMs)) {
+      for (final o in best) {
         if (keep.length >= need) break;
         final c = up(o.callsign);
         if (ex.contains(c) || namedU.contains(c) || keep.contains(c)) continue;
@@ -271,6 +306,7 @@ class XprsArchiverChoice {
     required List<String> adoptedNow,
     required void Function(List<String> adopted) adopt,
     Map<String, int> lastReachMs = const {},
+    Map<String, int> adoptedAtMs = const {},
     Set<String> exclude = const {},
     int target = kAutoTarget,
     int? nowMs,
@@ -292,6 +328,7 @@ class XprsArchiverChoice {
             named: named,
             adoptedNow: before,
             lastReachMs: lastReachMs,
+            adoptedAtMs: adoptedAtMs,
             exclude: exclude,
             target: target)
         : const <String>[];

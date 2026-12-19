@@ -222,6 +222,30 @@ void main() {
           ['X3LIVE', 'X3NET']);
     });
 
+    test('a fresh pick gives way to a clearly better archive within the hour',
+        () {
+      // A desktop at first start picked two boards before it learned that
+      // X3N5K5 runs on the grid with a backup (2026-12-19).
+      ArchiverOffer at(String c, {int rank = 0}) => ArchiverOffer(
+          callsign: c, lastHeardMs: now - 1000, bearer: 'rns', rank: rank);
+      final offers = [at('X3BOARD'), at('X3PI'), at('X3SERVER', rank: 3)];
+      final settling = XprsArchiverChoice.fill(offers,
+          selfBase: 'X1ME',
+          nowMs: now,
+          named: const [],
+          adoptedNow: const ['X3BOARD', 'X3PI'],
+          adoptedAtMs: {'X3BOARD': now - 60000, 'X3PI': now - 60000});
+      expect(settling, ['X3SERVER', 'X3PI']);
+      final settled = XprsArchiverChoice.fill(offers,
+          selfBase: 'X1ME',
+          nowMs: now,
+          named: const [],
+          adoptedNow: const ['X3BOARD', 'X3PI'],
+          adoptedAtMs: {'X3BOARD': now - 2 * 3600000, 'X3PI': now - 60000});
+      expect(settled, ['X3BOARD', 'X3SERVER'],
+          reason: 'X3BOARD has settled; X3PI is still young and gives way');
+    });
+
     test('everything out of reach: nothing is replaced', () {
       const week = 7 * 24 * 3600 * 1000;
       expect(
