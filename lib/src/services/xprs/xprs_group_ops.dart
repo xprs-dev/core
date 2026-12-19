@@ -101,6 +101,10 @@ class XprsGroupOps {
 
   /// This person, when they are the admin of [group] now: their callsign,
   /// key and npub.
+  /// Whether [as] is the admin of [group] now.
+  static bool signerAdministers(String group, XprsGroupSigner as) =>
+      _asAdmin(group, as: as) != null;
+
   static XprsGroupSigner? _asAdmin(String group, {XprsGroupSigner? as}) {
     final g = group.trim().replaceFirst('#', '').toUpperCase();
     if (as != null) {

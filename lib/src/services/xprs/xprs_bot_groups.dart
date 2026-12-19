@@ -21,9 +21,12 @@ import 'dart:convert';
 import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart' show XprsCrypto;
 
+import 'xprs_archive.dart';
 import 'xprs_bots.dart';
 import 'xprs_group_ops.dart';
 import 'xprs_groups.dart';
+import 'xprs_id.dart';
+import 'xprs_packet.dart';
 
 /// Answer [request] for running bot [bot]. Always a JSON object: `ok` true
 /// with what was asked for, or `ok` false with `error`.
@@ -58,14 +61,42 @@ Map<String, dynamic> _op(XprsGroupSigner as, Map j) {
       // A folder inside a group the bot administers (10.2).
       final f = XprsGroupOps.createFolder(group, nick: s('nick'), as: as);
       if (f == null) return {'ok': false, 'error': 'the folder could not be made'};
-      // Its members are offered a place in it (membership does not travel
-      // down by itself, 10.2): what Chat does for a person's own folder.
+      // Whoever the group has offered a place is offered one in it too
+      // (membership does not travel down by itself, 10.2): its members and
+      // the people invited who have not answered yet.
       final offer = [
         for (final e in XprsGroups.instance.rosterOf(group).roles.entries)
-          if (e.value == XprsRole.member || e.value == XprsRole.mod) e.key,
+          if (e.value == XprsRole.member ||
+              e.value == XprsRole.mod ||
+              e.value == XprsRole.invited)
+            e.key,
       ];
       if (offer.isNotEmpty) XprsGroupOps.grant(f.callsign, offer, as: as);
       return {'ok': true, 'group': f.callsign, 'nick': f.nick};
+    case 'held':
+      // One packet this station holds of a group the bot administers, by
+      // its identifier: its fields, so a gateway can say on the other
+      // network what an answer answers.
+      if (!XprsGroupOps.signerAdministers(group, as)) {
+        return {'ok': false, 'error': 'only the admin of $group can read that'};
+      }
+      final id = s('id');
+      // Said in the last seconds, it may not be written yet.
+      var p = XprsArchive.instance.unwritten
+          .where((q) => xprsIdentifier(q) == id)
+          .firstOrNull;
+      if (p == null) {
+        final rows = XprsArchive.instance.query(id: id, limit: 1);
+        p = rows.isEmpty ? null : XprsPacket.parse('${rows.first['wire']}');
+      }
+      if (p == null || (p['d'] ?? '').toUpperCase() != group) {
+        return {'ok': false, 'error': 'no such message here'};
+      }
+      return {
+        'ok': true,
+        for (final e in p.fields)
+          if (e.key != 'ok' && e.key != 'sig') e.key: e.value,
+      };
     case 'state':
       final data = s('data');
       return result(XprsGroupOps.stateIdentity(group, s('idtype'),

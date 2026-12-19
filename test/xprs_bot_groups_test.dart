@@ -143,6 +143,12 @@ void main() {
         0);
     final reply = XprsPacket.parse(asIs.last)!;
     expect(reply['r'], xprsIdentifier(first));
+    // And back: what an answer on XPRS answers, by the copy held here.
+    final held = ask(b.callsign,
+        {'op': 'held', 'group': folder, 'id': xprsIdentifier(first)});
+    expect(held['zmid'], '5234567890-70', reason: '$held');
+    expect(ask('X2NOPE', {'op': 'held', 'group': folder, 'id': xprsIdentifier(first)})['ok'],
+        isFalse);
     // A message nobody here holds: answered by nothing.
     expect(
         bots.say(
