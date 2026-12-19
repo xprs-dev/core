@@ -654,7 +654,7 @@ class WebChatApi {
       // One group: who keeps it, and what the ranking says of it.
       final one = (query['g'] ?? '').trim().toUpperCase();
       if (one.isNotEmpty) {
-        if (!RegExp(r'^[A-Z0-9][A-Z0-9_-]{0,15}$').hasMatch(one)) {
+        if (!RegExp(r'^[A-Z0-9][A-Z0-9_-]{0,15}$').hasMatch(one) && !xprsIsOpenGroupName(one)) {
           return const WebChatReply(400, {'ok': false, 'error': 'g: a group name or X5 callsign'});
         }
         final row = groupRank!('active')

@@ -39,17 +39,22 @@ import 'xprs_vocab.dart' show xprsNowTs, xprsParseTs;
 /// The week a moment falls in: whole weeks of 604 800 s since 1970 (12.9.7).
 int xprsWeekOf(int epochMs) => (epochMs ~/ 1000) ~/ 604800;
 
-/// Is [d] the name of an open group (7.3)? Uppercase, 1 to 16 characters,
-/// and not shaped like a self-generated, another network's or an issued
-/// callsign: that is how a station tells a group from a person.
+/// Is [d] the name of an open group (7.3)? 1 to 16 characters and at most
+/// 32 bytes in UTF-8, letters and digits of any script (with their combining
+/// marks), `-` and `_`, read in uppercase, and not shaped like a
+/// self-generated, another network's or an issued callsign: that is how a
+/// station tells a group from a person.
 bool xprsIsOpenGroupName(String d) {
   final c = d.trim().toUpperCase();
-  if (c.isEmpty || c.length > 16) return false;
-  if (!RegExp(r'^[A-Z0-9][A-Z0-9_-]*$').hasMatch(c)) return false;
+  if (c.isEmpty || c.runes.length > 16 || utf8.encode(c).length > 32) return false;
+  if (!_openGroupChars.hasMatch(c)) return false;
   if (xprsIsSelfGenerated(c) || xprsIsForeignNodeNumber(c)) return false;
   if (xprsLooksIssued(c)) return false;
   return true;
 }
+
+final _openGroupChars =
+    RegExp(r'^[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]*$', unicode: true);
 
 /// A 64-register HyperLogLog (12.9.7): how many distinct things were added,
 /// to within about 13%, in 64 characters.

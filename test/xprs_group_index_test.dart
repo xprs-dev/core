@@ -101,6 +101,25 @@ void main() {
     expect(xprsIsOpenGroupName(''), isFalse);
   });
 
+  test('an open group is named in any script (7.3)', () {
+    expect(xprsIsOpenGroupName('РУССКИЙ'), isTrue);
+    expect(xprsIsOpenGroupName('русский'), isTrue); // read in uppercase
+    expect(xprsIsOpenGroupName('ΕΛΛΑΔΑ'), isTrue);
+    expect(xprsIsOpenGroupName('東京'), isTrue);
+    // At most 32 bytes: ten characters of three bytes, not eleven.
+    expect(xprsIsOpenGroupName('東京東京東京東京東京'), isTrue);
+    expect(xprsIsOpenGroupName('東京東京東京東京東京東'), isFalse);
+    expect(xprsIsOpenGroupName('हिन्दी'), isTrue); // combining marks
+    expect(xprsIsOpenGroupName('SÃO-PAULO'), isTrue);
+    expect(xprsIsOpenGroupName('ПРИВЕТ_МИР_2026'), isTrue);
+    // 16 characters, counted as characters, not bytes.
+    expect(xprsIsOpenGroupName('ДДДДДДДДДДДДДДДД'), isTrue);
+    expect(xprsIsOpenGroupName('ДДДДДДДДДДДДДДДДД'), isFalse);
+    expect(xprsIsOpenGroupName('-РУС'), isFalse);
+    expect(xprsIsOpenGroupName('РУС СКИЙ'), isFalse);
+    expect(xprsIsOpenGroupName('РУС.'), isFalse);
+  });
+
   group('the file', () {
     test('composes and parses back, and names the index on the directory', () {
       final g = XprsGroupStats('X5A3F2')
