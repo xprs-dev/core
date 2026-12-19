@@ -14,6 +14,9 @@ import 'package:xprs_core/src/services/mesh/mesh_courier.dart';
 import 'package:xprs_core/src/services/mesh/mesh_frame.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
+import 'package:xprs_core/src/services/xprs/xprs_vocab.dart';
+import 'package:xprs_core/src/services/xprs/xprs_profiles.dart';
+import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/bridges/telegram/telegram_ids.dart';
 import 'package:xprs_core/src/services/bridges/telegram/telegram_topic_icon.dart';
@@ -26,6 +29,8 @@ import 'package:xprs_core/src/services/xprs/xprs_names.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_presence.dart';
 import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
+
+import 'support/founded_group.dart';
 
 TgMessage msg(String chat, String from, String text,
         {bool out = false,
@@ -180,6 +185,29 @@ void main() {
     expect(calls('tg: louro'), ['TG63865092']);
     expect(calls('TG:TG63865092'), ['TG63865092']);
     expect(calls('martins'), ['TG67956577']);
+  });
+
+  test('a group an X5 states is found as that X5', () {
+    XprsGroups.instance.clear();
+    addTearDown(XprsGroups.instance.clear);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final a = TestPerson('X2KARM');
+    final g = TestGroup.found(a, nowMs: now - 3600000, ours: true);
+    XprsProfiles.instance.offer(
+        g.call,
+        XprsPacket.parse(XprsPublisher.composeIdentityStatement(
+          call: g.call,
+          idtype: 'telegram',
+          values: ['TG1234567890H'],
+          ts: xprsNowTs(now - 60000),
+          signingKey: a.d,
+          key: a.npub,
+        )!)!);
+    final tg = XprsTelegram.instance;
+    tg.debugChats([(key: 'ch1234567890', title: 'Hams of the valley', forum: false)]);
+    final rows = tg.find('valley', 20);
+    expect(rows.map((r) => r['call']), [g.call]);
+    expect(rows.first['kind'], 'group');
   });
 
   test('a topic of a group is a folder of its own, filed under the group', () {

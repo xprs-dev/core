@@ -1496,8 +1496,14 @@ class XprsTelegram {
           !e.key.toLowerCase().contains(q)) {
         continue;
       }
+      // A group an XPRS group states is found as that group (9.11.5).
+      final x5 = p.kind == PeerKind.user
+          ? null
+          : XprsGroups.instance.statingGroup(
+              XprsIdType.telegram, telegramGroupOf(e.key) ?? e.key);
+      if (x5 != null && out.any((r) => r['call'] == x5)) continue;
       out.add({
-        'call': e.key,
+        'call': x5 ?? e.key,
         'nick': name,
         'kind': p.kind == PeerKind.user ? 'user' : 'group',
         'ts': 0,
