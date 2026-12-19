@@ -50,6 +50,11 @@ void main() {
     expect(groups.foldersUnder([g.call]), containsAll([f.call, 'X5LATE']));
     expect(groups.foldersUnder(['X5OTHR']), isEmpty);
     expect(groups.inFolderOf(f.call, m.call), isTrue);
+    // And writes in it, as in the group.
+    expect(groups.mayPostNow(f.call, m.call), isTrue);
+    expect(groups.mayPost(f.call, m.call), isTrue);
+    expect(groups.postStands(f.call, m.call, now - 60000), isTrue);
+    expect(groups.mayPostNow(f.call, 'X1OUTS'), isFalse);
     expect(groups.inFolderOf(f.call, 'X1OUTS', invited: true), isFalse);
     // Somebody outside the group is not asked for the folder.
     expect(groups.witnessPairs('X1OUTS').map((p) => p.group), isNot(contains(f.call)));

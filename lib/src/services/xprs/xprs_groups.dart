@@ -438,6 +438,7 @@ class XprsGroups {
     // kept a cellular member's key binding).
     onActVerified?.call(group, act.id, p.encode(), ts);
     _cache.remove(group);
+    _rev++;
     _nextChange.remove(group);
     _noteWitnessed(group, act.id, act.carriers, signer);
     if (_changes.hasListener) _changes.add(group);
@@ -572,6 +573,7 @@ class XprsGroups {
     }
     onIdentityKept?.call(g, id, p.encode(), ts);
     _cache.remove(g);
+    _rev++;
     if (_changes.hasListener) _changes.add(g);
     CoreState.instance.changed(CoreState.groups);
     return true;
@@ -686,6 +688,7 @@ class XprsGroups {
     if (!carriers.any((c) => _carriedBy(c, hold))) return;
     _markWitnessed(g, id);
     _cache.remove(g);
+    _rev++;
     _nextChange.remove(g);
     if (_changes.hasListener) _changes.add(g);
     CoreState.instance.changed(CoreState.groups);
@@ -958,6 +961,7 @@ class XprsGroups {
     final g = group.trim().toUpperCase();
     _witnessed.putIfAbsent(g, () => <String>{}).addAll(ids);
     _cache.remove(g);
+    _rev++;
   }
 
   /// [hydrate] without checking signatures on this isolate: each batch's
@@ -1009,6 +1013,7 @@ class XprsGroups {
     _idents.remove(group);
     _witnessed.remove(group);
     _cache.remove(group);
+    _rev++;
     _nextChange.remove(group);
   }
 
@@ -1038,6 +1043,7 @@ class XprsGroups {
     if (cached != null && (due == 0 || now < due)) return cached;
     final built = _replay(g, now, haveKey);
     _cache[g] = built;
+    _rev++;
     return built;
   }
 
@@ -1052,7 +1058,8 @@ class XprsGroups {
     // to post". 26.2: a listed subgroup is not a member of its parent.
     return role == XprsRole.member ||
         role == XprsRole.mod ||
-        role == XprsRole.admin;
+        role == XprsRole.admin ||
+        _folderMember(group, callsign.trim().toUpperCase(), role);
   }
 
   /// The newest act on [group]'s record: its `ts:` (epoch ms) and section 5
@@ -1092,10 +1099,19 @@ class XprsGroups {
       {int? nowMs, bool haveKey = true}) {
     final r = rosterOf(group, nowMs: nowMs, haveKey: haveKey);
     if (!r.verified) return true; // fail open (10.7)
-    final role = r.roles[callsign.trim().toUpperCase()] ?? XprsRole.none;
+    final c = callsign.trim().toUpperCase();
+    final role = r.roles[c] ?? XprsRole.none;
     if (role == XprsRole.mod || role == XprsRole.admin) return true;
-    return role == XprsRole.member && !r.closed;
+    return (role == XprsRole.member || _folderMember(group, c, role)) &&
+        !r.closed;
   }
+
+  /// A folder (10.2) is written in by whoever is in its group: nobody is
+  /// let into it folder by folder. Somebody the folder itself put out
+  /// (any role of their own there) is judged by that.
+  bool _folderMember(String group, String c, XprsRole role) =>
+      role == XprsRole.none &&
+      _underOurs(group.trim().toUpperCase(), c, parents());
 
   /// Whether a post [callsign] dated [tsMs] is the group's to show: they
   /// were a member then (10.4), and the group was open then or they held
@@ -1110,7 +1126,7 @@ class XprsGroups {
     final r = _replay(g, tsMs, true, upTo: tsMs);
     final role = r.roles[c] ?? XprsRole.none;
     if (role == XprsRole.mod || role == XprsRole.admin) return true;
-    return role == XprsRole.member && !r.closed;
+    return (role == XprsRole.member || _folderMember(g, c, role)) && !r.closed;
   }
 
   /// What [callsign] was in [group] at [tsMs] (XPRS.md 10.4: authority is
@@ -1437,13 +1453,33 @@ class XprsGroups {
   /// Built from the cached rosters, so it costs a map walk per group and
   /// runs when a screen asks, never per packet. The rules that keep a
   /// listing from becoming a weapon are applied in [treeOf].
-  Map<String, String> parents() => treeOf({
-        for (final g in _acts.keys)
-          g: [
-            for (final e in rosterOf(g).roles.entries)
-              if (e.value == XprsRole.sub) e.key,
-          ],
-      });
+  Map<String, String> parents() {
+    // Asked per packet by the folder rules: drawn again only when a roster
+    // was rebuilt or dropped since.
+    final memo = _parentsMemo;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (memo != null &&
+        _parentsRev == _rev &&
+        !_nextChange.values.any((d) => d != 0 && d <= now)) {
+      return memo;
+    }
+    final tree = treeOf({
+      for (final g in _acts.keys)
+        g: [
+          for (final e in rosterOf(g).roles.entries)
+            if (e.value == XprsRole.sub) e.key,
+        ],
+    });
+    final kept = Map<String, String>.unmodifiable(tree);
+    _parentsMemo = kept;
+    _parentsRev = _rev;
+    return kept;
+  }
+
+  /// Bumped whenever a roster is rebuilt or dropped ([parents]' memo).
+  int _rev = 0;
+  Map<String, String>? _parentsMemo;
+  int _parentsRev = -1;
 
   /// Pure half of [parents]: [listings] maps a group to the groups it lists.
   ///
@@ -1548,6 +1584,7 @@ class XprsGroups {
     _parked.clear();
     _parkedCount = 0;
     _cache.clear();
+    _rev++;
     _nextChange.clear();
     accepted = 0;
     rejected = 0;
