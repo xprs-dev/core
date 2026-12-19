@@ -1358,6 +1358,17 @@ and whoever one of the group's moderators named.
   DFU (SLIP, HCI frame, nrfutil CRC-16, START/INIT/DATA/STOP,
   `Nrf52Package.fromZip`, `touch1200`), and `isNrf52UsbVendor`. The flash
   service routes an nRF52 port here and never to the ESP32 ROM loader.
+- `services/flash/esp_rom_loader.dart` — the ESP32 ROM loader. `connect()`
+  first syncs the board as it is (`_tryConnect`); any failure there, a
+  refused write ("short write" on some phones' USB host) as much as a silent
+  board, falls through to the resets: native USB tries `_usbJtagReset`, then
+  `_classicReset` and `_classicReset(extraDelayMs: 500)`; a UART bridge the
+  other way round. Only `EspCancelled` stops it.
+  Test fake: `test/esp_rom_loader_connect_test.dart` (`RefusingUntilReset`).
+- `services/flash/station_console.dart` — talks to a flashed station's
+  console. It waits for the boot banner and then for `heap after boot:`,
+  the firmware's last boot line, before it writes (up to `_startMaxMs`,
+  300 s); bytes sent earlier are held or lost by the booting board.
 
 ## Collections: one sealed zx archive (`services/collections/`, 2026-11-30)
 
