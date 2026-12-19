@@ -267,6 +267,20 @@ class WappDelivery {
   /// The XPRS callsign of somebody of another network ([foreign], a `TG…`
   /// or `MT…` callsign): the one person whose key states that address as
   /// theirs (6.3.3), null when nobody or more than one does.
+  /// Who a packet carried in from another network is (9.11.5), the same
+  /// for a live packet and one read back from the archive:
+  /// `person`, somebody of another network who is also an XPRS person, the
+  /// callsign that states that address as its own (6.3.3; one way only:
+  /// shown as that person, still carried, still unsigned); and `carried`,
+  /// the network a gateway carried it from, which vouched for its author,
+  /// so XPRS signatures do not apply (empty for anything said on XPRS).
+  static Map<String, String> carriedFields(XprsPacket p) => {
+        if (!p.has('sig')) 'person': personOf(p['f'] ?? '') ?? '',
+        'carried': !p.has('sig') && (p['via'] ?? '').isNotEmpty
+            ? xprsNetworkOf(p['f'] ?? '') ?? ''
+            : '',
+      };
+
   static String? personOf(String foreign) {
     final c = foreign.trim().toUpperCase();
     final net = xprsNetworkOf(c);
@@ -451,17 +465,7 @@ class WappDelivery {
       'id': xprsIdentifier(p),
       'type': p.type,
       'from': p['f'] ?? '',
-      // Somebody of another network (a gateway carried their words in,
-      // 9.11.5) who is also an XPRS person: the callsign that states that
-      // address as its own (6.3.3). One way only: shown as that person,
-      // still carried, still unsigned.
-      if (!p.has('sig')) 'person': personOf(p['f'] ?? '') ?? '',
-      // The network a gateway carried it from (9.11.5): the other network
-      // vouched for its author, XPRS signatures do not apply. Empty for
-      // anything said on XPRS itself.
-      'carried': !p.has('sig') && (p['via'] ?? '').isNotEmpty
-          ? xprsNetworkOf(p['f'] ?? '') ?? ''
-          : '',
+      ...carriedFields(p),
       'to': p['d'] ?? '',
       'ts': p['ts'] ?? '',
       'forUs': forUs,
