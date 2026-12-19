@@ -896,7 +896,9 @@ class XprsGroups {
       return role == XprsRole.member ||
           role == XprsRole.mod ||
           role == XprsRole.admin ||
-          _underOurs(group, me, parents());
+          // A folder of a group we are in or invited to: asked of its
+          // archivers like the group ([witnessPairs]), so kept like it.
+          _underOurs(group, me, parents(), invited: true);
     }
     // A group whose record we already keep is ours outright.
     if (_acts.containsKey(group) || _founding.containsKey(group)) return true;

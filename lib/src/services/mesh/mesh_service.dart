@@ -932,7 +932,11 @@ class MeshService {
         // A station's archived conversation, fetched on demand (12.6): the
         // rows it brings are counted at the door and kept because they were
         // asked for; the poller and the fetch wait for each other's asks.
-        XprsIngest.askedFor = XprsFetch.instance.askedFor;
+        // So are a mirrored group's (the station host may have wired its
+        // part first: set whole here, never dropped by the order).
+        XprsIngest.askedFor = (p) =>
+            XprsFetch.instance.askedFor(p) ||
+            XprsGroupMirror.instance.askedFor(p);
         // So does a group's standing ask to its witness, made as the person.
         XprsCatchup.instance.externalBusy = () =>
             XprsFetch.instance.askOut || XprsGroupMirror.instance.askOut;

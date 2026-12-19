@@ -56,6 +56,11 @@ void main() {
     expect(groups.postStands(f.call, m.call, now - 60000), isTrue);
     expect(groups.mayPostNow(f.call, 'X1OUTS'), isFalse);
     expect(groups.inFolderOf(f.call, 'X1OUTS', invited: true), isFalse);
+    // Invited to the group (not yet in): its folders are asked for, so what
+    // comes back is kept.
+    final inv = g.act('grant:X1INVT', xprsNowTs(now - 1400000));
+    expect(groups.offer(inv), isTrue);
+    expect(groups.concernsUs(said, 'X1INVT'), isTrue);
     // Somebody outside the group is not asked for the folder.
     expect(groups.witnessPairs('X1OUTS').map((p) => p.group), isNot(contains(f.call)));
     expect(groups.concernsUs(said, 'X1OUTS'), isFalse);
