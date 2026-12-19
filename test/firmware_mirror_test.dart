@@ -151,6 +151,20 @@ void main() {
       svc.kept = null;
     });
 
+    test('an always-on archive reads hourly, a phone every six hours', () {
+      final m = FirmwareMirrorService.instance;
+      final was = m.lastTick;
+      final t = DateTime.utc(2026, 12, 19, 12);
+      m.lastTick = t;
+      final hour = t.add(const Duration(hours: 1));
+      expect(m.dueAt(hour, alwaysOn: true), isTrue);
+      expect(m.dueAt(hour, alwaysOn: false), isFalse);
+      expect(m.dueAt(t.add(const Duration(hours: 6)), alwaysOn: false), isTrue);
+      m.lastTick = null;
+      expect(m.dueAt(hour, alwaysOn: false), isTrue, reason: 'never read yet');
+      m.lastTick = was;
+    });
+
     test('a second tick downloads nothing it already holds', () async {
       await svc.tick();
       downloads.clear();

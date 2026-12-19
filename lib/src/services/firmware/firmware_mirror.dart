@@ -170,9 +170,22 @@ class FirmwareMirrorService extends BackgroundService {
         );
   static final FirmwareMirrorService instance = FirmwareMirrorService._();
 
-  /// Six hours, the same reasoning as the update mirror: a release is rare,
-  /// and what a tick produces is bytes a station asks for later.
-  static const Duration pollInterval = Duration(hours: 6);
+  /// The clock ticks hourly; a phone or a desktop reads the feed every six
+  /// hours (a release is rare, and what a tick produces is bytes a station
+  /// asks for later), an always-on archive every hour. The archive is the
+  /// holder boards on the internet find, and at six hours a release took up
+  /// to six hours to reach a board through it (2026-12-19: the n5 server
+  /// had to be restarted for X3K9Y4 to see 0.7.15 at once). One small
+  /// document an hour on a machine that is always on costs nothing.
+  static const Duration pollInterval = Duration(hours: 1);
+  static const Duration personalEvery = Duration(hours: 6);
+
+  /// Whether this tick reads the feed: always on an always-on archive,
+  /// otherwise when [personalEvery] has passed since the last read.
+  bool dueAt(DateTime now, {required bool alwaysOn}) =>
+      alwaysOn ||
+      lastTick == null ||
+      now.difference(lastTick!) >= personalEvery - const Duration(minutes: 5);
   static const String feedUrl = 'https://xprs.dev/firmware/docs/firmware.json';
 
   // ── seams ──────────────────────────────────────────────────────────────
@@ -223,12 +236,12 @@ class FirmwareMirrorService extends BackgroundService {
     // The first read at start, not six hours later: a server installed
     // today, or a phone that was off through a release, held nothing new
     // until its first period ended. One small document per start.
-    unawaited(onTick());
+    unawaited(_read());
     // A read that found no web is tried again when an uplink comes up,
     // never on a clock of its own (architecture.md, "Change arrives as an
     // event").
     _upSub ??= RnsService.instance.uplinkUps.listen((_) {
-      if (lastError == 'feed unreachable') unawaited(onTick());
+      if (lastError == 'feed unreachable') unawaited(_read());
     });
   }
 
@@ -268,6 +281,15 @@ class FirmwareMirrorService extends BackgroundService {
 
   @override
   Future<void> onTick() async {
+    if (!dueAt(DateTime.now(),
+        alwaysOn: PreferencesService.instanceSync?.xprsAlwaysOn ?? false)) {
+      return;
+    }
+    await _read();
+  }
+
+  /// One read now, whatever the clock says (start, an uplink back).
+  Future<void> _read() async {
     if (!enabled || _ticking) return;
     _ticking = true;
     try {
