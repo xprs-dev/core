@@ -1692,6 +1692,14 @@ class XprsPublisher {
     final report = air.report;
     final carriedBy = air.carriedBy;
     if (carriedBy != null) XprsIngest.own(wire, bearer: carriedBy);
+    // And a copy addressed to every archive it names: the declaration is
+    // their admission ticket (13.12) and what tells each one who else holds
+    // the same person (12.9.9). Aired alone it reached the hub and whoever
+    // gossiped it on; an archive behind another hub learned it was chosen
+    // hours later, and held nothing for that person until then (measured:
+    // a desktop's second archive, 2026-12-19).
+    final handed = depositArchivers([wire], what: 'mailbox');
+    if (handed > 0) report['archives'] = '$handed';
     LogService.instance.add('XPRS: mailbox hold:$hold — '
         '${report.entries.map((e) => "${e.key}:${e.value}").join(", ")}');
     return report;
