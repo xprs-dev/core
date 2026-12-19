@@ -65,6 +65,14 @@ void main() {
     expect(p['via'], b.callsign);
     expect(p.has('sig'), isFalse);
     expect(p.has('ts'), isTrue);
+    // And their name, as nothing more than a name.
+    expect(bots.say('t:identity f:TG512345678 nick:Ana', gateway: b.callsign),
+        0);
+    expect(XprsPacket.parse(asIs.last)!['via'], b.callsign);
+    expect(
+        bots.say('t:identity f:TG512345678 nick:Ana k:npub1x',
+            gateway: b.callsign),
+        -3);
   });
 
   test('a bot that is not the admin cannot act, nor carry into a group that '

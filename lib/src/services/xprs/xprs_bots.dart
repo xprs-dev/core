@@ -670,6 +670,21 @@ class XprsBots {
   int _carry(XprsPacket p, String gw) {
     if (!runs(gw)) return -2;
     if (p.has('sig') || p.has('x') || p.has('via')) return -3;
+    // Their name crosses too (9.11.5): an unsigned identity with a name and
+    // nothing else, which no key and no group stands behind.
+    if (p.type == 'identity') {
+      if (!p.has('nick') ||
+          p.fields.any((e) => !const {'t', 'f', 'ts', 'nick'}.contains(e.key))) {
+        return -3;
+      }
+      final nick = xprsNickValue(p['nick'] ?? '');
+      if (nick.isEmpty) return -3;
+      p = p.with_('nick', nick);
+      if (!p.has('ts')) p = p.with_('ts', xprsNowTs(nowMs()));
+      p = p.with_('via', gw);
+      airAsIs?.call(p.encode());
+      return 0;
+    }
     if (p.type != 'message' && p.type != 'reaction') return -3;
     final to = _norm(p['d'] ?? '');
     if (!to.startsWith('X5')) return -5;
