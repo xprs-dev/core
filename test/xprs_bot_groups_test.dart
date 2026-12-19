@@ -3,12 +3,15 @@
 // another network's words into it as a gateway (XPRS.md 3.3, 6.3.3, 9.11.5,
 // 10.1).
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/people/xprs_people.dart';
+import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_bot_groups.dart';
 import 'package:xprs_core/src/services/xprs/xprs_bots.dart';
 import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
 void main() {
@@ -96,5 +99,56 @@ void main() {
         reason: 'the group states no Telegram group');
     expect(asIs, isEmpty);
     expect(ask('X2NOPE', {'op': 'mine'})['ok'], isFalse);
+  });
+
+  test('a bot makes a folder for a topic, and a reply carried from Telegram '
+      'names the copy held of the message it answers', () async {
+    final dir = Directory.systemTemp.createTempSync('xprs-botfold');
+    XprsArchive.instance.init('${dir.path}/archive.zx');
+    addTearDown(() {
+      XprsArchive.instance.close();
+      dir.deleteSync(recursive: true);
+    });
+    final b = (await bots.create(nick: 'Bridge'))!;
+    await bots.update(b.callsign, on: true);
+    final g = ask(b.callsign, {'op': 'found', 'nick': 'Bridge test'})['group']
+        as String;
+    ask(b.callsign,
+        {'op': 'state', 'group': g, 'idtype': 'telegram', 'data': 'TG5234567890H'});
+    final f = ask(b.callsign, {'op': 'folder', 'group': g, 'nick': 'Antennas'});
+    expect(f['ok'], isTrue, reason: '$f');
+    final folder = f['group'] as String;
+    expect(folder, startsWith('X5'));
+    expect(folder, isNot(g));
+    expect(
+        ask(b.callsign, {
+          'op': 'state',
+          'group': folder,
+          'idtype': 'telegram',
+          'data': 'TG5234567890H57'
+        })['ok'],
+        isTrue);
+    expect(XprsGroups.instance.statingGroup('telegram', 'TG5234567890H57'),
+        folder);
+    // Words in the topic, then a reply to them.
+    expect(
+        bots.say('t:message f:TG512345678 d:$folder zmid:5234567890-70 m:first',
+            gateway: b.callsign),
+        0);
+    final first = XprsPacket.parse(asIs.last)!;
+    expect(
+        bots.say(
+            't:message f:TG512345679 d:$folder r:5234567890-70 zmid:5234567890-71 m:answer',
+            gateway: b.callsign),
+        0);
+    final reply = XprsPacket.parse(asIs.last)!;
+    expect(reply['r'], xprsIdentifier(first));
+    // A message nobody here holds: answered by nothing.
+    expect(
+        bots.say(
+            't:message f:TG512345679 d:$folder r:5234567890-9 zmid:5234567890-72 m:lost',
+            gateway: b.callsign),
+        0);
+    expect(XprsPacket.parse(asIs.last)!.has('r'), isFalse);
   });
 }

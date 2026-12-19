@@ -44,6 +44,7 @@ import '../log_service.dart';
 import '../receive/wapp_delivery.dart';
 import 'xprs_lxmf_bridge.dart';
 import 'xprs_archive.dart';
+import 'xprs_carried.dart';
 import 'xprs_bot_archive.dart';
 import 'xprs_body.dart';
 import 'xprs_id.dart';
@@ -696,6 +697,15 @@ class XprsBots {
       final words = XprsLxmfBridge.wordsOf(p['m']!);
       if (words.isEmpty) return -1;
       p = p.with_('m', words);
+    }
+    // A reply names the message it answers by that network's id of it
+    // ("<chat>-<message>"), or by its identifier when that message came
+    // from XPRS. The first becomes the identifier of the copy this station
+    // holds; a message nobody here holds is answered by nothing.
+    final r = p['r'] ?? '';
+    if (RegExp(r'^\d+-\d+$').hasMatch(r)) {
+      final id = xprsCarriedIdOf(to, r);
+      p = id == null ? p.without(const {'r'}) : p.with_('r', id);
     }
     final from = _norm(p['f'] ?? '');
     if (!WappDelivery.groupAuthorMayPost(to, from,

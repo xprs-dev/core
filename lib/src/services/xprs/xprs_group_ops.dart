@@ -166,16 +166,16 @@ class XprsGroupOps {
   /// place in the folder is the caller's to say, with [grant].
   static ({String callsign, String nick})? createFolder(
       String parent,
-      {String nick = ''}) {
+      {String nick = '', XprsGroupSigner? as}) {
     final p = parent.trim().replaceFirst('#', '').toUpperCase();
-    if (!XprsGroups.instance.administers(p)) return null;
+    if (_asAdmin(p, as: as) == null) return null;
     if (XprsGroups.depthIn(XprsGroups.instance.parents(), p) >=
         XprsGroups.maxDepth) {
       return null;
     }
-    final g = create(nick: nick, hold: XprsGroups.instance.holdOf(p));
+    final g = create(nick: nick, hold: XprsGroups.instance.holdOf(p), as: as);
     if (g == null) return null;
-    final listed = grant(p, [g.callsign], role: 'sub');
+    final listed = grant(p, [g.callsign], role: 'sub', as: as);
     if (!listed.ok) {
       // A folder no parent lists is a stray group under a name nobody chose.
       forget(g.callsign);

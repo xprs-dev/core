@@ -116,11 +116,24 @@ void main() {
         authorCall: 'TG42424242')!;
     // What the gateway writes for the same Telegram message (9.11.5).
     final carried = XprsPacket.parse('t:message f:TG42424242 d:X5ABCD '
-        'ts:2026-12-15_03:04:05 zmid:1234567890-77 '
+        'ts:2026-12-15_03:04:05 r:abc123 zmid:1234567890-77 '
         'm:hi all\u2028see you at nine via:X2KARMA')!;
     expect(p['m'], 'hi all\u2028see you at nine', reason: 'no author prefix');
-    expect(p.has('r'), isFalse, reason: 'the gateway has no reply link');
+    expect(p['r'], 'abc123', reason: 'the reply link, as the gateway names it');
     expect(xprsIdentifier(p), xprsIdentifier(carried));
+    // A topic goes in to the folder that states it, the same way.
+    final t = XprsTelegram.packetFor(
+        msg('ch1234567890', 'u42424242', 'on topic', topic: 57),
+        TgPeer(PeerKind.channel, 1234567890, 9, 'Hams',
+            isGroup: true, isForum: true),
+        author: ann,
+        self: 'X1TEST',
+        via: 'X3MINE',
+        x5: 'X5FOLD',
+        authorCall: 'TG42424242')!;
+    expect(xprsIdentifier(t),
+        xprsIdentifier(XprsPacket.parse('t:message f:TG42424242 d:X5FOLD '
+            'ts:2026-12-15_03:04:05 zmid:1234567890-77 m:on topic via:X2KARMA')!));
     expect(telegramMessageId('TG4512345678G', 5), '4512345678-5');
   });
 

@@ -52,6 +52,7 @@ import '../../receive/core_state.dart';
 import '../../receive/packet_gateway.dart';
 import '../../receive/wapp_delivery.dart';
 import '../../people/xprs_people.dart';
+import '../../xprs/xprs_carried.dart';
 import '../../xprs/xprs_groups.dart';
 import '../../xprs/xprs_archive.dart';
 import '../../xprs/xprs_publisher.dart';
@@ -997,9 +998,13 @@ class XprsTelegram {
     // A group an XPRS group states as its own (6.3.3) is that group's
     // conversation, here as on XPRS: its words go in exactly as its gateway
     // carries them (9.11.5), so the two copies are one packet, one message.
+    // A topic is the folder that states it (10.2); until there is one, it
+    // stays a Telegram room of its own. The General topic is the group.
     final x5 = chat.kind == PeerKind.user
         ? null
-        : XprsGroups.instance.statingGroup(XprsIdType.telegram, group);
+        : tgCall != group
+            ? XprsGroups.instance.statingGroup(XprsIdType.telegram, tgCall)
+            : XprsGroups.instance.statingGroup(XprsIdType.telegram, group);
     String? authorCall;
     if (x5 != null) {
       final author = m.out
@@ -1009,7 +1014,13 @@ class XprsTelegram {
       if (authorCall == null) return false;
       // A bot that is on XPRS too (its account stated by a callsign): what it
       // says there came from XPRS, and is there already.
-      if (author!.isBot && statedCallOf(authorCall) != null) return true;
+      if (author!.isBot && statedCallOf(authorCall) != null) {
+        // Which XPRS message it was, for a reply to it here: the gateway
+        // wrote it as "<callsign>: <words>".
+        final id = _gatewayOriginal(x5, m.text, m.date.millisecondsSinceEpoch);
+        if (id != null) _gatewayIds['${m.chat}/${m.id}'] = id;
+        return true;
+      }
     }
     if (m.out && !history) {
       final now = DateTime.now().millisecondsSinceEpoch;
@@ -1045,7 +1056,16 @@ class XprsTelegram {
         return true;
       }
     }
-    final r = m.replyTo == null ? null : _idOf['${m.chat}/${m.replyTo}'];
+    // A reply in a group an X5 states names what it answers as every
+    // carrier of it does: the copy held of a message from Telegram, or the
+    // XPRS message the gateway put there.
+    final r = m.replyTo == null
+        ? null
+        : x5 != null
+            ? xprsCarriedIdOf(
+                    x5, telegramMessageId(telegramCallOf(m.chat) ?? '', m.replyTo!)) ??
+                _gatewayIds['${m.chat}/${m.replyTo}']
+            : _idOf['${m.chat}/${m.replyTo}'];
     final p = packetFor(m, chat,
         author: a.peers[m.from],
         self: self,
@@ -1138,8 +1158,8 @@ class XprsTelegram {
       String? authorCall}) {
     // [x5]: the group an XPRS group states, so the message goes in as its
     // gateway carries it (9.11.5): from its author [authorCall], to the
-    // X5, Telegram's own id of it in zmid:, no reply link (the gateway has
-    // none to give).
+    // X5, Telegram's own id of it in zmid:, the reply link as every carrier
+    // names it ([replyId]).
     final folded = x5 != null && authorCall != null;
     final call = folded
         ? authorCall
@@ -1165,7 +1185,7 @@ class XprsTelegram {
       'f': call,
       'd': folded ? x5 : self,
       'ts': _ts(m.date),
-      'r': folded ? null : replyId,
+      'r': replyId,
       'zmid': folded
           ? telegramMessageId(telegramCallOf(m.chat) ?? '', m.id)
           : 'tg${m.chat}.${m.id}',
@@ -1457,6 +1477,42 @@ class XprsTelegram {
       _bump();
     }());
     return true;
+  }
+
+  /// Telegram messages a gateway bot wrote from XPRS (`chat/message`) to the
+  /// XPRS message each one was, for replies to them. Bounded.
+  final Map<String, String> _gatewayIds = {};
+
+  /// The XPRS message of group [x5] that a gateway wrote on Telegram as
+  /// [text] (`<callsign>: <words>`) at [date] (ms): the author's messages
+  /// to the group around then, one indexed range.
+  String? _gatewayOriginal(String x5, String text, int date) {
+    final c = text.indexOf(': ');
+    if (c < 3) return null;
+    final from = text.substring(0, c).trim().toUpperCase();
+    if (!RegExp(r'^[A-Z0-9]{3,12}$').hasMatch(from)) return null;
+    final words = XprsLxmfBridge.wordsOf(text.substring(c + 2));
+    if (_gatewayIds.length > 2000) _gatewayIds.remove(_gatewayIds.keys.first);
+    bool same(XprsPacket q) =>
+        (q['f'] ?? '').toUpperCase() == from &&
+        (q['d'] ?? '').toUpperCase() == x5 &&
+        XprsLxmfBridge.wordsOf(q['m'] ?? '') == words;
+    for (final q in XprsArchive.instance.unwritten) {
+      if (q.type == 'message' && same(q)) return xprsIdentifier(q);
+    }
+    for (final r in XprsArchive.instance.query(
+        from: from,
+        to: [x5],
+        types: const ['message'],
+        sinceMs: date - 600000,
+        untilMs: date + 60000,
+        limit: 50)) {
+      final q = XprsPacket.parse('${r['wire']}');
+      if (q != null && same(q)) {
+        return r['id'] as String?;
+      }
+    }
+    return null;
   }
 
   /// Tests: chats as if the account had listed them, by peer key (`u<id>`,

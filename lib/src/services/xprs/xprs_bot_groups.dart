@@ -54,6 +54,18 @@ Map<String, dynamic> _op(XprsGroupSigner as, Map j) {
       return g == null
           ? {'ok': false, 'error': 'the group could not be founded'}
           : {'ok': true, 'group': g.callsign, 'nick': g.nick};
+    case 'folder':
+      // A folder inside a group the bot administers (10.2).
+      final f = XprsGroupOps.createFolder(group, nick: s('nick'), as: as);
+      if (f == null) return {'ok': false, 'error': 'the folder could not be made'};
+      // Its members are offered a place in it (membership does not travel
+      // down by itself, 10.2): what Chat does for a person's own folder.
+      final offer = [
+        for (final e in XprsGroups.instance.rosterOf(group).roles.entries)
+          if (e.value == XprsRole.member || e.value == XprsRole.mod) e.key,
+      ];
+      if (offer.isNotEmpty) XprsGroupOps.grant(f.callsign, offer, as: as);
+      return {'ok': true, 'group': f.callsign, 'nick': f.nick};
     case 'state':
       final data = s('data');
       return result(XprsGroupOps.stateIdentity(group, s('idtype'),

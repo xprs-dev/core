@@ -179,6 +179,11 @@ class XprsArchive {
 
   final List<_Pending> _pending = [];
 
+  /// What was admitted and is not written yet, newest last (bounded): for a
+  /// reader that must find a packet of the last seconds, which [query] does
+  /// not see until the next flush.
+  Iterable<XprsPacket> get unwritten => _pending.map((e) => e.p);
+
   /// Write on the archive's own thread instead of this isolate. Set by the
   /// host before [init] (MeshService); tests leave it off and write inline.
   bool offThreadWrites = false;
