@@ -6,6 +6,7 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/people/xprs_people.dart';
 import 'package:xprs_core/src/services/receive/wapp_delivery.dart';
 import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_profiles.dart';
 import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
@@ -42,6 +43,19 @@ void main() {
         g.call);
     expect(XprsGroups.instance.statingGroup('telegram', 'TG1234567890H57'),
         isNull);
+  });
+
+  test('a statement signed in the founding second is no second founding', () {
+    final a = TestPerson('X2KARM');
+    final g = TestGroup.found(a, nick: 'Bands', hold: const [kTestWitness, 'X3HOLD']);
+    final at = xprsParseTs(g.founding['ts'])!;
+    final p = statement(g, a, 'TG1234567890H19', at);
+    expect(p['ts'], g.founding['ts']);
+    XprsGroups.instance.offerIdentity(p);
+    XprsProfiles.instance.offer(g.call, p);
+    expect(XprsGroups.instance.foundingOf(g.call)!.id, xprsIdentifier(g.founding));
+    expect(XprsGroups.instance.nickOf(g.call), 'Bands');
+    expect(XprsGroups.instance.holdOf(g.call), [kTestWitness, 'X3HOLD']);
   });
 
   test('somebody who is not the admin states nothing for the group', () {

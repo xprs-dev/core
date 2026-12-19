@@ -46,6 +46,9 @@ bool xprsIsFounding(XprsPacket p) {
   final k = (p['k'] ?? '').trim();
   final ts = (p['ts'] ?? '').trim();
   if (!f.startsWith('X5') || !k.startsWith('npub1') || ts.isEmpty) return false;
+  // A statement (6.3.3) the founder signs in the founding second derives the
+  // same callsign, and is still no founding: it names no archivers.
+  if (p.has('idtype')) return false;
   final n = f.length - 2;
   if (n < NostrCrypto.kMinCallsignLength || n > NostrCrypto.kMaxCallsignLength) {
     return false;
