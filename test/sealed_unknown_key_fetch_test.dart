@@ -5,6 +5,7 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/mesh/mesh_courier.dart';
 import 'package:xprs_core/src/services/mesh/mesh_frame.dart';
 import 'package:xprs_core/src/services/xprs/xprs_fetch.dart';
+import 'package:xprs_core/src/services/xprs/xprs_vocab.dart';
 
 /// A sealed message from a callsign whose key we do not hold asks the
 /// archivers for that key (12.12.1), not only the sender: a peer reached over
@@ -48,6 +49,19 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 1300));
     expect(c.waitingForKey, had + 1,
         reason: 'told to the reader, and still to be opened when the key comes');
+  });
+
+  // 2026-12-20, desktop bench: the key came from an archive and the message
+  // opened, but the reader kept the "waiting for the key" notice. The words
+  // went to the Chat as a correction carrying the packet's own time, the
+  // notice's time too, and a correction no later than what it corrects is
+  // not applied (7.8.1).
+  test('a late-opened message corrects the notice one second after it', () {
+    const ts = '2026-12-20_07:47:08';
+    final notice = xprsParseTs(ts)!;
+    expect(xprsCorrectionTs(ts), notice + 1000);
+    expect(xprsCorrectionTs(ts)! > notice, isTrue);
+    expect(xprsCorrectionTs('not a time'), isNull);
   });
 
   test('the stations that carried a sealed message are asked for its key first', () {

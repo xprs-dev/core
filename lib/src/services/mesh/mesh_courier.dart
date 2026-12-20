@@ -102,6 +102,15 @@ class _Armed {
   bool aired = false;
 }
 
+/// The time a late-opened message is handed over with, as the correction of
+/// the "waiting for the key" notice that carried the packet's own [ts]: one
+/// second later, because a correction counts only when it is later than
+/// what it corrects (7.8.1). Null when [ts] does not parse.
+int? xprsCorrectionTs(String? ts) {
+  final t = xprsParseTs(ts);
+  return t == null ? null : t + 1000;
+}
+
 class MeshCourierCounters {
   static int armed = 0;
   static int aired = 0;
@@ -749,7 +758,12 @@ class MeshCourier {
           name: p['name'] ?? '',
           sealed: true,
           edit: id,
-          ts: xprsParseTs(p['ts']));
+          // A correction counts only when it is later than what it corrects
+          // (7.8.1; Chat's room_resolve skips `ts <= original`). The notice
+          // carries the packet's own time, so the words take it plus a
+          // second: with the same time they were filed and never shown
+          // (2026-12-20, desktop bench).
+          ts: xprsCorrectionTs(p['ts']));
       if (v.ok) {
         openedLate++;
         _noteDelivered(e.f.id);
