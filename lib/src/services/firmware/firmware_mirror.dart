@@ -288,9 +288,16 @@ class FirmwareMirrorService extends BackgroundService {
     await _read();
   }
 
+  /// One read of the feed now, as at start (the switches apply: off, or
+  /// updates over Reticulum only, and nothing is read).
+  Future<void> readNow() => _read();
+
   /// One read now, whatever the clock says (start, an uplink back).
   Future<void> _read() async {
     if (!enabled || _ticking) return;
+    // Updates over Reticulum only: no web read. What is on disk is still
+    // held and served (restore).
+    if (PreferencesService.instanceSync?.updateReticulumOnly ?? false) return;
     _ticking = true;
     try {
       await tick();

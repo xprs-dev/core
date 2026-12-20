@@ -12,6 +12,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:test/test.dart';
 import 'package:hex/hex.dart';
 import 'package:xprs_core/src/services/firmware/firmware_mirror.dart';
+import 'package:xprs_core/src/services/preferences_service.dart';
 import 'package:xprs_core/src/services/xprs/xprs_folder.dart';
 import 'package:xprs_core/src/services/xprs/xprs_file_catalog.dart';
 import 'package:reticulum/src/util/nostr_crypto.dart';
@@ -110,6 +111,24 @@ void main() {
     });
 
     tearDown(() => tmp.deleteSync(recursive: true));
+
+    test('updates over Reticulum only: the feed is not read', () async {
+      final prefs = await PreferencesService.instance();
+      var reads = 0;
+      svc.fetchText = (url) async {
+        reads++;
+        return jsonEncode(doc());
+      };
+      prefs.updateReticulumOnly = true;
+      try {
+        await svc.readNow();
+        expect(reads, 0);
+      } finally {
+        prefs.updateReticulumOnly = false;
+      }
+      await svc.readNow();
+      expect(reads, 1);
+    });
 
     test('fetches, verifies, keeps the good one, refuses the bad one, relays', () async {
       File('${tmp.path}/tdeck-0.5.1.bin').writeAsStringSync('old');

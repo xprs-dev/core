@@ -11,6 +11,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/preferences_service.dart';
 import 'package:xprs_core/src/services/updates/app_release_mirror.dart';
 import 'package:xprs_core/src/services/updates/update_models.dart';
 import 'package:xprs_core/src/services/xprs/xprs_file_catalog.dart';
@@ -101,6 +102,30 @@ void main() {
         ..nowMs = (() => now);
     });
     tearDown(() => tmp.deleteSync(recursive: true));
+
+    test('a device set to update over Reticulum only never reads the feed; '
+        'a server does', () async {
+      final prefs = await PreferencesService.instance();
+      var reads = 0;
+      m.fetchText = (url) async {
+        reads++;
+        return null;
+      };
+      prefs.updateMirrorEnabled = true;
+      prefs.updateReticulumOnly = true;
+      try {
+        m.always = false;
+        await m.readNow();
+        expect(reads, 0);
+        m.always = true;
+        await m.readNow();
+        expect(reads, 2, reason: 'stable.json and beta.json');
+      } finally {
+        prefs.updateReticulumOnly = false;
+        prefs.updateMirrorEnabled = false;
+        m.always = false;
+      }
+    });
 
     test('fetches every artifact of the feed, checks it, holds it and says '
         'so once', () async {

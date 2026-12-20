@@ -205,8 +205,19 @@ class AppReleaseMirror extends BackgroundService {
   @override
   Future<void> onTick() => _read();
 
+  /// One read of the feed now, as at start (the switches apply: off, or
+  /// updates over Reticulum only, and nothing is read).
+  Future<void> readNow() => _read();
+
   Future<void> _read() async {
     if (!enabled || _ticking) return;
+    // A device set to update over Reticulum only never reads xprs.dev; it
+    // still serves what it holds. A server ([always]) reads the feed: that
+    // is how a release reaches everybody else.
+    if (!always &&
+        (PreferencesService.instanceSync?.updateReticulumOnly ?? false)) {
+      return;
+    }
     _ticking = true;
     try {
       await tick();

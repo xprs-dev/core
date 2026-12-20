@@ -480,6 +480,15 @@ class PreferencesService {
   bool get updateMirrorEnabled => _prefs.getBool('update.mirror') ?? false;
   set updateMirrorEnabled(bool v) => _prefs.setBool('update.mirror', v);
 
+  /// Updates only over Reticulum: the app learns versions from the servers'
+  /// records in the archives and fetches from the servers, and nothing on
+  /// this device reads xprs.dev for them (the update feed, the release and
+  /// firmware mirrors). Off by default. A server mirrors whatever this says.
+  bool get updateReticulumOnly =>
+      _prefs.getBool('update.reticulumOnly') ?? false;
+  set updateReticulumOnly(bool v) =>
+      _prefs.setBool('update.reticulumOnly', v);
+
   /// Keep the released station firmware and offer it over Reticulum and
   /// Bluetooth (FirmwareMirrorService). On by default: a few megabytes once
   /// per release is what lets a station near this device update itself.
