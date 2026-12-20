@@ -20,11 +20,19 @@ class ReleaseAsset {
   final String url; // absolute download URL from the feed
   final int size;
   final String sha256; // lowercase hex, or '' when the feed didn't advertise one
+
+  /// The project publisher's signed description of this file (a `t:file
+  /// tag:update` wire, XPRS.md 7.7.3), when one was seen and verified; ''
+  /// otherwise. A file with one is the publisher's whoever handed it over.
+  final String signedWire;
+  bool get signed => signedWire.isNotEmpty;
+
   const ReleaseAsset(
       {required this.name,
       required this.url,
       required this.size,
-      this.sha256 = ''});
+      this.sha256 = '',
+      this.signedWire = ''});
 }
 
 /// One release, as announced by the xprs.dev update feed.

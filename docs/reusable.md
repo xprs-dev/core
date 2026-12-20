@@ -2045,3 +2045,17 @@ from the holders). `RnsService.fetchContentAddressedToFile` with
 `fetchByPiecesToFile` (`folders/piece_hashes.dart`) writes a big file piece
 by piece and resumes after a break. Details: app docs/reusable.md, same
 names.
+
+### Believing a file because the publisher signed it (2026-12-20)
+
+`appReleaseDescription(wire, pub)` and `appReleaseSignedAssets(doc, release,
+pub)` in `services/updates/app_release_mirror.dart`: a `t:file
+f:<publisher> tag:update` description, verified against the pinned key,
+names a file by digest, size and name; anything a server hands over is
+then checked against that digest. The firmware does the same
+(`FirmwareFeed.parse`). Reuse it for any file a project publishes and many
+stations carry: sign one description per file where it is published, relay
+the signed bytes unchanged (`XprsFileCatalog.keep`, `depositArchivers`),
+read them back with `XprsFileCatalog.described(publisher, key, tag:)`, and
+fetch from whichever holder. `AppReleaseFinder.releases(signedOnly: true)`
+is the read side; `ReleaseAsset.signedWire` carries the proof along.

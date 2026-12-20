@@ -23,10 +23,28 @@
 //      once, to disk, resumable). The xprs.dev feed is still read when the
 //      device can reach it; whichever names the newer version wins.
 //
-// Trust: a record says where bytes are, never what they are. A version
-// learned only from an archive is installed on Android after the system
-// confirms the APK carries the same signing key as the running app; a
-// desktop takes a server's copy only when the feed named the same digest.
+// Trust is the publisher's signature, carried unchanged, as for the
+// firmware (firmware_mirror.dart). The feed carries one `t:file tag:update`
+// description per file, signed by the project's publisher key (X1WATT,
+// kXprsFirmwarePublisherKey) where the feed is written (the site's sync,
+// app tool/publish_release.dart). A server believes a file of the feed only
+// when a description verifies and names its digest, size and name; it keeps
+// those descriptions in its archive and leaves them with its archives,
+// beside its own record that it holds the bytes. So:
+//
+//   3. A server also learns from the other servers: each pass it asks the
+//      archives for the publisher's descriptions and the holders' records,
+//      and fetches a newer signed release from a server that holds it,
+//      verifying the digest the signature names. A release reaches every
+//      server even when only one of them could read xprs.dev, or when one
+//      was given the files by hand: the signature is what counts, never
+//      where the bytes came from. The two newest per channel are kept.
+//   4. A phone or a desktop believes a version from the archives when the
+//      publisher signed it. Android still checks the APK's signing key
+//      before installing; a release no signature names (servers before
+//      this, a feed written without the key) is offered on Android only.
+//
+// A record of a holder says where bytes are, never what they are.
 //
 // Memory (performance.md 8.9): downloads stream to disk, hashes run on a
 // worker, pruning reads names, nothing reads a whole file.
@@ -55,7 +73,10 @@ import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_file_catalog.dart';
 import '../xprs/xprs_files.dart';
 import '../xprs/xprs_folder.dart';
+import '../xprs/xprs_fw_folder.dart'
+    show kXprsFirmwarePublisher, kXprsFirmwarePublisherKey;
 import '../xprs/xprs_history_server.dart';
+import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_sig.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs;
@@ -64,6 +85,58 @@ import 'update_models.dart';
 /// The `tag:` of an update record: a value of an existing key (7.7.1).
 const String kAppUpdateTag = 'update';
 
+/// Who signs the releases: the project's publisher, the key that signs the
+/// firmware folder (one key, pinned in every build).
+const String kAppReleasePublisher = kXprsFirmwarePublisher;
+const String kAppReleasePublisherKey = kXprsFirmwarePublisherKey;
+
+/// The key descriptions must verify against (hex, x-only); a test signs
+/// with a key of its own.
+String appReleasePublisherKeyHex = kAppReleasePublisherKey;
+
+Uint8List get _publisherPub =>
+    Uint8List.fromList(HEX.decode(appReleasePublisherKeyHex));
+
+/// The publisher's description of one release file, if [wire] is one: a
+/// `t:file f:<publisher> tag:update` naming a release asset, verified
+/// against [pub]. Pure.
+XprsPacket? appReleaseDescription(String wire, Uint8List pub) {
+  final p = XprsPacket.parse(wire);
+  if (p == null || p.type != 'file' || p['d'] != null || p['kind'] != null) {
+    return null;
+  }
+  if ((p['f'] ?? '').toUpperCase() != kAppReleasePublisher) return null;
+  if ((p['tag'] ?? '') != kAppUpdateTag) return null;
+  if (versionFromAssetName(p['name'] ?? '') == null) return null;
+  if (xprsFileShaOf(p['file'] ?? '') == null) return null;
+  if (xprsVerify(p, pub) != XprsSigState.verified) return null;
+  return p;
+}
+
+/// The files of [r] the publisher signed, digest -> signed wire, from a
+/// feed document's `wires` (written beside `assets` by the site's sync).
+/// A wire counts when it verifies against [pub] and names one of [r]'s
+/// assets by the same digest, size and name. Pure.
+Map<String, String> appReleaseSignedAssets(
+    Map<String, dynamic> doc, ReleaseInfo r, Uint8List pub) {
+  final wires = doc['wires'];
+  if (wires is! List) return const {};
+  final bySha = {for (final a in r.assets) a.sha256.toLowerCase(): a};
+  final out = <String, String>{};
+  for (final w in wires) {
+    if (w is! String) continue;
+    final p = appReleaseDescription(w, pub);
+    if (p == null) continue;
+    final sha = xprsFileShaOf(p['file'] ?? '')!;
+    final a = bySha[sha];
+    if (a == null || xprsBytesOf(p['size']) != a.size || p['name'] != a.name) {
+      continue;
+    }
+    out[sha] = w;
+  }
+  return out;
+}
+
 /// One artifact this station holds.
 class HeldArtifact {
   HeldArtifact(
@@ -71,11 +144,15 @@ class HeldArtifact {
       required this.shaHex,
       required this.size,
       required this.path,
-      this.saidMs = 0});
+      this.saidMs = 0,
+      this.wire = ''});
   final String name;
   final String shaHex;
   final int size;
   final String path;
+
+  /// The publisher's signed description of it, '' when none was seen.
+  String wire;
 
   /// When its record was last left with the archives.
   int saidMs;
@@ -88,8 +165,12 @@ class HeldArtifact {
     return dot < 0 ? 'bin' : n.substring(dot + 1);
   }
 
-  Map<String, Object?> toJson() =>
-      {'sha256': shaHex, 'size': size, 'said': saidMs};
+  Map<String, Object?> toJson() => {
+        'sha256': shaHex,
+        'size': size,
+        'said': saidMs,
+        if (wire.isNotEmpty) 'wire': wire,
+      };
 }
 
 /// Which versions stay: the [keep] newest of each channel (a stable and a
@@ -154,15 +235,29 @@ class AppReleaseMirror extends BackgroundService {
 
   /// Signs and keeps this station's records; returns the wires to deposit.
   List<String> Function(List<HeldArtifact> said)? sign;
+
+  /// Keeps a publisher's description in this station's archive, so it
+  /// answers `cmd:history kind:file only:<publisher>`.
+  void Function(String wire)? keepWire;
+
+  /// The signed releases the other archives know (AppReleaseFinder).
+  Future<List<ReleaseInfo>> Function()? learn;
+
+  /// [a]'s bytes into [dir] from the servers that hold it; the path.
+  Future<String?> Function(ReleaseAsset a, String dir)? fetchFrom;
   void Function(List<String> wires)? deposit;
   int Function()? nowMs;
 
   // ── state, for /api/update/mirror ──────────────────────────────────────
   final Map<String, HeldArtifact> held = {}; // name -> artifact
   int ticks = 0, downloaded = 0, refused = 0, failed = 0, said = 0, pruned = 0;
+
+  /// Files fetched from another server because the publisher signed them.
+  int learned = 0;
   String? lastError;
   DateTime? lastTick;
   bool _ticking = false;
+  bool _feedMissed = false;
   StreamSubscription<void>? _upSub;
   DiskFolderSource? _served;
 
@@ -192,7 +287,7 @@ class AppReleaseMirror extends BackgroundService {
     // never on a clock of its own (architecture.md, "Change arrives as an
     // event").
     _upSub ??= RnsService.instance.uplinkUps.listen((_) {
-      if (lastError == 'feed unreachable') unawaited(_read());
+      if (_feedMissed) unawaited(_read());
     });
   }
 
@@ -212,15 +307,13 @@ class AppReleaseMirror extends BackgroundService {
   Future<void> _read() async {
     if (!enabled || _ticking) return;
     // A device set to update over Reticulum only never reads xprs.dev; it
-    // still serves what it holds. A server ([always]) reads the feed: that
-    // is how a release reaches everybody else.
-    if (!always &&
-        (PreferencesService.instanceSync?.updateReticulumOnly ?? false)) {
-      return;
-    }
+    // still serves what it holds and learns from the other archives. A
+    // server ([always]) reads the feed: that is how a release enters.
+    final web = always ||
+        !(PreferencesService.instanceSync?.updateReticulumOnly ?? false);
     _ticking = true;
     try {
-      await tick();
+      await tick(web: web);
     } finally {
       _ticking = false;
     }
@@ -253,7 +346,12 @@ class AppReleaseMirror extends BackgroundService {
           shaHex: '${v['sha256']}'.toLowerCase(),
           size: size,
           path: path,
-          saidMs: (v['said'] as num?)?.toInt() ?? 0);
+          saidMs: (v['said'] as num?)?.toInt() ?? 0,
+          wire: '${v['wire'] ?? ''}');
+      if (a.wire.isNotEmpty &&
+          appReleaseDescription(a.wire, _publisherPub) == null) {
+        a.wire = '';
+      }
       if (a.version.isEmpty || a.shaHex.length != 64) continue;
       held[a.name] = a;
       (hold ?? _hold)(a);
@@ -273,45 +371,84 @@ class AppReleaseMirror extends BackgroundService {
     } catch (_) {}
   }
 
-  /// One pass: read the feed, fetch what is missing of the versions kept,
-  /// delete the rest, serve, and say what is held.
-  Future<void> tick() async {
+  /// One pass: read the feed (unless [web] is false), learn what the other
+  /// archives hold that the publisher signed, fetch what is missing of the
+  /// versions kept, delete the rest, serve, and say what is held.
+  Future<void> tick({bool web = true}) async {
     ticks++;
     lastTick = DateTime.now();
     final dir = await (dirOf ?? _defaultDir)();
+    final pub = _publisherPub;
     final releases = <ReleaseInfo>[];
+    final signedOf = <String, Map<String, String>>{}; // version -> sha -> wire
+    final unsigned = <String>{}; // versions whose feed carries no wires
     var reached = false;
-    for (final ch in const ['stable.json', 'beta.json']) {
+    for (final ch in web ? const ['stable.json', 'beta.json'] : const <String>[]) {
       final text = await (fetchText ?? _fetchText)('$feedBase/$ch');
       if (text == null) continue;
       reached = true;
       try {
-        final r = ReleaseInfo.fromFeed(
-            jsonDecode(text) as Map<String, dynamic>,
-            baseUrl: feedBase);
-        if (r.version.isNotEmpty) releases.add(r);
+        final doc = jsonDecode(text) as Map<String, dynamic>;
+        final r = ReleaseInfo.fromFeed(doc, baseUrl: feedBase);
+        if (r.version.isEmpty) continue;
+        releases.add(r);
+        // A feed written with the key carries `wires`: then only what they
+        // sign is fetched. One written without (before the key, or a sync
+        // without the secret) is believed as before, on the web's word.
+        if (doc['wires'] is List) {
+          (signedOf[r.version] ??= {})
+              .addAll(appReleaseSignedAssets(doc, r, pub));
+        } else {
+          unsigned.add(r.version);
+        }
       } catch (_) {}
     }
-    if (!reached) {
-      lastError = 'feed unreachable';
-      return;
-    }
-    final keep = appReleaseVersionsToKeep(
-        [for (final a in held.values) a.version, for (final r in releases) r.version],
-        keep: keepPerChannel);
-    // Fetch what a kept version lacks.
     var problem = false;
+    _feedMissed = web && !reached;
+    if (_feedMissed) {
+      lastError = 'feed unreachable';
+      problem = true;
+    }
+    // What the other servers hold and the publisher signed.
+    var found = <ReleaseInfo>[];
+    try {
+      found = await (learn ??
+          () => AppReleaseFinder.instance.releases(signedOnly: true))();
+    } catch (_) {}
+    final keep = appReleaseVersionsToKeep([
+      for (final a in held.values) a.version,
+      for (final r in releases) r.version,
+      for (final r in found) r.version,
+    ], keep: keepPerChannel);
+    // A held file the publisher signed gets the signature now (said again).
+    for (final a in held.values) {
+      final w = signedOf[a.version]?[a.shaHex] ??
+          [
+            for (final r in found)
+              for (final x in r.assets)
+                if (x.sha256 == a.shaHex && x.name == a.name) x.signedWire
+          ].firstOrNull;
+      if (w != null && w.isNotEmpty && a.wire != w) {
+        a.wire = w;
+        a.saidMs = 0;
+      }
+    }
+    // Fetch what a kept version lacks, from the web.
     for (final r in releases) {
       if (!keep.contains(r.version)) continue;
+      final signed = signedOf[r.version] ?? const <String, String>{};
       for (final a in r.assets) {
         final sha = a.sha256.toLowerCase();
         if (sha.length != 64 || a.size <= 0 || a.url.isEmpty) continue;
-        if (versionFromAssetName(a.name) == null ||
-            a.name.contains('/') ||
-            a.name.contains('..')) {
+        if (!_safeName(a.name)) continue;
+        if (held[a.name]?.shaHex == sha) continue;
+        if (!unsigned.contains(r.version) && !signed.containsKey(sha)) {
+          // The feed signs its files and this one is not among them.
+          refused++;
+          problem = true;
+          lastError = 'not signed: ${a.name}';
           continue;
         }
-        if (held[a.name]?.shaHex == sha) continue;
         final path = '$dir/${a.name}';
         final tmp = '$path.part';
         final ok = await (download ?? _download)(a.url, tmp);
@@ -332,11 +469,53 @@ class AppReleaseMirror extends BackgroundService {
         }
         await fs.file(tmp).rename(path);
         downloaded++;
-        final h = HeldArtifact(name: a.name, shaHex: sha, size: a.size, path: path);
+        final h = HeldArtifact(
+            name: a.name,
+            shaHex: sha,
+            size: a.size,
+            path: path,
+            wire: signed[sha] ?? '');
         held[a.name] = h;
         (hold ?? _hold)(h);
         LogService.instance
             .add('update mirror: holding ${a.name} (${a.size} B)');
+      }
+    }
+    // Fetch what a kept version lacks from the servers that hold it: only
+    // what the publisher signed, checked against the digest it names.
+    for (final r in found) {
+      if (!keep.contains(r.version)) continue;
+      for (final a in r.assets) {
+        final sha = a.sha256.toLowerCase();
+        if (!a.signed || sha.length != 64 || a.size <= 0) continue;
+        if (!_safeName(a.name) || held[a.name]?.shaHex == sha) continue;
+        String? got;
+        try {
+          got = await (fetchFrom ??
+              (a, d) => AppReleaseFinder.instance.fetch(a, destDir: d))(a, dir);
+        } catch (_) {}
+        if (got == null) {
+          failed++;
+          problem = true;
+          lastError = 'no server gave ${a.name}';
+          continue;
+        }
+        final path = '$dir/${a.name}';
+        if (await (hashFile ?? _hash)(got) != sha) {
+          refused++;
+          problem = true;
+          lastError = 'digest mismatch: ${a.name}';
+          await _delete(got);
+          continue;
+        }
+        if (got != path) await fs.file(got).rename(path);
+        learned++;
+        final h = HeldArtifact(
+            name: a.name, shaHex: sha, size: a.size, path: path, wire: a.signedWire);
+        held[a.name] = h;
+        (hold ?? _hold)(h);
+        LogService.instance
+            .add('update mirror: holding ${a.name} (${a.size} B), from a server');
       }
     }
     // Delete what no kept version names, and leftovers.
@@ -368,7 +547,17 @@ class AppReleaseMirror extends BackgroundService {
         if (now - a.saidMs >= sayEvery.inMilliseconds) a
     ];
     if (due.isNotEmpty) {
-      final wires = (sign ?? _sign)(due);
+      // The publisher's descriptions, unchanged (12.9.1: a signed original
+      // may be relayed by anyone), and this station's record that it holds
+      // the bytes.
+      final signed = [
+        for (final a in due)
+          if (a.wire.isNotEmpty) a.wire
+      ];
+      for (final w in signed) {
+        (keepWire ?? (w) => XprsFileCatalog.instance.keep(w, pub))(w);
+      }
+      final wires = [...signed, ...(sign ?? _sign)(due)];
       if (wires.isNotEmpty) {
         (deposit ?? _deposit)(wires);
         for (final a in due) {
@@ -396,8 +585,13 @@ class AppReleaseMirror extends BackgroundService {
         'failed': failed,
         'said': said,
         'pruned': pruned,
+        'learned': learned,
+        'signed': held.values.where((a) => a.wire.isNotEmpty).length,
         'error': lastError,
       };
+
+  static bool _safeName(String n) =>
+      versionFromAssetName(n) != null && !n.contains('/') && !n.contains('..');
 
   // ── device defaults ────────────────────────────────────────────────────
   static Future<String?> _fetchText(String url) async {
@@ -536,6 +730,12 @@ class AppReleaseFinder {
   List<String> Function()? stations;
   Future<void> Function(String station)? ask;
   List<XprsFileFound> Function(String station)? described;
+
+  /// The publisher's verified update descriptions held here.
+  List<XprsFileFound> Function()? signedDescribed;
+
+  /// Asks [stations] for the publisher's descriptions.
+  Future<void> Function(List<String> stations)? askPublisher;
   Future<String?> Function(XprsFileFound f, String destDir, List<String> first)?
       fetchFile;
 
@@ -582,9 +782,16 @@ class AppReleaseFinder {
         tag: kAppUpdateTag, name: (n) => versionFromAssetName(n) != null);
   }
 
+  /// The publisher's update descriptions this station holds, verified.
+  static List<XprsFileFound> defaultSignedDescribed() =>
+      XprsFileCatalog.instance.described(kAppReleasePublisher, _publisherPub,
+          tag: kAppUpdateTag, name: (n) => versionFromAssetName(n) != null);
+
   /// Every release the archives know of, newest first: one look at each
-  /// archive (asked at once, each for [askWithin] at most).
-  Future<List<ReleaseInfo>> releases() async {
+  /// archive (asked at once, each for [askWithin] at most), for the
+  /// holders' records and for the publisher's signed descriptions. With
+  /// [signedOnly], only files the publisher signed (a server, a desktop).
+  Future<List<ReleaseInfo>> releases({bool signedOnly = false}) async {
     looks++;
     final list = (stations ?? defaultStations)().take(maxStations).toList();
     await Future.wait([
@@ -596,17 +803,52 @@ class AppReleaseFinder {
             .timeout(askWithin, onTimeout: () {})
             .catchError((_) {}),
     ]);
+    // Then the publisher's descriptions, after: two asks of ours at one
+    // archive at once and the second supersedes the replay of the first
+    // (XprsHistoryServer, architecture.md "Two askers, one gate").
+    if (list.isNotEmpty) {
+      await (askPublisher ??
+              (l) => XprsFetch.instance
+                  .requestFiles(kAppReleasePublisher, reason: 'updates', first: l)
+                  .then((_) {}))(list)
+          .timeout(askWithin, onTimeout: () {})
+          .catchError((_) {});
+    }
+    final signed = <String, XprsFileFound>{};
+    for (final f in (signedDescribed ?? defaultSignedDescribed)()) {
+      signed.putIfAbsent(f.shaHex, () => f);
+    }
     final byVersion = <String, Map<String, ReleaseAsset>>{};
     holdersOf.clear();
+    void add(String name, int size, String sha) {
+      final v = versionFromAssetName(name);
+      if (v == null) return;
+      final w = signed[sha];
+      // A holder's record must agree with the signature it claims.
+      final ok = w != null && w.name == name && w.size == size;
+      if (signedOnly && !ok) return;
+      final had = byVersion[v]?[sha];
+      if (had != null && had.signed) return;
+      (byVersion[v] ??= {})[sha] = ReleaseAsset(
+          name: name,
+          url: '',
+          size: size,
+          sha256: sha,
+          signedWire: ok ? w.wire : '');
+    }
+
     for (final s in list) {
       for (final f in (described ?? defaultDescribed)(s)) {
-        final v = versionFromAssetName(f.name);
-        if (v == null) continue;
-        (byVersion[v] ??= {})[f.shaHex] = ReleaseAsset(
-            name: f.name, url: '', size: f.size, sha256: f.shaHex);
+        add(f.name, f.size, f.shaHex);
+        if (versionFromAssetName(f.name) == null) continue;
         final h = holdersOf[f.shaHex] ??= [];
         if (!h.contains(s)) h.add(s);
       }
+    }
+    // A signed file no holder named here yet: the archives still name its
+    // holders when it is fetched (m:try).
+    for (final f in signed.values) {
+      add(f.name, f.size, f.shaHex);
     }
     final out = [
       for (final e in byVersion.entries)
@@ -618,7 +860,7 @@ class AppReleaseFinder {
             assets: e.value.values.toList())
     ]..sort((a, b) => compareSemver(b.version, a.version));
     lastLook = '${list.length} archive(s), ${out.length} version(s), '
-        '${holdersOf.length} file(s)';
+        '${holdersOf.length} file(s), ${signed.length} signed';
     LogService.instance.add('updates: asked $lastLook');
     return out;
   }
