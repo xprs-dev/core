@@ -655,6 +655,11 @@ class _ArchiveWriter implements StoreWorkerTarget {
         }
       }
       db.execute('CREATE INDEX IF NOT EXISTS tg_messages_mid ON tg_messages (mid)');
+      // The first look, here on the worker: an archive made with zx's
+      // costly default key (before 2026-12-20) is compacted to the cheap
+      // one at once, re-sealed by its admin key, so the reader on the
+      // isolate that draws stops paying a quarter of a second per open.
+      db.maybeCompact();
       _db = db;
       return true;
     }
