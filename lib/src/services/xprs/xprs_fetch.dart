@@ -17,6 +17,12 @@
  *   3. a `code:206` is continued (11.2.1), a few pages at most: this is a
  *      catch-up on one conversation, not a replay of a year.
  *
+ * A key (`kind:identity`) is asked more widely, because a sealed message
+ * waits for it and the person may be nowhere in reach: the archives that
+ * person declared, then ours, then the archives where identities meet
+ * (12.9.6, always-on first). For X1 to X5 any of them will do: the callsign
+ * derives from the key (section 3), so a lying archive cannot plant one.
+ *
  * What comes back enters through the one receive door like any replay. The
  * admission rule would drop a stranger's public words on a pocket phone
  * (12: silence is not consent), so this file answers one more question for
@@ -73,6 +79,10 @@ class XprsFetch {
   static const int maxPages = 3;
   static const int maxTries = 4;
 
+  /// A key is one small record any of many archives may hold, and a sealed
+  /// message waits for it: more of them are asked than for talk.
+  static const int maxKeyTries = 8;
+
   /// Rounds in which an archiver that stayed silent is asked again, inside
   /// [maxTries].
   static const int silentRounds = 2;
@@ -81,6 +91,16 @@ class XprsFetch {
 
   Future<void> Function(String wire)? send;
   List<String> Function()? archivers;
+
+  /// The archives [call] itself declared (`t:mailbox hold:`, 13.12): they
+  /// were handed its identity with every deposit, so a key is asked of them
+  /// before anybody else. Default: [XprsArchive.holdersFor].
+  List<String> Function(String call)? holdersOf;
+
+  /// The archives where the federation's identities meet (12.9.6: the ones
+  /// the names pull asks, always-on first). Asked for a key after this
+  /// station's own. Default: [XprsCatchup.namesArchives].
+  List<String> Function()? identityArchives;
   String Function()? selfCallsign;
   bool Function(String call)? inEarshot;
   int? Function(String call)? newestHeldMs;
@@ -231,10 +251,28 @@ class XprsFetch {
     }
     final good = _lastGood[c];
     if (good != null) add(good);
+    // A key (or where somebody reads) is asked first of the archives that
+    // person chose: every deposit of theirs carried their identity there.
+    final aboutThem = kind == _kIdentity || kind == _kMailbox;
+    if (aboutThem) {
+      for (final a in holdersOf?.call(c) ?? XprsArchive.instance.holdersFor(c)) {
+        add(a);
+      }
+    }
     for (final a in archivers?.call() ??
         PreferencesService.instanceSync?.xprsArchivers ??
         const <String>[]) {
       add(a);
+    }
+    // Then where identities meet (12.9.6). Our own archives may be phones
+    // that never heard of the person; the always-on ones pull every
+    // identity the federation holds, and an X1 to X5 key read from any of
+    // them proves itself by arithmetic (section 3), so asking them is safe.
+    if (aboutThem) {
+      for (final a in identityArchives?.call() ??
+          XprsCatchup.instance.namesArchives) {
+        add(a);
+      }
     }
     if (candidates.isEmpty) {
       skipped++;
@@ -293,7 +331,9 @@ class XprsFetch {
       archiver = continueAt;
       untilMs = f.untilMs;
     } else {
-      while (f.tried < f.candidates.length && f.tried < maxTries) {
+      final tries =
+          f.kind == _kIdentity || f.kind == _kMailbox ? maxKeyTries : maxTries;
+      while (f.tried < f.candidates.length && f.tried < tries) {
         final a = f.candidates[f.tried];
         if (archiverBusy?.call(a) ??
             XprsCatchup.instance.busyWith(a, nowMs: now)) {
@@ -307,7 +347,7 @@ class XprsFetch {
       if (archiver == null &&
           f.silent.isNotEmpty &&
           f.rounds < silentRounds &&
-          f.tried < maxTries) {
+          f.tried < tries) {
         f.rounds++;
         f.candidates.addAll(f.silent);
         f.silent.clear();
@@ -532,6 +572,8 @@ class XprsFetch {
     redirects = refused = found = empty = 0;
     send = null;
     archivers = null;
+    holdersOf = null;
+    identityArchives = null;
     selfCallsign = null;
     inEarshot = null;
     newestHeldMs = null;

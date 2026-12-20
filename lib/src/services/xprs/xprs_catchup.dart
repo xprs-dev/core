@@ -63,6 +63,33 @@ import 'package:xprs_core/src/platform/core_host.dart';
 bool xprsMailboxDeclTaken(Map<String, String> report) =>
     report.values.any((v) => v == 'sent') || report.containsKey('archives');
 
+/// The order a sweep asks in, for its one ask slot: the stations in earshot
+/// that answer ([near]: a second each, and somebody looking at an empty room
+/// is waiting), then the archives this station named and its partners
+/// ([mine], 12.9.9: the mail of the people it holds for), then the others in
+/// their own order, and last the ones whose previous ask was never answered
+/// ([silent]): each of those holds the slot for a whole grace. A named
+/// archive or partner is never put last for its silence. Stable.
+List<T> xprsCatchupOrder<T>(List<T> stations, String Function(T) nameOf,
+    {required Set<String> mine,
+    required Set<String> silent,
+    Set<String> near = const {}}) {
+  int rank(T s) {
+    final n = nameOf(s);
+    final mute = silent.contains(n);
+    if (near.contains(n) && !mute) return 0;
+    if (mine.contains(n)) return 1;
+    return mute ? 3 : 2;
+  }
+
+  final indexed = [for (var i = 0; i < stations.length; i++) (i, stations[i])];
+  indexed.sort((a, b) {
+    final r = rank(a.$2).compareTo(rank(b.$2));
+    return r != 0 ? r : a.$1.compareTo(b.$1);
+  });
+  return [for (final e in indexed) e.$2];
+}
+
 class XprsCatchup {
   XprsCatchup._();
   static final XprsCatchup instance = XprsCatchup._();
@@ -205,6 +232,17 @@ class XprsCatchup {
   /// The guess skipped a phone's only reply (2026-09-15).
   _Flight? _flight;
 
+  /// The archives whose last ask went unanswered for its whole grace. Each
+  /// such ask holds the one slot for [_inFlightGrace], so they are asked
+  /// after the ones that answer (2026-12-20: with seventy announced archives
+  /// ahead of it, most of them phones far away that never answer, an
+  /// archive asked its partner only every eighty minutes).
+  final Set<String> _silentLast = {};
+
+  /// The archives this station named and its partners (12.9.9): asked first
+  /// in every sweep, because they hold the mail of the people it holds for.
+  Set<String> _mine = const {};
+
   /// How long an unanswered ask blocks the next one. Long enough for a full
   /// page to air (twelve records at the responder's pacing, plus slack), short
   /// enough that a peer that simply went away does not mute us for a period.
@@ -233,12 +271,14 @@ class XprsCatchup {
     if (f == null) return false;
     if (now - f.atMs > _inFlightGrace.inMilliseconds) {
       _flight = null;
+      if (_silentLast.length < 512) _silentLast.add(f.archiver);
       return false;
     }
     return true;
   }
 
   void _land(String base) {
+    _silentLast.remove(base);
     if (_flight?.archiver != base) return;
     _flight = null;
     // The slot is free: the directory ask that waited for it goes now.
@@ -538,6 +578,15 @@ class XprsCatchup {
   /// The first stations of the last sweep, in the order they are asked:
   /// who gets the one ask slot first (a partner, 12.9.9, should be there).
   List<String> _lastOrder = const [];
+
+  /// The archives the last names pull asked, in its order: the named ones,
+  /// those that look always-on, then the other announced archives (12.9.6).
+  /// They are where the federation's identities meet, so a key nobody has
+  /// heard is asked of them too (XprsFetch.requestKey). Bounded.
+  List<String> get namesArchives => _namesArchives;
+  List<String> _namesArchives = const [];
+  static const int _namesArchivesMax = 16;
+
   Map<String, dynamic> statusJson() => {
         'lastSweepAgoMs': _lastSweepMs == 0 ? null : nowMs() - _lastSweepMs,
         'stationsSeen': _lastSweepSeen,
@@ -613,6 +662,9 @@ class XprsCatchup {
     _intervalMs.clear();
     _lastNewsMs.clear();
     _flight = null;
+    _silentLast.clear();
+    _mine = const {};
+    _namesArchives = const [];
     _identityAtMs = 0;
     _mailboxAtMs = 0;
     _backfillStation = null;
@@ -805,7 +857,7 @@ class XprsCatchup {
     // nobody and show an empty Global chat -- and the second fills itself from
     // whatever looked always-on (12.9.4) while this device was listening.
     final knownAlwaysOn = <String>[];
-    for (final c in [
+    final mine = [
       ...prefs.xprsNamedArchivers,
       // The other holders of the people this station holds for (12.9.9),
       // the ones it can address: asked like any archiver, and served what
@@ -819,6 +871,10 @@ class XprsCatchup {
                   RnsService.instance.lxmfDestForCallsign(p).isNotEmpty)
                 p
           ],
+    ];
+    _mine = {for (final c in mine) _base(c)}..remove(selfBase);
+    for (final c in [
+      ...mine,
       // Every station this node has learned from a Reticulum ANNOUNCE.
       //
       // This is the list that makes a fresh install work, and the one that was
@@ -896,10 +952,9 @@ class XprsCatchup {
       for (final c in knownAlwaysOn)
         if (_classOf(c, selfCallsign) == XprsPeerClass.fast) c
     ];
-    await _pullFollowed(
-        selfCallsign, {...named, ...alwaysOn, ...knownAlwaysOn}.toList(), now,
-        prefs,
-        names: true);
+    final namesFrom = {...named, ...alwaysOn, ...knownAlwaysOn}.toList();
+    _namesArchives = namesFrom.take(_namesArchivesMax).toList();
+    await _pullFollowed(selfCallsign, namesFrom, now, prefs, names: true);
     // Where each chosen archiver's directory and groups index are (12.9,
     // 12.9.7): its own newest `t:service`, asked for when the air does not
     // bring it.
@@ -974,19 +1029,21 @@ class XprsCatchup {
     // as new traffic arrived. Reach back a month instead, once, against one
     // known archiver, and stop as soon as there is enough to read.
     _updateBackfill(knownAlwaysOn, fresh);
-    _lastOrder = [
-      for (final st in fresh) _base(st.callsign),
-      ...deep,
-    ].take(12).toList();
-
-    final asked = <String>[];
-    for (final st in [
+    final everyone = [
       ...fresh,
       // An always-on archiver we have never heard on the air has no station record
       // and so no count:/mail: to compare -- which the news check below reads
       // as "no news", leaving the every-period backstop to carry it.
       for (final c in deep) XprsStation(c, 'rns', now),
-    ]) {
+    ];
+    final ordered = xprsCatchupOrder(everyone, (st) => _base(st.callsign),
+        mine: _mine,
+        silent: _silentLast,
+        near: {for (final st in fresh) _base(st.callsign)});
+    _lastOrder = [for (final st in ordered.take(12)) _base(st.callsign)];
+
+    final asked = <String>[];
+    for (final st in ordered) {
       // One ask out at a time (see [_flight]); the next station is the next
       // tick's, five seconds on.
       if (_busy(now)) break;
