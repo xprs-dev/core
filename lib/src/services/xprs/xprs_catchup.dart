@@ -534,9 +534,14 @@ class XprsCatchup {
   /// was last asked. Reported by /api/status; never logged.
   int _lastSweepMs = 0;
   int _lastSweepSeen = 0;
+
+  /// The first stations of the last sweep, in the order they are asked:
+  /// who gets the one ask slot first (a partner, 12.9.9, should be there).
+  List<String> _lastOrder = const [];
   Map<String, dynamic> statusJson() => {
         'lastSweepAgoMs': _lastSweepMs == 0 ? null : nowMs() - _lastSweepMs,
         'stationsSeen': _lastSweepSeen,
+        'order': _lastOrder,
         // What each archiver has earned, in seconds -- the observable that
         // says whether the cadence is following the room or stuck.
         'intervalS': {
@@ -969,6 +974,10 @@ class XprsCatchup {
     // as new traffic arrived. Reach back a month instead, once, against one
     // known archiver, and stop as soon as there is enough to read.
     _updateBackfill(knownAlwaysOn, fresh);
+    _lastOrder = [
+      for (final st in fresh) _base(st.callsign),
+      ...deep,
+    ].take(12).toList();
 
     final asked = <String>[];
     for (final st in [
