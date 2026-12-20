@@ -74,4 +74,42 @@ void main() {
 
     expect(a.repairViaNow(), 0, reason: 'remembered as done');
   });
+
+  // 2026-12-20, Global: a Bluetooth hop sent the tail of an earlier copy
+  // after the real end. The old parser kept the signature and the path as
+  // words, so the row was unsigned and had an identifier of its own.
+  test('a copy with an old tail after via: is dropped or rewritten', () {
+    a.init('${dir.path}/b.zx');
+    final held = signed('2026-12-20_04:28:03', 'i mean donating is great');
+    final alone = signed('2026-12-20_04:28:09', 'nobody else has this one');
+    XprsPacket tailed(XprsPacket p) => XprsPacket([
+          for (final f in p.fields)
+            if (f.key != 'sig') f,
+        ]).with_('m', '${p['m']} sig:${p['sig']} via:X3PTZM,X333SM K9Y4,X333SM');
+    final bad1 = tailed(held), bad2 = tailed(alone);
+    expect(bad1.has('sig'), isFalse);
+    a.admit(held, bearer: 'rns');
+    a.admit(alone, bearer: 'rns');
+    a.flush();
+    final aloneId = xprsIdentifier(alone);
+    a.close();
+    final db = openStoreDb('${dir.path}/b.zx');
+    for (final (bad, from) in [(bad1, xprsIdentifier(held)), (bad2, aloneId)]) {
+      db.execute(
+          'INSERT INTO packets SELECT ?, ts, pts, type, fromc, toc, bearer, rssi, '
+          'mine, own, ?, viac, heard, last, tier, ? FROM packets WHERE id = ?',
+          [xprsIdentifier(bad), XprsSigState.unsigned.index, bad.encode(), from]);
+    }
+    db.execute('DELETE FROM packets WHERE id = ?', [aloneId]);
+    db.execute('DELETE FROM fixes');
+    db.dispose();
+    a.init('${dir.path}/b.zx');
+
+    expect(a.repairViaNow(), 2);
+    expect(a.wireById(xprsIdentifier(bad1)), isNull);
+    expect(a.wireById(xprsIdentifier(held)), held.encode());
+    final fixed = a.wireById(aloneId);
+    expect(fixed, '${alone.encode()} via:X3PTZM,X333SM');
+    expect(a.repairViaNow(), 0, reason: 'remembered as done');
+  });
 }

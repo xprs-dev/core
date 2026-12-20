@@ -2080,6 +2080,22 @@ class XprsArchive {
     return sent(x, y) || sent(y, x);
   }
 
+  /// Whether a verified copy of [from]'s message at [ts] is held. One author
+  /// at one second is one post (6.6, 7.6 key a post on its sender and
+  /// timestamp), so a copy of it that does not verify is a damaged one: a
+  /// reader shows the verified copy and never the other as a second message
+  /// (xprsOneCopyEach; Global, 2026-12-20). A lookup on idx_pk_from.
+  bool holdsVerifiedPost(String from, String ts) {
+    final db = _db;
+    final f = _base(from);
+    final pts = xprsParseTs(ts);
+    if (db == null || f.isEmpty || pts == null) return false;
+    return db.select(
+        "SELECT 1 FROM packets WHERE fromc = ? AND pts = ? AND type = 'message' "
+        'AND sig = ? LIMIT 1',
+        [f, pts, XprsSigState.verified.index]).isNotEmpty;
+  }
+
   /// Our base callsign, set by the owner at init/profile switch so `mine` can
   /// be computed at flush time without asking a service from inside the store.
   ///
@@ -2132,8 +2148,16 @@ class XprsArchive {
   /// that copy is held, else rewritten to it. Bounded per start; once a pass
   /// finds fewer than [viaRepairBatch], `fixes` remembers it and no start
   /// scans again. Returns the rows changed.
+  ///
+  /// Run again since 2026-12-20 (a new key, so every store passes once more):
+  /// copies a Bluetooth hop damaged by sending an earlier copy's tail after
+  /// the real end (`... sig:<sig> via:X3A,X3B K9Y4,X333SM`), stored with the
+  /// signature and the path as words, under an identifier of their own, and
+  /// shown as a second message in Global. A row rewritten that carries a
+  /// signature it was stored without is marked unverified: it was never
+  /// checked, and a reader then treats it as the copy it is.
   static const int viaRepairBatch = 5000;
-  static const String _viaFix = 'via-2026-12-14';
+  static const String _viaFix = 'trailer-2026-12-20';
 
   int _repairVia(ZxSqlDb db) {
     try {
@@ -2142,6 +2166,7 @@ class XprsArchive {
           "SELECT id, wire FROM packets WHERE wire LIKE '% via:% m:%' "
           "OR wire LIKE '% via:% via:%' OR wire LIKE '% sig:% v' "
           "OR wire LIKE '% sig:% vi' OR wire LIKE '% sig:% via' "
+          "OR (type = 'message' AND wire LIKE '% m:% via:% %') "
           'LIMIT $viaRepairBatch');
       var dropped = 0, rewritten = 0;
       db.transaction(() {
@@ -2155,8 +2180,17 @@ class XprsArchive {
               storeExists(db, 'SELECT 1 FROM packets WHERE id = ?', [fid])) {
             dropped += _delete(db, 'DELETE FROM packets WHERE id = ?', [id]);
           } else {
-            db.execute('UPDATE packets SET id = ?, wire = ? WHERE id = ?',
-                [fid, fixed, id]);
+            db.execute(
+                'UPDATE packets SET id = ?, wire = ?, '
+                'sig = CASE WHEN sig = ? AND ? THEN ? ELSE sig END WHERE id = ?',
+                [
+                  fid,
+                  fixed,
+                  XprsSigState.unsigned.index,
+                  p.has('sig') ? 1 : 0,
+                  XprsSigState.unverified.index,
+                  id,
+                ]);
             rewritten++;
           }
         }

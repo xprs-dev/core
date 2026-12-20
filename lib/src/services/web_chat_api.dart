@@ -69,6 +69,7 @@ import 'xprs/xprs_files.dart' show XprsFileServer, XprsHeldFile, xprsFileSha, xp
 import 'xprs/xprs_folder.dart' show xprsFileRefOf, xprsFileShaOf;
 import 'xprs/xprs_group_mirror.dart';
 import 'xprs/xprs_groups.dart';
+import 'xprs/xprs_copies.dart';
 import 'xprs/xprs_id.dart';
 import 'names/names_keeper.dart';
 import 'xprs/xprs_history_server.dart' show XprsHistoryServer;
@@ -1394,6 +1395,9 @@ class WebChatApi {
             r,
       ];
     }
+    // One copy of each message, whatever the copies went through on the way
+    // (xprsOneCopyEach: a damaged copy never shows as a second message).
+    rows = xprsOneCopyEach(rows);
     final dir = q['dir'];
     if (dir == 'in') rows = [for (final r in rows) if (r['own'] != true) r];
     if (dir == 'out') rows = [for (final r in rows) if (r['own'] == true) r];

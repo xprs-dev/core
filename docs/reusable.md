@@ -2005,3 +2005,22 @@ store's `StoreWorkerTarget.handle`.
 - `xprsCatchupOrder(stations, nameOf, mine:, silent:, near:)`: the order
   for anything with one ask slot: neighbours that answer, the chosen ones,
   the rest, then those that never answered. Pure and stable.
+
+## One copy of each message: `xprsOneCopyEach` and the trailing fields (2026-12-20)
+
+- **The message is `m:`'s value only.** `XprsPacket.parse` takes the fields
+  after it (`sig:`, then `via:`) at the field boundary, and what a broken copy
+  leaves beside them (an earlier copy's tail after the real end, a `via:` cut
+  short) is dropped, never read as words. The same rule is in the page
+  (`xpTrailer`, portal `page/xprs_packet.js`) and the firmware
+  (`trailer_split`, `common/xprs_codec/xprs.c`); change all three together.
+- **A reader that lists rooms** (the station history API, the wapps'
+  `hal_xprs_history` rows) passes its rows through `xprsOneCopyEach(rows)`:
+  each identifier worked out again from the wire, copies of one message
+  collapsed onto the best verdict, and a non-verified copy of a post
+  (author, second) held verified left out.
+- **Live delivery** asks `XprsArchive.holdsVerifiedPost(from, ts)` (one keyed
+  lookup) before handing a non-verified message or a joined set of parts to
+  the wapps.
+- **Rows already stored** are put right once per store by the archive's
+  repair pass (`_repairVia`, fix key `trailer-2026-12-20`).

@@ -192,6 +192,14 @@ class WappDelivery {
     final whole = done.sig == null
         ? done.packet
         : done.packet.with_('sig', done.sig!);
+    // The post is held whole and verified already (it came in one piece on
+    // another bearer): these parts are a copy of it, maybe a damaged one, and
+    // nothing joined from them is a second message (xprsOneCopyEach).
+    if (whole.type == 'message' &&
+        XprsArchive.instance.holdsVerifiedPost(whole['f'] ?? '', whole['ts'] ?? '')) {
+      damagedCopies++;
+      return null;
+    }
     // The archive heard the parts and stored them as it heard them. Store the
     // message they make as well, so a reader coming back later — the chat
     // wapp refilling a room, `/api/xprs/history` — finds the message rather
@@ -450,9 +458,23 @@ class WappDelivery {
   /// Packets whose signature was checked off this isolate before delivery.
   static int offThread = 0;
 
+  /// Copies left out because a verified copy of the same post is held.
+  static int damagedCopies = 0;
+
   int _deliverChecked(XprsPacket p, String topic, Uint8List? key,
       {required String bearer, required bool forUs, required int rssi, required bool request}) {
     final sig = p.has('sig') ? xprsVerify(p, key).name : XprsSigState.unsigned.name;
+    // A plain message that does not verify, from an author whose verified
+    // message at the same second is held: a damaged copy of that one (a
+    // Bluetooth hop that sent an earlier copy's tail, parts of two copies
+    // joined). Never a second message in a room (xprsOneCopyEach).
+    if (p.type == 'message' &&
+        sig != XprsSigState.verified.name &&
+        !p.has('n') && !p.has('edit') && !p.has('remove') && !p.has('x') &&
+        XprsArchive.instance.holdsVerifiedPost(p['f'] ?? '', p['ts'] ?? '')) {
+      damagedCopies++;
+      return 0;
+    }
     if (forUs && sig == XprsSigState.unverified.name) {
       unknownSigner++;
       final who = NostrCrypto.bareCallsign(p['f'] ?? '');

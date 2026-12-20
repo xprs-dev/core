@@ -83,6 +83,58 @@ void main() {
     expect(q['m'], 'meet me via: the bridge');
   });
 
+  // Global, 2026-12-20: a Bluetooth hop sent the tail of an earlier, longer
+  // copy after the real end. The words must stay the words, the signature
+  // must still verify, and the copy must keep its identifier, or the room
+  // shows the message twice.
+  group('what a broken copy leaves after via: is never words', () {
+    final signed = xprsSign(
+        XprsPacket.parse('$head m:i mean donating even a bit of storage / network is great')!,
+        _d);
+    final clean = xprsAppendVia(
+            xprsAppendVia(xprsAppendVia(signed, 'X3PTZM'), 'X3K9Y4'), 'X333SM')
+        .encode();
+    final id = xprsIdentifier(XprsPacket.parse(clean)!);
+
+    for (final junk in const [
+      ' K9Y4,X333SM',
+      ' ,X1V7L6,X333SM',
+      ' via:X1V7L6',
+      ' v',
+      ' via:X3S',
+    ]) {
+      test('junk "${junk.trim()}"', () {
+        final p = XprsPacket.parse('$clean$junk')!;
+        expect(p['m'], 'i mean donating even a bit of storage / network is great');
+        expect(p['via'], startsWith('X3PTZM,X3K9Y4,X333SM'));
+        expect(xprsVerify(p, pub), XprsSigState.verified);
+        expect(xprsIdentifier(p), id);
+      });
+    }
+
+    test('an unsigned part keeps only its words', () {
+      final p = XprsPacket.parse(
+          '$head n:1/2 m:when the cursor stops via:X3PTZM,X3K9Y4,X333SM ,X1V7L6,X333SM')!;
+      expect(p['m'], 'when the cursor stops');
+      expect(p['via'], 'X3PTZM,X3K9Y4,X333SM');
+      expect(p.has('sig'), isFalse);
+    });
+
+    test('words after a mentioned field keep it in the message', () {
+      final w = xprsSign(
+              XprsPacket.parse('$head m:set via:bridge here and sig:${'a' * 44} too')!, _d)
+          .encode();
+      final p = XprsPacket.parse(w)!;
+      expect(p['m'], 'set via:bridge here and sig:${'a' * 44} too');
+      expect(xprsVerify(p, pub), XprsSigState.verified);
+    });
+
+    test('a message in capitals with no trailer is left whole', () {
+      final p = XprsPacket.parse('$head m:CQ CQ DE X3AAAA K')!;
+      expect(p['m'], 'CQ CQ DE X3AAAA K');
+    });
+  });
+
   test('a packet without m: keeps sig: and via: at its end too', () {
     final p = xprsSign(
         XprsPacket.parse('t:identity f:X1QZ3N ts:2026-12-08_10:00:00 k:npub1x')!, _d);

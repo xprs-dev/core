@@ -163,33 +163,85 @@ class XprsPacket {
     return XprsPacket(out, oldOrder: old);
   }
 
-  /// The fields that follow `m:` (section 4): `sig:` then `via:`, read from
-  /// the end of [rest], each only in its own shape (no space; `via:` a
-  /// comma list of callsigns), so a message that merely mentions them is
-  /// left whole. (message, trailing fields in wire order)
+  /// The fields that follow `m:` (section 4): `sig:` then `via:`. A packet
+  /// is a list of fields, and the message is only `m:`'s value: what follows
+  /// it belongs to those two fields and is never part of the words.
+  ///
+  /// The boundary is the last `sig:` of its own shape (no space, 40 or more
+  /// characters) after which nothing but trailer is left, or, unsigned, the
+  /// first `via:` list after which nothing but trailer is left. Trailer is a
+  /// `via:` list and what broken copies leave beside it: a `via:` cut short
+  /// (` v`, ` via`, ` via:X3S`), and pieces of callsign lists. Seen
+  /// 2026-12-20 on Global, from a Bluetooth hop that sent the tail of an
+  /// earlier, longer copy after the real end
+  /// (`... sig:<sig> via:X3PTZM,X3K9Y4,X333SM K9Y4,X333SM`): the signature
+  /// was read as words, the copy got another identifier, and the room
+  /// showed it twice. A message that merely mentions either field, with
+  /// words after it, is left whole. (message, trailing fields in wire order)
   static (String, List<MapEntry<String, String>>) _trailer(String rest) {
-    // A line ending or padding after the last field hid both trailing
-    // fields, and the next relay then added a second `via:`.
     var text = rest.replaceFirst(_lineEnd, '');
-    MapEntry<String, String>? via, sig;
+    String? sig;
+    var cut = -1;
+    var tail = '';
+    final sigs = _sigAt.allMatches(text).toList();
+    for (final g in sigs.reversed) {
+      final after = text.substring(g.end);
+      if (_onlyTrailer(after)) {
+        sig = g.group(1)!;
+        cut = g.start;
+        tail = after;
+        break;
+      }
+    }
+    if (cut < 0) {
+      for (final v in _viaAt.allMatches(text)) {
+        final after = text.substring(v.start);
+        if (_onlyTrailer(after)) {
+          cut = v.start;
+          tail = after;
+          break;
+        }
+      }
+    }
+    if (cut < 0) return (text, const []);
     final calls = <String>[];
-    for (var v = _viaTail.firstMatch(text); v != null; v = _viaTail.firstMatch(text)) {
-      calls.insert(0, v.group(1)!);
-      text = text.substring(0, v.start);
+    for (final tok in tail.split(' ')) {
+      if (!tok.startsWith('via:')) continue; // a piece of a list: dropped
+      for (final c in tok.substring(4).split(',')) {
+        if (_wholeCall.hasMatch(c) && !calls.contains(c)) calls.add(c);
+      }
     }
-    if (calls.isNotEmpty) via = MapEntry('via', calls.join(','));
-    // What an old relay cut at 200 bytes left after the signature: the start
-    // of its own `via:` (` vi`, ` via`, ` via:X3S`). Unsigned, so dropped.
-    text = text.replaceFirstMapped(_cutVia, (g) => g.group(1)!);
-    final g = _sigTail.firstMatch(text);
-    if (g != null) {
-      sig = MapEntry('sig', g.group(1)!);
-      text = text.substring(0, g.start);
-    }
-    return (text, [?sig, ?via]);
+    return (
+      text.substring(0, cut),
+      [
+        if (sig != null) MapEntry('sig', sig),
+        if (calls.isNotEmpty) MapEntry('via', calls.join(',')),
+      ]
+    );
   }
 
-  static final RegExp _viaTail = RegExp(r' via:([A-Za-z0-9/-]+(?:,[A-Za-z0-9/-]+)*)$');
+  /// Whether [s] holds nothing but trailer (see [_trailer]).
+  static bool _onlyTrailer(String s) {
+    for (final tok in s.split(' ')) {
+      if (tok.isEmpty) continue;
+      if (!_trailerToken.hasMatch(tok)) return false;
+    }
+    return true;
+  }
+
+  /// A `sig:` of its own shape, as a word of its own.
+  static final RegExp _sigAt = RegExp(r' sig:(\S{40,})');
+
+  /// The start of a `via:` list, as a word of its own.
+  static final RegExp _viaAt = RegExp(r' via:[A-Za-z0-9/-]');
+
+  /// One word of trailer: `via:` with its list or cut short, or a piece of
+  /// a callsign list (upper case, digits, commas).
+  static final RegExp _trailerToken =
+      RegExp(r'^(?:v|vi|via|via:[A-Za-z0-9,/-]*|[A-Z0-9,/-]+)$');
+
+  /// A name in a `via:` list (pieces outside a `via:` are dropped before).
+  static final RegExp _wholeCall = RegExp(r'^[A-Za-z0-9/-]+$');
 
   /// A `via:` list of callsigns inside the words, as a word of its own.
   /// XPRS callsigns only (X, a digit, four more), so words a person wrote
@@ -197,13 +249,8 @@ class XprsPacket {
   static final RegExp _viaInside = RegExp(
       r' via:(X[0-9][A-Z0-9]{4}(?:-[A-Za-z0-9]{1,4})?(?:,X[0-9][A-Z0-9]{4}(?:-[A-Za-z0-9]{1,4})?)*)(?= |$)');
 
-  /// A cut `via:` straight after a signature, at the very end.
-  static final RegExp _cutVia =
-      RegExp(r'( sig:\S{40,}) v(?:i(?:a(?::[A-Za-z0-9,/-]*)?)?)?$');
-
   /// Line ends and padding after the last field.
   static final RegExp _lineEnd = RegExp(r'[\r\n\x00]+$');
-  static final RegExp _sigTail = RegExp(r' sig:(\S{40,})$');
 
   /// Fields that come after `m:`, in this order (section 4).
   static const List<String> trailing = ['sig', 'via'];
