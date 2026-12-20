@@ -25,8 +25,16 @@
  *  - names each chat as Telegram does, with its picture, for Chat and the people
  *    finder ([XprsProfiles.local], [XprsNames.foreign]).
  *
- * Told, not asked: Telegram pushes updates over the open connection
- * (TgAccount), and a page redraws on [revision].
+ * Told, not asked: Telegram pushes updates over the open connection, and a
+ * page redraws on [revision].
+ *
+ * Off the isolate that draws, and the device first (2026-12-20): the client
+ * runs on the `tg-link` worker (telegram_link.dart) and this class only
+ * ever awaits it in the background. Opening a conversation hands Chat what
+ * the archive keeps at once, with no account, no network and no wait; only
+ * then is Telegram asked for what is newer, when it is switched on and
+ * connected. Switched off ([enabled]), nothing talks to Telegram and the
+ * session stays for when it is switched on again.
  */
 
 import 'dart:async';
@@ -49,6 +57,7 @@ import '../../media/media_fetch.dart';
 import '../../media/media_ref_index.dart';
 import '../../mesh/mesh_courier.dart';
 import '../../receive/core_state.dart';
+import '../../reticulum/rns_service.dart';
 import '../../receive/packet_gateway.dart';
 import '../../receive/wapp_delivery.dart';
 import '../../people/xprs_people.dart';
@@ -69,13 +78,16 @@ import '../../xprs/xprs_profiles.dart';
 import '../../xprs/xprs_self.dart';
 import '../../xprs/xprs_send.dart';
 import 'telegram_archive.dart';
-import 'telegram_connect.dart';
-import 'telegram_open_worker.dart';
 import 'telegram_ids.dart';
+import 'telegram_link.dart';
 import 'telegram_topic_icon.dart';
+import 'telegram_worker.dart';
 
 /// Where a login or the account stands, as a page shows it.
-enum TelegramStatus { off, connecting, qr, code, password, online, error }
+/// `offline`: logged in, but Telegram cannot be reached (no network, or it
+/// refused); the device's conversations still open, and it connects again
+/// when an internet uplink comes up or a Telegram room is opened.
+enum TelegramStatus { off, connecting, qr, code, password, online, offline, error }
 
 class XprsTelegram {
   XprsTelegram();
@@ -93,8 +105,23 @@ class XprsTelegram {
   /// Where `telegram.zx` lives; the default is the active profile's folder.
   String? Function()? pathOf;
 
-  /// The socket; the default is TCP where there are sockets.
-  Connector? connector = telegramConnector();
+  /// Makes the link to Telegram: its client runs on the `tg-link` worker
+  /// (telegram_worker_io.dart); a test hands a fake.
+  Future<TelegramLink?> Function() newLink =
+      () => spawnTelegramLink(_appInfo());
+
+  static AppInfo _appInfo() => AppInfo(
+      apiId: _apiId,
+      apiHash: _apiHash,
+      deviceModel: 'XPRS',
+      systemVersion: platform.isAndroid
+          ? 'Android'
+          : platform.isWindows
+              ? 'Windows'
+              : platform.isMacOS
+                  ? 'macOS'
+                  : 'Linux',
+      appVersion: '1');
 
   /// Bumped on every change a page shows.
   final Observable<int> revision = Observable<int>(0);
@@ -112,14 +139,34 @@ class XprsTelegram {
   ZxSqlDb? _db;
   String? _dbPath;
   String? _failedPath;
-  TgClient? _c;
-  TgAccount? _acct;
-  NeedCode? _codeStep;
-  Timer? _qrAgain, _saveSoon;
+
+  /// The link to Telegram while one is up (logging in or logged in), and
+  /// whether it holds the account ([_online] got past its start).
+  TelegramLink? _link;
+  bool _linked = false;
+  int? _selfId;
+
+  /// Bumped by every stop: a connection still on its way when the bridge
+  /// was stopped (switched off, the profile changed) gives up.
+  int _gen = 0;
+  StreamSubscription<Object>? _linkSub;
+  Timer? _qrAgain;
   int _qrShown = 0;
   bool _started = false;
-  StreamSubscription<Object>? _loginUpd;
-  StreamSubscription<TgMessage>? _msgSub;
+
+  /// Every peer the account knows, kept with the session and loaded from it
+  /// off the isolate that draws, so names, rooms and the archive's
+  /// conversations are here before (and without) any connection.
+  final Map<String, TgPeer> _peers = {};
+  Future<void>? _cacheLoading;
+  bool _cacheLoaded = false;
+
+  /// Conversations opened while Telegram was not connected: asked for what
+  /// is newer once it is.
+  final Set<String> _wantedOffline = {};
+
+  /// Figures for the `perf: telegram` line, since it was last read.
+  int _perfEvents = 0, _perfReplayed = 0, _perfOpens = 0, _perfOpenMaxUs = 0;
 
   /// Every chat this account can write to, by XPRS address.
   final Map<String, TgPeer> _byCall = {};
@@ -151,6 +198,10 @@ class XprsTelegram {
   static const Duration historyAgain = Duration(minutes: 5);
 
   static const String _kSession = 'session';
+  static const String _kPeers = 'peers';
+  static const String _kEnabled = 'enabled';
+  static const String _kListsAt = 'lists.at';
+  static String _kTopics(String key) => 'topics.$key';
   static const String _kShown = 'shown';
   static String _kSent(String chat, int msg) => 'sent.$chat/$msg';
   static String _kPhoto(int id) => 'photo.$id';
@@ -175,6 +226,7 @@ class XprsTelegram {
   /// in one zx file, a private collection (telegram_archive_io.dart).
   TelegramArchive? _archive;
   Future<TelegramArchive?>? _archiveOpening;
+  bool _archiveTried = false; // the opening finished, opened or not
 
   /// The archive's place: `telegram/Telegram.zx` beside this store. Not in
   /// `collections/`: the shelf owns that folder and removes any archive it
@@ -189,6 +241,14 @@ class XprsTelegram {
   /// Opens the archive once (made on first use, with a key of its own,
   /// kept in this store) and lets the screens read files from it.
   Future<TelegramArchive?> _openArchive() => _archiveOpening ??= () async {
+        try {
+          return await _openArchiveNow();
+        } finally {
+          _archiveTried = true;
+        }
+      }();
+
+  Future<TelegramArchive?> _openArchiveNow() async {
         if (!_ensure()) return null;
         final path = _archivePath();
         if (path == null) return null;
@@ -209,12 +269,13 @@ class XprsTelegram {
           LogService.instance.add('Telegram: the archive would not open: $e');
           return null;
         }
-      }();
+      }
 
   Future<void> _closeArchive() async {
     final a = _archive;
     _archive = null;
     _archiveOpening = null;
+    _archiveTried = false;
     if (a == null) return;
     MediaArchive.holders.remove(a);
     XprsFileServer.instance.removeMessageResolver(_fileOfMessage);
@@ -320,7 +381,8 @@ class XprsTelegram {
 
   // ── life ───────────────────────────────────────────────────────────────
 
-  /// Start with the host: wire the hooks and reconnect a saved account.
+  /// Start with the host: wire the hooks, hand Chat what the device keeps,
+  /// and reconnect a saved account when Telegram is switched on.
   /// Idempotent.
   void start() {
     if (_started) return;
@@ -333,17 +395,31 @@ class XprsTelegram {
     // The account this device is logged in to is the person's: stated
     // under their key (XPRS.md 6.3.3), so others fold it into them.
     XprsPublisher.ownIdentities[XprsIdType.telegram] = () {
-      final id = _acct?.selfId;
+      final id = _selfId;
       return status == TelegramStatus.online && id != null ? ['TG$id'] : null;
     };
     CoreHost.perfSources['tgArchive'] = TelegramArchive.drainCost;
-    TelegramOpenWorker.install();
+    CoreHost.perfSources['telegram'] = _perfLine;
     ProfileService.instance.activeProfileNotifier.addListener(_onSwitch);
     unawaited(_resume());
   }
 
+  Map<String, int> _perfLine() {
+    final m = <String, int>{
+      'events': _perfEvents,
+      'replayed': _perfReplayed,
+      'opens': _perfOpens,
+      'openMaxMs': _perfOpenMaxUs ~/ 1000,
+      'linked': _linked ? 1 : 0,
+    };
+    _perfEvents = _perfReplayed = _perfOpens = _perfOpenMaxUs = 0;
+    return m;
+  }
+
   void _onSwitch() {
     unawaited(_stop());
+    // The archive is the previous profile's: closed, the next one opened.
+    unawaited(_closeArchive());
     try {
       _db?.dispose();
     } catch (_) {}
@@ -353,41 +429,122 @@ class XprsTelegram {
     _shownLoaded = false;
     _historyAt.clear();
     _topics.clear();
+    _peers.clear();
+    _selfId = null;
+    _cacheLoading = null;
+    _cacheLoaded = false;
+    _wantedOffline.clear();
     unawaited(_resume());
   }
 
-  Future<void> _resume() async {
-    final saved = _get(_kSession);
-    if (saved == null) return;
-    try {
-      await _online(jsonDecode(saved) as Map<String, Object?>);
-    } catch (e) {
-      _fail('could not reconnect: $e');
+  /// Whether Telegram is switched on (Bridges > Telegram). Off, nothing
+  /// talks to Telegram; the session is kept, and the conversations the
+  /// device holds still open.
+  bool get enabled => _get(_kEnabled) != '0';
+
+  /// Switch Telegram on or off without logging out.
+  Future<String?> setEnabled(bool on) async {
+    if (on == enabled) return null;
+    _put(_kEnabled, on ? null : '0');
+    LogService.instance.add('Telegram: switched ${on ? 'on' : 'off'}');
+    if (on) {
+      error = null;
+      await _resume();
+    } else {
+      await _stop();
+    }
+    _bump();
+    return null;
+  }
+
+  /// What the device keeps, read once per profile and off the isolate that
+  /// draws: the peers saved with the session (names, which chats are
+  /// groups or topics), each chat's picture, the topics of each group.
+  Future<void> _loadCache() => _cacheLoading ??= () async {
+        final sw = Stopwatch()..start();
+        var peers = _get(_kPeers);
+        final session = _get(_kSession);
+        if (peers == null && session != null && session.contains('"peers"')) {
+          // Kept inside the session before the peers had a key of their own.
+          final split = await offThread(_splitSession, session,
+              debugLabel: 'telegram-session');
+          _put(_kSession, split.$1);
+          _put(_kPeers, peers = split.$2);
+        }
+        if (peers != null && peers.isNotEmpty) {
+          final list = await offThread(_decodePeers, peers,
+              debugLabel: 'telegram-peers');
+          for (final p in list) {
+            _peers[p.key] = p;
+            // Who we are before Telegram says so: offline, the name shown.
+            if (p.isSelf) _selfId ??= p.id;
+          }
+        }
+        _loadTopics();
+        _learn();
+        _loadPictures();
+        _cacheLoaded = true;
+        LogService.instance.add('Telegram: ${_peers.length} chats from the '
+            'device in ${sw.elapsedMilliseconds} ms');
+      }();
+
+  static (String, String) _splitSession(String session) {
+    final m = (jsonDecode(session) as Map).cast<String, Object?>();
+    final peers = m.remove('peers');
+    return (jsonEncode(m), jsonEncode(peers ?? const []));
+  }
+
+  static List<TgPeer> _decodePeers(String json) => [
+        for (final m in jsonDecode(json) as List) TgPeer.fromJson(m as Map),
+      ];
+
+  /// The topics of every group split into them, as kept: one query.
+  void _loadTopics() {
+    if (!_ensure()) return;
+    for (final r in _db!.select(
+        'SELECT k, v FROM kv WHERE k LIKE ? LIMIT 20000', ['topics.%'])) {
+      final key = '${r['k']}'.substring('topics.'.length);
+      try {
+        final m = (jsonDecode('${r['v']}') as Map)
+            .map((k, v) => MapEntry(int.parse('$k'), '$v'));
+        _topics[key] = m;
+        _nameTopics(key, m);
+      } catch (_) {}
     }
   }
 
-  TgClient? _newClient({int homeDc = 2}) {
-    final conn = connector;
-    if (conn == null) {
-      _fail('Telegram needs a network socket, which this platform lacks');
-      return null;
+  /// Each chat's picture, as kept: one query (bounded: an account's chats
+  /// number in the hundreds, a very busy one a few thousand), nothing
+  /// fetched.
+  void _loadPictures() {
+    if (!_ensure() || _byCall.isEmpty) return;
+    final byPhoto = <String, String>{};
+    for (final r in _db!.select(
+        'SELECT k, v FROM kv WHERE k LIKE ? LIMIT 20000', ['photo.%'])) {
+      byPhoto['${r['k']}'.substring('photo.'.length)] = '${r['v']}';
     }
-    return TgClient(
-        AppInfo(
-            apiId: _apiId,
-            apiHash: _apiHash,
-            deviceModel: 'XPRS',
-            systemVersion: platform.isAndroid
-                ? 'Android'
-                : platform.isWindows
-                    ? 'Windows'
-                    : platform.isMacOS
-                        ? 'macOS'
-                        : 'Linux',
-            appVersion: '1'),
-        conn,
-        dcs: productionDcs,
-        homeDc: homeDc);
+    final pics = <String, MediaRef>{};
+    for (final e in _byCall.entries) {
+      final id = e.value.photoId;
+      final token = id == null ? null : byPhoto['$id'];
+      final ref = token == null ? null : MediaRef.parse(token);
+      if (ref != null) pics[e.key] = ref;
+    }
+    if (pics.isNotEmpty) XprsProfiles.instance.localPictures(pics);
+  }
+
+  /// At start, a profile switch, or switched on: the device's conversations
+  /// first, then the saved account, connected on the worker in the
+  /// background (returns once the device's part is done).
+  Future<void> _resume() async {
+    await _loadCache();
+    unawaited(_openArchive());
+    final saved = _get(_kSession);
+    if (saved == null || !enabled) return;
+    // Not awaited: nobody waits for Telegram, a switch or a start included.
+    unawaited(_online(saved).catchError((Object e) {
+      _unreachable(e);
+    }));
   }
 
   void _fail(String why) {
@@ -397,29 +554,87 @@ class XprsTelegram {
     _bump();
   }
 
+  /// Telegram could not be reached with a saved session: not logged out and
+  /// nothing the person must do. Says so, logs the cause, and connects again
+  /// when the network says it may work now (an uplink came up) or somebody
+  /// wants it (a Telegram room opened): never on a clock (performance.md 8.31).
+  void _unreachable(Object e) {
+    LogService.instance.add('Telegram: not reachable: $e');
+    status = TelegramStatus.offline;
+    error = null;
+    _bump();
+    _upSub ??= reachable().listen((_) => _tryAgain());
+  }
+
+  /// Connects again if still offline, switched on and logged in.
+  void _tryAgain() {
+    final saved = _get(_kSession);
+    if (status != TelegramStatus.offline || saved == null || !enabled) return;
+    unawaited(_online(saved).catchError((Object e) => _unreachable(e)));
+  }
+
+  /// When Telegram may be reachable again. Tests replace it.
+  Stream<void> Function() reachable = () => RnsService.instance.uplinkUps;
+  StreamSubscription<void>? _upSub;
+
+  /// A new link, listened to. Null (and the reason said) when there is none.
+  Future<TelegramLink?> _newLink() async {
+    final l = await newLink();
+    if (l == null) {
+      _fail('Telegram needs a network socket, which this platform lacks');
+      return null;
+    }
+    _link = l;
+    _linkSub = l.events.listen((e) => _onLinkEvent(l, e));
+    return l;
+  }
+
+  void _onLinkEvent(TelegramLink l, Object e) {
+    if (!identical(_link, l)) return;
+    _perfEvents++;
+    switch (e) {
+      case TgLinkMessage(:final m):
+        _onMessage(m);
+      case TgLinkPeers(:final peers):
+        for (final j in peers) {
+          final p = TgPeer.fromJson(j);
+          _peers[p.key] = p;
+          if (p.isSelf) _selfId ??= p.id;
+        }
+        _learn();
+      case TgLinkState(:final session, :final peers, :final selfId):
+        _put(_kSession, session);
+        if (peers != null) _put(_kPeers, peers);
+        if (selfId != null) _selfId = selfId;
+      case TgLinkLoginToken():
+        unawaited(_qrStep());
+      case TgLinkGone(:final why):
+        _link = null;
+        _linked = false;
+        unawaited(_linkSub?.cancel());
+        _linkSub = null;
+        if (_get(_kSession) != null && enabled) {
+          _unreachable('the Telegram worker $why');
+        } else {
+          _fail('the Telegram worker $why');
+        }
+    }
+  }
+
   Future<void> _stop() async {
+    _gen++;
     _qrAgain?.cancel();
     _qrAgain = null;
-    await _loginUpd?.cancel();
-    _loginUpd = null;
-    await _msgSub?.cancel();
-    _msgSub = null;
-    final a = _acct, c = _c;
-    _acct = null;
-    _c = null;
-    _codeStep = null;
+    unawaited(_upSub?.cancel());
+    _upSub = null;
+    final l = _link;
+    _link = null;
+    _linked = false;
+    await _linkSub?.cancel();
+    _linkSub = null;
     try {
-      if (a != null) {
-        await a.close();
-      } else {
-        await c?.close();
-      }
+      await l?.close();
     } catch (_) {}
-    if (_byCall.isNotEmpty) {
-      _byCall.clear();
-      XprsProfiles.instance.dropLocal((c) => telegramPeerOf(c) != null);
-    }
-    await _closeArchive();
     status = TelegramStatus.off;
     _bump();
   }
@@ -429,24 +644,19 @@ class XprsTelegram {
   /// Begin a login: [phone] empty for a QR code, else the code is sent.
   Future<String?> beginLogin({String phone = ''}) async {
     await _stop();
+    _put(_kEnabled, null); // logging in is switching it on
     error = null;
     _qrShown = 0;
-    final c = _newClient();
-    if (c == null) return error;
-    _c = c;
     status = TelegramStatus.connecting;
     _bump();
+    final l = await _newLink();
+    if (l == null) return error;
     try {
+      await l.connect();
       if (phone.trim().isEmpty) {
-        _loginUpd = c.updates.listen((u) {
-          if (isLoginTokenUpdate(u)) {
-            unawaited(_qrStep());
-          }
-        });
         await _qrStep();
       } else {
-        _codeStep = await TgAuth(c).sendCode(phone);
-        codeVia = _codeStep!.via;
+        codeVia = await l.sendCode(phone);
         status = TelegramStatus.code;
         _bump();
       }
@@ -459,20 +669,22 @@ class XprsTelegram {
 
   /// Ask for the QR token again: a fresh one, or the login it completed.
   Future<void> _qrStep() async {
-    final c = _c;
-    if (c == null || _acct != null) return;
+    final l = _link;
+    if (l == null || _linked) return;
     try {
-      await _after(await TgAuth(c).qrLogin());
+      await _after(await l.qrLogin());
     } catch (e) {
       _fail('$e');
     }
   }
 
   Future<String?> enterCode(String code) async {
-    final c = _c, step = _codeStep;
-    if (c == null || step == null) return 'no login in progress';
+    final l = _link;
+    if (l == null || status != TelegramStatus.code) {
+      return 'no login in progress';
+    }
     try {
-      await _after(await TgAuth(c).signIn(step, code));
+      await _after(await l.signIn(code));
       return null;
     } catch (e) {
       error = '$e';
@@ -482,11 +694,10 @@ class XprsTelegram {
   }
 
   Future<String?> enterPassword(String password) async {
-    final c = _c;
-    if (c == null) return 'no login in progress';
+    final l = _link;
+    if (l == null) return 'no login in progress';
     try {
-      await _after(await TgAuth(c).checkPassword(password,
-          offThread: (work) => offThread((_) => work(), 0)));
+      await _after(await l.checkPassword(password));
       return null;
     } catch (e) {
       error = '$e';
@@ -524,12 +735,8 @@ class XprsTelegram {
         status = TelegramStatus.code;
       case LoggedIn():
         _qrAgain?.cancel();
-        await _loginUpd?.cancel();
-        _loginUpd = null;
         qrUrl = null;
-        final c = _c!;
-        _c = null;
-        await _online(null, client: c);
+        await _online(null);
         return;
     }
     _bump();
@@ -537,40 +744,83 @@ class XprsTelegram {
 
   // ── the account ────────────────────────────────────────────────────────
 
-  Future<void> _online(Map<String, Object?>? saved, {TgClient? client}) async {
-    final c = client ?? _newClient(homeDc: (saved?['dc'] as int?) ?? 2);
-    if (c == null) return;
-    status = TelegramStatus.connecting;
-    _bump();
-    final a = TgAccount(c, state: saved);
-    _acct = a;
-    unawaited(_openArchive());
-    a.onStateChanged = _saveLater;
-    _msgSub = a.messages.listen(_onMessage);
+  /// Telegram's errors that mean the session is gone (logged out elsewhere).
+  static const _sessionGone = {
+    'AUTH_KEY_UNREGISTERED',
+    'SESSION_REVOKED',
+    'USER_DEACTIVATED',
+  };
+
+  /// The account on line: [saved] the session kept (null right after a
+  /// login, on the link that logged in). Everything here waits on the
+  /// worker; nothing Chat shows waits on this.
+  Future<void> _online(String? saved) async {
+    var l = _link;
+    if (saved != null) {
+      await _stop();
+      final gen = _gen;
+      status = TelegramStatus.connecting;
+      _bump();
+      l = await _newLink();
+      if (l == null) return;
+      if (gen != _gen) {
+        // Stopped meanwhile: this link is nobody's.
+        if (identical(_link, l)) await _stop();
+        await l.close();
+        return;
+      }
+      final dc = int.tryParse(
+              RegExp(r'"dc":(\d+)').firstMatch(saved)?.group(1) ?? '') ??
+          2;
+      await l.connect(session: saved, peers: _get(_kPeers), homeDc: dc);
+    }
+    if (l == null || !identical(_link, l)) return;
+    _loadShown();
+    l.setShown(_shown);
     try {
-      await a.start();
-    } on RpcError catch (e) {
-      if (e.message == 'AUTH_KEY_UNREGISTERED' ||
-          e.message == 'SESSION_REVOKED' ||
-          e.message == 'USER_DEACTIVATED') {
-        // Logged out from another device: the session is gone.
+      _selfId = await l.start();
+    } on TelegramLinkError catch (e) {
+      if (e.rpc && _sessionGone.contains(e.message)) {
         _put(_kSession, null);
+        _put(_kPeers, null);
+        _selfId = null;
         await _stop();
         _fail('logged out of Telegram (${e.message})');
         return;
       }
       rethrow;
     }
+    if (!identical(_link, l)) return;
+    _linked = true;
     status = TelegramStatus.online;
     error = null;
-    _saveNow();
+    unawaited(_upSub?.cancel());
+    _upSub = null;
     _bump();
     unawaited(XprsPublisher.instance.publishIdentities());
+    // Conversations opened before Telegram answered: what is newer now.
+    final wanted = _wantedOffline.toList();
+    _wantedOffline.clear();
+    for (final asked in wanted) {
+      final slash = asked.indexOf('/');
+      final key = slash < 0 ? asked : asked.substring(0, slash);
+      final topic = slash < 0 ? null : int.tryParse(asked.substring(slash + 1));
+      await _fetchHistory(l, key, topic: topic);
+      if (!identical(_link, l)) return;
+    }
+    // The lists (contacts, recent chats, pictures, topics) once a day, not
+    // at every start: the account's updates teach new chats meanwhile.
+    final listsAt = int.tryParse(_get(_kListsAt) ?? '') ?? 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (saved != null && now - listsAt < const Duration(days: 1).inMilliseconds) {
+      return;
+    }
     final first = saved == null;
     try {
-      await a.contacts();
-      final dialogs = await a.dialogs(limit: 100);
-      _learn();
+      await l.contacts();
+      final dialogs = await l.dialogs(limit: 100);
+      if (!identical(_link, l)) return;
+      _put(_kListsAt, '$now');
       if (first) {
         // A new link: the latest word of the most recent conversations with
         // people, so they are on the rail at once rather than at their next
@@ -586,18 +836,17 @@ class XprsTelegram {
           if (id != null) _put(_kSent(last.chat, last.id), id);
           if (++n >= 30) break;
           await Future<void>.delayed(Duration.zero); // one per turn, as history
-          if (!identical(_acct, a)) return;
+          if (!identical(_link, l)) return;
         }
       }
     } catch (e) {
       LogService.instance.add('Telegram: lists failed: $e');
     }
-    unawaited(_fetchPhotos());
-    // The folders of each group shown in Chat are named (and pictured) now,
-    // not only when one of them next speaks: names live for this run only.
-    for (final p in a.peers.all.toList()) {
-      if (!identical(_acct, a)) return;
-      if (p.isForum && _delivers(p.key)) await _topicsOf(a, p.key);
+    unawaited(_fetchPhotos(l));
+    // The folders of each group shown in Chat, named and pictured.
+    for (final p in _peers.values.toList()) {
+      if (!identical(_link, l)) return;
+      if (p.isForum && _delivers(p.key)) await _topicsOf(p.key, refresh: true);
     }
   }
 
@@ -632,6 +881,7 @@ class XprsTelegram {
     final changed = on ? _shown.add(key) : _shown.remove(key);
     if (!changed) return null;
     _put(_kShown, jsonEncode(_shown.toList()..sort()));
+    _link?.setShown(_shown);
     CoreState.instance.changed(CoreState.names);
     _bump();
     // Shown now: its recent messages, so the room is there at once. Chat
@@ -675,46 +925,56 @@ class XprsTelegram {
     };
   }
 
-  /// [XprsFetch]'s hook: Chat opened [call]. Its recent messages, once per
-  /// [historyAgain]. Opening a group is choosing it.
+  /// [XprsFetch]'s hook: Chat opened [call]. Synchronous and cache-only:
+  /// what the archive keeps goes to Chat at once, with no account and no
+  /// network; Telegram is asked for what is newer afterwards, only when it
+  /// is switched on and connected. Opening a group is choosing it.
   bool _wantHistory(String call) {
-    final a = _acct;
     final key = telegramPeerOf(call);
-    if (a == null || key == null) return false;
-    final p = a.peers[key];
+    if (key == null) return false;
+    if (!_cacheLoaded) {
+      // The device's chats are still being read (the first second after a
+      // start): this conversation as soon as they are.
+      unawaited(_loadCache().then((_) => _wantHistory(call)));
+      return true;
+    }
+    final p = _peers[key];
     if (p == null || !_carried(p)) return false;
     if (!_delivers(key)) {
-      setShown(call, true); // fetches, below, through this same hook
+      setShown(call, true); // hands it over, below, through this same hook
       return true;
     }
     // A topic's folder: that topic's own words, which the group's latest
     // may not reach; the group itself is its General topic (1).
     final topic = p.isForum ? (telegramTopicOf(call) ?? 1) : null;
-    final asked = topic == null ? key : '$key/$topic';
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - (_historyAt[asked] ?? 0) < historyAgain.inMilliseconds) {
-      return false;
-    }
-    _historyAt[asked] = now;
-    // What the archive keeps first, at once and with no network; then
-    // Telegram's own for what is newer (it skips what was said again).
-    unawaited(_sayAgain(p, topic).then(
-        (_) => identical(_acct, a) ? _fetchHistory(a, key, topic: topic) : null));
+    final opened = Stopwatch()..start();
+    _perfOpens++;
+    unawaited(_openArchive().then((a) async {
+      // Closed meanwhile (stopped, another profile): nothing to hand over.
+      if (a == null || !identical(_archive, a)) return;
+      await _sayAgain(p, topic, opened);
+      if (identical(_archive, a)) await _fetchNewer(key, topic);
+    }));
     return true;
   }
 
-  /// The conversation as the archive keeps it: each message's packet as it
-  /// was said, so it carries the same identifier and Chat keeps one row.
-  Future<void> _sayAgain(TgPeer p, int? topic) async {
+  static String _asked(String key, int? topic) =>
+      topic == null ? key : '$key/$topic';
+
+  /// The conversation as the archive keeps it, once per run (Chat keeps
+  /// one row per identifier, so a copy it holds costs a lookup): each
+  /// message's packet as it was said, so it carries the same identifier.
+  Future<void> _sayAgain(TgPeer p, int? topic, Stopwatch opened) async {
     final archive = _archive;
-    if (archive == null) return;
     final call = telegramCallOf(p.key, topic: p.isForum ? topic : null);
-    if (call == null) return;
-    final a = _acct;
+    if (archive == null || call == null) return;
+    final rows = [
+      for (final r
+          in (await archive.saidOf(p.key, topic, max: historyLimit)).reversed)
+        if (!_idOf.containsKey('${p.key}/${r.$1}')) r
+    ];
     var n = 0;
-    for (final (msg, wire, out)
-        in archive.saidOf(p.key, topic, max: historyLimit).reversed) {
-      if (_idOf.containsKey('${p.key}/$msg')) continue;
+    for (final (msg, wire, out) in rows) {
       final pk = XprsPacket.parse(wire);
       if (pk == null) continue;
       final id = xprsIdentifier(pk);
@@ -724,27 +984,54 @@ class XprsTelegram {
       PacketGateway.instance.receiveInternet(
           call, Uint8List.fromList(utf8.encode(wire)),
           bearer: 'telegram');
-      n++;
+      if (n++ == 0) _noteOpen(opened);
+      _perfReplayed++;
       // One message per turn (performance.md 8.42).
       await Future<void>.delayed(Duration.zero);
-      if (!identical(_acct, a)) return;
     }
+    if (n == 0) _noteOpen(opened);
     if (n > 0) {
       LogService.instance.add('Telegram: $n messages of $call from the archive');
     }
   }
 
-  Future<void> _fetchHistory(TgAccount a, String key, {int? topic}) async {
-    final asked = topic == null ? key : '$key/$topic';
+  void _noteOpen(Stopwatch opened) {
+    final us = opened.elapsedMicroseconds;
+    if (us > _perfOpenMaxUs) _perfOpenMaxUs = us;
+  }
+
+  /// Telegram's newer messages of a conversation just opened: only when it
+  /// is switched on and connected, at most once per [historyAgain]; opened
+  /// while not connected, asked for when it is.
+  Future<void> _fetchNewer(String key, int? topic) async {
+    if (!enabled) return;
+    final l = _link;
+    final asked = _asked(key, topic);
+    if (l == null || !_linked) {
+      _wantedOffline.add(asked);
+      _tryAgain(); // somebody wants Telegram now: one more go if offline
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - (_historyAt[asked] ?? 0) < historyAgain.inMilliseconds) return;
+    _historyAt[asked] = now;
+    await _fetchHistory(l, key, topic: topic);
+  }
+
+  Future<void> _fetchHistory(TelegramLink l, String key, {int? topic}) async {
+    final asked = _asked(key, topic);
+    _historyAt[asked] = DateTime.now().millisecondsSinceEpoch;
     try {
-      final msgs = await a.history(key, limit: historyLimit, topic: topic);
-      final p = a.peers[key];
-      if (p != null && p.isForum) await _topicsOf(a, key);
+      final msgs = await l.history(key, limit: historyLimit, topic: topic);
+      if (!identical(_link, l)) return;
+      final p = _peers[key];
+      // Names of the topics come when they come: no message waits for them.
+      if (p != null && p.isForum) unawaited(_topicsOf(key));
       // What the archive said of them, in one read rather than one per
       // message on the isolate that draws.
       final saidNow = {
         for (final (id, wire, _)
-            in _archive?.saidOf(key, topic, max: historyLimit * 2) ??
+            in await _archive?.saidOf(key, topic, max: historyLimit * 2) ??
                 const <(int, String, bool)>[])
           id: wire
       };
@@ -765,9 +1052,7 @@ class XprsTelegram {
         if (_idOf.containsKey('$key/${m.id}') && !_mayImprove(m, saidNow[m.id])) {
           continue;
         }
-        if (_onMessage(m,
-            history: true,
-            saidWire: saidNow[m.id])) {
+        if (_onMessage(m, history: true, saidWire: saidNow[m.id])) {
           n++;
           final c = telegramCallOf(m.chat,
                   topic: (p?.isForum ?? false) ? m.topic : null) ??
@@ -778,7 +1063,7 @@ class XprsTelegram {
         // engine on the isolate that draws, and fifty in one turn froze a
         // phone for seconds (TANK2, 2026-12-15; performance.md 8.42).
         await Future<void>.delayed(Duration.zero);
-        if (!identical(_acct, a)) return;
+        if (!identical(_link, l)) return;
       }
       LogService.instance.add('Telegram: history of $asked, $n messages '
           '(${MeshCourier.instance.deliveredCount - got0} reached the wapps, '
@@ -791,20 +1076,26 @@ class XprsTelegram {
     }
   }
 
-  /// The topic titles of a group split into topics, fetched once.
-  Future<Map<int, String>> _topicsOf(TgAccount a, String key) async {
+  /// The topic titles of a group split into topics: as kept, else (or with
+  /// [refresh]) asked of Telegram when connected, and kept.
+  Future<Map<int, String>> _topicsOf(String key, {bool refresh = false}) async {
     final had = _topics[key];
-    if (had != null) return had;
+    if (had != null && !refresh) return had;
+    final l = _link;
+    if (l == null || !_linked) return had ?? const {};
     var t = <int, String>{};
     var full = const <TgTopic>[];
     try {
-      full = await a.forumTopics(key);
+      full = await l.forumTopics(key);
       t = {for (final x in full) x.id: x.title};
     } catch (e) {
       LogService.instance.add('Telegram: topics of $key failed: $e');
+      return had ?? const {};
     }
+    if (!identical(_link, l)) return had ?? t;
+    _put(_kTopics(key), jsonEncode({for (final e in t.entries) '${e.key}': e.value}));
     _nameTopics(key, t);
-    unawaited(_topicPictures(a, key, full));
+    unawaited(_topicPictures(l, key, full));
     return _topics[key] = t;
   }
 
@@ -812,7 +1103,7 @@ class XprsTelegram {
   /// (a still picture of it), or a disc in its colour with its first letter.
   /// Each picture fetched or drawn once and kept in the media store.
   Future<void> _topicPictures(
-      TgAccount a, String key, List<TgTopic> topics) async {
+      TelegramLink l, String key, List<TgTopic> topics) async {
     final archive = CoreHost.mediaArchive();
     if (archive == null || topics.isEmpty) return;
     final pics = <String, MediaRef>{};
@@ -825,7 +1116,7 @@ class XprsTelegram {
         token = _get(_kEmoji(emoji));
         if (token == null) {
           try {
-            final got = await a.emojiPicture(emoji);
+            final got = await l.emojiPicture(emoji);
             if (got != null) {
               token = archive.putBytes(got.$1, got.$2,
                   name: 'telegram-topic-$emoji.${got.$2}');
@@ -849,7 +1140,7 @@ class XprsTelegram {
           _put(k, token);
         }
       }
-      if (!identical(_acct, a)) return;
+      if (!identical(_link, l)) return;
       final ref = MediaRef.parse(token);
       if (ref != null) pics[call] = ref;
     }
@@ -859,7 +1150,7 @@ class XprsTelegram {
   /// Each topic of a group is a folder in Chat: named "Group › Topic" (its
   /// picture is its own icon, [_topicPictures]).
   void _nameTopics(String key, Map<int, String> titles) {
-    final p = _acct?.peers[key];
+    final p = _peers[key];
     if (p == null || titles.isEmpty) return;
     final group = _nameOf(p);
     final names = <String, String>{};
@@ -871,67 +1162,49 @@ class XprsTelegram {
     XprsProfiles.instance.localNames(names);
   }
 
-  void _saveLater() {
-    _saveSoon ??= Timer(const Duration(seconds: 2), _saveNow);
-  }
-
-  void _saveNow() {
-    _saveSoon?.cancel();
-    _saveSoon = null;
-    final a = _acct;
-    if (a == null) return;
-    try {
-      _put(_kSession, jsonEncode(a.state));
-    } catch (e) {
-      LogService.instance.add('Telegram: could not keep the session: $e');
-    }
-  }
-
   /// Every chat by address, named for Chat and the finder.
   void _learn() {
-    final a = _acct;
-    if (a == null) return;
     final names = <String, String>{};
-    for (final p in a.peers.all) {
+    for (final p in _peers.values) {
       if (!_carried(p)) continue;
       final call = telegramCallOf(p.key);
       if (call == null) continue;
       _byCall[call] = p;
       names[call] = _nameOf(p);
     }
-    XprsProfiles.instance.localNames(names);
+    if (names.isNotEmpty) XprsProfiles.instance.localNames(names);
     _bump();
   }
 
-  /// Pictures, one at a time, each fetched once per picture and kept in the
-  /// media store.
-  Future<void> _fetchPhotos() async {
+  /// Pictures not kept yet, one at a time, each fetched once per picture
+  /// and kept in the media store.
+  Future<void> _fetchPhotos(TelegramLink l) async {
     final archive = CoreHost.mediaArchive();
-    if (archive == null) return;
+    if (archive == null || !_ensure()) return;
+    final kept = {
+      for (final r in _db!.select('SELECT k FROM kv WHERE k LIKE ? LIMIT 20000', ['photo.%']))
+        '${r['k']}'
+    };
     final pics = <String, MediaRef>{};
     for (final e in _byCall.entries.toList()) {
-      final a = _acct;
-      if (a == null) return;
+      if (!identical(_link, l)) return;
       final id = e.value.photoId;
-      if (id == null) continue;
-      var token = _get(_kPhoto(id));
-      if (token == null) {
-        try {
-          final bytes = await a.photo(e.value.key);
-          if (bytes == null || bytes.isEmpty) continue;
-          token = archive.putBytes(Uint8List.fromList(bytes), 'jpg',
-              name: 'telegram-${e.key}.jpg');
-          _put(_kPhoto(id), token);
-        } catch (err) {
-          LogService.instance.add('Telegram: picture of ${e.key} failed: $err');
-          continue;
-        }
+      if (id == null || kept.contains(_kPhoto(id))) continue;
+      try {
+        final bytes = await l.photo(e.value.key);
+        if (bytes == null || bytes.isEmpty) continue;
+        final token = archive.putBytes(Uint8List.fromList(bytes), 'jpg',
+            name: 'telegram-${e.key}.jpg');
+        _put(_kPhoto(id), token);
+        final ref = MediaRef.parse(token);
+        if (ref != null) pics[e.key] = ref;
+      } catch (err) {
+        LogService.instance.add('Telegram: picture of ${e.key} failed: $err');
+        continue;
       }
-      final ref = MediaRef.parse(token);
-      if (ref != null) pics[e.key] = ref;
       if (pics.length % 20 == 0) XprsProfiles.instance.localPictures(pics);
     }
-    XprsProfiles.instance.localPictures(pics);
+    if (pics.isNotEmpty) XprsProfiles.instance.localPictures(pics);
   }
 
   // ── messages in ────────────────────────────────────────────────────────
@@ -942,9 +1215,7 @@ class XprsTelegram {
   /// [saidWire]: the packet the archive keeps for it, read by the caller
   /// with its neighbours ('' for none); null to read it here.
   bool _onMessage(TgMessage m, {bool history = false, String? saidWire}) {
-    final a = _acct;
-    if (a == null) return false;
-    final chat = a.peers[m.chat];
+    final chat = _peers[m.chat];
     if (chat == null || !_carried(chat)) return false;
     if (!history && !_delivers(chat.key)) return false;
     final group = telegramCallOf(m.chat);
@@ -952,40 +1223,42 @@ class XprsTelegram {
     final self = _selfFor(group);
     if (self.isEmpty) return false;
     _byCall[group] ??= chat;
+    // A topic's address needs no title: the message goes to its folder now,
+    // and the folder is named when Telegram has said the titles.
     if (chat.isForum && _topics[chat.key] == null) {
-      // The topics named first (each is a folder of its own in Chat), then
-      // this message in its own.
-      unawaited(_topicsOf(a, chat.key)
-          .then((_) => _onMessage(m, history: history)));
-      return true;
+      unawaited(_topicsOf(chat.key));
     }
-    // A photo or a file: fetched first, kept in the media store, and the
-    // message handed over carrying it (its reference is the bytes' hash).
     final f = m.file;
     final archive = _archive;
-    String? fileToken;
-    if (f == null) {
-      // Nothing to keep.
-    } else if (archive == null && _archiveOpening != null) {
-      // The archive is still opening: this message once it is open.
-      unawaited(_archiveOpening!.then((_) {
-        if (identical(_acct, a)) _onMessage(m, history: history);
-      }));
+    if (archive == null && _archiveOpening != null && !_archiveTried) {
+      // The archive is still opening (a local file, the first moments after
+      // a start): this message once it is open, so it is kept and the room
+      // opens with it later with no network (the catch-up after connecting
+      // can come before the archive is open). In order: each waits on the
+      // same opening.
+      unawaited(_archiveOpening!.then((_) => _onMessage(m, history: history)));
       return true;
-    } else if (archive != null) {
+    }
+    // A photo or a file: never waited for. The message goes now with words
+    // standing for it ("[photo]"); once the file is kept, the copy that
+    // carries it takes that one's place (asReplacing, below).
+    String? fileToken;
+    if (f != null && archive != null) {
       fileToken = archive.tokenOfTelegram(_tgFileId(f));
+      final l = _link;
       if (fileToken == null &&
+          l != null &&
+          _linked &&
           f.size <= autoFileBytes &&
           !_failedLately(_tgFileId(f))) {
         _fileQueue = _fileQueue
-            .then((_) => _keepFile(a, archive, f, m, chat))
-            .then((_) {
-          if (identical(_acct, a)) _onMessage(m, history: history);
+            .then((_) => _keepFile(l, archive, f, m, chat))
+            .then((kept) {
+          if (kept && identical(_link, l)) _onMessage(m, history: true);
         }).catchError((Object e) {
           // One message failing never stops the ones queued after it.
           LogService.instance.add('Telegram: a message with a file failed: $e');
         });
-        return true;
       }
     }
     // In a group split into topics, the topic's own conversation (the
@@ -1008,8 +1281,8 @@ class XprsTelegram {
     String? authorCall;
     if (x5 != null) {
       final author = m.out
-          ? a.peers.all.where((p) => p.isSelf).firstOrNull
-          : a.peers[m.from];
+          ? (_selfId == null ? null : _peers['u$_selfId'])
+          : _peers[m.from];
       authorCall = author == null ? null : telegramCallOf(author.key);
       if (authorCall == null) return false;
       // A bot that is on XPRS too (its account stated by a callsign): what it
@@ -1067,7 +1340,7 @@ class XprsTelegram {
                 _gatewayIds['${m.chat}/${m.replyTo}']
             : _idOf['${m.chat}/${m.replyTo}'];
     final p = packetFor(m, chat,
-        author: a.peers[m.from],
+        author: _peers[m.from],
         self: self,
         via: XprsArchive.instance.archiverName,
         replyId: r,
@@ -1088,7 +1361,7 @@ class XprsTelegram {
       // them as fields (`size:`, `name:`) and the file asked for by this
       // message. The new copy takes the old one's place.
       final before = packetFor(m, chat,
-          author: a.peers[m.from],
+          author: _peers[m.from],
           self: self,
           via: XprsArchive.instance.archiverName,
           replyId: r,
@@ -1104,7 +1377,7 @@ class XprsTelegram {
       // standing for its file ("[photo]"): the copy that now carries it
       // takes that one's place in the conversation, not a place beside it.
       final before = packetFor(m, chat,
-          author: a.peers[m.from],
+          author: _peers[m.from],
           self: self,
           via: XprsArchive.instance.archiverName,
           replyId: r,
@@ -1265,7 +1538,7 @@ class XprsTelegram {
   /// One file fetched from Telegram straight into the archive, a piece at
   /// a time: kept once by its hash, listed in the collection under its chat
   /// and topic, described with its caption and who sent it.
-  Future<bool> _keepFile(TgAccount a, TelegramArchive archive, TgFile f,
+  Future<bool> _keepFile(TelegramLink l, TelegramArchive archive, TgFile f,
       TgMessage m, TgPeer chat,
       {void Function(int received, int total)? onBytes}) async {
     final ext = fileExt(f);
@@ -1275,7 +1548,7 @@ class XprsTelegram {
         ? _safePart(_topics[chat.key]?[m.topic] ?? '${m.topic}')
         : '';
     final file = _safePart(f.name.isNotEmpty ? f.name : '${f.kind}-${f.id}.$ext');
-    final author = a.peers[m.from];
+    final author = _peers[m.from];
     final t = await archive.keep(
         tg: _tgFileId(f),
         ext: ext,
@@ -1291,7 +1564,7 @@ class XprsTelegram {
         ],
         source: (onPart) {
           var got = 0;
-          return a.downloadTo(f, (b) {
+          return l.downloadTo(f, (b) {
             got += b.length;
             onBytes?.call(got, f.size);
             return onPart(b);
@@ -1312,32 +1585,32 @@ class XprsTelegram {
   /// [msgId] (section 5), when it is one this bridge brought and its file was
   /// not fetched with it (over the automatic limit).
   XprsMessageFile? _fileOfMessage(String msgId) {
-    final a = _acct, archive = _archive;
-    if (a == null || archive == null) return null;
+    final l = _link, archive = _archive;
+    if (l == null || !_linked || archive == null) return null;
     final at = _tgOf[msgId];
     final where = at != null ? (at.$1, at.$2) : archive.messageOf(msgId);
     if (where == null) return null;
     return (onBytes) =>
-        _fetchFileOf(a, archive, where.$1, where.$2, msgId, onBytes);
+        _fetchFileOf(l, archive, where.$1, where.$2, msgId, onBytes);
   }
 
   /// Fetches the file of Telegram message [id] of [chat] into the archive,
   /// in the same queue as the automatic ones, and describes it as the file
   /// of [msgId] (a `t:file r:`, 7.7.7). Its token, or null.
-  Future<String?> _fetchFileOf(TgAccount a, TelegramArchive archive,
+  Future<String?> _fetchFileOf(TelegramLink l, TelegramArchive archive,
       String chat, int id, String msgId,
       void Function(int received, int total) onBytes) async {
-    final m = await a.message(chat, id);
-    final f = m?.file, c = a.peers[chat];
+    final m = await l.message(chat, id);
+    final f = m?.file, c = _peers[chat];
     if (m == null || f == null || c == null) return null;
     final done = Completer<bool>();
     _fileQueue = _fileQueue
-        .then((_) => _keepFile(a, archive, f, m, c, onBytes: onBytes))
+        .then((_) => _keepFile(l, archive, f, m, c, onBytes: onBytes))
         .then(done.complete, onError: (Object e) {
       LogService.instance.add('Telegram: a file asked for failed: $e');
       done.complete(false);
     });
-    if (!await done.future || !identical(_acct, a)) return null;
+    if (!await done.future || !identical(_link, l)) return null;
     final token = archive.tokenOfTelegram(_tgFileId(f));
     // Described once: a message that named its file (or one described
     // before, fetched again after the cache was cleared) needs no t:file.
@@ -1397,7 +1670,7 @@ class XprsTelegram {
     final archive = _archive;
     if (archive == null) return;
     final ref = fileToken == null ? null : MediaRef.parse(fileToken);
-    final author = _acct?.peers[m.from];
+    final author = _peers[m.from];
     archive.noteChat(chat.key, chat.isGroup ? 'group' : chat.kind.name, _nameOf(chat));
     if (author != null) archive.notePerson(author.key, _nameOf(author));
     archive.noteMessage(TelegramArchivedMessage(
@@ -1446,10 +1719,16 @@ class XprsTelegram {
   /// [XprsSend]'s hook: words to a Telegram address, which have the §5
   /// identifier [id]. False when they cannot go (not linked, unknown chat).
   bool _send(String to, String text, String replyTo, String id) {
-    final a = _acct;
+    final l = _link;
     final key = telegramPeerOf(to);
-    if (a == null || key == null || text.isEmpty) return false;
-    if (a.peers[key] == null) return false;
+    if (key == null || text.isEmpty) return false;
+    if (l == null || !_linked) {
+      LogService.instance.add(enabled
+          ? 'Telegram: not connected, nothing sent to $to'
+          : 'Telegram is off, nothing sent to $to');
+      return false;
+    }
+    if (_peers[key] == null) return false;
     final reply = _tgOf[replyTo];
     final inChat = reply != null && reply.$1 == key;
     // Written in a topic's folder: into that topic.
@@ -1459,7 +1738,7 @@ class XprsTelegram {
     _echo.add((key, XprsLxmfBridge.textOf(text), DateTime.now().millisecondsSinceEpoch));
     unawaited(() async {
       try {
-        final msg = await a.send(key, XprsLxmfBridge.textOf(text),
+        final msg = await l.send(key, XprsLxmfBridge.textOf(text),
             replyTo: inChat ? reply.$2 : null,
             topic: topic);
         if (msg != null) {
@@ -1515,6 +1794,24 @@ class XprsTelegram {
     return null;
   }
 
+  /// Tests: a saved session, as a login leaves it.
+  void debugSession(String session, {String? peers}) {
+    _put(_kSession, session);
+    if (peers != null) _put(_kPeers, peers);
+  }
+
+  /// Tests: what [start] does past wiring the global hooks.
+  Future<void> debugResume() => _resume();
+
+  /// Tests: Chat opened [call] ([XprsFetch.foreignHistory]).
+  bool debugOpen(String call) => _wantHistory(call);
+
+  /// Tests: everything closed, the archive's rows written, as at exit.
+  Future<void> debugClose() async {
+    await _stop();
+    await _closeArchive();
+  }
+
   /// Tests: chats as if the account had listed them, by peer key (`u<id>`,
   /// `c<id>`, `ch<id>`).
   void debugChats(List<({String key, String title, bool forum})> chats) {
@@ -1529,7 +1826,9 @@ class XprsTelegram {
           isGroup: kind != PeerKind.user, isForum: c.forum);
       final call = telegramCallOf(p.key);
       if (call != null) _byCall[call] = p;
+      _peers[p.key] = p;
     }
+    _cacheLoaded = true;
     _bump();
   }
 
@@ -1573,16 +1872,17 @@ class XprsTelegram {
 
   /// A chat's latest words, to look at before choosing to show it in Chat:
   /// read from Telegram for the page that asked, oldest first, delivered
-  /// nowhere and kept nowhere. Empty when there is no such chat or no
-  /// account. Each row: `from` (the author as Telegram names them), `text`,
-  /// `ts` (ms), `out` (written by the person), `topic` in a group split
-  /// into topics.
+  /// nowhere and kept nowhere; when Telegram is off or not connected, what
+  /// this device keeps of it. Empty when there is no such chat. Each row:
+  /// `from` (the author as Telegram names them), `text`, `ts` (ms), `out`
+  /// (written by the person), `topic` in a group split into topics.
   Future<List<Map<String, Object>>> peek(String call, {int limit = 30}) async {
-    final a = _acct, p = _byCall[telegramGroupOf(call) ?? call];
-    if (a == null || p == null) return const [];
+    final l = _link, p = _byCall[telegramGroupOf(call) ?? call];
+    if (p == null) return const [];
     final topic = p.isForum ? telegramTopicOf(call) : null;
-    final msgs = await a.history(p.key, limit: limit, topic: topic);
-    final titles = p.isForum ? await _topicsOf(a, p.key) : const <int, String>{};
+    if (l == null || !_linked || !enabled) return _keptPeek(p, topic, limit);
+    final msgs = await l.history(p.key, limit: limit, topic: topic);
+    final titles = p.isForum ? await _topicsOf(p.key) : const <int, String>{};
     final rows = <Map<String, Object>>[];
     for (final m in msgs) {
       final media = mediaWords(m);
@@ -1591,7 +1891,7 @@ class XprsTelegram {
       // The topic said only when the page shows the whole group.
       final named = p.isForum && topic == null ? titles[m.topic ?? 1] : null;
       rows.add({
-        'from': a.peers[m.from]?.title ?? '',
+        'from': _peers[m.from]?.title ?? '',
         'text': text,
         'ts': m.date.millisecondsSinceEpoch,
         'out': m.out,
@@ -1602,13 +1902,34 @@ class XprsTelegram {
     return rows;
   }
 
+  /// [peek] from the archive: no network, topic titles as kept.
+  Future<List<Map<String, Object>>> _keptPeek(
+      TgPeer p, int? topic, int limit) async {
+    final titles = p.isForum ? (_topics[p.key] ?? const {}) : const {};
+    final kept = await _archive?.keptOf(p.key, topic, max: limit) ??
+        const <(String, String, int, bool, int?)>[];
+    return [
+      for (final (from, text, ts, out, t) in kept.reversed)
+        if (text.isNotEmpty)
+          {
+            'from': from,
+            'text': text,
+            'ts': ts,
+            'out': out,
+            if ((p.isForum && topic == null ? titles[t ?? 1] : null)
+                case final String n when n.isNotEmpty)
+              'topic': n,
+          },
+    ];
+  }
+
   /// The topics of a group split into them, as Telegram lists them: each
   /// one's address (the General one is the group's own) and title. Empty
   /// for any other chat. For a page; nothing is delivered.
   Future<List<Map<String, String>>> topicsOf(String call) async {
-    final a = _acct, p = _byCall[call];
-    if (a == null || p == null || !p.isForum) return const [];
-    final titles = await _topicsOf(a, p.key);
+    final p = _byCall[call];
+    if (p == null || !p.isForum) return const [];
+    final titles = await _topicsOf(p.key);
     return [
       for (final e in titles.entries)
         if (telegramCallOf(p.key, topic: e.key) case final c?)
@@ -1618,8 +1939,7 @@ class XprsTelegram {
 
 
   Map<String, dynamic> state() {
-    final a = _acct;
-    final me = a?.selfId == null ? null : a!.peers['u${a.selfId}'];
+    final me = _selfId == null ? null : _peers['u$_selfId'];
     var people = 0, groups = 0;
     final chats = <Map<String, Object>>[];
     for (final e in _byCall.entries) {
@@ -1641,6 +1961,8 @@ class XprsTelegram {
         .compareTo('${y['name']}'.toLowerCase()));
     return {
       'status': status.name,
+      'enabled': enabled,
+      'linked': _get(_kSession) != null,
       if (error != null) 'error': error,
       if (status == TelegramStatus.qr && qrUrl != null) 'qr': qrUrl,
       if (status == TelegramStatus.qr && qrExpires != null)
@@ -1750,6 +2072,7 @@ class XprsTelegram {
     }
     _shown.clear();
     _put(_kShown, jsonEncode(<String>[]));
+    _link?.setShown(_shown);
     _forgetSaid([for (final c in calls) (telegramPeerOf(c) ?? '', null)]);
     var gone = 0;
     for (final c in calls) {
@@ -1810,12 +2133,16 @@ class XprsTelegram {
         await _stop();
         await _resume();
         return null;
+      case 'telegram.enable':
+        return setEnabled(b['on'] == true);
       case 'telegram.logout':
-        final a = _acct;
+        final l = _link;
         try {
-          if (a != null) await TgAuth(a.c).logOut();
+          if (l != null && _linked) await l.logOut();
         } catch (_) {}
         _put(_kSession, null);
+        _put(_kPeers, null);
+        _selfId = null;
         await _stop();
         return null;
     }

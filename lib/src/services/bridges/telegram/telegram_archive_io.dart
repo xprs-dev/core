@@ -162,7 +162,14 @@ class TelegramArchive implements MediaHolder {
       }));
       final z = await ZxArchive.create(
           path, [ZxSource(d.path, storedAs: _descriptor)],
-          options: ZxOptions(signKey: hexOf(_signer), password: _secret));
+          // The password is a random 256-bit key already: no stretching.
+          // zx's default (scrypt N=2^15, 32 MiB) is written into the file
+          // and paid by every open on every isolate (about 270 ms on a
+          // desktop, the first read on the isolate that draws included).
+          options: ZxOptions(
+              signKey: hexOf(_signer),
+              password: _secret,
+              switches: const {'kdf': '10'}));
       await z.close();
     } catch (e) {
       // A collection without its descriptor still keeps everything.
@@ -239,28 +246,44 @@ class TelegramArchive implements MediaHolder {
   /// The packets [chat] was said as, newest first, at most [max], with each
   /// message's id and whether it was our own. [topic]: in a group split into
   /// topics, that topic's (1, the General one, includes messages with none);
-  /// null for a chat without topics.
-  List<(int, String, bool)> saidOf(String chat, int? topic, {int max = 50}) {
-    final db = _read();
-    if (db == null) return const [];
-    final where = topic == null
-        ? ''
-        : topic == 1
-            ? ' AND (topic IS NULL OR topic = 1)'
-            : ' AND topic = $topic';
+  /// null for a chat without topics. Read on the archive's worker, after
+  /// every write queued before it: never on the isolate that draws.
+  Future<List<(int, String, bool)>> saidOf(String chat, int? topic,
+      {int max = 50}) async {
     try {
+      final rows = await _call('said', [chat, topic, max]) as List;
       return [
-        for (final r in db.select(
-            'SELECT id, wire, out FROM tg_messages WHERE chat = ?$where '
-            "AND wire IS NOT NULL AND wire <> '' ORDER BY date DESC LIMIT ?",
-            [chat, max]))
-          (r['id'] as int, r['wire'] as String, (r['out'] as int? ?? 0) == 1)
+        for (final r in rows.cast<List>())
+          (r[0] as int, r[1] as String, r[2] as bool)
       ];
-    } catch (e) {
-      // An archive written before packets were kept has no wire column yet.
+    } catch (_) {
+      return const []; // closed, or written before packets were kept
+    }
+  }
+
+  /// What [chat] said as the archive keeps it, newest first, at most [max],
+  /// for a page to read: `(author name, text, ms, our own, topic)`. [topic]
+  /// as in [saidOf]; null reads the whole chat. On the worker too.
+  Future<List<(String, String, int, bool, int?)>> keptOf(String chat,
+      int? topic, {int max = 30}) async {
+    try {
+      final rows = await _call('kept', [chat, topic, max]) as List;
+      return [
+        for (final r in rows.cast<List>())
+          (r[0] as String, r[1] as String, r[2] as int, r[3] as bool,
+              r[4] as int?)
+      ];
+    } catch (_) {
       return const [];
     }
   }
+
+  /// `AND ...` for [topic] (see [saidOf]) and its parameters.
+  static (String, List<Object?>) _topicWhere(int? topic) => topic == null
+      ? ('', const [])
+      : topic == 1
+          ? (' AND (topic IS NULL OR topic = 1)', const [])
+          : (' AND topic = ?', [topic]);
 
   /// The token (`file:<sha256>.<ext>`) of the file Telegram knows as [tg]
   /// (`photo.<id>` / `document.<id>`), when it is kept already.
@@ -709,6 +732,32 @@ class _ArchiveWriter implements StoreWorkerTarget {
               [at, _size, shaBytes, TelegramArchive._dirOf(at)]);
         });
         return ['file:$sha.$ext', _size];
+      case 'said':
+        final a = arg as List<Object?>;
+        final (where, params) = TelegramArchive._topicWhere(a[1] as int?);
+        return [
+          for (final r in db.select(
+              'SELECT id, wire, out FROM tg_messages WHERE chat = ?$where '
+              "AND wire IS NOT NULL AND wire <> '' ORDER BY date DESC LIMIT ?",
+              [a[0], ...params, a[2]]))
+            [r['id'] as int, r['wire'] as String, (r['out'] as int? ?? 0) == 1]
+        ];
+      case 'kept':
+        final a = arg as List<Object?>;
+        final (where, params) = TelegramArchive._topicWhere(a[1] as int?);
+        return [
+          for (final r in db.select(
+              'SELECT author_name, text, date, out, topic FROM tg_messages '
+              'WHERE chat = ?$where ORDER BY date DESC LIMIT ?',
+              [a[0], ...params, a[2]]))
+            [
+              r['author_name'] as String? ?? '',
+              r['text'] as String? ?? '',
+              r['date'] as int? ?? 0,
+              (r['out'] as int? ?? 0) == 1,
+              r['topic'] as int?,
+            ]
+        ];
       case 'stats':
         final big = arg as int;
         int one(String q, [List<Object?> p = const []]) {

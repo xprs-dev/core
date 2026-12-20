@@ -2024,3 +2024,13 @@ store's `StoreWorkerTarget.handle`.
   the wapps.
 - **Rows already stored** are put right once per store by the archive's
   repair pass (`_repairVia`, fix key `trailer-2026-12-20`).
+
+## A protocol client on a worker of its own (`TelegramLink`, 2026-12-20)
+
+`services/bridges/telegram/telegram_link.dart` (the interface),
+`telegram_engine.dart` (the only file that makes the client, run on the
+`tg-link` worker), `telegram_worker_io.dart` (the 8.1 worker entry) and
+`FakeLink` in `test/telegram_cache_first_test.dart`. Copy it for the next
+network client written in pure Dart. `test/support/main_budget.dart`
+measures how long a test held its isolate. Details: app docs/reusable.md,
+same title, and app docs/performance.md 8.45.

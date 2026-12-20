@@ -57,7 +57,11 @@ class TelegramArchive implements MediaHolder {
 
   (String, int)? messageOf(String mid) => null;
   String? wireOf(String chat, int id) => null;
-  List<(int, String, bool)> saidOf(String chat, int? topic, {int max = 50}) =>
+  Future<List<(int, String, bool)>> saidOf(String chat, int? topic,
+          {int max = 50}) async =>
+      const [];
+  Future<List<(String, String, int, bool, int?)>> keptOf(String chat,
+          int? topic, {int max = 30}) async =>
       const [];
   String? tokenOfTelegram(String tg) => null;
   (int, int) fileCount() => (0, 0);

@@ -170,11 +170,11 @@ void main() {
     }
     a.noteMessage(TelegramArchivedMessage(chat: 'u5', id: 9, date: day));
     await a.flush();
-    expect(a.saidOf('ch1', 2), [(4, 'wire4', false), (3, 'wire3', false)]);
-    expect(a.saidOf('ch1', 1), [(2, 'wire2', true), (1, 'wire1', false)],
+    expect(await a.saidOf('ch1', 2), [(4, 'wire4', false), (3, 'wire3', false)]);
+    expect(await a.saidOf('ch1', 1), [(2, 'wire2', true), (1, 'wire1', false)],
         reason: 'General holds the messages with no topic too');
-    expect(a.saidOf('ch1', null, max: 2).map((e) => e.$1), [4, 3]);
-    expect(a.saidOf('u5', null), isEmpty, reason: 'no packet kept for it');
+    expect((await a.saidOf('ch1', null, max: 2)).map((e) => e.$1), [4, 3]);
+    expect(await a.saidOf('u5', null), isEmpty, reason: 'no packet kept for it');
   });
 
   test('it says what it holds, and deletes by what was asked, keeping '
