@@ -21,12 +21,15 @@
  * it is fetched like any other blob, from anyone.
  */
 
+import 'dart:convert';
+
 import 'package:file/file.dart';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:reticulum/reticulum.dart';
 
+import '../../platform/fs.dart';
 import 'folder_event.dart' show pieceSizeForFile;
 
 /// The piece hashes of [file], read in bounded chunks so a 4 GB file costs one
@@ -142,6 +145,26 @@ Future<Uint8List?> fetchByPieces(
   Duration timeout = const Duration(minutes: 20),
   void Function(String message)? log,
 }) async {
+  final hashes =
+      await _pieceListFrom(f, manifest, providers, size, log: log);
+  if (hashes == null) return null;
+  final pieceSize = pieceSizeForFile(size);
+  return f.fetchFilePieces(
+    fileHash: fileHash,
+    size: size,
+    pieceSize: pieceSize,
+    pieceHashes: hashes,
+    providers: providers,
+    timeout: timeout,
+  );
+}
+
+/// The piece hashes of a file of [size] bytes, from the list [manifest]
+/// names, from whichever of [providers] serves it; null when none does or it
+/// does not match the size (the caller falls back to a whole-file fetch).
+Future<List<Uint8List>?> _pieceListFrom(FileTransferNode f, Uint8List manifest,
+    List<RnsIdentity> providers, int size,
+    {void Function(String message)? log}) async {
   if (size <= 0 || providers.isEmpty) return null;
   // The list itself is a small blob every holder also serves; one whole-file
   // fetch of a few KB, from whichever provider answers first.
@@ -160,12 +183,73 @@ Future<Uint8List?> fetchByPieces(
     log?.call('piece list does not match its size — whole-file path');
     return null;
   }
-  return f.fetchFilePieces(
-    fileHash: fileHash,
-    size: size,
-    pieceSize: pieceSize,
-    pieceHashes: hashes,
-    providers: providers,
-    timeout: timeout,
-  );
+  return hashes;
+}
+
+/// [fetchByPieces] for a file too big to hold in memory (an app update):
+/// every verified piece is written at its place in [partPath], and the
+/// pieces written so far are noted in `<partPath>.have`, so an attempt that
+/// breaks resumes where it stopped (performance.md 8.6) and the file is
+/// never on the heap (8.9). True once every piece is on disk; the caller
+/// then hashes the whole file off the isolate that draws, and renames it.
+Future<bool> fetchByPiecesToFile(
+  FileTransferNode f, {
+  required Uint8List fileHash,
+  required int size,
+  required List<RnsIdentity> providers,
+  required Uint8List manifest,
+  required String partPath,
+  Duration timeout = const Duration(minutes: 20),
+  void Function(String message)? log,
+}) async {
+  final hashes =
+      await _pieceListFrom(f, manifest, providers, size, log: log);
+  if (hashes == null) return false;
+  final pieceSize = pieceSizeForFile(size);
+  final part = fs.file(partPath);
+  final have = fs.file('$partPath.have');
+  final already = <int>{};
+  try {
+    if (await part.exists() &&
+        await part.length() == size &&
+        await have.exists()) {
+      for (final i in jsonDecode(await have.readAsString()) as List) {
+        if (i is int) already.add(i);
+      }
+    } else {
+      await part.parent.create(recursive: true);
+      final r = await part.open(mode: FileMode.write);
+      await r.truncate(size);
+      await r.close();
+      if (await have.exists()) await have.delete();
+    }
+  } catch (e) {
+    log?.call('could not prepare $partPath: $e');
+    return false;
+  }
+  if (already.isNotEmpty) {
+    log?.call('resuming with ${already.length}/${hashes.length} pieces');
+  }
+  // Append mode opens for writing without truncating; every write sets its
+  // own position.
+  final raf = await part.open(mode: FileMode.append);
+  try {
+    return await f.fetchFilePiecesTo(
+      fileHash: fileHash,
+      size: size,
+      pieceSize: pieceSize,
+      pieceHashes: hashes,
+      providers: providers,
+      already: already,
+      timeout: timeout,
+      writePiece: (i, bytes) async {
+        await raf.setPosition(i * pieceSize);
+        await raf.writeFrom(bytes);
+        already.add(i);
+        await have.writeAsString(jsonEncode(already.toList()));
+      },
+    );
+  } finally {
+    await raf.close();
+  }
 }

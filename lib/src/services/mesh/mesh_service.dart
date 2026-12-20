@@ -1659,13 +1659,30 @@ class MeshService {
         // blocking I/O on the UI isolate (docs/architecture.md §2).
         XprsFileFetch.instance.internetFetch =
             (shaHex, ext, archiver, destDir) async {
+          final size = XprsFileFetch.instance.exactSizeOf(shaHex);
+          // A big file the caller wants on disk (an app update, a firmware
+          // image) never comes through memory: by pieces, straight into the
+          // destination, resumable (performance.md 8.9).
+          if (destDir != null && size > kInternetToDiskBytes) {
+            try {
+              await fs.directory(destDir).create(recursive: true);
+              final path = '$destDir$pathSeparator$shaHex'
+                  '${ext.isNotEmpty ? '.$ext' : ''}';
+              final ok = await RnsService.instance.fetchContentAddressedToFile(
+                  _hexBytes(shaHex), path,
+                  size: size, fromCallsign: archiver);
+              return ok ? path : null;
+            } catch (_) {
+              return null;
+            }
+          }
           final bytes = await RnsService.instance.fetchContentAddressed(
               _hexBytes(shaHex),
               ext: ext,
               fromCallsign: archiver,
               // Pieces from several holders need the exact length; it was
               // never passed, so every fetch here was whole-file from one.
-              size: XprsFileFetch.instance.exactSizeOf(shaHex));
+              size: size);
           if (bytes == null || bytes.isEmpty) return null;
           if (destDir != null) {
             try {
@@ -3798,3 +3815,8 @@ Uint8List _hexBytes(String hex) {
   }
   return out;
 }
+
+/// Above this, a file fetched over the internet lane into a folder is
+/// written there piece by piece and never held in memory (an app update is
+/// about 60 MB; a chat picture or a firmware image stays below).
+const int kInternetToDiskBytes = 8 << 20;

@@ -74,7 +74,7 @@ import '../social/node_profile_service.dart';
 import '../social/pointer_sync_service.dart';
 import '../folders/disk_folder_manager.dart';
 import '../folders/folder_event.dart'
-    show kKindFolderKeyset, kKindFolderOp, kFolderTag, FolderShareType, FileEntry;
+    show kKindFolderKeyset, kKindFolderOp, kFolderTag, FolderShareType, FileEntry, pieceSizeForFile;
 import '../folders/folder_keystore.dart';
 import '../folders/folder_relay.dart';
 import '../folders/folder_service.dart';
@@ -84,6 +84,9 @@ import '../folders/folder_subscriptions.dart';
 import '../folders/folder_meta.dart';
 import '../folders/ntorrent.dart';
 import '../folders/piece_hashes.dart';
+import '../background_service.dart';
+import '../flash/flash_catalog_io.dart' show flashSha256OfFile;
+import '../xprs/xprs_files.dart' show XprsFileServer;
 import '../mesh/mesh_store.dart';
 
 import '../../storage/store_db.dart' show storeSecretFor;
@@ -7226,8 +7229,10 @@ class RnsService {
 
   /// [also]: a station named as a holder (the sender of the message, the one
   /// that answered `202`); its identity joins the providers the records name.
-  Future<Uint8List?> _fetchPiecesBySha(
-      FileTransferNode f, Uint8List fileHash, int size, Duration timeout,
+  /// Who holds [fileHash] and where its piece list is, as the DHT and the
+  /// station named [also] say; null when no holder or no list is known.
+  Future<({List<RnsIdentity> providers, Uint8List manifest})?> _pieceSources(
+      FileTransferNode f, Uint8List fileHash,
       {String? also}) async {
     final d = f.dht;
     if (d == null) return null;
@@ -7259,11 +7264,20 @@ class RnsService {
           '${manifest == null ? 'no piece list known' : 'piece list known'}');
       return null;
     }
+    return (providers: providers, manifest: manifest);
+  }
+
+  Future<Uint8List?> _fetchPiecesBySha(
+      FileTransferNode f, Uint8List fileHash, int size, Duration timeout,
+      {String? also}) async {
+    final src = await _pieceSources(f, fileHash, also: also);
+    if (src == null) return null;
+    final tag = _hex(fileHash).substring(0, 8);
     return fetchByPieces(f,
         fileHash: fileHash,
         size: size,
-        providers: providers,
-        manifest: manifest,
+        providers: src.providers,
+        manifest: src.manifest,
         timeout: timeout,
         log: (m) => LogService.instance.add('RNS/files: $tag: $m'));
   }
@@ -7922,10 +7936,26 @@ class RnsService {
     final src = fileServeSource;
     if (src is! MediaFileSource) return null;
     try {
+      Uint8List? blob;
       final size = src.archive.sizeOf(hex);
-      if (size == null) return null;
-      final blob = await pieceListOfRanged(
-          size, (off, len) => src.archive.readRange(hex, off, len));
+      if (size != null) {
+        blob = await pieceListOfRanged(
+            size, (off, len) => src.archive.readRange(hex, off, len));
+      } else {
+        // A file this station serves from disk (a mirrored release, a
+        // firmware image): its pieces hashed on a worker, a piece of it in
+        // memory at a time, never the file whole (performance.md 8.9).
+        final held = XprsFileServer.instance.heldFor(hex);
+        if (held == null || held.path.isEmpty || held.size <= kPieceMinBytes) {
+          return null;
+        }
+        final path = held.path, n = held.size;
+        blob = await BackgroundService.runOffThread(() async {
+          final hashes =
+              await pieceHashesOfFile(fs.file(path), pieceSizeForFile(n));
+          return hashes.length < 2 ? null : packPieceHashes(hashes);
+        });
+      }
       if (blob == null) return null;
       final token = src.archive.putBytes(blob, 'pieces');
       final listHex = MediaRef.b64uToHex(MediaRef.parse(token)?.sha256 ?? '');
@@ -7995,6 +8025,63 @@ class RnsService {
     if (bytes == null || bytes.isEmpty) return null;
     _archiveAndReseed(sha, bytes, ext);
     return bytes;
+  }
+
+  /// [fetchContentAddressed] for a file too big to hold (an app update): by
+  /// pieces from every holder, each piece written into `<path>.part` as it
+  /// verifies, resumed from the pieces already there, the whole hashed on a
+  /// worker and renamed to [path]. Never on the heap whole and never copied
+  /// into the media store. A copy this station holds is copied on disk.
+  /// True once [path] holds the verified file.
+  Future<bool> fetchContentAddressedToFile(
+    Uint8List sha,
+    String path, {
+    required int size,
+    String? fromCallsign,
+    Duration timeout = const Duration(minutes: 20),
+  }) async {
+    final hex = _hex(sha);
+    final held = XprsFileServer.instance.heldFor(hex);
+    if (held != null && held.path.isNotEmpty && held.path != path) {
+      try {
+        await fs.file(held.path).copy(path);
+        return true;
+      } catch (_) {}
+    }
+    final f = _files;
+    if (!_up || f == null || size <= kPieceMinBytes) return false;
+    final src = await _pieceSources(f, sha, also: fromCallsign);
+    final tag = hex.substring(0, 8);
+    if (src == null) return false;
+    final part = '$path.part';
+    final ok = await fetchByPiecesToFile(f,
+        fileHash: sha,
+        size: size,
+        providers: src.providers,
+        manifest: src.manifest,
+        partPath: part,
+        timeout: timeout,
+        log: (m) => LogService.instance.add('RNS/files: $tag: $m'));
+    if (!ok) return false;
+    final got =
+        await BackgroundService.runOffThread(() => flashSha256OfFile(part));
+    if (got != hex) {
+      LogService.instance.add('RNS/files: $tag: pieces verified but the file '
+          'does not hash to its digest');
+      for (final p in [part, '$part.have']) {
+        try {
+          await fs.file(p).delete();
+        } catch (_) {}
+      }
+      return false;
+    }
+    await fs.file(part).rename(path);
+    try {
+      await fs.file('$part.have').delete();
+    } catch (_) {}
+    LogService.instance.add('RNS/files: $tag: $size B by pieces from '
+        '${src.providers.length} holder(s), to disk');
+    return true;
   }
 
   /// Store verified content-addressed [bytes] in the serve archive and advertise

@@ -3,6 +3,7 @@
 // XprsFileCatalog believes only descriptions that verify, picks by tag and
 // name, and asks the holders in order; the update service falls back to it
 // when the web folder cannot be read.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -89,6 +90,27 @@ void main() {
       expect(XprsFetch.instance.lastAnswered('X1PUBL'), 'X3NEAR');
       expect(await XprsFetch.instance.requestFiles('X1PUBL'), isFalse,
           reason: 'not asked again within ten minutes');
+    });
+
+    test('a holder may be asked about its own files; a station\'s words are '
+        'never asked of itself', () async {
+      // An app release mirror answers for the files it holds (12.9.2): the
+      // finder names it first and the ask goes to it.
+      unawaited(XprsFetch.instance
+          .requestFiles('X3SRVA', first: const ['X3SRVA']));
+      await XprsFetch.instance.tick();
+      final ask = XprsPacket.parse(sent.first)!;
+      expect(ask['d'], 'X3SRVA');
+      expect(ask['only'], 'X3SRVA');
+      expect(ask['kind'], 'file');
+      // Its words are asked of its archives, not of it.
+      sent.clear();
+      XprsFetch.instance.archivers = () => ['X3SRVB', 'X3ARC'];
+      expect(XprsFetch.instance.requestStation('X3SRVB'), isTrue);
+      await XprsFetch.instance.tick();
+      expect(sent, isNotEmpty);
+      expect([for (final w in sent) XprsPacket.parse(w)!['d']],
+          isNot(contains('X3SRVB')));
     });
 
     test('an archiver that stayed silent is asked again; one that said it has '

@@ -242,7 +242,12 @@ class XprsFetch {
     final candidates = <String>[];
     void add(String a) {
       final b = _base(a);
-      if (b.isEmpty || b == self || b == c || candidates.contains(b)) return;
+      // A station's words are asked of its archives, not of itself (it is
+      // away, or it would be heard). Its files may be asked of it: a holder
+      // answers with the descriptions of what it holds (12.9.2), and a
+      // caller that names it in [first] means exactly that.
+      if (b.isEmpty || b == self || candidates.contains(b)) return;
+      if (b == c && kind != _kFile) return;
       candidates.add(b);
     }
 

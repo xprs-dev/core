@@ -2034,3 +2034,14 @@ store's `StoreWorkerTarget.handle`.
 network client written in pure Dart. `test/support/main_budget.dart`
 measures how long a test held its isolate. Details: app docs/reusable.md,
 same title, and app docs/performance.md 8.45.
+
+## A web-fed mirror and a to-disk piece fetch (2026-12-20)
+
+`services/updates/app_release_mirror.dart`: `AppReleaseMirror` (read a feed,
+stream each file to disk, check the digest, keep the newest N per channel,
+serve by digest, sign `t:file ... tag:update` records and leave them with the
+archives) and `AppReleaseFinder` (ask archives `kind:file only:<them>`, fetch
+from the holders). `RnsService.fetchContentAddressedToFile` with
+`fetchByPiecesToFile` (`folders/piece_hashes.dart`) writes a big file piece
+by piece and resumes after a break. Details: app docs/reusable.md, same
+names.

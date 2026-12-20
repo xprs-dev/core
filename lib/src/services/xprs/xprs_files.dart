@@ -187,6 +187,10 @@ class XprsFileServer {
   bool drop(String shaHex) => _held.remove(shaHex.toLowerCase()) != null;
   List<XprsHeldFile> get pinned => _held.values.toList(growable: false);
 
+  /// What this station would serve for [shaHex], from the pinned files or a
+  /// resolver; null when it holds nothing by that digest.
+  XprsHeldFile? heldFor(String shaHex) => _lookUp(shaHex.toLowerCase());
+
   XprsHeldFile? _lookUp(String shaHex) {
     final pinned = _held[shaHex];
     if (pinned != null) return pinned;
