@@ -2155,9 +2155,11 @@ class XprsArchive {
   /// signature and the path as words, under an identifier of their own, and
   /// shown as a second message in Global. A row rewritten that carries a
   /// signature it was stored without is marked unverified: it was never
-  /// checked, and a reader then treats it as the copy it is.
+  /// checked, and a reader then treats it as the copy it is. The old tail
+  /// sits after a NUL (the wire ends there), and a `via:` cut short (` vi`)
+  /// before the next relay's is trailer too.
   static const int viaRepairBatch = 5000;
-  static const String _viaFix = 'trailer-2026-12-20';
+  static const String _viaFix = 'nul-2026-12-20';
 
   int _repairVia(ZxSqlDb db) {
     try {
@@ -2167,7 +2169,8 @@ class XprsArchive {
           "OR wire LIKE '% via:% via:%' OR wire LIKE '% sig:% v' "
           "OR wire LIKE '% sig:% vi' OR wire LIKE '% sig:% via' "
           "OR (type = 'message' AND wire LIKE '% m:% via:% %') "
-          'LIMIT $viaRepairBatch');
+          'OR wire LIKE ? '
+          'LIMIT $viaRepairBatch', ['%\x00%']);
       var dropped = 0, rewritten = 0;
       db.transaction(() {
         for (final r in rows) {

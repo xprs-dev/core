@@ -85,7 +85,7 @@ void main() {
     XprsPacket tailed(XprsPacket p) => XprsPacket([
           for (final f in p.fields)
             if (f.key != 'sig') f,
-        ]).with_('m', '${p['m']} sig:${p['sig']} via:X3PTZM,X333SM K9Y4,X333SM');
+        ]).with_('m', '${p['m']} sig:${p['sig']} via:X3PTZM,X333SM\x00K9Y4,X333SM via:X3K9Y4');
     final bad1 = tailed(held), bad2 = tailed(alone);
     expect(bad1.has('sig'), isFalse);
     a.admit(held, bearer: 'rns');

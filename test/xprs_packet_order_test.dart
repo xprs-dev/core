@@ -112,6 +112,27 @@ void main() {
       });
     }
 
+    test('a NUL ends the wire: the old copy after it is gone', () {
+      final p = XprsPacket.parse(
+          '$clean\x00K9Y4,X333SM via:X3K9Y4')!;
+      expect(p['m'], 'i mean donating even a bit of storage / network is great');
+      expect(p['via'], 'X3PTZM,X3K9Y4,X333SM');
+      expect(xprsVerify(p, pub), XprsSigState.verified);
+      expect(xprsIdentifier(p), id);
+      // A piece of an old signature after the NUL, as seen on n5.
+      final q = XprsPacket.parse('$clean\x004.1L4T via:X3N5K5')!;
+      expect(xprsIdentifier(q), id);
+    });
+
+    test('a via: cut short before the next relay is not words', () {
+      final p = XprsPacket.parse(
+          '$head n:1/4 m:received both normally, as soon vi via:X1V7L6')!;
+      expect(p['m'], 'received both normally, as soon');
+      expect(p['via'], 'X1V7L6');
+      final q = XprsPacket.parse('$head n:1/3 m:some kind of debug v via:X1V7L6')!;
+      expect(q['m'], 'some kind of debug');
+    });
+
     test('an unsigned part keeps only its words', () {
       final p = XprsPacket.parse(
           '$head n:1/2 m:when the cursor stops via:X3PTZM,X3K9Y4,X333SM ,X1V7L6,X333SM')!;

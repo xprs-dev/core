@@ -91,6 +91,13 @@ class XprsPacket {
   /// field it does not recognise cannot be forward-compatible. The only way to
   /// get null is for the packet not to be XPRS at all — no leading `t:`.
   static XprsPacket? parse(String wire) {
+    // A wire never holds a NUL. One that does was written over an earlier,
+    // longer copy in a C buffer and sent with the old length: what follows
+    // the first NUL is that copy's tail (Global, 2026-12-20:
+    // `... via:X3PTZM,X3K9Y4,X333SM\x00K9Y4,X333SM via:X3K9Y4`). The packet
+    // ends there; relays that appended after the tail are lost with it.
+    final nul = wire.indexOf('\x00');
+    if (nul >= 0) wire = wire.substring(0, nul);
     if (!wire.startsWith('t:')) return null;
 
     final out = <MapEntry<String, String>>[];
@@ -202,6 +209,12 @@ class XprsPacket {
           break;
         }
       }
+      // A `via:` cut short by the size limit just before it (` vi`), then
+      // the next relay's own: trailer too.
+      if (cut >= 0) {
+        final g = _cutShortBefore.firstMatch(text.substring(0, cut));
+        if (g != null) cut = g.start;
+      }
     }
     if (cut < 0) return (text, const []);
     final calls = <String>[];
@@ -228,6 +241,9 @@ class XprsPacket {
     }
     return true;
   }
+
+  /// A `via:` cut short at the end of the words (` v`, ` vi`, ` via`, ` via:`).
+  static final RegExp _cutShortBefore = RegExp(r' (?:v|vi|via|via:)$');
 
   /// A `sig:` of its own shape, as a word of its own.
   static final RegExp _sigAt = RegExp(r' sig:(\S{40,})');
