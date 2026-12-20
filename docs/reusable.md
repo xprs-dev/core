@@ -1994,3 +1994,14 @@ store's `StoreWorkerTarget.handle`.
 - `WebChatApi.statedBy` and `/api/xprs/history?kind=identity&idtype=&data=`:
   the signed statements claiming one identity (who states TG<id>), from
   `XprsPeople.holders(min: signed)`.
+
+## A key nobody has heard, and who to ask first (2026-12-20)
+
+- `XprsFetch.requestKey(call)` (or `requestKeys`, awaitable): asks
+  `kind:identity` of the person's declared archives, ours, then
+  `XprsCatchup.namesArchives` (where identities meet, always-on first).
+  Never write a new "find this key" loop; a sealed send that must wait uses
+  `XprsSend.message(..., holdForKey: true)`.
+- `xprsCatchupOrder(stations, nameOf, mine:, silent:, near:)`: the order
+  for anything with one ask slot: neighbours that answer, the chosen ones,
+  the rest, then those that never answered. Pure and stable.
