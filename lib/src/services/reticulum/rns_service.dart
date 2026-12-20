@@ -7949,12 +7949,10 @@ class RnsService {
         if (held == null || held.path.isEmpty || held.size <= kPieceMinBytes) {
           return null;
         }
-        final path = held.path, n = held.size;
-        blob = await BackgroundService.runOffThread(() async {
-          final hashes =
-              await pieceHashesOfFile(fs.file(path), pieceSizeForFile(n));
-          return hashes.length < 2 ? null : packPieceHashes(hashes);
-        });
+        // A top-level function, not a closure here: a closure shares this
+        // method's context, and the media source the closure above holds
+        // (an open file) cannot be sent to the worker.
+        blob = await _pieceListOfDiskFile(held.path, held.size);
       }
       if (blob == null) return null;
       final token = src.archive.putBytes(blob, 'pieces');
@@ -14090,3 +14088,13 @@ class RnsFrameClient {
 
   void detach() => _detach();
 }
+
+/// The packed piece list of the file at [path] ([size] bytes), worked out on
+/// a worker a piece at a time; null for a file of one piece. Top-level so
+/// that only the path and the size cross to the worker.
+Future<Uint8List?> _pieceListOfDiskFile(String path, int size) =>
+    BackgroundService.runOffThread(() async {
+      final hashes =
+          await pieceHashesOfFile(fs.file(path), pieceSizeForFile(size));
+      return hashes.length < 2 ? null : packPieceHashes(hashes);
+    });
