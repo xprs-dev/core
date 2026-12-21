@@ -23,6 +23,7 @@ import 'package:xprs_core/src/services/bridges/telegram/telegram_topic_icon.dart
 import 'package:image/image.dart' as img;
 import 'package:xprs_core/src/services/bridges/telegram/xprs_telegram.dart';
 import 'package:xprs_core/src/services/xprs/xprs_callsign.dart';
+import 'package:xprs_core/src/services/xprs/xprs_command_courier.dart';
 import 'package:xprs_core/src/services/xprs/xprs_fetch.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_index.dart';
 import 'package:xprs_core/src/services/xprs/xprs_names.dart';
@@ -527,5 +528,94 @@ void main() {
     addTearDown(() => XprsFetch.foreignHistory.remove('telegram'));
     expect(XprsFetch.instance.requestStation('tg1234567890h'), isTrue);
     expect(asked, ['TG1234567890H']);
+  });
+
+  group('topics a gateway was not there to see', () {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    late List<XprsPacket> aired;
+    late String Function(String, {required String slot, required bool spread}) was;
+
+    /// [group] states the Telegram address [addr] (6.3.3), said by its admin.
+    void states(TestPerson admin, String group, String addr, {int ago = 60000}) =>
+        XprsProfiles.instance.offer(
+            group,
+            XprsPacket.parse(XprsPublisher.composeIdentityStatement(
+              call: group,
+              idtype: 'telegram',
+              values: [addr],
+              ts: xprsNowTs(now - ago),
+              signingKey: admin.d,
+              key: admin.npub,
+            )!)!);
+
+    setUp(() {
+      XprsGroups.instance.clear();
+      aired = [];
+      final c = XprsCommandCourier.instance;
+      was = c.air;
+      c.air = (w, {required slot, required spread}) {
+        aired.add(XprsPacket.parse(w)!);
+        return w;
+      };
+    });
+    tearDown(() {
+      XprsCommandCourier.instance.air = was;
+      XprsGroups.instance.clear();
+    });
+
+    List<XprsPacket> asks() => [
+          for (final p in aired)
+            if (p.type == 'command' && p['cmd'] == 'ztopic') p
+        ];
+
+    test('each topic without a folder is said to the bot that is the gateway',
+        () {
+      final karma = TestPerson('X2KARM');
+      final g = TestGroup.found(karma, nowMs: now - 3600000, ours: true);
+      states(karma, g.call, 'TG1234567890H');
+      // Topic 57 has its folder already.
+      final f = TestGroup.found(karma, nowMs: now - 3500000, ours: true);
+      states(karma, f.call, 'TG1234567890H57');
+      final tg = XprsTelegram();
+      tg.debugTopics('ch1234567890',
+          {1: 'General', 57: 'Antennas', 88: 'Logistics', 91: 'Bulletins\nand news'});
+      final a = asks();
+      expect(a.map((p) => p['arg']), ['TG1234567890H88', 'TG1234567890H91'],
+          reason: 'not General (the group itself), not a topic with a folder');
+      expect(a.every((p) => p['d'] == 'X2KARM'), isTrue);
+      expect(a.last['m'], 'Bulletins and news', reason: 'one line');
+      // Read again (a reconnect, the group opened): nothing new is said.
+      tg.debugTopics('ch1234567890',
+          {1: 'General', 57: 'Antennas', 88: 'Logistics', 91: 'Bulletins and news'});
+      expect(asks().length, 2);
+    });
+
+    test('nothing is said when no X5 states the group, or a person runs it',
+        () {
+      final tg = XprsTelegram();
+      tg.debugTopics('ch1234567890', {1: 'General', 88: 'Logistics'});
+      expect(asks(), isEmpty, reason: 'no X5 states it');
+      final ana = TestPerson('X1ANA0');
+      final g = TestGroup.found(ana, nowMs: now - 3600000, ours: true);
+      states(ana, g.call, 'TG1234567890H');
+      tg.debugTopics('ch1234567890', {1: 'General', 88: 'Logistics'});
+      expect(asks(), isEmpty,
+          reason: 'a person admin lists folders on their own device');
+    });
+
+    test('the group stated after its topics were read: said then', () async {
+      final tg = XprsTelegram();
+      final stop = tg.debugListenGroups();
+      addTearDown(stop);
+      tg.debugTopics('ch1234567890', {1: 'General', 88: 'Logistics'});
+      expect(asks(), isEmpty);
+      final karma = TestPerson('X2KARM');
+      final g = TestGroup.found(karma, nowMs: now - 3600000, ours: true);
+      await Future<void>.delayed(Duration.zero);
+      expect(asks(), isEmpty, reason: 'founded, not yet stating the group');
+      states(karma, g.call, 'TG1234567890H');
+      await Future<void>.delayed(Duration.zero);
+      expect(asks().map((p) => p['arg']), ['TG1234567890H88']);
+    });
   });
 }

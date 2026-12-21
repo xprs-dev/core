@@ -342,6 +342,8 @@ class XprsProfiles {
           XprsPeople.instance.stated(holder, idtype, data,
               tsMs: ts, scope: p['scope'] ?? '')) {
         identitiesStated++;
+        // What a group is elsewhere is part of its record (statingGroup).
+        if (holder.startsWith('X5')) XprsGroups.instance.noteStated(holder);
       }
     }
     final d = _deco.putIfAbsent(call, StationDecoration.new);

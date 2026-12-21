@@ -62,6 +62,7 @@ import '../../receive/packet_gateway.dart';
 import '../../receive/wapp_delivery.dart';
 import '../../people/xprs_people.dart';
 import '../../xprs/xprs_carried.dart';
+import '../../xprs/xprs_command_courier.dart';
 import '../../xprs/xprs_groups.dart';
 import '../../xprs/xprs_archive.dart';
 import '../../xprs/xprs_publisher.dart';
@@ -77,6 +78,7 @@ import '../../xprs/xprs_packet.dart';
 import '../../xprs/xprs_profiles.dart';
 import '../../xprs/xprs_self.dart';
 import '../../xprs/xprs_send.dart';
+import '../../xprs/xprs_vocab.dart' show xprsNowTs;
 import 'telegram_archive.dart';
 import 'telegram_ids.dart';
 import 'telegram_link.dart';
@@ -190,6 +192,21 @@ class XprsTelegram {
 
   /// Topic titles of the groups split into topics, by peer key.
   final Map<String, Map<int, String>> _topics = {};
+
+  /// Topics told to the gateway of the X5 that states their group, by
+  /// address, with when. Telegram lists a group's topics to a person's
+  /// account and never to a bot, so the gateway hears of the topics it was
+  /// not there to see from us ([_offerTopics]).
+  final Map<String, int> _offered = {};
+  StreamSubscription<String>? _groupSub;
+  int _perfOffered = 0;
+
+  /// A topic offered is offered again after a day if it still has no folder.
+  static const int offerAgainMs = 24 * 60 * 60 * 1000;
+
+  /// Commands per pass: the courier holds 16, and a bot answers a stranger
+  /// about 30 times an hour. The next pass comes with the folders' news.
+  static const int offerBatch = 8;
 
   /// Messages fetched when a conversation is opened.
   static const int historyLimit = 50;
@@ -401,6 +418,9 @@ class XprsTelegram {
     CoreHost.perfSources['tgArchive'] = TelegramArchive.drainCost;
     CoreHost.perfSources['telegram'] = _perfLine;
     ProfileService.instance.activeProfileNotifier.addListener(_onSwitch);
+    // A group's record moved (it became known, a folder was listed): the
+    // topics of the Telegram group it states may want their folders.
+    _groupSub ??= XprsGroups.instance.changes.listen(_onGroupChange);
     unawaited(_resume());
   }
 
@@ -411,8 +431,9 @@ class XprsTelegram {
       'opens': _perfOpens,
       'openMaxMs': _perfOpenMaxUs ~/ 1000,
       'linked': _linked ? 1 : 0,
+      'topicsOffered': _perfOffered,
     };
-    _perfEvents = _perfReplayed = _perfOpens = _perfOpenMaxUs = 0;
+    _perfEvents = _perfReplayed = _perfOpens = _perfOpenMaxUs = _perfOffered = 0;
     return m;
   }
 
@@ -429,6 +450,7 @@ class XprsTelegram {
     _shownLoaded = false;
     _historyAt.clear();
     _topics.clear();
+    _offered.clear();
     _peers.clear();
     _selfId = null;
     _cacheLoading = null;
@@ -1096,7 +1118,66 @@ class XprsTelegram {
     _put(_kTopics(key), jsonEncode({for (final e in t.entries) '${e.key}': e.value}));
     _nameTopics(key, t);
     unawaited(_topicPictures(l, key, full));
-    return _topics[key] = t;
+    _topics[key] = t;
+    _offerTopics(key);
+    return t;
+  }
+
+  void _onGroupChange(String group) {
+    for (final key in _topics.keys.toList()) {
+      final call = telegramCallOf(key);
+      if (call != null &&
+          XprsGroups.instance.statingGroup(XprsIdType.telegram, call) == group) {
+        _offerTopics(key);
+      }
+    }
+  }
+
+  /// The topics of group [key] that have no folder yet, said to the bot
+  /// that is the gateway of the X5 stating the group (its admin, an X2):
+  /// `cmd:ztopic arg:<topic address> m:<title>`, one each, through the
+  /// command courier. The gateway checks with Telegram that our linked
+  /// account is in the group and makes the folder (10.2); the folder's
+  /// news comes back as [XprsGroups.changes]. An X5 whose admin is a
+  /// person is left alone: its admin lists folders on their own device.
+  void _offerTopics(String key) {
+    final topics = _topics[key];
+    final group = telegramCallOf(key);
+    if (topics == null || topics.isEmpty || group == null) return;
+    final groups = XprsGroups.instance;
+    final x5 = groups.statingGroup(XprsIdType.telegram, group);
+    if (x5 == null) return;
+    final gateway = groups.rosterOf(x5).admin;
+    if (!gateway.startsWith('X2')) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var sent = 0;
+    for (final e in topics.entries) {
+      if (sent >= offerBatch) break;
+      if (e.key == 1) continue; // General is the group itself
+      final call = telegramCallOf(key, topic: e.key);
+      if (call == null ||
+          groups.statingGroup(XprsIdType.telegram, call) != null) {
+        continue;
+      }
+      final at = _offered[call];
+      if (at != null && now - at < offerAgainMs) continue;
+      final p = XprsPacket.of({
+        't': 'command',
+        'f': _selfFor(group),
+        'd': gateway,
+        'ts': xprsNowTs(now),
+        'cmd': 'ztopic',
+        'arg': call,
+        'm': e.value.replaceAll(RegExp(r'\s+'), ' ').trim(),
+      });
+      if (!p.fits || !XprsCommandCourier.instance.send(p.encode())) continue;
+      _offered[call] = now;
+      sent++;
+      _perfOffered++;
+    }
+    if (sent > 0) {
+      LogService.instance.add('Telegram: $sent topics of $group offered to $gateway for folders');
+    }
   }
 
   /// Each topic's own icon, as Telegram draws it: the custom emoji it wears
@@ -1802,6 +1883,18 @@ class XprsTelegram {
 
   /// Tests: what [start] does past wiring the global hooks.
   Future<void> debugResume() => _resume();
+
+  /// Tests: the topics of group [key] as Telegram listed them.
+  void debugTopics(String key, Map<int, String> topics) {
+    _topics[key] = topics;
+    _offerTopics(key);
+  }
+
+  /// Tests: hear group changes as [start] does; the returned call stops it.
+  void Function() debugListenGroups() {
+    final sub = XprsGroups.instance.changes.listen(_onGroupChange);
+    return () => unawaited(sub.cancel());
+  }
 
   /// Tests: Chat opened [call] ([XprsFetch.foreignHistory]).
   bool debugOpen(String call) => _wantHistory(call);

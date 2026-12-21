@@ -325,6 +325,12 @@ class XprsGroups {
   Stream<String> get changes => _changes.stream;
   final StreamController<String> _changes = StreamController<String>.broadcast();
 
+  /// Its admin stated what group [group] is on another network (6.3.3), as
+  /// [statingGroup] reads it: a change of its record like any other.
+  void noteStated(String group) {
+    if (_changes.hasListener) _changes.add(group.trim().toUpperCase());
+  }
+
   int accepted = 0;
   int rejected = 0;
   int unverified = 0;
