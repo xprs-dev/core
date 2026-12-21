@@ -33,6 +33,7 @@ import 'xprs_gossip.dart';
 import 'xprs_id.dart';
 import 'xprs_mailbox.dart';
 import 'xprs_packet.dart';
+import 'xprs_presence.dart';
 import 'xprs_publisher.dart';
 import 'xprs_vocab.dart';
 
@@ -116,7 +117,13 @@ class XprsForwarder {
     }
 
     final via = xprsVia(p).map((c) => c.trim().toUpperCase()).toSet();
-    if (via.contains(self)) {
+    // A gateway names itself in `via:` when it writes another network's
+    // words into XPRS (9.11.5): that is where the packet starts, not a
+    // loop, and its holders still have to be handed it.
+    final translatedHere = via.length == 1 &&
+        via.first == self &&
+        xprsKindOf(p['f'] ?? '') == XprsKind.foreign;
+    if (via.contains(self) && !translatedHere) {
       loops++;
       return const []; // it already passed through us once (9.2)
     }
@@ -169,7 +176,7 @@ class XprsForwarder {
       loops++;
       return const [];
     }
-    final carried = xprsAppendVia(p, self);
+    final carried = translatedHere ? p : xprsAppendVia(p, self);
     if (!carried.fits) return const []; // a via: that no longer fits stays put
     final wire2 = carried.encode();
 

@@ -200,12 +200,16 @@ XprsKind? xprsKindOf(String callsign) {
 
 /// The other network a foreign callsign (XPRS.md 3.2) belongs to:
 /// `meshtastic` for `MT`, `meshcore` for `MC`, `lxmf` for `LX` (a person on
-/// LXMF, app/docs/lxmf.md 1), null for anything else. Matched
+/// LXMF, app/docs/lxmf.md 1), `email` for an e-mail address, null for
+/// anything else. Matched
 /// whole, exactly as the firmware's `xprs_is_foreign_call` does: the prefix
 /// and exactly eight uppercase hexadecimal digits, with no device suffix,
 /// because a node number is not a person's callsign and has no devices.
 String? xprsNetworkOf(String callsign) {
   final c = callsign.trim();
+  // An e-mail address, as an e-mail gateway writes its writer
+  // (docs/plan-email.md): the `@` decides, no callsign holds one.
+  if (c.contains('@')) return 'email';
   if (c != c.toUpperCase() || !xprsIsForeignNodeNumber(c)) return null;
   if (c.startsWith('LX')) return 'lxmf';
   if (c.startsWith('TG')) return 'telegram';
