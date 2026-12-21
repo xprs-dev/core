@@ -17,6 +17,8 @@ void main() {
     });
     a.init('${dir.path}/archive.zx');
     a.maxGroupBytes = 3000;
+    a.capEvery = Duration.zero;
+    addTearDown(() => a.capEvery = const Duration(minutes: 10));
     const group = 'X5GRP1';
     const quiet = 'X5QUIE';
     String ts(int i) => '2026-11-06_10:${(i ~/ 60).toString().padLeft(2, '0')}:${(i % 60).toString().padLeft(2, '0')}';

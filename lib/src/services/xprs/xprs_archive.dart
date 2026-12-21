@@ -316,6 +316,15 @@ class XprsArchive {
   }
   bool _prunedThisSession = false;
   int _flushesSinceCap = 0;
+  int _capAtMs = 0;
+
+  /// The least time between two byte-cap passes ([_prune]). Twenty flushes
+  /// were meant to be about seven minutes; on a busy public archive the
+  /// writer thread flushes every second or two, and the pass (every group
+  /// row read for its size, then the cap) read the 1.3 GB spool about
+  /// every thirty seconds: 10 MB/s of reads, the whole file held in the
+  /// page cache (hub1, 2026-12-21). Tests set it to zero.
+  Duration capEvery = const Duration(minutes: 10);
 
   /// Open (and migrate) the spool. Safe to call again on profile switch.
   /// Rises at every [init], so what a reader kept of the last file is
@@ -2258,10 +2267,15 @@ class XprsArchive {
         LogService.instance.add('XPRS archive: heard_by prune failed: $e');
       }
     }
-    // Byte cap, every 20th flush (~7 min of dense traffic). One bounded
-    // batch that converges over successive flushes rather than looping.
+    // Byte cap, every 20th flush and at most once per [capEvery]. One
+    // bounded batch that converges over successive passes rather than
+    // looping.
     if (++_flushesSinceCap < 20) return;
+    final wall = DateTime.now().millisecondsSinceEpoch;
+    if (wall - _capAtMs < capEvery.inMilliseconds) return;
     _flushesSinceCap = 0;
+    _capAtMs = wall;
+    final sw = Stopwatch()..start();
     try {
       db.transaction(() {
         _pruneGroups(db);
@@ -2270,12 +2284,14 @@ class XprsArchive {
     } catch (e) {
       LogService.instance.add('XPRS archive: group prune failed: $e');
     }
+    final groupsMs = sw.elapsedMilliseconds;
     try {
       _capBytes(db, now);
     } catch (e) {
       _loadCounts(db);
       LogService.instance.add('XPRS archive: cap prune failed: $e');
     }
+    final capMs = sw.elapsedMilliseconds - groupsMs;
     // The file appends; superseded pages stay until a compaction. Rewrite it
     // once it has doubled since the last one (ZxSqlDb.maybeCompact).
     try {
@@ -2285,6 +2301,12 @@ class XprsArchive {
       }
     } catch (e) {
       LogService.instance.add('XPRS archive: compaction failed: $e');
+    }
+    final ms = sw.elapsedMilliseconds;
+    if (ms >= 200) {
+      LogService.instance.add('perf: archive cap pass took ${ms}ms '
+          '(groups=${groupsMs}ms cap=${capMs}ms '
+          'compact=${ms - groupsMs - capMs}ms)');
     }
   }
 
@@ -2992,6 +3014,56 @@ class XprsArchive {
     /// one row and no scan. What a message's Info page reads to say how that
     /// message travelled (its wire, `via:`, bearer, signal, when it was heard
     /// and how many copies collapsed onto it).
+    String? id,
+  }) {
+    // A query that walks a long index range reads every row it passes
+    // (filters such as [about] and [mailFor] are not in any index), so an
+    // answer of three rows can cost the whole window. Said once it takes
+    // 200 ms, with its shape, because nothing else names it (performance.md
+    // 8.32: counters first).
+    final sw = Stopwatch()..start();
+    final rows = _query(
+        sinceMs: sinceMs,
+        untilMs: untilMs,
+        only: only,
+        types: types,
+        to: to,
+        limit: limit,
+        rankFor: rankFor,
+        ownOnly: ownOnly,
+        from: from,
+        fromKind: fromKind,
+        mailFor: mailFor,
+        about: about,
+        room: room,
+        id: id);
+    final ms = sw.elapsedMilliseconds;
+    if (ms >= 200) {
+      LogService.instance.add('perf: archive query took ${ms}ms '
+          '(rows=${rows.length} limit=$limit types=${types?.join(',')} '
+          'since=${sinceMs != null} until=${untilMs != null} '
+          'only=${only ?? ''} from=${from ?? ''} to=${to?.join(',')} '
+          'own=$ownOnly mailFor=${mailFor != null} '
+          'about=${about?.length ?? 0} room=${room ?? ''} '
+          'kind=${fromKind?.name ?? ''} rank=${rankFor != null})');
+    }
+    return rows;
+  }
+
+  List<Map<String, dynamic>> _query({
+    int? sinceMs,
+    int? untilMs,
+    String? only,
+    List<String>? types,
+    List<String>? to,
+    required int limit,
+    String? rankFor,
+    required bool ownOnly,
+    String? from,
+    XprsKind? fromKind,
+    String? mailFor,
+    Set<String>? about,
+    String? room,
     String? id,
   }) {
     final db = _db;
