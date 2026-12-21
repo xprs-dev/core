@@ -12,6 +12,8 @@
  * (no extended advertising, e.g. C61) run everything except the transmit —
  * they are leaves: they see the street but the street can't route via them.
  */
+import '../bridges/email/xprs_email_bridge.dart';
+import '../xprs/xprs_presence.dart' show xprsIsEmailDest;
 import '../../profile/iwi_profile.dart';
 import '../../profile/device_identity.dart';
 import '../xprs/xprs_checkin_point.dart';
@@ -1450,7 +1452,14 @@ class MeshService {
           ..outboxState = ((id) => XprsOutbox.instance.stateOf(id))
           ..onDeposited = ((id, a) => XprsOutbox.instance
               .noteKept(id, a, XprsOutbox.keptHanded))
-          ..holdersOf = ((call) => XprsArchive.instance.holdersFor(call))
+          // An e-mail address is kept by its gateway (XPRS.md 9.11.5): mail
+          // to it is left there, as with any person's archive.
+          ..holdersOf = ((call) => xprsIsEmailDest(call)
+              ? [
+                  if (XprsEmailBridge.instance.gateway.isNotEmpty)
+                    XprsEmailBridge.instance.gateway
+                ]
+              : XprsArchive.instance.holdersFor(call))
           ..canHand = XprsPublisher.instance.canHandTo
           // A person who keeps their words only with the archivers they
           // chose leaves no spare copy with whoever is in reach.

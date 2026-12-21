@@ -216,6 +216,16 @@ String? xprsNetworkOf(String callsign) {
   return c.startsWith('MT') ? 'meshtastic' : 'meshcore';
 }
 
+/// A destination as a packet carries it: an e-mail address in lower case
+/// (XPRS.md 3.2), anything else in upper case (3.0.1).
+String xprsDestOf(String to) {
+  final t = to.trim();
+  return t.contains('@') ? t.toLowerCase() : t.toUpperCase();
+}
+
+/// [dest] is an e-mail address: mail to it leaves through a gateway.
+bool xprsIsEmailDest(String dest) => xprsNetworkOf(dest) == 'email';
+
 
 /// What an ADDRESS names, for a wapp that has to file a conversation under
 /// it: the one rule, so no wapp tests a prefix of its own (the chat wapp did,

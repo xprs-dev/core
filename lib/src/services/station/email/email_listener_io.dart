@@ -25,7 +25,11 @@ import '../../receive/packet_gateway.dart';
 import '../../reticulum/rns_service.dart';
 import '../../xprs/xprs_archive.dart';
 import '../../xprs/xprs_sig.dart' show xprsProfileScalar;
+import '../../xprs/xprs_ingest.dart';
+import '../../xprs/xprs_packet.dart';
+import 'email_address.dart';
 import 'email_gateway.dart';
+import 'email_writer.dart';
 import 'email_split_io.dart';
 import 'smtp_session.dart';
 
@@ -38,6 +42,7 @@ class XprsEmailGateway {
     this.address = '::',
     this.maxBytes = 10 * 1024 * 1024,
     this.hostname,
+    this.send = 'off',
   });
 
   /// The domains mail is taken for, lower case.
@@ -55,6 +60,22 @@ class XprsEmailGateway {
 
   /// The name in the greeting; the first domain by default.
   final String? hostname;
+
+  /// Writing out to other domains: `off`, or `mock` (recorded, never
+  /// delivered: for tests). Mail between people of these domains stays
+  /// inside XPRS whatever this says.
+  final String send;
+
+  /// What [send] `mock` recorded, newest last; read by the test API.
+  final List<EmailOut> sent = [];
+  static const int _maxSent = 100;
+
+  late final EmailWriter _writer = EmailWriter(
+    domains: domains,
+    gatewayName: () => gatewayName(),
+    gatewayScalar: () => gatewayScalar(),
+    keyFor: (c) => keyFor(c),
+  );
 
   /// At most this many connections at once, and this many from one address.
   static const int maxConnections = 8;
@@ -118,6 +139,7 @@ class XprsEmailGateway {
       if (f is File) await f.delete().catchError((_) => f);
     }
     await _refreshTls();
+    XprsIngest.onGatewayOut = takeOut;
     _server = await RawServerSocket.bind(address, port, v6Only: false);
     _server!.listen(_accept, onError: (Object e) {
       LogService.instance.add('email: listener error: $e');
@@ -131,6 +153,7 @@ class XprsEmailGateway {
   int? get boundPort => _server?.port;
 
   Future<void> stop() async {
+    if (XprsIngest.onGatewayOut == takeOut) XprsIngest.onGatewayOut = null;
     await _server?.close();
     _server = null;
     for (final c in _conns.toList()) {
@@ -173,6 +196,136 @@ class XprsEmailGateway {
     final c = _Conn(this, s, peer);
     _conns.add(c);
     unawaited(_refreshTls().whenComplete(c.start));
+  }
+
+  /// A message for an e-mail address that names this gateway in `relay:`:
+  /// taken (true), and written out once whole. The receive-door hook.
+  bool takeOut(XprsPacket p) {
+    if (!_writer.isOurs(p)) return false;
+    final out = _writer.take(p);
+    if (out == null) return true; // a part, a repeat, or not openable
+    final domain = out.to.substring(out.to.indexOf('@') + 1);
+    if (domains.contains(domain)) {
+      unawaited(_inside(out));
+    } else if (send == 'mock') {
+      _record(out, 'mock');
+    } else {
+      LogService.instance.add('email: not sending to $domain (sending is $send)');
+      return true;
+    }
+    return true;
+  }
+
+  void _record(EmailOut out, String how) {
+    sent.add(EmailOut(
+        id: out.id, from: out.from, to: out.to, subject: out.subject,
+        text: out.text, mime: out.mime, atMs: out.atMs, how: how));
+    if (sent.length > _maxSent) sent.removeAt(0);
+    LogService.instance.add('perf: email out ${out.mime.length}B $how');
+  }
+
+  /// To a person of one of these domains: the same path a mail from outside
+  /// takes, so they read it as mail from [EmailOut.from].
+  Future<void> _inside(EmailOut out) async {
+    final local = out.to.substring(0, out.to.indexOf('@')).toUpperCase();
+    if (keyFor(local) == null) {
+      LogService.instance.add('email: no callsign ${out.to} here, not delivered');
+      return;
+    }
+    final reply = await inject(utf8.encode(out.mime), out.from, {out.to: local});
+    _record(out, 'inside');
+    if (!reply.startsWith('250')) {
+      LogService.instance.add('email: inside delivery refused: $reply');
+    }
+  }
+
+  /// A whole mail, as if it had come over SMTP from outside (the test API,
+  /// and mail between people of these domains). Returns the SMTP reply.
+  Future<String> inject(
+      List<int> mail, String envelopeFrom, Map<String, String> rcpts) async {
+    await Directory(spoolDir).create(recursive: true);
+    final path = _spoolPath();
+    final f = File(path).openWrite();
+    f.add(mail);
+    await f.close();
+    try {
+      return await _deliver(path, envelopeFrom, rcpts);
+    } finally {
+      await File(path).delete().catchError((_) => File(path));
+    }
+  }
+
+  /// `/api/email`: what this gateway does, for anybody (the e-mail bridge
+  /// of a person asks it). `/api/email/inject` and `/api/email/sent`: the
+  /// test API, for this machine only ([loopback]). True when answered.
+  Future<bool> serveHttp(HttpRequest req, {required bool loopback}) async {
+    final path = req.uri.path;
+    final res = req.response;
+    Future<bool> json(Object o, {int status = 200}) async {
+      res.statusCode = status;
+      res.headers.contentType = ContentType.json;
+      res.headers.set('access-control-allow-origin', '*');
+      res.write(jsonEncode(o));
+      await res.close();
+      return true;
+    }
+
+    if (path == '/api/email' && req.method == 'GET') {
+      final name = gatewayName();
+      return json({
+        'domains': domains.toList(),
+        'gateway': name,
+        'gateway_key': keyFor(name) ?? '',
+        'receive': true,
+        'send': send,
+      });
+    }
+    if (!path.startsWith('/api/email/')) return false;
+    if (!loopback) return json({'error': 'this machine only'}, status: 403);
+    if (path == '/api/email/sent' && req.method == 'GET') {
+      return json({'sent': [for (final o in sent) o.toJson()]});
+    }
+    if (path == '/api/email/inject' && req.method == 'POST') {
+      final body = await utf8.decoder.bind(req).join();
+      Map m;
+      try {
+        m = jsonDecode(body) as Map;
+      } catch (_) {
+        return json({'error': 'JSON please'}, status: 400);
+      }
+      final to = xprsEmailAddress('${m['to'] ?? ''}');
+      final from = xprsEmailAddress('${m['from'] ?? ''}');
+      if (to == null || from == null) {
+        return json({'error': 'from and to are addresses'}, status: 400);
+      }
+      final local = to.substring(0, to.indexOf('@')).toUpperCase();
+      if (!domains.contains(to.substring(to.indexOf('@') + 1)) ||
+          keyFor(local) == null) {
+        return json({'error': 'no such callsign here'}, status: 404);
+      }
+      final raw = m['raw'] is String
+          ? utf8.encode(m['raw'] as String)
+          : utf8.encode(emailCompose(
+              from: from,
+              to: to,
+              subject: '${m['subject'] ?? ''}',
+              text: '${m['text'] ?? ''}',
+              html: m['html'] as String?,
+              attachments: [
+                for (final a in (m['attachments'] as List? ?? const []))
+                  if (a is Map)
+                    (
+                      '${a['name'] ?? 'file.bin'}',
+                      '${a['type'] ?? 'application/octet-stream'}',
+                      '${a['base64'] ?? ''}'
+                    )
+              ],
+              domain: domains.first,
+            ));
+      final reply = await inject(raw, from, {to: local});
+      return json({'reply': reply}, status: reply.startsWith('250') ? 200 : 502);
+    }
+    return json({'error': 'not found'}, status: 404);
   }
 
   String _spoolPath() =>

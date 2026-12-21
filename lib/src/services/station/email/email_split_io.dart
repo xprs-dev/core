@@ -39,7 +39,7 @@ const int _maxDepth = 12;
 const int _maxAttachments = 100;
 
 /// A text mail up to this size may go as words; larger is a file anyway
-/// (nine sealed parts hold far less).
+/// (one sealed packet holds far less).
 const int _maxWords = 16 * 1024;
 
 /// Read the mail at [path], seal it for [to], and say what to keep and

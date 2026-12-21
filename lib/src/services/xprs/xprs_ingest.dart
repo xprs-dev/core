@@ -139,6 +139,11 @@ class XprsIngest {
   /// Set by MeshService to the custody park + forwarder.
   static void Function(String wire, String target)? onCarry;
 
+  /// A message for another network arrived over the internet: the gateway
+  /// that writes it out takes it when its `relay:` names this station, and
+  /// returns true (XPRS.md 9.11.5). Set by a host that runs one.
+  static bool Function(XprsPacket p)? onGatewayOut;
+
   /// A verified `t:receipt … s:ack` heard on any bearer. Set by MeshService to
   /// the custody release.
   ///
@@ -1526,6 +1531,19 @@ class XprsIngest {
         }
       }
       return;
+    }
+
+    // Mail for another network that names this station in `relay:`: this
+    // station is its gateway (XPRS.md 9.11.5, an e-mail address), and writes
+    // it out instead of carrying it. The gateway says whether it took it.
+    if (onGatewayOut != null &&
+        p.type == 'message' &&
+        xprsKindOf(p['d'] ?? '') == XprsKind.foreign) {
+      try {
+        if (onGatewayOut!(p)) return;
+      } catch (e) {
+        LogService.instance.add('XPRS: gateway out failed: $e');
+      }
     }
 
     // Mail for a third party: the custody question, not the archive one.

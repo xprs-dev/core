@@ -110,6 +110,10 @@ class CoreState {
   /// figures are read with `hal_station_read {"get":"visitors"}`.
   static const visitors = 'core.visitors';
 
+  /// A mail or an attachment the Emails wapp asked to open changed state
+  /// (bridges/email/xprs_email_reader.dart). Read with `hal_email`.
+  static const email = 'core.email';
+
   /// Every fixed topic this file publishes, for the subscription UI and for a
   /// test that wants to assert the list rather than a literal. `datagram` is
   /// not here: its topics are named after a wapp, not after core state.
@@ -126,6 +130,7 @@ class CoreState {
     people,
     station,
     visitors,
+    email,
   ];
 
   /// How long changes are collected before one publication goes out.

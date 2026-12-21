@@ -64,7 +64,8 @@ import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_body.dart';
 import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_send.dart' show XprsSend;
-import '../xprs/xprs_presence.dart' show xprsNetworkOf;
+import '../xprs/xprs_presence.dart' show xprsNetworkOf, xprsIsEmailDest;
+import '../bridges/email/xprs_email_bridge.dart';
 import '../xprs/xprs_group_read.dart';
 import '../xprs/xprs_key_handover.dart';
 import '../xprs/xprs_publisher.dart';
@@ -815,7 +816,18 @@ class MeshCourier {
     // so they do not travel this path and widening it would deliver nothing.
     if (!xprsRendersToPerson(p)) return false;
 
-    final senderNpub = _npubForCallsign(f.from);
+    // Mail from an e-mail address (XPRS.md 3.2, 9.11.5) was sealed by the
+    // gateway that received it, the first station in its `via:`: it opens
+    // with that key, and only while this person takes e-mail.
+    final fromEmail = xprsIsEmailDest(f.from);
+    if (fromEmail && !XprsEmailBridge.instance.mayReceive) {
+      LogService.instance.add('Courier: mail from an e-mail address, '
+          'receiving e-mail is off');
+      return false;
+    }
+    final senderNpub = fromEmail
+        ? _npubOfHex(XprsEmailBridge.instance.keyOf(xprsVia(p).firstOrNull ?? ''))
+        : _npubForCallsign(f.from);
 
     // A carried packet passed through hands we do not control. When we hold the
     // sender's key a bad signature is not a glitch, it is someone else's words
@@ -1122,6 +1134,7 @@ class MeshCourier {
         // sender may correct that one (it holds the original, we do not).
         edit: (p['edit'] ?? '').trim().toLowerCase(),
         r: p['r'] ?? '',
+        gateway: fromEmail ? (xprsVia(p).firstOrNull ?? '') : '',
         ts: xprsParseTs(p['ts']));
 
     // DELIVERY IS NOT A SEND (2026-09-16). This door is the one moment the
@@ -1539,8 +1552,10 @@ class MeshCourier {
   String _selfNpub() =>
       (ProfileService.instance.activeProfile?.npub ?? '').trim();
 
-  String _npubForCallsign(String call) {
-    final pub = RnsService.instance.pubkeyForCallsign(call);
+  String _npubForCallsign(String call) =>
+      _npubOfHex(RnsService.instance.pubkeyForCallsign(call));
+
+  String _npubOfHex(String? pub) {
     if (pub == null || pub.isEmpty) return '';
     try {
       return NostrCrypto.encodeNpub(pub);

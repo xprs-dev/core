@@ -46,6 +46,12 @@ class StationWebServer implements AcmeWebServer {
   /// root and before a 404, never before ACME, `/rns` or the redirect to
   /// HTTPS. True when it answered.
   final Future<bool> Function(HttpRequest req)? extra;
+
+  /// `/api/email...`, answered by the host e-mail gateway when it runs one
+  /// (station/email/email_listener_io.dart), on every server it starts.
+  /// [loopback] is a request from this machine that no proxy forwarded.
+  static Future<bool> Function(HttpRequest req, {required bool loopback})?
+      emailApi;
   final Uint8List _html;
   final Uint8List _gz;
   final Future<Uint8List?> Function(String name) _libOf;
@@ -352,6 +358,12 @@ class StationWebServer implements AcmeWebServer {
     final fwd = req.headers.value('x-forwarded-for');
     if (fwd != null && (peer == '127.0.0.1' || peer == '::1')) {
       peer = fwd.split(',').first.trim();
+    }
+    final email = emailApi;
+    if (email != null &&
+        (req.uri.path == '/api/email' || req.uri.path.startsWith('/api/email/')) &&
+        await email(req, loopback: fwd == null && _isLoopback(req))) {
+      return;
     }
     // The station's own readings of its archiver and file machinery
     // (core xprs_bench_status.dart), for a test or the operator ON THIS

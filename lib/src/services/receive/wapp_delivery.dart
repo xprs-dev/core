@@ -558,6 +558,7 @@ class WappDelivery {
     String edit = '',
     String remove = '',
     String r = '',
+    String gateway = '',
   }) {
     // An XPRS wire is protocol, not correspondence: a `t:...`/`x:...` body
     // that leaked this far is a bug upstream, and it must never surface as a
@@ -637,6 +638,11 @@ class WappDelivery {
         // group): the wapp files it under that one, as XPRS.md 10.2's
         // folders are.
         if (parent.isNotEmpty) 'in': parent,
+        // The network the writer is on (XPRS.md 3.2), so a wapp files mail
+        // from an e-mail address apart from chat, and the gateway that
+        // carried it in (its `via:`, which vouches for it).
+        if (xprsNetworkOf(call) case final net?) 'network': net,
+        if (gateway.isNotEmpty) 'gateway': gateway,
       });
     if (engines == 0) return XprsDelivery.noSubscriber;
     _history.remove(id);

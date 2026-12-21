@@ -32,6 +32,7 @@ import '../../util/observable.dart';
 import '../people/xprs_people.dart' show XprsIdType;
 import '../reticulum/rns_service.dart';
 import 'bridge_identities.dart';
+import 'email/xprs_email_bridge.dart';
 import 'telegram/xprs_telegram.dart';
 
 /// What the profile in use says, as far as bridges care.
@@ -119,6 +120,7 @@ class XprsBridges {
     ProfileService.instance.revision.addListener(_onProfile);
     unawaited(ensureIdentities());
     XprsTelegram.instance.start();
+    XprsEmailBridge.instance.start();
   }
 
   void _onSwitch() {
@@ -498,6 +500,7 @@ class XprsBridges {
         'others': others(BridgeNetwork.lxmf),
       },
       'telegram': XprsTelegram.instance.state(),
+      'email': XprsEmailBridge.instance.state(),
     };
   }
 
@@ -508,6 +511,9 @@ class XprsBridges {
     final network = '${b['network'] ?? ''}';
     if ('${b['action']}'.startsWith('telegram.')) {
       return XprsTelegram.instance.act(b);
+    }
+    if ('${b['action']}'.startsWith('email.')) {
+      return XprsEmailBridge.instance.act(b);
     }
     switch (b['action']) {
       case 'bridges.renew':

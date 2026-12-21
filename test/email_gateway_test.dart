@@ -113,22 +113,17 @@ void main() {
       expect(w.endsWith(' via:X3N5K5'), isTrue);
     });
 
-    test('longer words go in numbered parts, each sealed on its own', () async {
-      final words = List.generate(60, (i) => 'word$i').join(' ');
+    test('words that do not fit one packet: never split, the mail file',
+        () async {
+      final words = List.generate(20, (i) => 'word$i').join(' ');
       final r = await _prepare('From: alice@example.org\nSubject: Long\n\n$words\n');
-      final wires = r.out.single.wires;
-      expect(wires.length, greaterThan(1));
-      expect(wires.length, lessThanOrEqualTo(9));
-      final parts = [for (final w in wires) XprsPacket.parse(w)!];
-      for (var i = 0; i < parts.length; i++) {
-        expect(parts[i]['n'], '${i + 1}/${parts.length}');
-        expect(parts[i]['ts'], parts.first['ts']);
-        expect(utf8.encode(wires[i]).length, lessThanOrEqualTo(250));
-      }
-      expect(parts.map((p) => _open(p['x']!)).join(' '), 'Long\n\n$words');
+      final p = XprsPacket.parse(r.out.single.wires.single)!;
+      expect(p.has('n'), isFalse);
+      expect(p['file'], endsWith('.eml'));
+      expect(_open(p['x']!), 'Long');
     });
 
-    test('too long for nine parts: the mail goes as its file', () async {
+    test('much too long: the mail goes as its file', () async {
       final words = List.generate(2000, (i) => 'w$i').join(' ');
       final r = await _prepare('From: alice@example.org\nSubject: Huge\n\n$words\n');
       expect(r.asWords, isFalse);
@@ -263,10 +258,10 @@ void main() {
       final opened =
           emailOpenAttachment(shared, HEX.decode(shas[1]), _bytes(files[2]))!;
       expect(opened, big);
-      final said = [
-        for (final w in r.out.single.wires) _open(XprsPacket.parse(w)!['x']!)
-      ].join(' ');
-      expect(said, 'Two files\nnotes.txt (54 B)\nbig.bin (2.0 MB)');
+      // One packet: the subject, and as much of the list as fits.
+      final said = _open(XprsPacket.parse(r.out.single.wires.single)!['x']!);
+      expect(said, startsWith('Two files'));
+      expect('Two files\nnotes.txt (54 B)\nbig.bin (2.0 MB)', startsWith(said));
     });
 
     test('HTML is not turned into text: it is the file', () async {

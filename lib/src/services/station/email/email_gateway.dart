@@ -14,8 +14,8 @@
 /// - Sealed like every private message (XPRS.md 6.2), with the gateway key
 ///   standing in for the writer, who has none: the recipient opens it with
 ///   the key of the station in `via:`.
-/// - A mail that is only plain text, and fits a message (nine parts at
-///   most), is the words and nothing else.
+/// - A mail that is only plain text, and fits one packet, is the words and
+///   nothing else. Mail is never split into parts.
 /// - Anything else travels as files: the mail itself (`file:...eml`),
 ///   sealed the same way, with each attachment cut out of it and kept as a
 ///   file of its own (email_split_io.dart), so a person reads the mail
@@ -35,7 +35,6 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:pointycastle/export.dart';
 import 'package:reticulum/reticulum.dart';
 
-import '../../xprs/xprs_body.dart' show xprsChunkAtSpaces;
 import '../../xprs/xprs_packet.dart';
 import '../../xprs/xprs_vocab.dart' show xprsFmtTs;
 
@@ -121,51 +120,27 @@ XprsPacket emailHead({
   });
 }
 
-/// [text] sealed into one packet, or into numbered parts (XPRS.md 7.6, nine
-/// at most), each part sealed on its own as 6.2 says, unsigned, `via:` the
-/// gateway. Null when it does not fit.
+/// [text] sealed into ONE packet (XPRS.md 6.2), unsigned, `via:` the
+/// gateway; null when it does not fit one. Mail is never split: what does
+/// not fit travels as the mail file (owner, 2026-12-21).
 List<String>? emailSealedParts(XprsPacket head, String text, BigInt d,
     Uint8List pub, String via) {
-  String? seal(String clear) {
-    final blob =
-        XprsCrypto.encryptFor(d, pub, Uint8List.fromList(utf8.encode(clear)));
-    if (blob == null) return null;
-    return base64Url.encode(blob).replaceAll('=', '');
-  }
-
   if (text.isEmpty) {
     final p = head.with_('via', via);
     return p.fits ? [p.encode()] : null;
   }
-  final one = seal(text);
-  if (one == null) return null;
-  final whole = head.with_('x', one).with_('via', via);
-  if (whole.fits) return [whole.encode()];
-
-  final probe = head
-      .with_('n', '9/9')
-      .with_('x', 'x' * _b64Len(16 + 16))
+  final blob =
+      XprsCrypto.encryptFor(d, pub, Uint8List.fromList(utf8.encode(text)));
+  if (blob == null) return null;
+  final p = head
+      .with_('x', base64Url.encode(blob).replaceAll('=', ''))
       .with_('via', via);
-  final capacity = ((XprsPacket.maxBytes - probe.byteLength) * 3) ~/ 4;
-  if (capacity <= 0) return null;
-  final chunks = xprsChunkAtSpaces(text, capacity);
-  if (chunks.isEmpty || chunks.length > 9) return null;
-  final wires = <String>[];
-  for (var i = 0; i < chunks.length; i++) {
-    final x = seal(chunks[i]);
-    if (x == null) return null;
-    final p = head
-        .with_('n', '${i + 1}/${chunks.length}')
-        .with_('x', x)
-        .with_('via', via);
-    if (!p.fits) return null;
-    wires.add(p.encode());
-  }
-  return wires;
+  return p.fits ? [p.encode()] : null;
 }
 
-/// The message for a mail that travels as files: the subject and one line
-/// per attachment, as many lines as fit (the mail itself has them all).
+/// The one packet for a mail that travels as a file: "a new e-mail", with
+/// the subject and the attachment list sealed in it, as much as fits one
+/// packet (the mail file has it all).
 List<String>? emailNotice(XprsPacket head, String subject,
     List<(String, int)> attachments, BigInt d, Uint8List pub, String via) {
   final lines = <String>[
@@ -176,6 +151,14 @@ List<String>? emailNotice(XprsPacket head, String subject,
     final wires =
         emailSealedParts(head, lines.take(keep).join('\n'), d, pub, via);
     if (wires != null) return wires;
+    // The subject alone too long: shorter, rather than nothing.
+    if (keep == 1 && subject.isNotEmpty) {
+      for (var n = subject.length - 8; n > 8; n -= 8) {
+        final w = emailSealedParts(
+            head, '${subject.substring(0, n)}...', d, pub, via);
+        if (w != null) return w;
+      }
+    }
   }
   return null;
 }
@@ -253,4 +236,3 @@ String emailSize(int n) {
 String emailHex(List<int> b) =>
     b.map((v) => v.toRadixString(16).padLeft(2, '0')).join();
 
-int _b64Len(int bytes) => ((bytes + 2) ~/ 3) * 4;

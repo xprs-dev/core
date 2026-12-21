@@ -44,6 +44,7 @@ import 'xprs_self.dart';
 import 'xprs_airtime.dart';
 import 'xprs_archive.dart';
 import 'xprs_body.dart';
+import '../bridges/email/xprs_email_bridge.dart';
 import 'xprs_file_lift.dart';
 import 'xprs_id.dart';
 import 'xprs_key_wait.dart';
@@ -205,7 +206,7 @@ class XprsSend {
       String replyTo = '',
       bool holdForKey = false,
       bool joinRequest = false}) {
-    final dest = to.trim().toUpperCase();
+    final dest = xprsDestOf(to);
     // Not simply the active callsign: a conversation keeps the callsign it
     // began under (XprsSelf), so somebody who wrote to EA/CT1ABC is answered
     // as EA/CT1ABC after the operator has made CT1ABC active again.
@@ -230,6 +231,26 @@ class XprsSend {
       return XprsSendOutcome.malformed;
     }
     XprsSelf.instance.noteOutbound(dest, self);
+
+    // An e-mail address (XPRS.md 3.2, 9.11.5): sealed to the gateway that
+    // writes it out as mail, named in `relay:`, which is also where the
+    // copy is left (XprsMailbox.holdersOf). Never in the clear: the words
+    // cross the internet to a station that is not the reader.
+    String? sealTo;
+    if (xprsIsEmailDest(dest)) {
+      final email = XprsEmailBridge.instance;
+      final key = email.gatewayKey;
+      if (!email.maySend || key == null || original.isNotEmpty) {
+        refused++;
+        LogService.instance.add('XPRS send to an e-mail address refused: '
+            '${!email.enabled || !email.send ? 'sending is off' : 'no gateway key'}');
+        return const XprsSendOutcome(
+            form: '', id: '', parts: 0, refusal: XprsSealRefusal.noRecipientKey);
+      }
+      head = head.with_('relay', email.gateway);
+      sealTo = key;
+      private = true;
+    }
 
     // A shared file's reference goes in the envelope, not in the sentence
     // (§7.7). It has to happen HERE, before the body is built: a sealed 1:1
@@ -377,10 +398,17 @@ class XprsSend {
       // The key the recipient published in their own `t:identity` (§9.3),
       // learned from the air and re-announced every half hour (§18.1).
       recipientKeyHex: private
-          ? (RnsService.instance.pubkeyForCallsign(dest) ?? '')
+          ? (sealTo ?? RnsService.instance.pubkeyForCallsign(dest) ?? '')
           : null,
     );
 
+    // Mail to an e-mail address is one packet, never parts (owner,
+    // 2026-12-21): what does not fit is not sent.
+    if (built.ok && sealTo != null && built.packets.length > 1) {
+      refused++;
+      return const XprsSendOutcome(
+          form: '', id: '', parts: 0, refusal: XprsSealRefusal.tooLong);
+    }
     if (!built.ok) {
       refused++;
       if (built.refusal == XprsSealRefusal.noRecipientKey) {
@@ -435,7 +463,7 @@ class XprsSend {
     if (XprsKeyWait.instance.release(id)) {
       return XprsSendOutcome(form: 'm', id: id.trim().toLowerCase(), parts: 0);
     }
-    final dest = to.trim().toUpperCase();
+    final dest = xprsDestOf(to);
     // The same name the conversation uses, or a withdrawal would come from a
     // different callsign than the message it withdraws (XPRS.md 7.8).
     final self = XprsSelf.instance.forPeer(dest);
@@ -599,7 +627,7 @@ class XprsSend {
     if (kind == 'status' && react.isEmpty) {
       return _status(text, replyTo, editOf, withdraw);
     }
-    final dest = to.trim().toUpperCase();
+    final dest = xprsDestOf(to);
     final reach = scope.trim().toLowerCase();
     final parent = replyTo.trim().toLowerCase();
     final group = dest.startsWith('X5');

@@ -150,7 +150,11 @@ XprsBodyResult xprsBuildDirect({
   if (!private) {
     return _plain(head, text, signingKey ?? xprsProfileScalar());
   }
-  if (xprsKindOf(head['d'] ?? '') == XprsKind.foreign) {
+  // Another network cannot open a sealed body. An e-mail address is the
+  // exception: the body is sealed to the gateway named in `relay:`, which
+  // writes it out as mail (9.11.5).
+  if (xprsKindOf(head['d'] ?? '') == XprsKind.foreign &&
+      !(xprsIsEmailDest(head['d'] ?? '') && head.has('relay'))) {
     return const XprsBodyResult.refused(XprsSealRefusal.foreignNetwork);
   }
   if (XprsBandRule.reachesAmateurSpectrum()) {
