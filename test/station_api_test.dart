@@ -38,14 +38,12 @@ String _npubOf(BigInt d) => NostrCrypto.encodeNpub(HEX.encode(XprsCrypto.publicK
 
 void main() {
   late Map<String, Uint8List> keys;
-  late Map<String, BigInt> roomKeys;
   late List<String> kept;
   late Directory dir;
   late MediaArchive store;
   late WebChatApi api;
   final groups = XprsGroups.instance;
   final alice = _callOf(_alice), bob = _callOf(_bob);
-  var seed = 2000;
   var t0 = DateTime.now().toUtc();
   String ts() => xprsNowTs((t0 = t0.add(const Duration(seconds: 1))).millisecondsSinceEpoch);
 
@@ -67,7 +65,6 @@ void main() {
   setUp(() {
     groups.clear();
     keys = {'X3STAT': XprsCrypto.publicKeyXOnly(_station)};
-    roomKeys = {};
     kept = [];
     groups.keyResolver = (c) => keys[c];
     // The station founds its rooms with its own key and is their witness

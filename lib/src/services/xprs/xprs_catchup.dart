@@ -1750,7 +1750,7 @@ class XprsCatchup {
     final followed = names
         ? const <String>[namesTarget]
         : groups
-        ? <String>[
+        ? <String>{
             // The closed groups we are in: what was said while we were away,
             // or before we joined, is held by the other members (26.4).
             ...ours,
@@ -1759,7 +1759,7 @@ class XprsCatchup {
             // And the open groups this station follows (7.3): somebody who
             // joins one sees what was said before they came.
             ...XprsArchive.instance.followedGroups,
-          ].toSet().toList()
+          }.toList()
         : <String>[
             ...XprsArchive.instance.followedStations,
             for (final k in XprsIngest.policy.followedKinds) '$_kindTarget$k',

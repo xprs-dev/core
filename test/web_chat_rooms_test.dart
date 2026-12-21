@@ -29,12 +29,10 @@ String _signed(String wire, BigInt key) =>
 
 void main() {
   late Map<String, Uint8List> keys;
-  late Map<String, BigInt> roomKeys;
   late List<String> received, kept;
   late DateTime clock;
   const lan = '192.168.1.20';
   final groups = XprsGroups.instance;
-  var seed = 1000;
 
   String ts([int plusMin = 0]) {
     final t = clock.add(Duration(minutes: plusMin));
@@ -90,7 +88,6 @@ void main() {
       'X1BOBB': XprsCrypto.publicKeyXOnly(_bob),
       'X1CARO': XprsCrypto.publicKeyXOnly(_carol),
     };
-    roomKeys = {};
     groups.keyResolver = (c) => keys[c];
     // The station founds its rooms with its own key and is their witness
     // (XPRS.md 10.10.1).
@@ -307,7 +304,7 @@ void main() {
 
     // The group lists two folders (10.2): the page is told, to draw them.
     groups.offer(remo.act('grant:X5K2M9,X5T4WD role:sub', ts(-8)));
-    final tree = await a.handle('GET', '/api/xprs/history', {'room': '$rc'}, '', peer: lan);
+    final tree = await a.handle('GET', '/api/xprs/history', {'room': rc}, '', peer: lan);
     expect(((tree.json['group'] as Map)['subs'] as List).map((x) => x['g']).toSet(),
         {'X5K2M9', 'X5T4WD'});
 
@@ -316,13 +313,13 @@ void main() {
     final inv = remo.act('grant:X1CARO', ts(-3));
     groups.offer(inv);
     final c = await session(a, 'X1CARO', _carol);
-    final g1 = (await a.handle('GET', '/api/xprs/history', {'room': '$rc', 'session': c}, '', peer: lan))
+    final g1 = (await a.handle('GET', '/api/xprs/history', {'room': rc, 'session': c}, '', peer: lan))
         .json['group'] as Map;
     expect([g1['role'], g1['offer']], ['invited', xprsIdentifier(inv)]);
     final acc = _signed('t:moderate f:X1CARO d:$rc ts:${ts(-2)} r:${xprsIdentifier(inv)} accept:member', _carol);
     expect((await send(a, acc)).status, 200);
     expect(received, contains(acc), reason: 'aired for the group and its members');
-    final g2 = (await a.handle('GET', '/api/xprs/history', {'room': '$rc', 'session': c}, '', peer: lan))
+    final g2 = (await a.handle('GET', '/api/xprs/history', {'room': rc, 'session': c}, '', peer: lan))
         .json['group'] as Map;
     expect(g2['role'], 'member');
     final forged = _signed('t:moderate f:X1CARO d:$rc ts:${ts(-1)} leave:group', _bob);
