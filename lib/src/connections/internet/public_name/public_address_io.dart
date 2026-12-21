@@ -8,8 +8,9 @@
  *
  * IPv6: an address of this machine (no NAT). A stable one is preferred, so
  * the name does not die with a temporary privacy address: an EUI-64 one
- * (ff:fe in the middle of the interface id), else the address the internet
- * sees, as for IPv4.
+ * (ff:fe in the middle of the interface id), else one Linux lists as neither
+ * temporary nor deprecated (/proc/net/if_inet6: a stable-privacy address),
+ * else the address the internet sees, as for IPv4.
  */
 import 'dart:async';
 import 'dart:io';
@@ -81,6 +82,27 @@ bool isEui64(InternetAddress ip) =>
     ip.type == InternetAddressType.IPv6 &&
     ip.rawAddress[11] == 0xff &&
     ip.rawAddress[12] == 0xfe;
+
+/// The IPv6 addresses Linux lists as neither temporary (IFA_F_TEMPORARY,
+/// 0x01) nor deprecated (IFA_F_DEPRECATED, 0x20), from /proc/net/if_inet6
+/// (32 hex digits, ifindex, prefix length, scope, flags, name). Empty where
+/// the file is missing (not Linux).
+Set<String> stableV6Addresses({String path = '/proc/net/if_inet6'}) {
+  final out = <String>{};
+  try {
+    for (final line in File(path).readAsLinesSync()) {
+      final f = line.trim().split(RegExp(r'\s+'));
+      if (f.length < 6 || f[0].length != 32) continue;
+      final flags = int.tryParse(f[4], radix: 16) ?? 0;
+      if (flags & 0x21 != 0) continue;
+      final raw = Uint8List.fromList([
+        for (var i = 0; i < 32; i += 2) int.parse(f[0].substring(i, i + 2), radix: 16),
+      ]);
+      out.add(InternetAddress.fromRawAddress(raw).address);
+    }
+  } catch (_) {}
+  return out;
+}
 
 /// The address [server] sees our query come from (TXT ip.nip.io), or null.
 Future<InternetAddress?> askPublicAddress(String server,
@@ -194,10 +216,13 @@ Future<PublicAddresses> discoverPublicAddresses() async {
     }
   } catch (_) {}
   if (own.isNotEmpty) {
-    v6 = own.firstWhere(isEui64, orElse: () => own.first);
-    // Without an EUI-64 address, use what the internet sees if it is ours
+    final stable = stableV6Addresses();
+    v6 = own.firstWhere(isEui64,
+        orElse: () => own.firstWhere((a) => stable.contains(a.address),
+            orElse: () => own.first));
+    // Without a stable address, use what the internet sees if it is ours
     // (it is the one outgoing connections use).
-    if (!isEui64(v6)) {
+    if (!isEui64(v6) && !stable.contains(v6.address)) {
       final seen = await _askAny(nipNameServersV6);
       if (seen != null && own.any((a) => a.address == seen.address)) {
         v6 = seen;

@@ -81,6 +81,16 @@ class PublicName {
   List<String> _extra = const [];
   DateTime? _extraAt;
 
+  /// The IPv6 address a test from outside reached (its nip.io name answered
+  /// the staging CA, or is on our certificate). Only that address is handed
+  /// to [extraNames]: most routers keep inbound IPv6 closed, and a name with
+  /// an AAAA record nobody can open makes IPv6 visitors wait or fail
+  /// (xprs.chat, 2026-12-21: hub1's AAAA was a temporary address behind a
+  /// closed FRITZ!Box).
+  String? _v6Reached;
+  String? _v6Given;
+  bool _again = false;
+
   AcmeWebServer? _https;
   Timer? _timer;
   bool _busy = false;
@@ -147,6 +157,11 @@ class PublicName {
       log('public name: $e');
     } finally {
       _busy = false;
+      // An outside test just reached our IPv6 address: tell the names now.
+      if (_again) {
+        _again = false;
+        unawaited(check());
+      }
     }
   }
 
@@ -166,15 +181,27 @@ class PublicName {
     }
     if (options.upnp) await _openPorts(addrs, quiet: !changed);
 
+    final v6Name = addrs.v6 == null ? null : nipName(addrs.v6!);
+    final st = _state();
+    if (v6Name != null &&
+        st != null &&
+        (st['names'] as List).cast<String>().contains(v6Name)) {
+      _v6Reached = addrs.v6!.address;
+    }
+    final v6 = addrs.v6 != null && _v6Reached == addrs.v6!.address
+        ? addrs.v6!.address
+        : null;
     if (extraNames != null &&
         (changed ||
+            v6 != _v6Given ||
             _extra.isEmpty ||
             _extraAt == null ||
             DateTime.now().difference(_extraAt!) > extraNamesEvery ||
             (askNamesAgain?.call() ?? false))) {
       try {
-        final got = await extraNames!(v4: addrs.v4?.address, v6: addrs.v6?.address);
+        final got = await extraNames!(v4: addrs.v4?.address, v6: v6);
         _extraAt = DateTime.now();
+        _v6Given = v6;
         if (got.isNotEmpty && got.join(',') != _extra.join(',')) {
           log('public name: named ${got.join(', ')}');
           // A new name is tested at the next round, not after the backoff.
@@ -211,7 +238,6 @@ class PublicName {
 
     // The certificate we have, if its names are still ours.
     var have = <String>[];
-    final st = _state();
     if (st != null) {
       final certNames = (st['names'] as List).cast<String>();
       final exp = DateTime.tryParse('${st['expires']}');
@@ -243,6 +269,14 @@ class PublicName {
     }
 
     final open = await _probe(untested);
+    final v6Open = v6Name == null ? null : open[v6Name];
+    if (v6Open != null &&
+        (v6Open.$1 || v6Open.$2) &&
+        _v6Reached != addrs.v6!.address) {
+      log('public name: IPv6 ${addrs.v6!.address} is reachable from outside');
+      _v6Reached = addrs.v6!.address;
+      _again = true;
+    }
     final https = [for (final e in open.entries) if (e.value.$2) e.key];
     final httpOnly = [
       for (final e in open.entries) if (e.value.$1 && !e.value.$2) e.key,
