@@ -41,7 +41,10 @@ class StationWebServer implements AcmeWebServer {
   final WebChatApi api;
   /// The Reticulum gateway at /rns, when this station is one.
   RnsGateway? gateway;
-  /// What only this host serves, asked before a 404: true when it answered.
+  /// What only this host serves: a phone's installers at `/app`, or a whole
+  /// site on a name of its own (the server's portal_host). Asked for the
+  /// root and before a 404, never before ACME, `/rns` or the redirect to
+  /// HTTPS. True when it answered.
   final Future<bool> Function(HttpRequest req)? extra;
   final Uint8List _html;
   final Uint8List _gz;
@@ -153,6 +156,10 @@ class StationWebServer implements AcmeWebServer {
         await res.redirect(Uri.parse('https://$host$port${req.uri}'),
             status: HttpStatus.movedPermanently);
       } else if (read && (path == '/' || path == '/index.html')) {
+        // A host that serves a whole site of its own on one of its names
+        // (the server's portal_host: xprs.chat) answers its root itself;
+        // every other name still gets this station's page.
+        if (extra != null && await extra!(req)) return;
         await _page(req);
       } else if (read && path.startsWith('/lib/')) {
         await _lib(req, path.substring(5));
