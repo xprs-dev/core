@@ -293,8 +293,11 @@ class XprsEmailGateway {
       } catch (_) {
         return json({'error': 'JSON please'}, status: 400);
       }
-      final to = xprsEmailAddress('${m['to'] ?? ''}');
-      final from = xprsEmailAddress('${m['from'] ?? ''}');
+      // Either a bare address or a header form (`Carol <carol@x.org>`),
+      // which is then written as the From: header as it was given.
+      final fromHeader = '${m['from'] ?? ''}'.replaceAll(RegExp(r'[\r\n]'), ' ');
+      final to = xprsEmailFromHeader('${m['to'] ?? ''}');
+      final from = xprsEmailFromHeader(fromHeader);
       if (to == null || from == null) {
         return json({'error': 'from and to are addresses'}, status: 400);
       }
@@ -306,7 +309,7 @@ class XprsEmailGateway {
       final raw = m['raw'] is String
           ? utf8.encode(m['raw'] as String)
           : utf8.encode(emailCompose(
-              from: from,
+              from: fromHeader.contains('<') ? fromHeader.trim() : from,
               to: to,
               subject: '${m['subject'] ?? ''}',
               text: '${m['text'] ?? ''}',

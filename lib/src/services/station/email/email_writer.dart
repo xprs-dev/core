@@ -137,7 +137,7 @@ class EmailWriter {
       subject: subject,
       text: body,
       mime: _mime(from, to, subject, body,
-          id: id, tsMs: (xprsParseTs(p['ts']) ?? now ~/ 1000) * 1000),
+          id: id, tsMs: xprsParseTs(p['ts']) ?? now),
       atMs: now,
       how: domains.contains(to.substring(to.indexOf('@') + 1)) ? 'inside' : '',
     );

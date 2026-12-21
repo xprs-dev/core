@@ -250,7 +250,7 @@ void main() {
 
     test('a mail injected as if from outside reaches the callsign', () async {
       final (code, m) = await call('POST', '/api/email/inject', {
-        'from': 'bob@example.net',
+        'from': 'Bob Smith <Bob@Example.net>',
         'to': 'X1ME@xprs.chat',
         'subject': 'Hello',
         'text': 'From outside',
@@ -291,6 +291,10 @@ void main() {
       expect(rows.single['to'], 'carol@example.com');
       expect(rows.single['how'], 'mock');
       expect(rows.single['subject'], 'Plans');
+      // The Date: header is the message time, not a time in milliseconds
+      // read as seconds (year 58942 on the first live run).
+      expect(rows.single['mime'] as String,
+          contains(' ${DateTime.now().toUtc().year} '));
 
       expect(gw.takeOut(_toAddress('X1YOU@xprs.chat', 'Hi\n\nyou').single),
           isTrue);
