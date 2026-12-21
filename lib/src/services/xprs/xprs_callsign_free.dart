@@ -19,6 +19,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 
+import '../log_service.dart';
 import 'xprs_packet.dart';
 import 'xprs_primary.dart';
 
@@ -63,13 +64,13 @@ class XprsCallsignFree {
     } catch (_) {
       body = null;
     }
-    if (body == null) {
-      unanswered++;
-      return XprsCallsignVerdict.unknown;
-    }
-    final v = verdictOf(body, call, npub);
+    final v = body == null
+        ? XprsCallsignVerdict.unknown
+        : verdictOf(body, call, npub);
     if (v == XprsCallsignVerdict.taken) taken++;
     if (v == XprsCallsignVerdict.unknown) unanswered++;
+    LogService.instance.add('XPRS: callsign $call is ${v.name} at '
+        '$kXprsPrimaryHost (6.4.2)');
     return v;
   }
 
