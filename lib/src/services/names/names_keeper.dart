@@ -432,7 +432,10 @@ class NamesKeeper {
         r.v6 = v6;
         r.dnsDirty = true;
         store.put(r);
-        if (await _write(r)) _ownWritten.add(label);
+        if (await _write(r)) {
+          _ownWritten.add(label);
+          log('names: own $label -> ${r.v4 ?? '-'} ${r.v6 ?? '-'}');
+        }
       } else {
         store.put(r);
       }
