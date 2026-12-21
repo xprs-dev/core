@@ -201,6 +201,12 @@ class NamesKeeper {
   String? _ownV4, _ownV6;
   bool _caaDone = false;
 
+  /// Our own labels written to DNS since this keeper started. The first
+  /// [keepOwn] writes each one whatever the store says: the store can say
+  /// what DNS no longer holds (2026-12-21: x3n5k5 kept a temporary IPv6
+  /// address in DNS that its record no longer named, so no write was due).
+  final Set<String> _ownWritten = {};
+
   /// The reply shape of the HTTP API: a status and a JSON body.
   (int, Map<String, Object?>) _no(int status, String why,
           [Map<String, Object?> more = const {}]) =>
@@ -413,7 +419,11 @@ class NamesKeeper {
         // A former key of this very station: ours now.
         r = null;
       }
-      final changed = r == null || r.v4 != v4 || r.v6 != v6 || r.dnsDirty;
+      final changed = r == null ||
+          r.v4 != v4 ||
+          r.v6 != v6 ||
+          r.dnsDirty ||
+          !_ownWritten.contains(label);
       r ??= NamesRecord(
           label: label, key: ownKeyHex, first: nowMs, last: nowMs, lastTs: 0);
       r.last = nowMs;
@@ -422,7 +432,7 @@ class NamesKeeper {
         r.v6 = v6;
         r.dnsDirty = true;
         store.put(r);
-        await _write(r);
+        if (await _write(r)) _ownWritten.add(label);
       } else {
         store.put(r);
       }

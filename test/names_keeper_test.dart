@@ -238,6 +238,29 @@ void main() {
     expect(dns.ops.length, before);
   });
 
+  test('a restarted keeper writes its own names once, whatever the store says',
+      () async {
+    await k.keepOwn(v4: '93.184.216.1');
+    final label = keeperKey.call.toLowerCase();
+    // DNS holds an address the record no longer names.
+    dns.zone[label] = ('93.184.216.1', '2a02:908:1::dead');
+    final again = NamesKeeper(
+      zone: 'xprs.dev',
+      store: store,
+      dns: dns,
+      ownCallsign: keeperKey.call,
+      ownKeyHex: keeperKey.hex,
+      now: () => clock,
+      log: (_) {},
+      rng: Random(7),
+    );
+    await again.keepOwn(v4: '93.184.216.1');
+    expect(dns.zone[label], ('93.184.216.1', null));
+    final before = dns.ops.length;
+    await again.keepOwn(v4: '93.184.216.1');
+    expect(dns.ops.length, before);
+  });
+
   test('rate limits: per address, per key unless the address changed, and new '
       'labels a day', () async {
     final peer = '93.184.216.9';
