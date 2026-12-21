@@ -316,6 +316,9 @@ void main() {
       expect(said.last, startsWith('550 5.7.1'));
       await c('RCPT TO:<X1ABCD@XPRS.CHAT>');
       expect(said.last, startsWith('250'));
+      // Case does not matter, in the callsign or the domain: one recipient.
+      await c('RCPT TO:<x1AbCd@Xprs.Chat>');
+      expect(said.last, startsWith('250'));
       await c('DATA');
       expect(said.last, startsWith('354'));
       await c('Subject: hi');
