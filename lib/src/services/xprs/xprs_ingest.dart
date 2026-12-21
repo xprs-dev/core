@@ -1141,11 +1141,12 @@ class XprsIngest {
         );
         return;
       }
-      // An issued callsign is held by lease (6.4.2): the first key this
-      // station heard claim it holds it for a year after it was last active.
-      // Another key claiming it meanwhile is an impostor: not bound, and its
-      // packets under that callsign will not verify.
-      if (XprsPeople.instance.claimLicence(npub, callsign) ==
+      // Every callsign with a key is held by lease (6.4.2): the key hub1
+      // names, or the first this station heard claim it, holds it for a
+      // year after it was last heard. Another key claiming it meanwhile is
+      // an impostor: not bound, and its packets under that callsign do not
+      // verify (the archive drops them as forged).
+      if (XprsPeople.instance.claimCallsign(npub, callsign) ==
           XprsClaim.refused) {
         final now = DateTime.now().millisecondsSinceEpoch;
         if (now - _lastImpostorLogMs > 60000) {

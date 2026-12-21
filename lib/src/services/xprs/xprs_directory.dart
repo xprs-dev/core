@@ -47,6 +47,7 @@ import 'package:reticulum/reticulum.dart' show MediaRef;
 import '../log_service.dart';
 import 'xprs_gossip.dart';
 import 'xprs_packet.dart';
+import 'xprs_primary.dart';
 import 'xprs_sig.dart';
 import 'xprs_vocab.dart';
 
@@ -94,14 +95,52 @@ class XprsDirectory {
     return null;
   }
 
-  /// The line that says who holds an issued callsign (6.4.2), as this
-  /// archiver witnessed it: the word `XKEY1`, the callsign, the npub, when
-  /// it first heard that key hold it and when it last did. An older reader
-  /// skips the line, as it skips [indexLine].
+  /// The line that says who holds a callsign (6.4.2), as this archive
+  /// witnessed it: the word `XKEY1`, the callsign, the npub, when it first
+  /// heard that key hold it and when it last did. An older reader skips the
+  /// line, as it skips [indexLine]. The lines live in a keys file of their
+  /// own, which the directory names as `XKEY1 file:<ref>` (12.9); a
+  /// directory of an older archive still carries some inline.
   static const String keyLine = 'XKEY1';
 
-  /// Holder lines a listing carries, and a reader takes, at most.
-  static const int maxHolders = 512;
+  /// Holder lines a keys file carries, and a reader takes, at most.
+  static const int maxHolders = 50000;
+
+  /// The keys file's extension (7.7) and the largest one a reader takes:
+  /// fifty thousand lines of about 120 bytes.
+  static const String keysExt = 'xkey';
+  static const int keysMaxBytes = 8 << 20;
+
+  /// The keys file: one [keyLine] line per holder, sorted by callsign, the
+  /// last hearing written to the day so the digest moves only when a holder
+  /// changes or a day passes.
+  static String composeKeys(Iterable<XprsHolderLine> holders) {
+    const day = 24 * 60 * 60 * 1000;
+    final hs = holders.take(maxHolders).toList()
+      ..sort((x, y) => x.call.compareTo(y.call));
+    final b = StringBuffer('$keyLine\n');
+    for (final h in hs) {
+      b.write('$keyLine ${h.call} ${h.npub} ${xprsNowTs(h.sinceMs)} '
+          '${xprsNowTs(h.lastMs - h.lastMs % day)}\n');
+    }
+    return b.toString();
+  }
+
+  /// The digest of the keys file a listing names, or null.
+  static String? keysShaIn(String text) {
+    for (final raw in const LineSplitter().convert(text)) {
+      final line = raw.trim();
+      if (!line.startsWith('$keyLine file:')) continue;
+      return shaOfRef(line.substring(keyLine.length + 6).trim());
+    }
+    return null;
+  }
+
+  /// The `file:` value of a keys file with digest [shaHex].
+  static String? keysRefOf(String shaHex) {
+    final b64 = MediaRef.hexToB64u(shaHex);
+    return b64 == null ? null : '$b64.$keysExt';
+  }
 
   /// The holders a listing names. Lines that do not parse are skipped.
   static List<XprsHolderLine> holdersIn(String text) {
@@ -129,7 +168,7 @@ class XprsDirectory {
   /// [indexRef]: the `file:` value of this archiver's groups index
   /// (12.9.7), named on a line an older reader skips.
   static String compose(Iterable<XprsDirectoryEntry> entries,
-      {String? indexRef, Iterable<XprsHolderLine> holders = const []}) {
+      {String? indexRef, String? keysRef}) {
     final best = <String, int>{};
     for (final e in entries) {
       final c = e.call.trim().toUpperCase();
@@ -142,16 +181,10 @@ class XprsDirectory {
     if (indexRef != null && indexRef.isNotEmpty) {
       b.write('$indexLine file:$indexRef\n');
     }
-    // Who holds each issued callsign, sorted. The last hearing is written
-    // to the day: to the second it would change the listing, and so its
-    // hash, every time a holder spoke, and an unchanged directory is what
-    // costs a reader nothing (12.9).
-    const day = 24 * 60 * 60 * 1000;
-    final hs = holders.take(maxHolders).toList()
-      ..sort((x, y) => x.call.compareTo(y.call));
-    for (final h in hs) {
-      b.write('$keyLine ${h.call} ${h.npub} ${xprsNowTs(h.sinceMs)} '
-          '${xprsNowTs(h.lastMs - h.lastMs % day)}\n');
+    // Who holds each callsign is a file of its own (composeKeys), named
+    // here; its digest moves only when a holder changes or a day passes.
+    if (keysRef != null && keysRef.isNotEmpty) {
+      b.write('$keyLine file:$keysRef\n');
     }
     for (final c in calls) {
       b.write('$c ${xprsNowTs(best[c]!)}\n');
@@ -280,9 +313,10 @@ class XprsDirectoryAnnouncer {
   /// Asked when the listing is composed; the host keeps the file.
   String? Function()? indexRef;
 
-  /// Who holds each issued callsign, as THIS station heard it (6.4.2):
-  /// its own observations only, never what another archiver told it.
-  List<XprsHolderLine> Function()? holders;
+  /// The `file:` value of this archive's keys file (who holds each
+  /// callsign, as THIS station heard it, 6.4.2), or null. The host keeps
+  /// the file, as it keeps the groups index.
+  String? Function()? keysRef;
 
   /// Air a signed wire on the bearers, and leave a copy with the archivers.
   Future<void> Function(String wire)? air;
@@ -311,7 +345,7 @@ class XprsDirectoryAnnouncer {
     final self = (selfCallsign?.call() ?? '').trim().toUpperCase();
     if (self.isEmpty) return null;
     final text = XprsDirectory.compose(entries?.call() ?? const [],
-        indexRef: indexRef?.call(), holders: holders?.call() ?? const []);
+        indexRef: indexRef?.call(), keysRef: keysRef?.call());
     final sha = XprsDirectory.shaOf(text);
     // An unchanged directory has an unchanged hash (12.9).
     final changed = sha != _lastSha;
@@ -427,6 +461,7 @@ class XprsDirectoryAnnouncer {
     selfCallsign = null;
     signingKey = null;
     indexRef = null;
+    keysRef = null;
     serve = null;
     dial = null;
     room = null;
@@ -460,9 +495,11 @@ class XprsDirectoryConsumer {
   /// The listing named the archiver's groups index (12.9.7).
   void Function(String archiver, String shaHex)? onIndex;
 
-  /// The listing said who holds issued callsigns (6.4.2): the archiver's
-  /// testimony, for a station that has heard nothing of its own.
-  void Function(String archiver, List<XprsHolderLine> holders)? onHolders;
+  /// The archive said who holds callsigns (6.4.2), in its keys file or
+  /// inline: its testimony, for a station that has heard nothing of its
+  /// own. [primary]: the archive is hub1, checked against hub1's key.
+  void Function(String archiver, List<XprsHolderLine> holders, bool primary)?
+      onHolders;
 
   /// (archiver, digest) pairs already fetched. Bounded; a restart forgets,
   /// which costs one re-fetch of an unchanged file per archiver.
@@ -501,10 +538,22 @@ class XprsDirectoryConsumer {
       ignored++;
       return;
     }
+    // hub1 counts first (6.4.2), so what claims to be hub1 must be signed
+    // by hub1's key: one curve operation per announcement, for one station.
+    final primary = xprsIsPrimary(from);
+    if (primary && xprsVerifyUnder(p, xprsPrimaryPub()) != XprsSigState.verified) {
+      ignored++;
+      return;
+    }
     final sha = XprsDirectory.shaOfRef(p['file']);
     if (sha == null) return;
     final key = '$from|$sha';
-    if (_seen.containsKey(key)) return;
+    if (_seen.containsKey(key)) {
+      // The listing is read; its keys file may still be waiting for a
+      // link that allows it (mayFetchKeys).
+      _tryKeys(from);
+      return;
+    }
     if (_seen.length >= _seenMax) _seen.remove(_seen.keys.first);
     _seen[key] = DateTime.now().millisecondsSinceEpoch;
     final fetch = fetchText;
@@ -530,13 +579,76 @@ class XprsDirectoryConsumer {
         (store ?? _defaultStore)(from, entries);
         final idx = XprsDirectory.indexShaIn(text);
         if (idx != null) onIndex?.call(from, idx);
+        // Inline holder lines: an archive from before the keys file.
         final held = XprsDirectory.holdersIn(text);
-        if (held.isNotEmpty) onHolders?.call(from, held);
+        if (held.isNotEmpty) onHolders?.call(from, held, primary);
+        final keys = XprsDirectory.keysShaIn(text);
+        if (keys != null && _keysRead[from] != keys) {
+          if (_keysPending.length >= _seenMax && !_keysPending.containsKey(from)) {
+            _keysPending.remove(_keysPending.keys.first);
+          }
+          _keysPending[from] = (sha: keys, primary: primary);
+          _tryKeys(from);
+        }
         LogService.instance.add(
             'XPRS: directory of $from read (${entries.length} callsign(s)) — 12.9');
       } catch (e) {
         failed++;
         LogService.instance.add('XPRS: directory of $from failed: $e');
+      }
+    }());
+  }
+
+  // ── The keys file (6.4.2, 12.9) ─────────────────────────────────────────
+
+  /// Whether the keys file of [archiver] may be fetched now. A phone on
+  /// mobile data waits for Wi-Fi: the file names every holder the archive
+  /// heard, which is a download, not a lookup. Null: always.
+  bool Function(String archiver, bool primary)? mayFetchKeys;
+
+  /// Fetch a keys file's text by digest (XprsFileFetch, as [fetchText]).
+  Future<String?> Function(String archiver, String shaHex)? fetchKeys;
+
+  /// archiver -> the keys file its newest listing names, not read yet.
+  final Map<String, ({String sha, bool primary})> _keysPending = {};
+
+  /// archiver -> the digest of the keys file last read from it.
+  final Map<String, String> _keysRead = {};
+  final Set<String> _keysInFlight = {};
+
+  int keysFetched = 0, keysFailed = 0, keysWaiting = 0;
+
+  void _tryKeys(String from) {
+    final want = _keysPending[from];
+    final fetch = fetchKeys;
+    if (want == null || fetch == null || _keysInFlight.contains(from)) return;
+    if (!(mayFetchKeys?.call(from, want.primary) ?? true)) {
+      keysWaiting++;
+      return;
+    }
+    _keysInFlight.add(from);
+    unawaited(() async {
+      try {
+        final text = await fetch(from, want.sha);
+        if (text == null || XprsDirectory.shaOf(text) != want.sha) {
+          keysFailed++;
+          return; // the next announcement tries again
+        }
+        _keysPending.remove(from);
+        if (_keysRead.length >= _seenMax && !_keysRead.containsKey(from)) {
+          _keysRead.remove(_keysRead.keys.first);
+        }
+        _keysRead[from] = want.sha;
+        final held = XprsDirectory.holdersIn(text);
+        keysFetched++;
+        onHolders?.call(from, held, want.primary);
+        LogService.instance.add('XPRS: keys of $from read (${held.length} '
+            'holder(s)${want.primary ? ', primary' : ''}) — 6.4.2');
+      } catch (e) {
+        keysFailed++;
+        LogService.instance.add('XPRS: keys of $from failed: $e');
+      } finally {
+        _keysInFlight.remove(from);
       }
     }());
   }
@@ -548,10 +660,17 @@ class XprsDirectoryConsumer {
   void debugReset() {
     _seen.clear();
     _claims.clear();
+    _keysPending.clear();
+    _keysRead.clear();
+    _keysInFlight.clear();
     fetched = failed = ignored = 0;
+    keysFetched = keysFailed = keysWaiting = 0;
     named = null;
     fetchText = null;
+    fetchKeys = null;
+    mayFetchKeys = null;
     store = null;
     onIndex = null;
+    onHolders = null;
   }
 }

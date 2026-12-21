@@ -47,7 +47,6 @@ import '../xprs/xprs_sig.dart'
     show
         xprsAlternateKeys,
         xprsProfilePubXonly,
-        xprsVerifiedAs,
         xprsVerify,
         XprsSigState;
 import '../receive/packet_gateway.dart';
@@ -140,9 +139,10 @@ class RnsService {
         return null;
       }
     };
-    // An issued callsign is held by lease (6.4.2, XprsPeople.claimLicence):
-    // a packet from it is good only under its holder's key, and a verified
-    // packet from the holder starts its year again.
+    // A callsign is held by lease (6.4.2, XprsPeople.claimCallsign): a
+    // packet from it is good only under its holder's key. The resolver
+    // above already answers with the holder; this catches an issued
+    // callsign whose key a caller handed over from elsewhere.
     xprsAlternateKeys = (callsign) {
       // Called for every packet that did not verify. Nearly all of those
       // are from a callsign a key derives, which has no other key: two
@@ -155,20 +155,6 @@ class RnsService {
       } catch (_) {
         return const [];
       }
-    };
-    xprsVerifiedAs = (callsign, key) {
-      try {
-        final hex = HEX.encode(key);
-        var npub = _npubOfKey[hex];
-        if (npub == null) {
-          npub = NostrCrypto.encodeNpub(hex);
-          if (_npubOfKey.length >= 256) {
-            _npubOfKey.remove(_npubOfKey.keys.first);
-          }
-          _npubOfKey[hex] = npub;
-        }
-        XprsPeople.instance.licenceActive(callsign, npub);
-      } catch (_) {/* not a key */}
     };
     // Closed groups verify the same way and from the same map: section 26 is
     // built entirely on signatures, so an act nobody can check must not move a
@@ -682,6 +668,19 @@ class RnsService {
     if (c.isEmpty || key == null || key.isEmpty) return;
     if (onlyIfUnknown && (_callPub[c]?.isNotEmpty ?? false)) return;
     final hex = FollowSet.toHex(key); // accepts hex / npub / base64url
+    // A callsign held by another key keeps its holder (6.4.2): an announce
+    // or a key typed into Search does not rebind it.
+    final holder = XprsPeople.instance.leaseHolder(c);
+    if (hex != null && holder != null && _hexOfHolder(holder) != hex) {
+      keyConflicts++;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - _keyConflictLogMs > 60000) {
+        _keyConflictLogMs = now;
+        LogService.instance.add('XPRS: another key offered for $c, which '
+            'its holder keeps (6.4.2)');
+      }
+      return;
+    }
     if (hex != null) {
       final fresh = _callPub[c] != hex;
       _callPub[c] = hex;
@@ -755,25 +754,14 @@ class RnsService {
   String? pubkeyForCallsign(String callsign) {
     final c = callsign.trim();
     if (c.isEmpty) return null;
-    if (XprsPeople.callType(c) == XprsIdType.licence) {
-      // An issued callsign: the key that holds its lease, and no other. Not
-      // this run's table: whoever spoke first this run is not thereby the
-      // holder.
-      final npub = XprsPeople.instance.leaseHolder(c);
-      if (npub == null) return null;
-      final memo = _leaseKeyHex[npub];
-      if (memo != null) return memo;
-      try {
-        final hex = NostrCrypto.decodeNpub(npub);
-        if (hex.length != 64) return null;
-        if (_leaseKeyHex.length >= 256) {
-          _leaseKeyHex.remove(_leaseKeyHex.keys.first);
-        }
-        return _leaseKeyHex[npub] = hex;
-      } catch (_) {
-        return null;
-      }
-    }
+    // A leased callsign (every one with a key, XPRS.md 6.4.2): the key that
+    // holds its lease, and no other. Not this run's table: whoever spoke
+    // first this run is not thereby the holder.
+    final holder = XprsPeople.instance.leaseHolder(c);
+    if (holder != null) return _hexOfHolder(holder);
+    // An issued callsign nobody holds has no key at all: arithmetic cannot
+    // name one.
+    if (XprsPeople.callType(c) == XprsIdType.licence) return null;
     final held = _callPub[c];
     if (held != null) return held;
     final npub = XprsPeople.instance
@@ -789,12 +777,29 @@ class RnsService {
     }
   }
 
-  /// npub -> key hex, for the holders of issued callsigns: one bech32
-  /// decode a holder, not one a packet. Bounded.
+  /// npub -> key hex, for the holders of callsigns: one bech32 decode a
+  /// holder, not one a packet. Bounded.
   final Map<String, String> _leaseKeyHex = {};
 
-  /// And the other way, for a holder heard using its callsign.
-  final Map<String, String> _npubOfKey = {};
+  String? _hexOfHolder(String npub) {
+    final memo = _leaseKeyHex[npub];
+    if (memo != null) return memo;
+    try {
+      final hex = NostrCrypto.decodeNpub(npub);
+      if (hex.length != 64) return null;
+      if (_leaseKeyHex.length >= 1024) {
+        _leaseKeyHex.remove(_leaseKeyHex.keys.first);
+      }
+      return _leaseKeyHex[npub] = hex;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Keys offered for a callsign another key holds (an announce, a key
+  /// typed into Search): refused, counted for the archive status.
+  int keyConflicts = 0;
+  int _keyConflictLogMs = 0;
 
   /// Hand the packet archive the base callsigns we follow — the middle tier of
   /// XPRS.md 12, and the only reason a phone with "public archiver" off keeps

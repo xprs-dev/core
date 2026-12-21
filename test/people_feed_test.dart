@@ -137,7 +137,7 @@ void main() {
     expect(rns.pubkeyForCallsign('CT1ZZZ'), isNull,
         reason: 'signing for an issued callsign is not holding it');
     // It holds the lease (6.4.2, xprs_issued_callsign_keys_test).
-    people.claimLicence(npub, 'CT1ZZZ');
+    people.claimCallsign(npub, 'CT1ZZZ');
     expect(rns.pubkeyForCallsign('CT1ZZZ'), kp.publicKeyHex);
     // An issued callsign somebody was only seen beside is not theirs.
     people.note(npub, XprsIdType.licence, 'CT9SEEN',

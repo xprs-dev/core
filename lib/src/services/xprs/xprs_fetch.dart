@@ -18,10 +18,11 @@
  *      catch-up on one conversation, not a replay of a year.
  *
  * A key (`kind:identity`) is asked more widely, because a sealed message
- * waits for it and the person may be nowhere in reach: the archives that
- * person declared, then ours, then the archives where identities meet
- * (12.9.6, always-on first). For X1 to X5 any of them will do: the callsign
- * derives from the key (section 3), so a lying archive cannot plant one.
+ * waits for it and the person may be nowhere in reach: hub1 first (the
+ * primary directory, 6.4.2), the archives that person declared, then ours,
+ * then the archives where identities meet (12.9.6, always-on first). What
+ * comes back is bound by the lease rule (XprsPeople.claimCallsign): a key
+ * that does not hold the callsign is not believed, whoever served it.
  *
  * What comes back enters through the one receive door like any replay. The
  * admission rule would drop a stranger's public words on a pocket phone
@@ -52,6 +53,7 @@ import 'xprs_id.dart';
 import 'xprs_monitor.dart';
 import 'xprs_packet.dart';
 import 'xprs_presence.dart' show xprsNetworkOf;
+import 'xprs_primary.dart';
 import 'xprs_publisher.dart';
 import 'xprs_vocab.dart';
 
@@ -101,6 +103,10 @@ class XprsFetch {
   /// the names pull asks, always-on first). Asked for a key after this
   /// station's own. Default: [XprsCatchup.namesArchives].
   List<String> Function()? identityArchives;
+
+  /// The primary directory, asked first for a key (6.4.2). Default: hub1,
+  /// [kXprsPrimaryCallsign].
+  List<String> Function()? primaryArchives;
   String Function()? selfCallsign;
   bool Function(String call)? inEarshot;
   int? Function(String call)? newestHeldMs;
@@ -254,11 +260,19 @@ class XprsFetch {
     for (final a in first.take(3)) {
       if (xprsAddressesStation(a)) add(a);
     }
+    final aboutThem = kind == _kIdentity || kind == _kMailbox;
+    // A key is asked of hub1 first: the primary directory (6.4.2), which
+    // keeps every account's record and serves only the key that holds
+    // each callsign.
+    if (kind == _kIdentity) {
+      for (final a in primaryArchives?.call() ?? const [kXprsPrimaryCallsign]) {
+        add(a);
+      }
+    }
     final good = _lastGood[c];
     if (good != null) add(good);
-    // A key (or where somebody reads) is asked first of the archives that
-    // person chose: every deposit of theirs carried their identity there.
-    final aboutThem = kind == _kIdentity || kind == _kMailbox;
+    // Then of the archives that person chose: every deposit of theirs
+    // carried their identity there.
     if (aboutThem) {
       for (final a in holdersOf?.call(c) ?? XprsArchive.instance.holdersFor(c)) {
         add(a);
@@ -579,6 +593,7 @@ class XprsFetch {
     archivers = null;
     holdersOf = null;
     identityArchives = null;
+    primaryArchives = null;
     selfCallsign = null;
     inEarshot = null;
     newestHeldMs = null;

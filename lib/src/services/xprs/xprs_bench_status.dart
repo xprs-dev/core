@@ -30,8 +30,11 @@ import 'xprs_history_server.dart';
 import 'xprs_file_index.dart';
 import 'xprs_holder_index.dart';
 import '../collections/collection_index_io.dart';
+import '../people/xprs_people.dart';
 import 'xprs_catchup.dart';
+import 'xprs_directory.dart';
 import 'xprs_files.dart';
+import 'xprs_ingest.dart';
 import 'xprs_forwarder.dart';
 import 'xprs_gossip.dart';
 import 'xprs_group_deposit.dart';
@@ -130,6 +133,22 @@ Map<String, dynamic> xprsArchiverStatusMap() {
     'forwarder': XprsForwarder.instance.json,
     // 12.9.8: what was handed to the other archivers as it arrived.
     'handedOn': XprsArchiverPush.instance.json,
+    // 6.4.2: who holds each callsign. The refusals are what an impostor
+    // looks like from here; the keys file is what this archive tells others.
+    'directory': {
+      ...XprsPeople.instance.leaseStatusJson(),
+      'impostorClaims': XprsIngest.impostorClaims,
+      'keyConflicts': RnsService.instance.keyConflicts,
+      'keysFile': {
+        'sha': MeshService.instance.keysFileSha,
+        'bytes': MeshService.instance.keysFileBytes,
+      },
+      'keysRead': {
+        'fetched': XprsDirectoryConsumer.instance.keysFetched,
+        'failed': XprsDirectoryConsumer.instance.keysFailed,
+        'waiting': XprsDirectoryConsumer.instance.keysWaiting,
+      },
+    },
   };
 }
 

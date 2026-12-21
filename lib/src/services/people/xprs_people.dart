@@ -39,6 +39,8 @@ library;
 
 import 'dart:async';
 
+import 'package:reticulum/reticulum.dart' show NostrCrypto;
+
 import '../../storage/store_db.dart';
 import '../log_service.dart';
 
@@ -263,7 +265,7 @@ class XprsLease {
 
 /// What became of a key's claim to an issued callsign.
 enum XprsClaim {
-  /// Not an issued callsign: a key's own, by arithmetic, and not leased.
+  /// Not leased: an X5 group address (10.1), which nobody holds.
   derived,
 
   /// The callsign was free (never claimed here, or its holder silent for a
@@ -382,12 +384,15 @@ class XprsPeople {
         'since_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL)',
       );
       _leases.clear();
+      _heldBy.clear();
       for (final r in db.select(
           'SELECT callsign,holder,since_ms,last_ms FROM leases '
-          'ORDER BY last_ms DESC LIMIT ?',
-          [maxRows])) {
-        _leases[r['callsign'] as String] = XprsLease(r['holder'] as String,
-            r['since_ms'] as int, r['last_ms'] as int);
+          'ORDER BY last_ms ASC LIMIT ?',
+          [primaryMax])) {
+        final c = r['callsign'] as String;
+        final holder = r['holder'] as String;
+        _leases[c] = XprsLease(holder, r['since_ms'] as int, r['last_ms'] as int);
+        _index1(c, holder);
       }
       // What each archiver said of who holds an issued callsign. Kept: a
       // station that restarted would otherwise know nothing again until
@@ -402,20 +407,47 @@ class XprsPeople {
       _witness.clear();
       final said = db.select(
           'SELECT callsign,archiver,holder,since_ms,last_ms FROM witness '
-          'ORDER BY last_ms DESC LIMIT ?',
-          [maxRows]).toList();
+          'WHERE archiver <> ? ORDER BY last_ms DESC LIMIT ?',
+          [_primaryRow, maxRows]).toList();
       for (final r in said.reversed) {
         final by = _witness.putIfAbsent(r['callsign'] as String, () => {});
         if (by.length >= _witnessPerCall) continue;
         by[r['archiver'] as String] = XprsLease(r['holder'] as String,
             r['since_ms'] as int, r['last_ms'] as int);
       }
+      // What hub1 said, apart (witnessPrimary).
+      _primary.clear();
+      for (final r in db.select(
+          'SELECT callsign,holder,since_ms,last_ms FROM witness '
+          'WHERE archiver = ? ORDER BY last_ms ASC LIMIT ?',
+          [_primaryRow, primaryMax])) {
+        _primary[r['callsign'] as String] = XprsLease(r['holder'] as String,
+            r['since_ms'] as int, r['last_ms'] as int);
+      }
+      _changed();
       _saidTs.clear();
       for (final r in db.select(
           'SELECT holder,type,ts FROM said ORDER BY ts DESC LIMIT ?',
           [maxRows])) {
         _saidTs[_k(r['holder'] as String, r['type'] as String)] =
             r['ts'] as int;
+      }
+      // Derived callsigns are leased since 2026-12-21: seed once from what
+      // this record already holds (seedFromIdentities).
+      db.execute('CREATE TABLE IF NOT EXISTS marks('
+          'name TEXT PRIMARY KEY, v INTEGER NOT NULL)');
+      final seeded = db.select(
+          "SELECT v FROM marks WHERE name='seed-derived' LIMIT 1").isNotEmpty;
+      if (!seeded) {
+        var n = 0;
+        batch(() {
+          n = seedFromIdentities();
+          _write(
+              "INSERT OR REPLACE INTO marks(name,v) VALUES('seed-derived',?)",
+              [nowMs()]);
+        });
+        LogService.instance
+            .add('People: $n callsign(s) leased to the key first heard (6.4.2)');
       }
     } on ProfileLockedException {
       LogService.instance.add('People: profile locked, kept in memory');
@@ -433,6 +465,7 @@ class XprsPeople {
     // timer: with the screen off a Dart timer barely fires (performance.md
     // 8.2), and what this station learned in a pocket would sit unwritten
     // until it was killed. The timer is for the quiet case, nothing more.
+    if (_batching) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (_pending.length >= 200 ||
         (_lastFlushMs != 0 && now - _lastFlushMs >= flushAfter.inMilliseconds)) {
@@ -440,6 +473,22 @@ class XprsPeople {
     } else {
       if (_lastFlushMs == 0) _lastFlushMs = now;
       _flushTimer ??= Timer(flushAfter, flush);
+    }
+  }
+
+  bool _batching = false;
+
+  /// Run [fn] and commit what it wrote in ONE transaction: a keys file of
+  /// thousands of holders is one zx generation, not one per 200 rows
+  /// (performance.md 8.34).
+  void batch(void Function() fn) {
+    if (_batching) return fn();
+    _batching = true;
+    try {
+      fn();
+    } finally {
+      _batching = false;
+      flush();
     }
   }
 
@@ -506,6 +555,14 @@ class XprsPeople {
     final h = holder.trim();
     final v = XprsIdType.normalise(type, value);
     if (h.isEmpty || type.isEmpty || v.isEmpty) return false;
+    // A callsign another key holds is not filed under this one (6.4.2):
+    // a colliding key would otherwise sit beside the holder, be replayed
+    // and handed on.
+    if ((type == XprsIdType.callsign || type == XprsIdType.licence) &&
+        !isUnclaimed(h)) {
+      final lh = leaseHolder(v);
+      if (lh != null && lh != h) return false;
+    }
     final now = nowMs();
     noted++;
 
@@ -910,15 +967,24 @@ class XprsPeople {
     return hs.isEmpty ? null : hs.first;
   }
 
-  // ── Who holds an issued callsign (XPRS.md 6.4.2) ────────────────────────
+  // ── Who holds a callsign (XPRS.md 6.4.2) ────────────────────────────────
   //
-  // An issued callsign has no arithmetic tie to a key, so nothing in the
-  // format stops a second key from announcing it. The rule that settles it:
+  // An issued callsign has no arithmetic tie to a key, and a derived one
+  // (`X1` to `X4`, `X6`) only proves its characters are a prefix of the key:
+  // four of them are forged in about a million tries (XPRS.md 3). So every
+  // callsign with a key is held by lease:
   //
   //   A callsign belongs to ONE key, for a year after that key was last
-  //   active under it. While that lease runs, any other key using the
+  //   heard under it. While that lease runs, any other key using the
   //   callsign is an impostor. After a year of silence the callsign is
-  //   free, and the next key to claim it holds it.
+  //   free, and the next key to claim it holds it. A key holds one callsign
+  //   of each of its own kinds (one `X1`): claiming another gives up the
+  //   first. Issued callsigns ride on an `X1` key, any number of them.
+  //
+  // `X5` is not leased: a group has a founding, not a key (10.1).
+  //
+  // hub1 (xprs_primary.dart) is the primary source: what it says of a
+  // holder wins over every other archive and over what this station heard.
   //
   // Every time here is when THIS STATION heard something, on its own clock.
   // The date a packet carries (`ts:`) is whatever its author wrote: a forger
@@ -935,23 +1001,77 @@ class XprsPeople {
   final Map<String, XprsLease> _leases = {};
   final Map<String, int> _leaseSaved = {};
 
-  int leasesTaken = 0, leasesRefused = 0, leasesExpired = 0;
+  int leasesTaken = 0,
+      leasesRefused = 0,
+      leasesExpired = 0,
+      leasesMoved = 0,
+      leasesSeeded = 0;
 
-  static String _licence(String callsign) =>
-      XprsIdType.normalise(XprsIdType.licence, callsign);
+  /// This station IS the primary directory (hub1): it goes by what it heard
+  /// and never defers to anybody, so the reference cannot be argued away.
+  /// Set by the host from the archive's own name.
+  bool selfIsPrimary = false;
 
-  /// The key [npub] claims the issued callsign [callsign], in an identity
-  /// packet it signed and this station heard NOW. Returns what became of
-  /// the claim. A callsign a key derives is not leased: [XprsClaim.derived].
-  XprsClaim claimLicence(String npub, String callsign) {
-    if (callType(callsign) != XprsIdType.licence) return XprsClaim.derived;
-    final c = _licence(callsign);
+  /// Whether [callsign] is held by lease: every callsign with a key, which
+  /// is all of them but a group's (`X5`).
+  static bool isLeased(String callsign) {
+    final c = callsign.trim();
+    if (c.isEmpty) return false;
+    return !(c.length >= 2 &&
+        (c.codeUnitAt(0) | 0x20) == 0x78 /* x */ &&
+        c.codeUnitAt(1) == 0x35 /* 5 */);
+  }
+
+  /// [callsign] as a lease is keyed: whole, uppercase, no device suffix.
+  static String _leaseKey(String callsign) =>
+      XprsIdType.normalise(callType(callsign), callsign);
+
+  /// The kind of callsign a key holds one of: `X1`, `X2`, `X3`, `X4`, `X6`.
+  /// Null for an issued callsign, of which a key may hold any number.
+  static String? _kindOf(String c) =>
+      callType(c) == XprsIdType.callsign ? c.substring(0, 2) : null;
+
+  /// npub -> the callsign it holds of each kind (`X1` -> `X1WATT`).
+  final Map<String, Map<String, String>> _heldBy = {};
+
+  void _index1(String c, String holder) {
+    final k = _kindOf(c);
+    if (k != null) _heldBy.putIfAbsent(holder, () => {})[k] = c;
+  }
+
+  // leaseHolder is asked per packet (the archive's key resolver): its answer
+  // is kept until anything about leases or testimony changes, or the minute
+  // turns (a lease can lapse by time alone).
+  final Map<String, String?> _holderMemo = {};
+  int _memoMinute = 0;
+  void _changed() => _holderMemo.clear();
+
+  /// The key [npub] claims [callsign], in an identity packet it signed and
+  /// this station heard NOW (or this station's own). Returns what became of
+  /// the claim: [XprsClaim.derived] for a group, which is not leased.
+  ///
+  /// A derived callsign must come from the key by arithmetic (XPRS.md 3);
+  /// that is the minimum, and the lease decides among the keys that pass.
+  XprsClaim claimCallsign(String npub, String callsign) {
+    if (!isLeased(callsign)) return XprsClaim.derived;
+    final c = _leaseKey(callsign);
     final who = npub.trim();
-    if (c.isEmpty || who.isEmpty) return XprsClaim.refused;
+    if (c.isEmpty || !who.startsWith('npub1')) return XprsClaim.refused;
+    if (callType(c) == XprsIdType.callsign) {
+      try {
+        if (!NostrCrypto.callsignMatchesKey(c, NostrCrypto.decodeNpub(who))) {
+          leasesRefused++;
+          return XprsClaim.refused;
+        }
+      } catch (_) {
+        return XprsClaim.refused;
+      }
+    }
     final now = nowMs();
     final held = _leases[c];
-    // Somebody else holds it by what this station heard or by what its
-    // archivers agree they heard first: this key is the impostor.
+    // Somebody else holds it by what hub1 says, by what this station heard,
+    // or by what its archivers agree they heard first: this key is the
+    // impostor.
     final holder = leaseHolder(c);
     if (holder != null && holder != who) {
       leasesRefused++;
@@ -962,22 +1082,63 @@ class XprsPeople {
       return XprsClaim.held;
     }
     if (held != null) leasesExpired++;
+    // One callsign of each kind per key: this one replaces the other.
+    final kind = _kindOf(c);
+    if (kind != null) {
+      final was = _heldBy[who]?[kind];
+      if (was != null && was != c && _leases[was]?.holder == who) {
+        _leases.remove(was);
+        _leaseSaved.remove(was);
+        _write('DELETE FROM leases WHERE callsign=?', [was]);
+        leasesMoved++;
+      }
+    }
     final lease = XprsLease(who, now, now);
     _leases[c] = lease;
+    _index1(c, who);
     _saveLease(c, lease);
+    _changed();
     leasesTaken++;
     return XprsClaim.taken;
   }
 
   /// The key that holds [callsign] now, or null when nobody does.
   ///
-  /// This station's own observation, unless the archivers it relies on
-  /// AGREE on a holder they heard before this station heard anybody
-  /// ([agreedHolder]). A station that was not there takes the word of the
-  /// ones that were; a station that was there first is not talked out of it.
+  /// What hub1 says, first ([primaryHolder]); then this station's own
+  /// observation, unless the archives it relies on AGREE on a holder they
+  /// heard before this station heard anybody ([agreedHolder]). A station
+  /// that was not there takes the word of the ones that were; a station
+  /// that was there first is not talked out of it, except by hub1.
+  /// Is [callsign] held by a key other than [npub]? The Profile screen asks
+  /// it of the person's own callsigns: a key made offline may have picked
+  /// one somebody already holds, and the archives refuse what it signs
+  /// under it (6.4.2).
+  bool heldByAnother(String callsign, String npub) {
+    final h = leaseHolder(callsign);
+    return h != null && npub.isNotEmpty && h != npub;
+  }
+
   String? leaseHolder(String callsign) {
-    final c = _licence(callsign);
+    if (!isLeased(callsign)) return null;
+    final c = _leaseKey(callsign);
     final now = nowMs();
+    final minute = now ~/ 60000;
+    if (minute != _memoMinute) {
+      _memoMinute = minute;
+      _holderMemo.clear();
+    }
+    if (_holderMemo.containsKey(c)) return _holderMemo[c];
+    final out = _holderNow(c, now);
+    if (_holderMemo.length >= 4096) _holderMemo.remove(_holderMemo.keys.first);
+    _holderMemo[c] = out;
+    return out;
+  }
+
+  String? _holderNow(String c, int now) {
+    if (!selfIsPrimary) {
+      final p = primaryHolder(c);
+      if (p != null) return p;
+    }
     final own = _leases[c];
     final live = own != null && now - own.lastMs <= leaseFor.inMilliseconds;
     final agreed = agreedHolder(c);
@@ -1005,24 +1166,82 @@ class XprsPeople {
 
   /// callsign -> archiver -> what it said.
   final Map<String, Map<String, XprsLease>> _witness = {};
-  static const int _witnessCalls = 2048;
+  static const int _witnessCalls = 8192;
   static const int _witnessPerCall = 8;
 
-  int witnessed = 0;
+  /// callsign -> what hub1 said. Kept apart from the other archives: it is
+  /// not one vote among several, and its listing names every holder.
+  final Map<String, XprsLease> _primary = {};
+
+  /// Callsigns hub1 is believed about, at most: its listing's own cap.
+  static const int primaryMax = 50000;
+
+  /// How hub1's testimony is filed in the `witness` table: a name no
+  /// archive can have, so nothing but [witnessPrimary] writes it.
+  static const String _primaryRow = '!primary';
+
+  int witnessed = 0, primaryWitnessed = 0;
+
+  /// hub1 says it heard [npub] holding [callsign] from [sinceMs] to
+  /// [lastMs]. Only for testimony that came signed by hub1 (its listing,
+  /// named by its signed announcement): the caller checked that.
+  void witnessPrimary(String callsign, String npub,
+      {required int sinceMs, required int lastMs}) {
+    if (!isLeased(callsign)) return;
+    final c = _leaseKey(callsign);
+    final who = npub.trim();
+    final now = nowMs();
+    const skew = 24 * 60 * 60 * 1000;
+    if (c.isEmpty || !who.startsWith('npub1')) return;
+    if (sinceMs <= 0 || sinceMs > lastMs + skew || lastMs > now + skew) return;
+    final was = _primary.remove(c);
+    if (_primary.length >= primaryMax) {
+      final gone = _primary.keys.first;
+      _primary.remove(gone);
+      _write('DELETE FROM witness WHERE callsign=? AND archiver=?',
+          [gone, _primaryRow]);
+    }
+    _primary[c] = XprsLease(who, sinceMs, lastMs);
+    primaryWitnessed++;
+    if (was != null &&
+        was.holder == who &&
+        was.sinceMs == sinceMs &&
+        was.lastMs == lastMs) {
+      return;
+    }
+    _changed();
+    _write(
+        'INSERT INTO witness(callsign,archiver,holder,since_ms,last_ms) '
+        'VALUES(?,?,?,?,?) ON CONFLICT(callsign,archiver) DO UPDATE SET '
+        'holder=excluded.holder, since_ms=excluded.since_ms, '
+        'last_ms=excluded.last_ms',
+        [c, _primaryRow, who, sinceMs, lastMs]);
+  }
+
+  /// The holder hub1 names for [callsign], while what it said is live.
+  String? primaryHolder(String callsign) {
+    final l = _primary[_leaseKey(callsign)];
+    if (l == null || nowMs() - l.lastMs > leaseFor.inMilliseconds) return null;
+    return l.holder;
+  }
+
+  /// How many callsigns hub1 named (for the status).
+  int get primaryCount => _primary.length;
 
   /// [archiver] says, in its directory, that it heard [npub] holding
   /// [callsign] from [sinceMs] to [lastMs] (its own clock). A time in the
   /// future, or an order that cannot be, is not testimony.
   void witness(String archiver, String callsign, String npub,
       {required int sinceMs, required int lastMs}) {
-    if (callType(callsign) != XprsIdType.licence) return;
-    final c = _licence(callsign);
+    if (!isLeased(callsign)) return;
+    final c = _leaseKey(callsign);
     final a = archiver.trim().toUpperCase().split('-').first;
     final who = npub.trim();
     final now = nowMs();
     const skew = 24 * 60 * 60 * 1000;
     if (c.isEmpty || a.isEmpty || !who.startsWith('npub1')) return;
     if (sinceMs <= 0 || sinceMs > lastMs + skew || lastMs > now + skew) return;
+    _changed();
     var by = _witness.remove(c); // re-insert: touched now
     by ??= {};
     if (_witness.length >= _witnessCalls) {
@@ -1059,7 +1278,7 @@ class XprsPeople {
   /// their first hearings as its seniority, or null: nobody said anything,
   /// what they said has lapsed, or they do not agree.
   XprsLease? agreedHolder(String callsign) {
-    final by = _witness[_licence(callsign)];
+    final by = _witness[_leaseKey(callsign)];
     if (by == null || by.isEmpty) return null;
     final now = nowMs();
     final live = [
@@ -1086,7 +1305,7 @@ class XprsPeople {
   /// What THIS station heard itself, for its own directory: the live leases,
   /// newest activity first. Never what an archiver told it: testimony
   /// repeated as testimony would let one voice count many times.
-  List<XprsLease> ownLeases({int max = 512}) {
+  List<XprsLease> ownLeases({int max = primaryMax}) {
     final now = nowMs();
     final out = <XprsLease>[];
     for (final e in _leases.entries) {
@@ -1099,22 +1318,106 @@ class XprsPeople {
   }
 
   /// The lease on [callsign] as it stands, live or lapsed, or null.
-  XprsLease? leaseOf(String callsign) => _leases[_licence(callsign)];
+  XprsLease? leaseOf(String callsign) => _leases[_leaseKey(callsign)];
 
-  /// The holder of [callsign] was heard using it (a packet of theirs
-  /// verified): the year starts again. Nothing for anybody else's key.
-  void licenceActive(String callsign, String npub) {
-    final c = _licence(callsign);
-    final l = _leases[c];
-    if (l == null || l.holder != npub.trim()) return;
-    _touchLease(c, l, nowMs());
+  /// The callsign of kind [kind] (`X1`) that [npub] holds here, or null.
+  String? heldOfKind(String npub, String kind) {
+    final c = _heldBy[npub.trim()]?[kind];
+    return c != null && _leases[c]?.holder == npub.trim() ? c : null;
+  }
+
+  /// The weekly pass (XprsArchive.lastHeardByCallsign): the newest time
+  /// this station's archive heard each callsign, on its own clock. A lease
+  /// takes the newer of what it has and what the archive says, so the year
+  /// counts from the last time the callsign was heard. The archive holds no
+  /// packet signed by another key (it drops them as forged), so whatever it
+  /// heard under the callsign was the holder or unsigned. Returns how many
+  /// leases moved.
+  int heardAt(Map<String, int> lastHeardMs) {
+    var moved = 0;
+    final now = nowMs();
+    for (final e in lastHeardMs.entries) {
+      final c = _leaseKey(e.key);
+      final l = _leases[c];
+      if (l == null) continue;
+      final t = e.value > now ? now : e.value;
+      if (t <= l.lastMs) continue;
+      // Back after its lease lapsed, with nobody having taken the callsign
+      // meanwhile: held afresh from then.
+      if (t - l.lastMs > leaseFor.inMilliseconds) l.sinceMs = t;
+      l.lastMs = t;
+      _saveLease(c, l);
+      moved++;
+    }
+    if (moved > 0) _changed();
+    return moved;
+  }
+
+  /// Once, on the first start that leases derived callsigns: every
+  /// callsign this record already ties to a key by arithmetic or by
+  /// signature is given to the key heard earliest, so nobody becomes the
+  /// first claimant by accident on the day of the update. One callsign of
+  /// each kind per key: the one heard last. Nothing already leased moves.
+  int seedFromIdentities() {
+    final best = <String, (String, XprsIdentity)>{};
+    for (final h in _by.entries) {
+      if (isUnclaimed(h.key) || !h.key.startsWith('npub1')) continue;
+      for (final id in h.value) {
+        if (id.type != XprsIdType.callsign ||
+            id.evidence.index < XprsIdEvidence.signed.index ||
+            !isLeased(id.value)) {
+          continue;
+        }
+        final was = best[id.value];
+        if (was == null || id.firstMs < was.$2.firstMs) {
+          best[id.value] = (h.key, id);
+        }
+      }
+    }
+    // One per kind per key: keep the one this station heard last.
+    final perKey = <String, (String, XprsIdentity)>{};
+    for (final e in best.entries) {
+      final kind = _kindOf(e.key);
+      if (kind == null) continue;
+      final k = '${e.value.$1}|$kind';
+      final was = perKey[k];
+      if (was == null || e.value.$2.lastMs > was.$2.lastMs) {
+        perKey[k] = (e.key, e.value.$2);
+      }
+    }
+    var n = 0;
+    for (final e in perKey.entries) {
+      final c = e.value.$1;
+      if (_leases.containsKey(c)) continue;
+      final holder = e.key.substring(0, e.key.lastIndexOf('|'));
+      if (heldOfKind(holder, _kindOf(c)!) != null) continue;
+      try {
+        if (!NostrCrypto.callsignMatchesKey(c, NostrCrypto.decodeNpub(holder))) {
+          continue;
+        }
+      } catch (_) {
+        continue;
+      }
+      final id = e.value.$2;
+      final l = XprsLease(holder, id.firstMs, id.lastMs);
+      _leases[c] = l;
+      _index1(c, holder);
+      _saveLease(c, l);
+      n++;
+    }
+    leasesSeeded += n;
+    if (n > 0) _changed();
+    return n;
   }
 
   void _touchLease(String c, XprsLease l, int now) {
     if (now <= l.lastMs) return;
     // A holder back after its lease lapsed, with nobody having taken the
     // callsign meanwhile, holds it afresh from now.
-    if (now - l.lastMs > leaseFor.inMilliseconds) l.sinceMs = now;
+    if (now - l.lastMs > leaseFor.inMilliseconds) {
+      l.sinceMs = now;
+      _changed();
+    }
     l.lastMs = now;
     // Memory has the time; the store gets it once a day at most.
     if (now - (_leaseSaved[c] ?? 0) >= _leaseStepMs) _saveLease(c, l);
@@ -1172,6 +1475,40 @@ class XprsPeople {
     return out;
   }
 
+  /// A time this record keeps for a pass that runs rarely (the weekly
+  /// last-heard pass), or 0. Read from the store; 0 without one.
+  int markOf(String name) {
+    final db = _db;
+    if (db == null) return _marks[name] ?? 0;
+    try {
+      final r = db.select('SELECT v FROM marks WHERE name=? LIMIT 1', [name]);
+      return r.isEmpty ? 0 : r.first['v'] as int;
+    } catch (_) {
+      return _marks[name] ?? 0;
+    }
+  }
+
+  void setMark(String name, int v) {
+    _marks[name] = v;
+    _write('INSERT OR REPLACE INTO marks(name,v) VALUES(?,?)', [name, v]);
+  }
+
+  final Map<String, int> _marks = {};
+
+  /// The lease counts, for the archive status (`/api/xprs/archiver`).
+  Map<String, dynamic> leaseStatusJson() => {
+        'leases': _leases.length,
+        'taken': leasesTaken,
+        'refused': leasesRefused,
+        'moved': leasesMoved,
+        'seeded': leasesSeeded,
+        'expired': leasesExpired,
+        'fromPrimary': _primary.length,
+        'primaryWitnessed': primaryWitnessed,
+        'witnessed': witnessed,
+        'selfIsPrimary': selfIsPrimary,
+      };
+
   Map<String, dynamic> statusJson() => {
         'holders': _by.length,
         'people': _by.keys.where((h) => !isUnclaimed(h)).length,
@@ -1193,9 +1530,16 @@ class XprsPeople {
     _lastFlushMs = 0;
     _leases.clear();
     _leaseSaved.clear();
+    _heldBy.clear();
+    _holderMemo.clear();
+    _memoMinute = 0;
     _witness.clear();
-    witnessed = 0;
+    _primary.clear();
+    _marks.clear();
+    selfIsPrimary = false;
+    witnessed = primaryWitnessed = 0;
     leasesTaken = leasesRefused = leasesExpired = 0;
+    leasesMoved = leasesSeeded = 0;
     noted = evicted = 0;
     nowMs = () => DateTime.now().millisecondsSinceEpoch;
   }

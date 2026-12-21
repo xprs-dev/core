@@ -6,10 +6,10 @@ import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 /// A key nobody has heard is asked of the archives (2026-12-20, bench: a
 /// desktop could not seal to a person it had never heard, because the key
 /// fetch asked only its own two archives, phones of other people that had
-/// never heard of that person). The order: the archives the person declared,
-/// then ours, then the archives where identities meet (12.9.6, always-on
-/// first). For X1 to X5 the callsign derives from the key, so any archive's
-/// answer proves itself (xprs_issued_callsign_keys_test covers the rest).
+/// never heard of that person). The order: hub1, the primary directory
+/// (6.4.2, 2026-12-21), then the archives the person declared, then ours,
+/// then the archives where identities meet (12.9.6, always-on first). Which
+/// key holds the callsign is the lease's to say (xprs_callsign_lease_test).
 void main() {
   late List<String> sent;
   var now = 1797700000000;
@@ -41,7 +41,7 @@ void main() {
     await XprsFetch.instance.tick();
   }
 
-  test('their archives first, then ours, then where identities meet',
+  test('hub1, then their archives, then ours, then where identities meet',
       () async {
     expect(XprsFetch.instance.requestKey('X1AAAA', reason: 'test'), isTrue);
     await Future<void>.delayed(Duration.zero);
@@ -49,9 +49,9 @@ void main() {
       await silence();
     }
     final order = asked().toSet().toList();
-    expect(order.take(5).toList(),
-        ['X3THEIRS', 'X3MINE1', 'X3MINE2', 'X3HUB1', 'X3HUB2'],
-        reason: 'each once, their own archives before anybody else');
+    expect(order.take(6).toList(),
+        ['X3N5K5', 'X3THEIRS', 'X3MINE1', 'X3MINE2', 'X3HUB1', 'X3HUB2'],
+        reason: 'each once, hub1 first, then their own archives');
     expect(sent.first, contains('kind:identity'));
     expect(sent.first, contains('only:X1AAAA'));
   });
@@ -83,7 +83,8 @@ void main() {
       ..archivers = (() => const []);
     XprsFetch.instance.requestKey('X1AAAA');
     await Future<void>.delayed(Duration.zero);
-    final ask = XprsPacket.parse(sent.single)!;
+    await silence(); // hub1 does not answer
+    final ask = XprsPacket.parse(sent.last)!;
     expect(ask['d'], 'X3MINE1');
     final identity = XprsPacket.of({
       't': 'identity',

@@ -1196,15 +1196,6 @@ class XprsArchive {
         } catch (_) {}
       }
     }
-    final heard = r['verified'] as List? ?? const [];
-    final onHeard = xprsVerifiedAs;
-    if (onHeard != null) {
-      for (var i = 0; i + 1 < heard.length; i += 2) {
-        try {
-          onHeard(heard[i] as String, heard[i + 1] as Uint8List);
-        } catch (_) {}
-      }
-    }
     try {
       _readCounts(db);
     } catch (_) {}
@@ -1420,10 +1411,6 @@ class XprsArchive {
     };
     keyResolver = (c) => keys[c];
     xprsAlternateKeys = alts.isEmpty ? null : (c) => alts[c] ?? const [];
-    final verified = <Object>[];
-    xprsVerifiedAs = (c, k) => verified
-      ..add(c)
-      ..add(k);
     final verdicts = <Object>[];
     onVerdict = (c, s) => verdicts
       ..add(c)
@@ -1489,7 +1476,6 @@ class XprsArchive {
       'forged': forged - f0,
       'groupPruned': groupPruned - g0,
       'verdicts': verdicts,
-      'verified': verified,
       'filed': filed,
       'stored': stored,
       'notes': _notes,
@@ -2886,6 +2872,25 @@ class XprsArchive {
 
   /// How far ahead of its arrival a packet's own time may be (clock skew).
   static const int _futureSkewMs = 5 * 60 * 1000;
+
+  /// The newest time this archive holds a packet from each callsign, never
+  /// later than now: the weekly pass that keeps the callsign leases' year
+  /// counting from the last time a callsign was heard (XprsPeople.heardAt).
+  /// One row per callsign from the table kept at flush, not a scan of the
+  /// spool. The spool keeps nothing signed by a key that does not hold its
+  /// callsign (dropped as forged), so these are the holder or unsigned.
+  Map<String, int> lastHeardByCallsign({int limit = 100000, int? nowMs}) {
+    final db = _db;
+    if (db == null) return const {};
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    return {
+      for (final r in db.select(
+          'SELECT fromc, pts FROM newest LIMIT ?', [limit]))
+        r['fromc'] as String: (r['pts'] as num).toInt() > now
+            ? now
+            : (r['pts'] as num).toInt(),
+    };
+  }
 
   List<XprsDirectoryEntry> directoryEntries({int limit = 10000}) {
     final db = _db;

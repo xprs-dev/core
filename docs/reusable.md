@@ -2059,3 +2059,29 @@ the signed bytes unchanged (`XprsFileCatalog.keep`, `depositArchivers`),
 read them back with `XprsFileCatalog.described(publisher, key, tag:)`, and
 fetch from whichever holder. `AppReleaseFinder.releases(signedOnly: true)`
 is the read side; `ReleaseAsset.signedWire` carries the proof along.
+
+## Who holds a callsign, and hub1 first (2026-12-21)
+
+- **The holder**: `XprsPeople.instance.leaseHolder(callsign)` (memoised per
+  minute) is the one answer for every keyed callsign; `heldByAnother(call,
+  npub)` is the verdict a screen shows. Never derive "whose callsign" from a
+  map of heard keys: `RnsService.pubkeyForCallsign` already asks the lease
+  first.
+- **Claiming**: `claimCallsign(npub, call)` for anything verified that binds a
+  key (identity ingest, our own publish). It refuses a derived callsign the key
+  does not derive and keeps one X1 to X6 per key.
+- **hub1**: `xprs_primary.dart` (`kXprsPrimaryCallsign`, `xprsIsPrimary`,
+  `xprsPrimaryPub`). Anything that must be signed by hub1 checks
+  `xprsVerifyUnder(p, xprsPrimaryPub())`; a list of archives to ask for a key
+  or a directory puts `kXprsPrimaryCallsign` first.
+- **A file named on the directory**: `XKEY1 file:` follows `XGRP1 file:`
+  (`_keysFileRef` beside `_groupIndexRef` in mesh_service: compose, putBytes,
+  `XprsFileServer.hold`, drop the previous, at most every 30 min). A third
+  such file copies the pair, and the consumer's `_keysPending` /
+  `mayFetchKeys` shows how to hold a big download back on mobile data.
+- **Asking hub1 over HTTPS** with the station API: `XprsCallsignFree`
+  (injectable `fetch`, a timeout, `unknown` when offline). A screen calls it
+  after showing what it has, never before.
+- **A weekly pass**: ride the minute sweep (`sweepTick % 60 == 1`) and a
+  persisted mark (`XprsPeople.markOf` / `setMark`), as `_leasesWeekly` does;
+  never a timer of its own.

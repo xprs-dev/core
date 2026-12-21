@@ -30,6 +30,7 @@ import 'package:reticulum/reticulum.dart';
 import '../log_service.dart';
 import '../mesh/mesh_store.dart';
 import '../preferences_service.dart';
+import '../people/xprs_people.dart';
 import 'xprs_archive.dart';
 import 'xprs_conditions.dart';
 import 'xprs_files.dart';
@@ -179,6 +180,7 @@ class XprsHistoryServer {
 
   Map<String, dynamic> statusJson() => {
         'coHeldServed': coHeldServed,
+        'notHolderWithheld': notHolderWithheld,
         'partners': XprsArchive.instance.partners(max: 8),
         // Who answers as the archiver: the device's X3 where the install has
         // one; asks to the person's X1 are still served for old choosers.
@@ -1187,12 +1189,33 @@ class XprsHistoryServer {
     final held = covered.length;
     covered.removeWhere((r) => !_admitted(r, bearer));
     final withheld = held - covered.length;
+    // 6.4.2: a key binding is served only for the key that holds the
+    // callsign. Rows filed before the lease existed (or before this archive
+    // heard hub1) stay in the spool and are not handed on.
+    covered.removeWhere(_notTheHolder);
     // A hosted room's rows go to whom it is shared with and to nobody else
     // (10.10.1), whatever else the ask matched.
     if (hostedRoom != null) {
       covered.removeWhere((r) => _withheldRoomRow(r, onlyBase, from));
     }
     return (rows: covered, until: until, withheld: withheld);
+  }
+
+  /// Is [r] an identity row whose `k:` is not the key holding its callsign?
+  /// Two lookups for an identity row (the lease is memoised), nothing for
+  /// any other type: the type is a column, the wire is parsed only for an
+  /// identity.
+  static int notHolderWithheld = 0;
+  static bool _notTheHolder(Map<String, dynamic> r) {
+    if (r['type'] != 'identity') return false;
+    final pk = XprsPacket.parse(r['wire'] as String? ?? '');
+    final k = pk?['k'];
+    if (pk == null || k == null || k.isEmpty) return false;
+    final holder =
+        XprsPeople.instance.leaseHolder(_base(pk['f'] ?? ''));
+    if (holder == null || holder == k) return false;
+    notHolderWithheld++;
+    return true;
   }
 
   /// May [r] leave on [bearer]? Its scope must admit the bearer, and a

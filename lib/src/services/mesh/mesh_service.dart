@@ -70,6 +70,7 @@ import '../xprs/xprs_observation.dart';
 import '../xprs/xprs_shared_position.dart';
 import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_passphrases.dart';
+import '../xprs/xprs_primary.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_archiver_push.dart';
 import '../xprs/xprs_file_index.dart';
@@ -1791,6 +1792,11 @@ class MeshService {
         lap('store');
         MeshBulkSpool.instance.sweep();
       }
+      // Once an hour, look whether the week is up for the callsign leases.
+      if (sweepTick % 60 == 1) {
+        _leasesWeekly();
+        lap('leases');
+      }
       // Deliver what we hold to recipients we can reach NOW (12.8.1). The
       // release-on-hearing trigger covers the station that speaks to us, which
       // is the right rule on a radio; an always-on archiver mostly never hears
@@ -2780,15 +2786,34 @@ class MeshService {
     }
   }
 
+  /// How often the callsign leases take the last time the archive heard
+  /// each callsign (XPRS.md 6.4.2): the year needs nothing finer.
+  static const Duration leasesEvery = Duration(days: 7);
+
+  /// The weekly pass: every lease moves to the newest time this archive
+  /// heard its callsign. Asked once an hour by the minute sweep; works once
+  /// a week, from a mark kept in people.zx so a restart does not repeat it.
+  void _leasesWeekly() {
+    final people = XprsPeople.instance;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - people.markOf('last-heard') < leasesEvery.inMilliseconds) return;
+    if (!XprsArchive.instance.ready) return;
+    people.setMark('last-heard', now);
+    var moved = 0;
+    people.batch(() => moved =
+        people.heardAt(XprsArchive.instance.lastHeardByCallsign(nowMs: now)));
+    LogService.instance.add(
+        'People: last heard taken from the archive for $moved callsign(s) (6.4.2)');
+  }
+
   /// The directory this public archiver publishes and the ones it reads
   /// (12.9), wired to this device's file store, lanes and preferences.
   void _wireDirectory(MediaArchive mediaArchive) {
     XprsDirectoryAnnouncer.instance
-      // Who holds each issued callsign, as this station heard it (6.4.2).
-      ..holders = (() => [
-            for (final l in XprsPeople.instance.ownLeases())
-              XprsHolderLine(l.callsign, l.holder, l.sinceMs, l.lastMs),
-          ])
+      // Who holds each callsign, as this station heard it (6.4.2).
+      // Who holds each callsign, as this station heard it (6.4.2): a keys
+      // file of its own, named on the directory.
+      ..keysRef = (() => _keysFileRef(mediaArchive))
       ..isPublic =
           (() => PreferencesService.instanceSync?.xprsPublicArchiver ?? false)
       ..entries = (() => XprsArchive.instance.directoryEntries())
@@ -2862,17 +2887,74 @@ class MeshService {
     }
     XprsDirectoryConsumer.instance
       // What an archiver heard of who holds an issued callsign (6.4.2).
-      ..onHolders = ((archiver, held) {
-        for (final h in held) {
-          XprsPeople.instance.witness(archiver, h.call, h.npub,
-              sinceMs: h.sinceMs, lastMs: h.lastMs);
-        }
+      ..onHolders = ((archiver, held, primary) {
+        XprsPeople.instance.batch(() {
+          for (final h in held) {
+            if (primary) {
+              XprsPeople.instance.witnessPrimary(h.call, h.npub,
+                  sinceMs: h.sinceMs, lastMs: h.lastMs);
+            } else {
+              XprsPeople.instance.witness(archiver, h.call, h.npub,
+                  sinceMs: h.sinceMs, lastMs: h.lastMs);
+            }
+          }
+        });
       })
       ..onIndex = XprsGroupRanking.instance.noteIndex
       ..named = _readFrom
       ..fetchText = ((archiver, sha) => _fetchListing(archiver, sha,
-          XprsDirectory.ext, XprsDirectory.maxBytes, mediaArchive));
+          XprsDirectory.ext, XprsDirectory.maxBytes, mediaArchive))
+      ..fetchKeys = ((archiver, sha) => _fetchListing(archiver, sha,
+          XprsDirectory.keysExt, XprsDirectory.keysMaxBytes, mediaArchive))
+      // A keys file is a download of every holder an archive heard: on
+      // mobile data it waits for Wi-Fi (the lookups a person waits on go
+      // out regardless, through XprsFetch.requestKey).
+      ..mayFetchKeys = ((archiver, primary) =>
+          !RnsService.instance.onMeteredNetwork);
+    // This archive is hub1: it goes by what it heard (6.4.2).
+    XprsPeople.instance.selfIsPrimary =
+        xprsIsPrimary(XprsArchive.instance.archiverName);
   }
+
+  String? _keysRef, _keysSha;
+  int _keysAtMs = 0;
+
+  /// This archive's keys file (6.4.2, 12.9): who holds each callsign as this
+  /// station heard it. Recomposed at most every thirty minutes, held in the
+  /// file store like the directory and the groups index, its `file:` value
+  /// named on the directory. Null while it holds no lease.
+  String? _keysFileRef(MediaArchive mediaArchive) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_keysRef != null && now - _keysAtMs < 30 * 60 * 1000) return _keysRef;
+    _keysAtMs = now;
+    final leases = XprsPeople.instance.ownLeases();
+    if (leases.isEmpty) return _keysRef = null;
+    final text = XprsDirectory.composeKeys([
+      for (final l in leases)
+        XprsHolderLine(l.callsign, l.holder, l.sinceMs, l.lastMs),
+    ]);
+    final sha = XprsDirectory.shaOf(text);
+    if (sha == _keysSha) return _keysRef;
+    final bytes = Uint8List.fromList(utf8.encode(text));
+    final token = mediaArchive.putBytes(bytes, XprsDirectory.keysExt,
+        name: 'keys');
+    XprsFileServer.instance.hold(XprsHeldFile(
+      archiveToken: token,
+      shaHex: sha,
+      size: bytes.length,
+      name: 'keys.${XprsDirectory.keysExt}',
+      ext: XprsDirectory.keysExt,
+    ));
+    final previous = _keysSha;
+    if (previous != null) XprsFileServer.instance.drop(previous);
+    _keysSha = sha;
+    keysFileBytes = bytes.length;
+    return _keysRef = XprsDirectory.keysRefOf(sha);
+  }
+
+  /// The size of the keys file last published, for the archive status.
+  int keysFileBytes = 0;
+  String? get keysFileSha => _keysSha;
 
   /// The archivers whose directory and groups index this station reads: the
   /// ones it leans on and the ones it asked (XprsCatchup). An answer it asked
@@ -2880,6 +2962,8 @@ class MeshService {
   /// 1.13.0-beta.4 the other archivers' answers arrived and were ignored, and
   /// a fresh station's groups ranking stayed empty with X3PTZM's in hand.
   static List<String> _readFrom() => [
+        // hub1, the primary directory (6.4.2), whoever else is named.
+        kXprsPrimaryCallsign,
         ...?PreferencesService.instanceSync?.xprsArchivers,
         ...XprsCatchup.instance.directoryAsked,
       ];

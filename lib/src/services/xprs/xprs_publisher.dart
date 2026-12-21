@@ -57,6 +57,7 @@ import 'xprs_same_station.dart';
 import 'xprs_mailbox.dart';
 import 'xprs_archiver_push.dart';
 import 'xprs_packet.dart';
+import 'xprs_primary.dart';
 import 'xprs_qos.dart';
 import 'xprs_sig.dart';
 import 'xprs_catchup.dart';
@@ -1355,12 +1356,22 @@ class XprsPublisher {
   /// has a `d:` and its own custody path (12.7).
   int depositArchivers(List<String> wires, {required String what}) {
     var handed = 0;
-    final archivers =
+    final chosen =
         PreferencesService.instanceSync?.xprsArchivers ?? const <String>[];
-    if (archivers.isEmpty) return 0;
     for (final wIn in wires) {
       final p = XprsPacket.parse(wIn);
       if (p == null) continue;
+      // The account's record (its key, the identities it states, its
+      // decoration, its preferred archives) goes to hub1 as well, the
+      // primary directory every station looks a callsign up in (6.4.2).
+      final record = (p.type == 'identity' || p.type == 'mailbox') &&
+          XprsSelf.instance.isMine(p['f'] ?? '');
+      final archivers = record &&
+              !chosen.any((c) => xprsIsPrimary(c)) &&
+              !xprsIsPrimary(XprsArchive.instance.archiverName)
+          ? [...chosen, kXprsPrimaryCallsign]
+          : chosen;
+      if (archivers.isEmpty) continue;
       final d = (p['d'] ?? '').trim();
       if (d.isNotEmpty) {
         // An open group's post reaches these archivers with the group's
@@ -2141,9 +2152,11 @@ class XprsPublisher {
     final ts = '${now.year}-${two(now.month)}-${two(now.day)}_'
         '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
     // This station never hears its own identity packet: it claims its own
-    // issued callsigns here, as it does everybody else's on hearing theirs.
-    for (final c in profile.heldLicences) {
-      XprsPeople.instance.claimLicence(profile.npub, c);
+    // callsign and issued callsigns here, as it does everybody else's on
+    // hearing theirs. A refusal means another key holds the callsign
+    // (XprsSelf.callsignContested says so to the screen).
+    for (final c in [profile.wireCallsign, ...profile.heldLicences]) {
+      XprsPeople.instance.claimCallsign(profile.npub, c);
     }
     final sets = <StatedIdentities>[
       if (profile.heldLicences.isNotEmpty)
@@ -2165,7 +2178,14 @@ class XprsPublisher {
       }
     }
     var aired = 0;
-    for (final s in sets) {
+    for (final s0 in sets) {
+      // Every account a person links is public (6.3.3, the directory,
+      // 2026-12-21): it goes to hub1 and to anybody who looks the callsign
+      // up. Only a board's radio address, which a machine fills in and which
+      // helps nobody out of range of it, stays as near as its kind says.
+      final s = s0.type == XprsIdType.ble || s0.type == XprsIdType.wlan
+          ? s0
+          : StatedIdentities(s0.type, s0.values, scope: 'global');
       final wire = composeIdentityStatement(
           call: profile.wireCallsign,
           idtype: s.type,

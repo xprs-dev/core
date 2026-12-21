@@ -132,16 +132,16 @@ Uint8List? xprsProfilePubXonly() {
 ///
 /// An issued callsign has no arithmetic tie to any key (XPRS.md 6.4.2), so
 /// it is held by lease: one key, for a year after that key was last active
-/// under it (XprsPeople.claimLicence). A packet from an issued callsign is
+/// under it (XprsPeople.claimCallsign). A packet from an issued callsign is
 /// good only under its holder's key; any other key using the callsign is an
-/// impostor, however old the date it writes on its packets. For a callsign a
-/// key derives (`X1` to `X5`) this returns nothing: arithmetic decides.
+/// impostor, however old the date it writes on its packets. A derived
+/// callsign is leased too, but its resolver already answers with the
+/// holder, so this returns nothing for one.
+///
+/// The year a holder keeps its callsign counts from the last time the
+/// archive heard it, by a weekly pass (XprsArchive.lastHeardByCallsign),
+/// not per packet here.
 List<Uint8List> Function(String callsign)? xprsAlternateKeys;
-
-/// A packet from [callsign] verified under [pubXonly]: the holder of an
-/// issued callsign was heard using it, and its year starts again. Called
-/// for a fresh verdict only, not for one remembered.
-void Function(String callsign, Uint8List pubXonly)? xprsVerifiedAs;
 
 /// Check the `sig:` on [p] against [pubXonly], the signer's 32-byte x-only key.
 ///
@@ -152,40 +152,14 @@ void Function(String callsign, Uint8List pubXonly)? xprsVerifiedAs;
 XprsSigState xprsVerify(XprsPacket p, Uint8List? pubXonly) {
   final first = _verifyOne(p, pubXonly);
   if (first == XprsSigState.unsigned) return first;
-  if (first == XprsSigState.verified) {
-    if (pubXonly != null) _heard(p, pubXonly);
-    return first;
-  }
+  if (first == XprsSigState.verified) return first;
   final others = xprsAlternateKeys?.call(p['f'] ?? '');
   if (others == null || others.isEmpty) return first;
   for (final k in others) {
     if (pubXonly != null && _sameBytes(k, pubXonly)) continue;
-    if (_verifyOne(p, k) == XprsSigState.verified) {
-      _heard(p, k);
-      return XprsSigState.verified;
-    }
+    if (_verifyOne(p, k) == XprsSigState.verified) return XprsSigState.verified;
   }
   return first;
-}
-
-/// Tell the people record a callsign was heard under its key, once per
-/// packet (the verdict is remembered, this is not).
-final Set<String> _heardIds = {};
-void _heard(XprsPacket p, Uint8List key) {
-  final hook = xprsVerifiedAs;
-  final f = p['f'];
-  if (hook == null || f == null || f.isEmpty) return;
-  // Only an issued callsign is leased; skip the rest before any work.
-  if (f.length >= 2 &&
-      (f.codeUnitAt(0) | 0x20) == 0x78 /* x */ &&
-      f.codeUnitAt(1) >= 0x31 &&
-      f.codeUnitAt(1) <= 0x35) {
-    return;
-  }
-  final id = '${p['f']}|${p['sig']}';
-  if (!_heardIds.add(id)) return;
-  if (_heardIds.length > 512) _heardIds.remove(_heardIds.first);
-  hook(f, key);
 }
 
 bool _sameBytes(Uint8List a, Uint8List b) {

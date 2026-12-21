@@ -50,6 +50,7 @@ import 'xprs_own_devices.dart';
 import 'xprs_packet.dart';
 import 'xprs_callsign.dart';
 import 'xprs_presence.dart';
+import 'xprs_primary.dart';
 import 'xprs_publisher.dart';
 import 'xprs_vocab.dart';
 import 'package:xprs_core/src/platform/os.dart' as platform;
@@ -151,6 +152,11 @@ class XprsCatchup {
   /// (XprsArchive.partners, those this station can address, otherwise).
   @visibleForTesting
   List<String> Function()? partnersOverride;
+
+  /// The primary directory asked for its directory (6.4.2), for a test
+  /// (hub1, [kXprsPrimaryCallsign], otherwise).
+  @visibleForTesting
+  List<String> Function()? primaryOverride;
 
   /// A station's callsign: shaped like one (a bare word such as `XPRS`, which
   /// some node announces as its name, is not), and a station rather than a
@@ -646,6 +652,7 @@ class XprsCatchup {
   /// Singleton, same reason as XprsMonitor.debugReset.
   void debugReset() {
     partnersOverride = null;
+    primaryOverride = null;
     _directoryAskedAtMs.clear();
     _directoryPending.clear();
     _directoryAnswered.clear();
@@ -986,6 +993,9 @@ class XprsCatchup {
     // for its directory, and its groups ranking stayed empty.
     _directorySelf = selfCallsign;
     _directoryWanted = {
+      // hub1 first: its directory names the keys file every station takes
+      // the holders of callsigns from (6.4.2).
+      ...primaryOverride?.call() ?? const [kXprsPrimaryCallsign],
       ...named,
       ...[...announced, ...heard].map(_base).where(_isStationCall),
     }
