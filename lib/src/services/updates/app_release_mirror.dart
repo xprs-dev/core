@@ -26,8 +26,9 @@
 // Trust is the publisher's signature, carried unchanged, as for the
 // firmware (firmware_mirror.dart). The feed carries one `t:file tag:update`
 // description per file, signed by the project's publisher key (X1WATT,
-// kXprsFirmwarePublisherKey) where the feed is written (the site's sync,
-// app tool/publish_release.dart). A server believes a file of the feed only
+// kXprsFirmwarePublisherKey) by the firmware repository's signer and
+// secret (its app-releases.yml), copied into the feed by the site's sync
+// (app docs/updates.md 4.1). A server believes a file of the feed only
 // when a description verifies and names its digest, size and name; it keeps
 // those descriptions in its archive and leaves them with its archives,
 // beside its own record that it holds the bytes. So:
