@@ -33,6 +33,7 @@ import 'dart:collection';
 
 import '../../profile/iwi_profile.dart';
 import '../../profile/profile_service.dart';
+import '../people/xprs_people.dart';
 import '../preferences_service.dart';
 import 'package:meta/meta.dart';
 
@@ -72,6 +73,30 @@ class XprsSelf {
   void _persist() {
     final id = _loadedFor;
     if (id != null) save(id, Map<String, String>.of(_peers));
+  }
+
+  /// The way out when another key holds the `X1` this profile wears
+  /// (XPRS.md 6.4.2): the longer label of the same key to move to, or null
+  /// when nothing is contested or no longer label is free. The Profile
+  /// screen offers it; the move is [moveToLongerLabel].
+  String? longerLabel() {
+    final p = profile();
+    if (p == null) return null;
+    return XprsPeople.instance.longerLabel(p.ownCallsign, p.npub);
+  }
+
+  /// Wear [longerLabel] from now on: the short label is given up, the key
+  /// still holds one `X1` (the claim on the new one replaces the old,
+  /// `XprsPeople.claimCallsign`), and the profile's id, folder and key stay.
+  /// Saving it re-airs the identity under the new name. Returns the profile
+  /// as saved, or null when there was nothing to move to.
+  Future<IwiProfile?> moveToLongerLabel() async {
+    final p = profile();
+    final l = longerLabel();
+    if (p == null || l == null) return null;
+    final moved = p.copyWith(label: l);
+    await ProfileService.instance.update(moved);
+    return moved;
   }
 
   /// The callsign on the air by default: the active licence, else the X1.

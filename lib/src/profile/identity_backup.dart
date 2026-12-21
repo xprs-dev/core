@@ -73,7 +73,11 @@ class RestorableIdentity {
     required this.createdAt,
     this.licenceCallsign = '',
     this.licenceCallsigns = const [],
+    this.label = '',
   });
+
+  /// The longer label the profile moved to (IwiProfile.label), or empty.
+  final String label;
 
   factory RestorableIdentity.fromJson(Map<String, dynamic> j) => RestorableIdentity(
         callsign: (j['callsign'] as String?) ?? '',
@@ -82,6 +86,7 @@ class RestorableIdentity {
           for (final c in (j['licenceCallsigns'] as List?) ?? const [])
             if (c is String && c.trim().isNotEmpty) c.trim().toUpperCase(),
         ],
+        label: (j['label'] as String?) ?? '',
         npub: (j['npub'] as String?) ?? '',
         nsec: (j['nsec'] as String?) ?? '',
         nickname: (j['nickname'] as String?) ?? '',
@@ -213,6 +218,7 @@ class IdentityBackup {
                   'licenceCallsign': p.licenceCallsign,
                 if (p.heldLicences.isNotEmpty)
                   'licenceCallsigns': p.heldLicences,
+                if (p.label.isNotEmpty) 'label': p.label,
                 'npub': p.npub,
                 'nsec': p.nsec,
                 'nickname': p.nickname,
@@ -231,6 +237,7 @@ class IdentityBackup {
                   'licenceCallsign': r.licenceCallsign,
                 if (r.licenceCallsigns.isNotEmpty)
                   'licenceCallsigns': r.licenceCallsigns,
+                if (r.label.isNotEmpty) 'label': r.label,
                 'npub': r.npub,
                 'nsec': r.nsec,
                 'nickname': r.nickname,

@@ -2085,3 +2085,10 @@ is the read side; `ReleaseAsset.signedWire` carries the proof along.
 - **A weekly pass**: ride the minute sweep (`sweepTick % 60 == 1`) and a
   persisted mark (`XprsPeople.markOf` / `setMark`), as `_leasesWeekly` does;
   never a timer of its own.
+- **Wearing another name of the same key**: `IwiProfile.label` and
+  `ownCallsign` (the X1 worn), read through `wireCallsign` and
+  `allCallsigns`; `XprsPeople.longerLabel` names the next longer label of
+  the key nobody else holds, and `XprsSelf.moveToLongerLabel` saves it,
+  which re-airs the binding through `ProfileService`'s notifiers. The
+  firmware keeps the same leases in `xprs_auth/xlease.c` (a text file
+  under /idx, asked only when an identity arrives).

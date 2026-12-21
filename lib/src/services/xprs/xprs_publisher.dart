@@ -1758,6 +1758,10 @@ class XprsPublisher {
     ];
     final report = <String, String>{};
     for (final call in names) {
+      // Claimed here as well as with the statements: this station never
+      // hears its own binding, and a move to a longer label (6.4.2) must
+      // give up the short one at once, not at the next statement.
+      XprsPeople.instance.claimCallsign(npub, call);
       report.addAll(await _publishIdentityAs(call, npub,
           slot: call == active ? 'identity' : 'identity:$call'));
     }
@@ -2154,7 +2158,8 @@ class XprsPublisher {
     // This station never hears its own identity packet: it claims its own
     // callsign and issued callsigns here, as it does everybody else's on
     // hearing theirs. A refusal means another key holds the callsign
-    // (XprsSelf.callsignContested says so to the screen).
+    // (XprsPeople.heldByAnother says so to the screen, and
+    // XprsSelf.longerLabel names the way out).
     for (final c in [profile.wireCallsign, ...profile.heldLicences]) {
       XprsPeople.instance.claimCallsign(profile.npub, c);
     }

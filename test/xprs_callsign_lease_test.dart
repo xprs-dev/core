@@ -186,6 +186,38 @@ void main() {
       expect(people.leasesMoved, 1);
     });
 
+    test('the key refused moves to a longer label of itself (step 8)', () {
+      final (first, second, c) = _collidingPair();
+      expect(people.longerLabel(c, _npub(second)), isNull,
+          reason: 'nothing contested yet');
+      expect(people.claimCallsign(_npub(first), c), XprsClaim.taken);
+      expect(people.longerLabel(c, _npub(first)), isNull,
+          reason: 'the holder needs no way out');
+      final out = people.longerLabel(c, _npub(second))!;
+      expect(out, _x1(second, 3));
+      expect(out.startsWith(c), isTrue, reason: 'the same key, grown');
+      expect(people.claimCallsign(_npub(second), out), XprsClaim.taken);
+      expect(people.heldOfKind(_npub(second), 'X1'), out,
+          reason: 'still one X1 for the key');
+      expect(xprsVerify(_msg(out, second, 'here now'), null),
+          XprsSigState.verified);
+      expect(people.leaseHolder(c), _npub(first), reason: 'untouched');
+    });
+
+    test('no way out when every longer label is held too', () {
+      final (first, second, c) = _collidingPair();
+      people.claimCallsign(_npub(first), c);
+      // Somebody holds every longer label of the second key: a lease can
+      // only be planted by a key that derives it, so hub1 testifies.
+      for (var n = 3; n <= NostrCrypto.kMaxCallsignLength; n++) {
+        people.witnessPrimary(_x1(second, n), _npub(_b),
+            sinceMs: now - _day, lastMs: now);
+      }
+      expect(people.longerLabel(c, _npub(second)), isNull);
+      expect(people.longerLabel('CT1ABC', _npub(second)), isNull,
+          reason: 'an issued callsign has no longer label');
+    });
+
     test('an X1 and issued callsigns ride on one key together', () {
       final x1 = _x1(_a, 4);
       expect(people.claimCallsign(_npub(_a), x1), XprsClaim.taken);

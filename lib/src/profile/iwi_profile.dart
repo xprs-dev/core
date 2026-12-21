@@ -98,6 +98,14 @@ class IwiProfile {
   /// folder, and stays one whatever is added here.
   final List<String> licenceCallsigns;
 
+  /// A longer label of this profile's own key, worn instead of [callsign]
+  /// because another key holds the short one (XPRS.md 3.0.1, 6.4.2): the
+  /// key that grew the same four characters first keeps them, and this one
+  /// moves to five (`X1QPZR` to `X1QPZR8`). Empty for nearly everybody.
+  /// [callsign] stays the profile's id and folder; only the name on the air
+  /// changes, and the key still holds one `X1`.
+  final String label;
+
   /// At most this many, so the identity bindings this station re-airs every
   /// 30 minutes (one per callsign, XPRS.md 6.4.2) stay a small cost.
   static const int maxLicences = 4;
@@ -153,7 +161,13 @@ class IwiProfile {
     this.licenceCallsigns = const [],
     this.identities = const [],
     this.nsecEnvelope,
+    this.label = '',
   });
+
+  /// The `X1` this profile wears: [label] when it moved to a longer one,
+  /// else the derived [callsign].
+  String get ownCallsign =>
+      (label.isNotEmpty ? label : callsign).trim().toUpperCase();
 
   /// Every issued callsign this operator holds, the active one included even
   /// if a caller set it without listing it. Uppercase, no duplicates.
@@ -171,7 +185,7 @@ class IwiProfile {
   /// Every name this station answers to: the derived base first, then each
   /// issued callsign.
   List<String> get allCallsigns =>
-      [callsign.toUpperCase(), ...heldLicences.where((c) => c != callsign.toUpperCase())];
+      [ownCallsign, ...heldLicences.where((c) => c != ownCallsign)];
 
   /// What this station calls itself ON THE AIR: the licensed callsign when the
   /// operator has one, else the one their key derives (XPRS.md 6.4.1).
@@ -180,7 +194,7 @@ class IwiProfile {
   /// [callsign], which is also [id] and the folder name on disk, and NOT
   /// [displayName], which may be a nickname.
   String get wireCallsign =>
-      licenceCallsign.isNotEmpty ? licenceCallsign : callsign;
+      licenceCallsign.isNotEmpty ? licenceCallsign : ownCallsign;
 
   String get displayName => nickname.isNotEmpty ? nickname : wireCallsign;
 
@@ -199,6 +213,7 @@ class IwiProfile {
     List<StatedIdentities>? identities,
     Map<String, dynamic>? nsecEnvelope,
     bool clearNsecEnvelope = false,
+    String? label,
   }) {
     return IwiProfile(
       id: id ?? this.id,
@@ -218,6 +233,7 @@ class IwiProfile {
       identities: identities ?? this.identities,
       nsecEnvelope:
           clearNsecEnvelope ? null : (nsecEnvelope ?? this.nsecEnvelope),
+      label: label ?? this.label,
     );
   }
 
@@ -240,6 +256,9 @@ class IwiProfile {
         // The whole list beside it. An older build ignores this key and keeps
         // transmitting under the active one, which is the right fallback.
         if (heldLicences.isNotEmpty) 'licenceCallsigns': heldLicences,
+        // Only after a move to a longer label (6.4.2): every other profile
+        // stays byte-identical.
+        if (label.isNotEmpty) 'label': label,
         // Only when the person stated some: older profiles stay as written.
         if (identities.isNotEmpty)
           'identities': [for (final i in identities) i.toJson()],
@@ -272,6 +291,7 @@ class IwiProfile {
           ?StatedIdentities.fromJson(j),
       ],
       nsecEnvelope: envelope is Map ? envelope.cast<String, dynamic>() : null,
+      label: ((json['label'] as String?) ?? '').trim().toUpperCase(),
     );
   }
 }

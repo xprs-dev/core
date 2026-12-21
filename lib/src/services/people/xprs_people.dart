@@ -1102,13 +1102,6 @@ class XprsPeople {
     return XprsClaim.taken;
   }
 
-  /// The key that holds [callsign] now, or null when nobody does.
-  ///
-  /// What hub1 says, first ([primaryHolder]); then this station's own
-  /// observation, unless the archives it relies on AGREE on a holder they
-  /// heard before this station heard anybody ([agreedHolder]). A station
-  /// that was not there takes the word of the ones that were; a station
-  /// that was there first is not talked out of it, except by hub1.
   /// Is [callsign] held by a key other than [npub]? The Profile screen asks
   /// it of the person's own callsigns: a key made offline may have picked
   /// one somebody already holds, and the archives refuse what it signs
@@ -1118,6 +1111,36 @@ class XprsPeople {
     return h != null && npub.isNotEmpty && h != npub;
   }
 
+  /// The way out for [npub] when another key holds [wearing], a callsign
+  /// its key derives: the next longer label of the same key that nobody
+  /// else holds (`X1QPZR` to `X1QPZR8`, XPRS.md 3.0.1), or null when
+  /// [wearing] is not contested, is not derived, or no longer label is free.
+  String? longerLabel(String wearing, String npub) {
+    final c = _leaseKey(wearing);
+    if (callType(c) != XprsIdType.callsign || c.startsWith('X5')) return null;
+    if (!heldByAnother(c, npub)) return null;
+    final String hex;
+    try {
+      hex = NostrCrypto.decodeNpub(npub.trim());
+      if (!NostrCrypto.callsignMatchesKey(c, hex)) return null;
+    } catch (_) {
+      return null;
+    }
+    final kind = c.substring(0, 2);
+    for (var n = c.length - 1; n <= NostrCrypto.kMaxCallsignLength; n++) {
+      final l = '$kind${NostrCrypto.deriveCallsign(hex, length: n)}';
+      if (!heldByAnother(l, npub)) return l;
+    }
+    return null;
+  }
+
+  /// The key that holds [callsign] now, or null when nobody does.
+  ///
+  /// What hub1 says, first ([primaryHolder]); then this station's own
+  /// observation, unless the archives it relies on AGREE on a holder they
+  /// heard before this station heard anybody ([agreedHolder]). A station
+  /// that was not there takes the word of the ones that were; a station
+  /// that was there first is not talked out of it, except by hub1.
   String? leaseHolder(String callsign) {
     if (!isLeased(callsign)) return null;
     final c = _leaseKey(callsign);
