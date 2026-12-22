@@ -1206,6 +1206,44 @@ class XprsHistoryServer {
         ..sort((a, b) =>
             ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
     }
+    // A closed group's acts are kept in its own record (26.4), and the
+    // roster is rebuilt from there, not from the general archive. Served
+    // from the archive alone, n5 knew Embaixada's 23 folders and handed a
+    // reader the 16 its archive still held: the rest stood as groups of
+    // their own, or not at all (2026-12-22). Within the asked window,
+    // under the same gate as the archive's rows.
+    if (!ownOnly && onlyBase.startsWith('X5')) {
+      final want = {
+        for (final k in kinds)
+          if (k == 'moderate' || k == 'identity') k
+      };
+      if (want.isNotEmpty) {
+        final have = {for (final r in raw) r['id']};
+        var added = false;
+        for (final w in XprsGroupKeys.instance.actsFor(onlyBase)) {
+          final q = XprsPacket.parse(w);
+          if (q == null || !want.contains(q.type)) continue;
+          final at = xprsParseTs(q['ts']);
+          if (at == null || at >= untilMs) continue;
+          if (sinceMs != null && at < sinceMs) continue;
+          final id = xprsIdentifier(q);
+          if (!have.add(id)) continue;
+          raw.add({
+            'id': id,
+            'ts': at ~/ 1000,
+            'type': q.type,
+            'from': _base(q['f'] ?? ''),
+            'wire': w,
+            'own': true,
+          });
+          added = true;
+        }
+        if (added) {
+          raw.sort((a, b) =>
+              ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
+        }
+      }
+    }
     final more = raw.length > size;
     final covered = raw.take(size).toList();
     String? until;
