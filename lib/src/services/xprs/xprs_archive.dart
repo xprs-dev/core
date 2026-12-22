@@ -172,6 +172,10 @@ class XprsArchive {
   /// Counters for /api and for honest logs.
   int admitted = 0, dropped = 0, forged = 0;
 
+  /// Packets that met another under the same identifier (two authors, or
+  /// two seconds): the better shelf, then the newer, kept it.
+  int idCollisions = 0;
+
   /// Told, at flush, what each packet's signature turned out to be — including
   /// the forged ones this drops. Set by the owner so the air view can badge a
   /// station without doing the curve work a second time.
@@ -829,6 +833,8 @@ class XprsArchive {
       db.execute('BEGIN');
       lap('begin'); // the wait for the writer lock, when somebody holds it
       final oldTier = db.prepare('SELECT tier FROM packets WHERE id = ?');
+      final sameId =
+          db.prepare('SELECT fromc, pts, tier FROM packets WHERE id = ?');
       final ins = db.prepare('''
         INSERT INTO packets(id,ts,pts,type,fromc,toc,bearer,rssi,mine,own,
                             sig,viac,heard,last,tier,wire)
@@ -908,6 +914,25 @@ class XprsArchive {
           usGone += rowLap();
           stored.add(MapEntry(fromc, xprsParseTs(p['ts'])));
           final id = xprsIdentifier(p);
+          // Six characters of hash name a packet among one author's (5),
+          // not among every row of a large archive: on n5 (1.3 GB) a group
+          // rename met somebody's old `cmd:history` under the same id, the
+          // upsert kept the old row, and the rename was gone after a
+          // restart (2026-12-22). Another author or another second under
+          // the same id is another packet: the better shelf keeps the id,
+          // then the newer.
+          final pts = xprsParseTs(p['ts']) ?? e.nowMs;
+          final had = sameId.select([id]).firstOrNull;
+          if (had != null &&
+              (had['fromc'] != fromc || (had['pts'] as num).toInt() != pts)) {
+            idCollisions++;
+            final hadTier = (had['tier'] as num).toInt();
+            if (hadTier < e.tier.index ||
+                (hadTier == e.tier.index && (had['pts'] as num).toInt() > pts)) {
+              continue;
+            }
+            _delete(db, 'DELETE FROM packets WHERE id = ?', [id]);
+          }
           final toWire = (p['d'] ?? '').trim().isEmpty ? '' : toc;
           // A higher shelf may lift an existing row (tier = MIN): know where
           // it stood, so its count moves. Only a mine or followed copy can.
@@ -987,6 +1012,7 @@ class XprsArchive {
         tomb.dispose();
         hears.dispose();
         oldTier.dispose();
+        sameId.dispose();
       }
       if (laps != null && lapSw != null && lapSw.elapsedMilliseconds >= 50) {
         laps.add('write=${lapSw.elapsedMilliseconds}ms'
