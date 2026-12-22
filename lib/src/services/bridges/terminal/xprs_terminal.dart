@@ -116,8 +116,14 @@ class XprsTerminal {
         () => TerminalDoor(keys: doors.keys, host: deviceCall, allow: mayEnter),
       );
 
+  int _publicSsh = 0;
+
   /// What the config of a server says, in place of the switches; 0 closes.
-  Future<void> configure({required int ssh, required int telnet}) {
+  /// [publicSsh] is the port people use from outside when the router maps
+  /// another one here (22 to 2222); 0: the same.
+  Future<void> configure(
+      {required int ssh, required int telnet, int publicSsh = 0}) {
+    _publicSsh = publicSsh;
     _s?.setBool('door.ssh.on', ssh > 0);
     if (ssh > 0) _s?.setInt('door.ssh.port', ssh);
     _s?.setBool('door.telnet.on', telnet > 0);
@@ -380,7 +386,7 @@ class XprsTerminal {
       200,
       {
         'ok': true,
-        'ssh': doors.sshPort,
+        'ssh': doors.sshPort > 0 && _publicSsh > 0 ? _publicSsh : doors.sshPort,
         'telnet': doors.telnetPort,
         'fingerprint': doors.sshFingerprint,
         if (host.isNotEmpty) 'host': host,

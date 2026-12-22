@@ -301,6 +301,11 @@ void main() {
     expect(await ask({...good, 'sealed': 'x'}), 400);
     expect(await ask({...good, 'ssh_keys': ['nonsense']}), 400);
     expect(await ask(good, known: false), 409);
+    // Behind a router that maps 22 here, people are told 22.
+    await m.t.configure(ssh: m.t.sshPort, telnet: 0, publicSsh: 22);
+    expect(
+        (await m.t.serve(me.call, good, peer: 'rns:1', keyOf: key)).$2['ssh'],
+        22);
     await m.t.act({'action': 'terminal.allow', 'callsigns': 'X1ANNA'});
     expect(await ask(good), 403);
     await m.t.act({'action': 'terminal.allow', 'callsigns': ''});
