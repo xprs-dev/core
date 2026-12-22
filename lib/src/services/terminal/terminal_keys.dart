@@ -191,13 +191,16 @@ class TerminalKeys {
 
   int Function() nowMs = () => DateTime.now().millisecondsSinceEpoch;
 
-  /// Argon2id, off the calling isolate (performance.md 8.1): the host may
-  /// replace it in tests with something faster.
-  Future<Uint8List> Function(String pin, Uint8List salt) derive =
-      (pin, salt) => offThread<List<Object>, Uint8List>(
+  /// Argon2id on an isolate of its own, on both ends: it takes seconds on a
+  /// phone, whose main isolate draws the screen (performance.md 8.1).
+  static Future<Uint8List> slowKey(String pin, Uint8List salt) =>
+      offThread<List<Object>, Uint8List>(
           (a) => ProfileCrypto.deriveKekPw(a[0] as String, a[1] as Uint8List),
           [pin, salt],
           debugLabel: 'terminal-pin');
+
+  /// The host may replace it in tests with something faster.
+  Future<Uint8List> Function(String pin, Uint8List salt) derive = slowKey;
 
   final Map<String, BigInt> _open = {};
   final Map<String, int> _sessions = {};
@@ -215,7 +218,7 @@ class TerminalKeys {
       {Future<Uint8List> Function(String, Uint8List)? derive}) async {
     if (!pinShaped(pin)) throw ArgumentError('PIN must be $pinLength digits');
     final salt = ProfileCrypto.randomBytes(ProfileCrypto.saltLength);
-    final k = await (derive ?? ProfileCrypto.deriveKekPw)(pin, salt);
+    final k = await (derive ?? slowKey)(pin, salt);
     final box = _seal(Uint8List.fromList(utf8.encode(nsec)), k);
     return {'salt': base64Encode(salt), 'box': box.toJson()};
   }
