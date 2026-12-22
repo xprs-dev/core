@@ -2109,3 +2109,21 @@ is the read side; `ReleaseAsset.signedWire` carries the proof along.
   and `emailDkimPasses` (`email_dkim_io.dart`, a worker).
 - `XprsReceipt.ackFor` and `XprsMailbox.handAgain`: a station that acts on a
   message for somebody else confirms it; the writer hands it over until then.
+
+## Group names as people write them (2026-12-22)
+
+- `xprsGroupName(typed)` (`xprs_group_act.dart`): a name as typed made into
+  the spec's `name` value (XPRS.md 4.3: up to 50 characters, 64 bytes, any
+  script, space as `_`). `xprsGroupNickShown` turns it back for a screen.
+  Every door that names a group or folder goes through it (found, rename,
+  `composeDecoration(groupName: true)`).
+- `XprsGroupAct.identities(...)` and `.named(...)`: a group identity that
+  carries a long name in its own packet, dated after the founding second.
+  Callers loop over the list; never build the identity by hand.
+- `XprsGroupOps.revoke(..., as:)` and `rename(..., as:)`: act as a bot that
+  administers the group; the bot SDK reaches them as `group_rename` and
+  `group_remove` (`apps/sdk/bot.h`, ops `rename` and `remove`).
+- `XprsProfiles._awaitChain`: a decoration refused because its chain was not
+  known yet is read again on `XprsGroups.changes`. The shape for any check
+  that depends on state another service learns later: remember the refusal,
+  listen once, retry on the event.
