@@ -12,6 +12,7 @@ import 'package:xprs_core/src/platform/key_value_store.dart';
 import 'package:xprs_core/src/services/bridges/email/xprs_email_bridge.dart';
 import 'package:xprs_core/src/services/bridges/email/xprs_email_out.dart';
 import 'package:xprs_core/src/services/bridges/email/xprs_email_sender.dart';
+import 'package:xprs_core/src/services/media/media_fetch.dart';
 import 'package:xprs_core/src/services/station/email/email_listener_io.dart';
 import 'package:xprs_core/src/services/station/email/email_outbound_io.dart';
 import 'package:xprs_core/src/services/station/email/email_writer.dart';
@@ -311,6 +312,29 @@ void main() {
       await g.outDone();
       expect(queued, [('x1me@x3n5k5.xprs.dev', 'alice@example.org')]);
       await g.stop();
+    });
+
+    test('files are asked of the writer, not of their archives', () async {
+      final acl = XprsFileAcl.instance..init('${tmp.path}/acl.zx');
+      MediaFetch.instance.archiversOf =
+          (_) => (first: ['X3ARCH'], last: const <String>[]);
+      addTearDown(() {
+        MediaFetch.instance.archiversOf = null;
+        acl.close();
+      });
+      final asked = <MediaRef>[];
+      final real = gw.fetchFile;
+      gw.fetchFile = (ref, path, {required from, size, max}) {
+        asked.add(ref);
+        expect(MediaFetch.instance.senderArchivers(ref, from).first, isEmpty);
+        return real(ref, path, from: from, size: size, max: max);
+      };
+      gw.takeOut(await write('alice@example.org', pdf: List.filled(50000, 7)));
+      await gw.outDone();
+      expect(asked.length, 2);
+      expect(gw.sent.length, 1);
+      expect(acl.isOpen(asked.last.sha256Hex), isFalse);
+      expect(acl.authorized(asked.last.sha256Hex, 'X1OTHER'), isFalse);
     });
 
     test('to a person of this domain: delivered inside XPRS', () async {

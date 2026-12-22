@@ -31,6 +31,7 @@ import '../../receive/packet_gateway.dart';
 import '../../reticulum/rns_service.dart';
 import '../../xprs/xprs_archive.dart';
 import '../../xprs/xprs_sig.dart' show xprsProfileScalar;
+import '../../xprs/xprs_file_acl.dart';
 import '../../xprs/xprs_id.dart';
 import '../../xprs/xprs_ingest.dart';
 import '../../xprs/xprs_packet.dart';
@@ -413,6 +414,11 @@ class XprsEmailGateway {
   /// the notice is taken up again when the file is here.
   Future<bool> _fetchSoon(EmailNotice n, MediaRef ref, String path,
       {int? size, required int max}) async {
+    // Between the writer and this gateway: it is on the writer device and
+    // nowhere else. Taken for public, their archives were asked first and
+    // the phone itself 45 seconds later.
+    XprsFileAcl.instance.bind(ref.sha256Hex,
+        scope: XprsFileScope.pair, members: [n.writer, gatewayName()]);
     var late = false;
     final f = fetchFile(ref, path, from: n.writer, size: size, max: max);
     void arrived(bool ok) {
