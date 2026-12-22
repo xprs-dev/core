@@ -294,6 +294,43 @@ void main() {
       expect(failed, isEmpty);
     });
 
+    test('a server whose replies arrive in pieces', () async {
+      final s = await ServerSocket.bind('127.0.0.1', 0);
+      final got = StringBuffer();
+      s.listen((c) {
+        c.done.ignore();
+        c.setOption(SocketOption.tcpNoDelay, true);
+        // Two bytes at a time, each its own segment.
+        Future<void> slow(String t) async {
+          for (var i = 0; i < t.length; i += 2) {
+            c.write(t.substring(i, min(i + 2, t.length)));
+            await c.flush();
+            await Future<void>.delayed(const Duration(milliseconds: 2));
+          }
+        }
+
+        var chain = slow('220-there\r\n220 ready\r\n');
+        var data = false;
+        c.listen((b) {
+          final t = latin1.decode(b);
+          got.write(t);
+          if (data && !got.toString().endsWith('\r\n.\r\n')) return;
+          final reply = data
+              ? '250 taken\r\n'
+              : t.startsWith('EHLO')
+                  ? '250-there\r\n250 8BITMIME\r\n'
+                  : t.startsWith('DATA') ? '354 go\r\n' : '250 ok\r\n';
+          data = t.startsWith('DATA');
+          chain = chain.then((_) => slow(reply)).catchError((_) {});
+        }, onError: (_) {});
+      });
+      out = box(s.port);
+      await send(out);
+      expect(out.sent, 1);
+      expect(got.toString(), contains('Subject: Hi'));
+      await s.close();
+    });
+
     test('refused for good: the writer hears why', () async {
       final mta = await _Mta.start(
           answer: (v) => v == 'RCPT' ? '550 5.1.1 no such user' : '');

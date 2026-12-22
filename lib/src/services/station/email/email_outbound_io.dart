@@ -414,9 +414,11 @@ class _Client {
   }
 
   Future<_Reply> _reply() async {
-    if (_replies.isEmpty && _gone == null) {
+    // Woken by every piece that arrives; a reply may take several.
+    final by = DateTime.now().add(wait);
+    while (_replies.isEmpty && _gone == null) {
       final m = _more = Completer<void>();
-      await m.future.timeout(wait);
+      await m.future.timeout(by.difference(DateTime.now()));
     }
     if (_replies.isNotEmpty) return _replies.removeAt(0);
     throw SocketException('${_gone ?? 'no reply'}');
