@@ -316,4 +316,32 @@ void main() {
       expect(l.bluetoothRoom('X1NEAR', 3600001), isTrue, reason: 'next hour');
     });
   });
+
+  group('mail to an e-mail address waits for its gateway (2026-12-22)', () {
+    const mail = 't:message f:X1ME d:tom@example.net '
+        'ts:2026-12-22_08:00:00 relay:X3GATE x:sealed';
+
+    test('written offline, it goes when the gateway is back', () async {
+      preferred = [];
+      recipientHolds = ['X3GATE'];
+      XprsMailbox.instance.armDeposit(mail);
+      await Future<void>.delayed(Duration.zero);
+      expect(gave, isEmpty, reason: 'nothing in reach');
+      expect(XprsMailbox.instance.waitingCount, 1,
+          reason: 'it was told "Sent."; the copy must not be lost');
+      inReach.add('X3GATE');
+      expect(await XprsMailbox.instance.flushWaiting(), 1);
+      expect(gave, ['X3GATE']);
+    });
+
+    test('online, the gateway takes it at once', () async {
+      preferred = [];
+      recipientHolds = ['X3GATE'];
+      inReach = {'X3GATE'};
+      XprsMailbox.instance.armDeposit(mail);
+      await Future<void>.delayed(Duration.zero);
+      expect(gave, ['X3GATE']);
+    });
+  });
 }
+

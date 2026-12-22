@@ -39,6 +39,7 @@
  */
 library;
 
+import 'xprs_presence.dart' show xprsIsEmailDest;
 import 'dart:async';
 
 import '../log_service.dart';
@@ -230,7 +231,10 @@ class XprsMailbox {
     if (!onBehalf && !ours) return;
     if (onBehalf && (from.isEmpty || from == self)) return;
     if (dest == self) return; // nobody deposits mail for themselves with themselves
-    if (!xprsAddressesStation(dest)) return; // a group has no mailbox (12.8.1)
+    // A group has no mailbox (12.8.1). An e-mail address has one: its
+    // gateway (XPRS.md 9.11.5, [holdersOf]). Without it a mail written
+    // offline was told "Sent." and never left the phone (2026-12-22).
+    if (!xprsAddressesStation(dest) && !xprsIsEmailDest(dest)) return;
     if (!xprsMayCarry(p)) return; // 13.11.1: local is for the bearers in range
     if (p.has('via')) return; // relayed traffic is not ours to deposit
     if (!worthKeeping(p)) return;
@@ -404,7 +408,9 @@ class XprsMailbox {
           ]
         : const <String>[];
     final sentBefore = sent;
-    if (await oneOf(theirs, waits: false)) {
+    // An e-mail address is written out by its gateway alone: out of reach,
+    // the copy waits for it, as for a chosen archive.
+    if (await oneOf(theirs, waits: xprsIsEmailDest(dest))) {
       extra++;
       if (sent > sentBefore) XprsMailboxCounters.depositTheirs++;
     }
