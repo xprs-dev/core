@@ -937,15 +937,15 @@ class XprsCatchup {
         if (!fresh.any((s) => _base(s.callsign) == base)) base
     ];
 
-    // Followed stations first: they are few, the person asked for them by
-    // name, and the in-flight gate below keeps the conversation's ask from
-    // landing on the same archiver while theirs is being answered.
+    // The archives the person named. Followed groups, then followed
+    // stations and kinds, are asked of them before the conversation; the
+    // in-flight gate keeps the conversation's ask from landing on the same
+    // archiver while theirs is being answered.
     final named = [
       for (final c in prefs.xprsNamedArchivers)
         if (_base(c).isNotEmpty && _base(c) != selfBase) _base(c)
     ];
 
-    await _pullFollowed(selfCallsign, named, now, prefs);
     // A group's talk is held by its members and by whoever kept it, not only
     // by archivers the person named: those in earshot are asked too, and the
     // always-on ones known to this station. A person who names no archiver
@@ -963,6 +963,12 @@ class XprsCatchup {
         now,
         prefs,
         groups: true);
+    // Then the stations and kinds followed. After the groups: an archive is
+    // asked at most once per its floor, whatever about, and a reinstalled
+    // member of Embaixada had n5 spent on `kind:service` at start, so its
+    // groups went to strangers for ten minutes and it saw the folders as
+    // groups of their own (2026-12-22).
+    await _pullFollowed(selfCallsign, named, now, prefs);
     // The conversation first: it is what the poll is for (12.10.1), and
     // the names and directory asks below share its one ask slot. Asked after
     // them, it lost the slot on every sweep: on a phone that knows fifty
