@@ -22,6 +22,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../../log_service.dart';
+import 'email_dkim_key_io.dart';
 import 'email_dns_io.dart';
 import 'email_outmail.dart';
 
@@ -78,6 +79,8 @@ class EmailOutbound {
     required this.hostname,
     required this.failed,
     this.relay,
+    this.dkim,
+    this.signFor,
     EmailDns? dns,
     this.mxPort = 25,
     this.publicOnly = true,
@@ -91,6 +94,13 @@ class EmailOutbound {
   /// What this server calls itself (EHLO).
   final String hostname;
   final EmailRelay? relay;
+
+  /// The key mail is signed with, and the names it may speak for: the
+  /// domain of the writer always, these beside it (the station own name).
+  /// Only a name whose DNS publishes the key is signed for: a signature
+  /// nobody can check is worse than none.
+  final EmailDkimKey? dkim;
+  final List<String> Function()? signFor;
   final EmailDns dns;
 
   /// Tests only: another port, local addresses, their certificate.
@@ -192,7 +202,9 @@ class EmailOutbound {
           to: m.to,
           id: m.id,
           domain: m.from.substring(m.from.indexOf('@') + 1))));
-      await out.addStream(File(path).openRead(end.end));
+      // Line breaks made whole here, so what is signed is what is sent.
+      final whole = EmailDotStuffer(dots: false);
+      await out.addStream(File(path).openRead(end.end).map(whole.add));
       await out.flush();
     } finally {
       await out.close();
@@ -268,12 +280,46 @@ class EmailOutbound {
     }
   }
 
+  final Map<String, (bool, int)> _published = {};
+
+  /// The names this key may sign for now; DNS is asked once an hour each,
+  /// after five minutes when it had no record yet.
+  Future<List<String>> _signers(String domain) async {
+    final key = dkim;
+    if (key == null) return const [];
+    final out = <String>[];
+    for (final d in {domain, ...?signFor?.call()}) {
+      final now = _nowMs();
+      var known = _published[d];
+      if (known == null || now - known.$2 > (known.$1 ? 3600000 : 300000)) {
+        try {
+          final txt = await dns.txt(EmailDkimKey.recordName(d));
+          known = (txt.any(key.isPublishedBy), now);
+          if (!known.$1) {
+            LogService.instance.add('email: mail is not signed for $d: its DNS '
+                'has no ${EmailDkimKey.recordName(d)} record with our key');
+          }
+          _published[d] = known;
+        } on EmailDnsUnavailable {
+          // Not known now; what was known last still holds.
+        }
+      }
+      if (known?.$1 ?? false) out.add(d);
+    }
+    return out;
+  }
+
   /// One attempt at one mail.
   Future<EmailSendResult> deliver(String from, String to, String path) async {
+    final marks = StringBuffer();
+    for (final d in await _signers(from.substring(from.indexOf('@') + 1))) {
+      marks.write(await dkim!.sign(path, d, _nowMs()));
+    }
+    final signed = '$marks';
     final via = relay;
     if (via != null) {
       return _talk(via.host, await InternetAddress.lookup(via.host), via.port,
-          from, to, path, via);
+          from, to, path, via, signed);
     }
     final domain = to.substring(to.indexOf('@') + 1);
     var hosts = [for (final (_, h) in await dns.mx(domain)) h];
@@ -292,19 +338,20 @@ class EmailOutbound {
           if (!publicOnly || emailIsPublicAddress(a)) a
       ];
       if (ips.isEmpty) continue;
-      last = await _talk(h, ips.take(2).toList(), mxPort, from, to, path, null);
+      last = await _talk(h, ips.take(2).toList(), mxPort, from, to, path, null,
+          signed);
       if (last.state != EmailSendState.later) return last;
     }
     return last;
   }
 
   Future<EmailSendResult> _talk(String host, List<InternetAddress> ips, int port,
-      String from, String to, String path, EmailRelay? via) async {
+      String from, String to, String path, EmailRelay? via, String signed) async {
     var last = EmailSendResult(EmailSendState.later, 'no address for $host');
     for (final ip in ips) {
       final c = _Client(host, _wait, trust);
       try {
-        last = await c.send(ip, port, hostname, from, to, path, via);
+        last = await c.send(ip, port, hostname, from, to, path, via, signed);
       } catch (e) {
         last = EmailSendResult(EmailSendState.later, _short('$host: $e'));
       } finally {
@@ -447,7 +494,7 @@ class _Client {
   }
 
   Future<EmailSendResult> send(InternetAddress ip, int port, String self,
-      String from, String to, String path, EmailRelay? via) async {
+      String from, String to, String path, EmailRelay? via, String signed) async {
     _s = await Socket.connect(ip, port, timeout: const Duration(seconds: 30));
     _open = true;
     _s.done.ignore();
@@ -483,7 +530,7 @@ class _Client {
             EmailSendState.later, 'the relay refused the login (${a.code})');
       }
     }
-    final size = await File(path).length();
+    final size = await File(path).length() + signed.length;
     r = await _say('MAIL FROM:<$from>${_offers(r, 'SIZE') ? ' SIZE=$size' : ''}');
     if (!r.ok) return r.failure;
     r = await _say('RCPT TO:<$to>');
@@ -491,6 +538,7 @@ class _Client {
     r = await _say('DATA');
     if (r.code != 354) return r.failure;
     final dots = EmailDotStuffer();
+    _s.add(dots.add(latin1.encode(signed)));
     await _s.addStream(File(path).openRead().map(dots.add));
     _s.add(dots.close());
     r = await _reply();

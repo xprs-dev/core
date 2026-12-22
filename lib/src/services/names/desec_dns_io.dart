@@ -46,6 +46,26 @@ class DesecDns implements NamesDns {
         },
       ]);
 
+  /// Sets the TXT record of [label] to [text], in the 255-byte strings DNS
+  /// carries it in; not written again when it is there already.
+  Future<void> setTxt(String label, String text) async {
+    final parts = [
+      for (var i = 0; i < text.length; i += 255)
+        '"${text.substring(i, i + 255 > text.length ? text.length : i + 255)}"'
+    ].join(' ');
+    final have = await _get(Uri.parse('$api/domains/$zone/rrsets/$label/TXT/'));
+    final now = have?['records'];
+    if (now is List && now.length == 1 && now.single == parts) return;
+    await _put([
+      {
+        'subname': label,
+        'type': 'TXT',
+        'ttl': ttl,
+        'records': [parts],
+      }
+    ]);
+  }
+
   @override
   Future<void> remove(String label) => set(label);
 

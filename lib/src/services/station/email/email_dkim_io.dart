@@ -21,7 +21,7 @@ const int _maxHead = 256 * 1024;
 
 /// The header fields of the mail at [path], raw (folds kept, no final line
 /// break), and where its body starts; null when it has no end of headers.
-Future<(List<String>, int)?> _head(String path) async {
+Future<(List<String>, int)?> emailHeadOf(String path) async {
   final f = await File(path).open();
   final Uint8List b;
   try {
@@ -52,7 +52,7 @@ String _nameOf(String field) {
 /// one, or none XPRS can carry. Two would let a reader and a check each see
 /// their own.
 Future<String?> emailFromOf(String path) async {
-  final h = await _head(path);
+  final h = await emailHeadOf(path);
   if (h == null) return null;
   final from = [
     for (final f in h.$1)
@@ -75,7 +75,7 @@ Map<String, String> _tags(String v) {
 }
 
 /// `relaxed` for one field (RFC 6376 3.4.2), without the line break.
-String _relaxed(String f) {
+String emailRelaxed(String f) {
   final c = f.indexOf(':');
   final value = f
       .substring(c + 1)
@@ -89,7 +89,7 @@ String _relaxed(String f) {
 /// checks. Throws [EmailDnsUnavailable] when a key could not be asked for.
 Future<bool> emailDkimPasses((String, String, EmailDns) job) async {
   final (path, org, dns) = job;
-  final h = await _head(path);
+  final h = await emailHeadOf(path);
   if (h == null) return false;
   final (fields, bodyAt) = h;
   var tried = 0;
@@ -110,7 +110,7 @@ Future<bool> emailDkimPasses((String, String, EmailDns) job) async {
     final names = (t['h'] ?? '').toLowerCase().split(':');
     if (!names.contains('from')) continue;
     final canon = (t['c'] ?? 'simple/simple').toLowerCase().split('/');
-    final body = await _bodyHash(path, bodyAt,
+    final body = await emailBodyHash(path, bodyAt,
         relaxed: canon.length > 1 && canon[1] == 'relaxed');
     if (base64.encode(body) != t['bh']) continue;
     final key = await _key(dns, '${t['s']}._domainkey.$d');
@@ -124,7 +124,7 @@ Future<bool> emailDkimPasses((String, String, EmailDns) job) async {
 
 bool _signed(List<String> fields, int sig, List<String> names, bool relaxed,
     String b, RSAPublicKey key) {
-  String canon(String f) => relaxed ? _relaxed(f) : f;
+  String canon(String f) => relaxed ? emailRelaxed(f) : f;
   final out = StringBuffer();
   final used = <int>{sig};
   for (final n in names) {
@@ -199,7 +199,7 @@ Future<RSAPublicKey?> _key(EmailDns dns, String name) async {
 
 /// SHA-256 of the body from [start], as signed: `simple` or `relaxed`
 /// (RFC 6376 3.4.3, 3.4.4).
-Future<List<int>> _bodyHash(String path, int start,
+Future<List<int>> emailBodyHash(String path, int start,
     {required bool relaxed}) async {
   final digest = DigestSink();
   final hash = crypto.sha256.startChunkedConversion(digest);

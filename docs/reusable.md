@@ -2127,3 +2127,6 @@ is the read side; `ReleaseAsset.signedWire` carries the proof along.
   known yet is read again on `XprsGroups.changes`. The shape for any check
   that depends on state another service learns later: remember the refusal,
   listen once, retry on the event.
+- `EmailDkimKey` (`email_dkim_key_io.dart`): the key mail is signed with, made
+  once, and its DNS record; `EmailOutbound` signs for every name whose DNS
+  publishes it. `DesecDns.setTxt`: a TXT record in the keeper zone.

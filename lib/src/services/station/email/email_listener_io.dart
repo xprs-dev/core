@@ -38,6 +38,7 @@ import '../../xprs/xprs_publisher.dart';
 import '../../xprs/xprs_receipt.dart';
 import 'email_address.dart';
 import 'email_dkim_io.dart';
+import 'email_dkim_key_io.dart';
 import 'email_dns_io.dart';
 import 'email_limits.dart';
 import 'email_outbound_io.dart';
@@ -86,6 +87,13 @@ class XprsEmailGateway {
 
   /// The server mail to other domains goes through; their own when null.
   final EmailRelay? relay;
+
+  /// Names of this station mail may also be signed for (its public name).
+  List<String> Function() stationNames = () => const [];
+
+  /// The key mail is signed with, once made; its DNS record is what a
+  /// domain publishes (`/api/email`, `dkim`).
+  EmailDkimKey? dkim;
 
   /// What one callsign, sender or address may move (email_limits.dart).
   final EmailLimits limits;
@@ -171,7 +179,9 @@ class XprsEmailGateway {
     await Directory(spoolDir).create(recursive: true);
     // A spool left by a stop in the middle of a mail is not a mail.
     await for (final f in Directory(spoolDir).list()) {
-      if (f is File && f.path != _writtenPath && f.path != _limitsPath) {
+      if (f is File && f.path != _writtenPath &&
+          f.path != _limitsPath &&
+          f.path != _dkimPath) {
         await f.delete().catchError((_) => f);
       } else if (f is Directory && f.path != _queueDir) {
         await f.delete(recursive: true).catchError((_) => f);
@@ -180,10 +190,13 @@ class XprsEmailGateway {
     await _loadWritten();
     await _loadLimits();
     if (send == 'on') {
+      final key = dkim ??= await EmailDkimKey.open(_dkimPath);
       final o = outbound ??= EmailOutbound(
           dir: _queueDir,
           hostname: hostname ?? domains.first,
           relay: relay,
+          dkim: key,
+          signFor: () => stationNames(),
           dns: dns,
           failed: (m, why) => _notDelivered(m.writer, m.from, m.to, why));
       await o.start();
@@ -409,6 +422,7 @@ class XprsEmailGateway {
 
   String get _limitsPath => '$spoolDir/limits.json';
   String get _queueDir => '$spoolDir/queue';
+  String get _dkimPath => '$spoolDir/dkim.json';
   Timer? _limitsSave;
 
   /// Written once, a while after the first change of a burst.
@@ -645,6 +659,12 @@ class XprsEmailGateway {
         'gateway_key': keyFor(name) ?? '',
         'receive': true,
         'send': send,
+        // Public by nature: what each domain puts in its DNS.
+        if (dkim != null)
+          'dkim': {
+            'name': EmailDkimKey.recordName(domains.first),
+            'txt': dkim!.record,
+          },
       });
     }
     if (!path.startsWith('/api/email/')) return false;

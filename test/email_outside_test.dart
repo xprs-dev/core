@@ -12,6 +12,7 @@ import 'package:pointycastle/export.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/station/email/email_dkim_io.dart';
+import 'package:xprs_core/src/services/station/email/email_dkim_key_io.dart';
 import 'package:xprs_core/src/services/station/email/email_dns_io.dart';
 import 'package:xprs_core/src/services/station/email/email_limits.dart';
 import 'package:xprs_core/src/services/station/email/email_listener_io.dart';
@@ -214,7 +215,7 @@ void main() {
           domain: 'xprs.chat');
       expect(
           h,
-          'From: x1me@xprs.chat\r\nTo: a@example.org\r\n'
+          'From: <x1me@xprs.chat>\r\nTo: <a@example.org>\r\n'
           'Message-ID: <k1@xprs.chat>\r\nMIME-Version: 1.0\r\n'
           'Subject: Hi\r\n there\r\nContent-Type: text/plain\r\n\r\n');
     });
@@ -329,6 +330,41 @@ void main() {
       expect(out.sent, 1);
       expect(got.toString(), contains('Subject: Hi'));
       await s.close();
+    });
+
+    test('signed for the names whose DNS has the key, and it checks', () async {
+      final key = await EmailDkimKey.open('${tmp.path}/dkim.json');
+      final again = await EmailDkimKey.open('${tmp.path}/dkim.json');
+      expect(again.record, key.record, reason: 'made once');
+      expect((await File('${tmp.path}/dkim.json').stat()).modeString(),
+          'rw-------');
+      final dns = _Dns(t: {
+        'xprs._domainkey.x3n5k5.xprs.dev': [key.record],
+        'xprs._domainkey.xprs.chat': ['v=DKIM1; k=rsa; p=b3RoZXI='],
+      }, m: {'example.org': [(10, 'mx.example.org')]},
+          addr: {'mx.example.org': ['127.0.0.1']});
+      final mta = await _Mta.start();
+      out = EmailOutbound(
+          dir: '${tmp.path}/queue', hostname: 'mail.xprs.chat',
+          mxPort: mta.server.port, publicOnly: false, nowMs: () => now,
+          dkim: key, signFor: () => ['x3n5k5.xprs.dev'], dns: dns,
+          failed: (_, _) async {});
+      await out.start();
+      final p = await mail('One\n.two  \r\n\r\nthree\r\n\r\n\r\n');
+      await out.add(p, id: 'k1', writer: 'X1ME', from: 'x1me@xprs.chat',
+          to: 'a@example.org');
+      await out.settled();
+      final got = mta.mails.single;
+      expect('DKIM-Signature'.allMatches(got).length, 1,
+          reason: 'not for xprs.chat, whose record is another key');
+      expect(got, contains('d=x3n5k5.xprs.dev; s=xprs'));
+      // As a receiver has it: the doubled dots taken off again.
+      final plain = '$got\r\n'.replaceAll('\r\n..', '\r\n.');
+      final rec = '${tmp.path}/received.eml';
+      await File(rec).writeAsString(plain);
+      expect(await emailDkimPasses((rec, 'xprs.dev', dns)), isTrue);
+      await File(rec).writeAsString(plain.replaceFirst('One', 'Two'));
+      expect(await emailDkimPasses((rec, 'xprs.dev', dns)), isFalse);
     });
 
     test('refused for good: the writer hears why', () async {

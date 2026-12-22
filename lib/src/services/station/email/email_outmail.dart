@@ -38,8 +38,9 @@ String emailOutHead(String head,
   }
   final seen = <String>{};
   final out = StringBuffer()
-    ..write('From: $from\r\n')
-    ..write('To: $to\r\n')
+    // In brackets: a bare address in `To:` counts as spam with some filters.
+    ..write('From: <$from>\r\n')
+    ..write('To: <$to>\r\n')
     ..write('Message-ID: <$id@$domain>\r\n')
     ..write('MIME-Version: 1.0\r\n');
   for (final f in fields) {
@@ -57,6 +58,9 @@ String emailOutHead(String head,
 /// lets a mail carry a hidden end and a second, forged mail after it (SMTP
 /// smuggling).
 class EmailDotStuffer {
+  /// [dots] false only makes the line breaks whole.
+  EmailDotStuffer({this.dots = true});
+  final bool dots;
   bool _start = true;
   bool _cr = false;
 
@@ -75,7 +79,7 @@ class EmailDotStuffer {
         _start = true;
         continue;
       }
-      if (_start && c == 0x2e) out.add(0x2e);
+      if (dots && _start && c == 0x2e) out.add(0x2e);
       _start = false;
       out.add(c);
     }
