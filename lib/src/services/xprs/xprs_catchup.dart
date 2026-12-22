@@ -427,6 +427,17 @@ class XprsCatchup {
   /// came one per ten minutes (2026-12-22).
   final Set<String> _urgentPaging = {};
 
+  /// When each group was last opened or joined ([askNow]): its pages are
+  /// asked for somebody looking at it for [pagingFor] after, though its
+  /// urgent round ([_urgent]) ends once every archive was asked once.
+  final Map<String, int> _openedAtMs = {};
+  static const Duration pagingFor = Duration(minutes: 15);
+
+  bool _looking(String group, int now) =>
+      _urgent.contains(group) ||
+      now - (_openedAtMs[group] ?? -pagingFor.inMilliseconds * 2) <
+          pagingFor.inMilliseconds;
+
   /// Ask for [group]'s history now: somebody joined it or opened it to read,
   /// and is looking at an empty room.
   void askNow(String group) {
@@ -435,6 +446,9 @@ class XprsCatchup {
     // Its folders (10.2) are drawn under it, kept where it is, and asked
     // with it: behind an urgent group, nothing else is asked.
     for (final x in [g, ...XprsGroups.instance.foldersUnder([g])]) {
+      _openedAtMs.remove(x);
+      if (_openedAtMs.length >= 64) _openedAtMs.remove(_openedAtMs.keys.first);
+      _openedAtMs[x] = nowMs();
       _urgent.add(x);
       _followAskedAtMs.remove(x);
       _followAskedAtMs.removeWhere((k, _) => k.startsWith('$x@'));
@@ -696,6 +710,7 @@ class XprsCatchup {
     _namesAnswered.clear();
     _urgent.clear();
     _urgentPaging.clear();
+    _openedAtMs.clear();
     followAsks = followRows = followRefused = 0;
   }
 
@@ -1975,7 +1990,7 @@ class XprsCatchup {
       _followPending.remove(_followPending.keys.first);
     }
     _followPending[id] = _FollowAsk(archiver, station, now, group || me,
-        group && (_urgent.contains(station) || _urgentPaging.contains(k)));
+        group && (_looking(station, now) || _urgentPaging.contains(k)));
     if (names) _namesAnswered.remove(k);
     _followAskedAtMs[k] = now;
     _followArchiverAtMs[archiver] = now;
