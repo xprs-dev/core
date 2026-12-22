@@ -145,6 +145,17 @@ void main() {
         ask(b.callsign, {'op': 'rename', 'group': folder, 'nick': 'News and happenings'})['ok'],
         isTrue);
     expect(XprsGroups.instance.nickOf(folder), 'News_and_happenings');
+    // Kept in this station's archive as its own, so a start reads the new
+    // name back (it was aired and kept nowhere: n5, 2026-12-22).
+    await pumpEventQueue();
+    XprsArchive.instance.flush();
+    expect(
+        [
+          for (final r in XprsArchive.instance
+              .query(types: const ['identity'], from: folder, limit: 8))
+            XprsPacket.parse('${r['wire']}')!['nick'],
+        ],
+        contains('News_and_happenings'));
     // A folder replaced: out of its group's listing (a later second than
     // its listing, as acts are ordered by time).
     await Future<void>.delayed(const Duration(milliseconds: 1100));

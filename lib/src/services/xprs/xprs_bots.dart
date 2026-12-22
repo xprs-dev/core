@@ -350,6 +350,17 @@ class XprsBots {
   /// funnel asks this for every packet with an `X2` in `d:`.
   bool runs(String call) => _bots[_norm(call)]?.on ?? false;
 
+  /// Is [npub] the key of a bot of ours? A group a bot administers signs
+  /// its identity with it (`k:`, XPRS.md 10.1), under the group's callsign.
+  bool ownsKey(String npub) {
+    final k = npub.trim();
+    if (k.isEmpty) return false;
+    for (final b in _bots.values) {
+      if (b.npub == k) return true;
+    }
+    return false;
+  }
+
   /// The key a wire from [from] is signed with, or null when [from] is not
   /// a running bot of ours.
   BigInt? scalarFor(String from) {

@@ -2554,14 +2554,20 @@ class XprsPublisher {
     // invitation, both screens agreed, and after a restart it was back to
     // `invited` while the admin still had it as a member, because the one
     // station that had to keep that consent was the one that gave it.
+    // A bot here is a signer of ours too (3.3): its group acts, and the
+    // identity of a group it administers (renames, folders), were aired and
+    // kept nowhere, so after a start the group had its founding name again
+    // (n5, 2026-12-22).
     final ours = !verbatim ||
         XprsGroups.instance.administers(from) ||
+        XprsBots.instance.isOurs(from) ||
+        (from.startsWith('X5') && XprsBots.instance.ownsKey(p['k'] ?? '')) ||
         from ==
             NostrCrypto.bareCallsign(XprsArchive.instance.selfCallsign)
                 .toUpperCase();
-    if (ours && took != null) {
-      if (!datagram) XprsIngest.own(wire, bearer: took);
-    }
+    // Filed whatever carried it, or nothing did, as a split post's parts
+    // are: a group rename aired while no bearer was up was otherwise lost.
+    if (ours && !datagram) XprsIngest.own(wire, bearer: took ?? 'none');
     // And the same copy to our archivers that a status gets. A status has its
     // own fan-out and was the only publication being deposited, which made the
     // rule an accident of which function aired it rather than what XPRS.md 12
