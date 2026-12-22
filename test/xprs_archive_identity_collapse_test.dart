@@ -4,9 +4,16 @@
 // identity was deleted as it was filed, so no reader could reach a holder by
 // it (bench 2026-12-08). One row per idtype, the newest, is kept.
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:hex/hex.dart';
+import 'package:reticulum/reticulum.dart';
 
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
+import 'package:xprs_core/src/services/xprs/xprs_group_act.dart';
+import 'package:xprs_core/src/services/xprs/xprs_group_chain.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
 void main() {
@@ -69,5 +76,40 @@ void main() {
     expect(wires.where((w) => w.contains('uplink:wifi')), hasLength(1));
     expect(wires.where((w) => w.contains('11:20:00')), isEmpty,
         reason: 'it held nothing the others do not');
+  });
+
+  test("a group's founding outlives its renames", () {
+    // Each folder of Embaixada lost its founding to its first rename: the
+    // rename carries k: and nick:, which covered every field the founding
+    // had, so no reader but the founder's own archive could verify the
+    // folder (2026-12-22).
+    a.init('${dir.path}/c.zx');
+    final r = Random(7);
+    var d = BigInt.zero;
+    for (var i = 0; i < 31; i++) {
+      d = (d << 8) | BigInt.from(r.nextInt(256));
+    }
+    d += BigInt.one;
+    final pub = Uint8List.fromList(XprsCrypto.publicKeyXOnly(d));
+    final npub = NostrCrypto.encodeNpub(HEX.encode(pub));
+    final f = XprsGroupAct.found(
+        npub: npub, scalar: d, hold: const ['X3N5K5'], nick: 'Folder')!;
+    expect(xprsIsFounding(f), isTrue);
+    final g = f['f']!;
+    a.admit(f, bearer: 'lan', nowMs: now);
+    for (final n in ['Cryptos', 'Cryptos and coins']) {
+      final at = now + 60000 * n.length;
+      final p = XprsGroupAct.named(
+          group: g, npub: npub, scalar: d, nick: n, nowMs: at)!;
+      a.admit(p, bearer: 'lan', nowMs: at);
+    }
+    a.flush();
+    final wires = [
+      for (final r in a.query(only: g, types: const ['identity'])) '${r['wire']}'
+    ];
+    expect(wires.where((w) => xprsIsFounding(XprsPacket.parse(w)!)),
+        hasLength(1), reason: wires.join(' | '));
+    expect(wires.where((w) => w.contains('nick:Cryptos_and_coins')),
+        hasLength(1));
   });
 }

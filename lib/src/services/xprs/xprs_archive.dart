@@ -37,6 +37,7 @@ import 'xprs_archive_policy.dart';
 import 'xprs_archiver_access.dart';
 import 'xprs_archive_writer.dart';
 import 'xprs_directory.dart' show XprsDirectoryEntry, kXprsServiceFragments;
+import 'xprs_group_chain.dart' show xprsIsFounding;
 import 'xprs_packet.dart';
 import 'xprs_parts.dart';
 import 'xprs_presence.dart';
@@ -1952,6 +1953,12 @@ class XprsArchive {
     final coveredAny = <String>{};
     for (final r in rows) {
       final p = XprsPacket.parse(r['wire'] as String? ?? '');
+      // A group's founding is the root of its chain (10.1): its key, its
+      // archives and the first admin, which nothing later repeats. Never
+      // covered by a newer identity: a rename carries `k:` and `nick:`, and
+      // each folder of Embaixada lost its founding to its first rename, and
+      // with it every reader but n5 (2026-12-22).
+      if (p != null && xprsIsFounding(p)) continue;
       final fields = <String>{
         for (final f in _identityFields)
           if (p != null && p.has(f)) f,

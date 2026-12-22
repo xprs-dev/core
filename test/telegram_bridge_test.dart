@@ -590,6 +590,32 @@ void main() {
       expect(asks().length, 2);
     });
 
+    // A folder made before Telegram said its title is "Topic <n>"; the
+    // person whose account sees the title has it corrected, with nobody
+    // asked (2026-12-22).
+    test('a folder named otherwise than its topic is said again, to be renamed',
+        () {
+      final karma = TestPerson('X2KARM');
+      final g = TestGroup.found(karma, nowMs: now - 3600000, ours: true);
+      states(karma, g.call, 'TG1234567890H');
+      final old = TestGroup.found(karma,
+          nick: 'Topic 57', nowMs: now - 3500000, ours: true);
+      states(karma, old.call, 'TG1234567890H57');
+      final same = TestGroup.found(karma,
+          nick: 'Logistics and food', nowMs: now - 3400000, ours: true);
+      states(karma, same.call, 'TG1234567890H88');
+      final tg = XprsTelegram();
+      tg.debugTopics('ch1234567890', {
+        1: 'General',
+        57: 'Antennas',
+        88: 'Logistics and food',
+      });
+      final a = asks();
+      expect(a.map((p) => p['arg']), ['TG1234567890H57'],
+          reason: 'not the folder whose name is the topic');
+      expect(a.single['m'], 'Antennas');
+    });
+
     test('nothing is said when no X5 states the group, or a person runs it',
         () {
       final tg = XprsTelegram();

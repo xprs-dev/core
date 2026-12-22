@@ -63,6 +63,7 @@ import '../../receive/wapp_delivery.dart';
 import '../../people/xprs_people.dart';
 import '../../xprs/xprs_carried.dart';
 import '../../xprs/xprs_command_courier.dart';
+import '../../xprs/xprs_group_act.dart' show xprsGroupName;
 import '../../xprs/xprs_groups.dart';
 import '../../xprs/xprs_archive.dart';
 import '../../xprs/xprs_publisher.dart';
@@ -1133,7 +1134,8 @@ class XprsTelegram {
     }
   }
 
-  /// The topics of group [key] that have no folder yet, said to the bot
+  /// The topics of group [key] that have no folder yet, or whose folder is
+  /// named otherwise than the topic, said to the bot
   /// that is the gateway of the X5 stating the group (its admin, an X2):
   /// `cmd:ztopic arg:<topic address> m:<title>`, one each, through the
   /// command courier. The gateway checks with Telegram that our linked
@@ -1155,9 +1157,17 @@ class XprsTelegram {
       if (sent >= offerBatch) break;
       if (e.key == 1) continue; // General is the group itself
       final call = telegramCallOf(key, topic: e.key);
-      if (call == null ||
-          groups.statingGroup(XprsIdType.telegram, call) != null) {
-        continue;
+      if (call == null) continue;
+      final title = e.value.replaceAll(RegExp(r'\s+'), ' ').trim();
+      // A folder already there is offered again only when its name is not
+      // the topic's: the gateway renames it (a folder made before its title
+      // was known is called "Topic <n>").
+      final folder = groups.statingGroup(XprsIdType.telegram, call);
+      if (folder != null) {
+        final nick = groups.nickOf(folder);
+        if (nick.isEmpty || title.isEmpty || nick == xprsGroupName(title)) {
+          continue;
+        }
       }
       final at = _offered[call];
       if (at != null && now - at < offerAgainMs) continue;
@@ -1168,7 +1178,7 @@ class XprsTelegram {
         'ts': xprsNowTs(now),
         'cmd': 'ztopic',
         'arg': call,
-        'm': e.value.replaceAll(RegExp(r'\s+'), ' ').trim(),
+        'm': title,
       });
       if (!p.fits || !XprsCommandCourier.instance.send(p.encode())) continue;
       _offered[call] = now;

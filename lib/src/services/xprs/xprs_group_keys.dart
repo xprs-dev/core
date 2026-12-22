@@ -203,6 +203,16 @@ class XprsGroupKeys {
     return [for (final r in rows) (r['wire'] ?? '').toString()];
   }
 
+  /// The oldest [limit] packets of [callsign]'s record: its founding is the
+  /// first (10.1), without reading the whole record.
+  List<String> firstOf(String callsign, {int limit = 8}) {
+    final rows = _db?.select(
+        'SELECT wire FROM xprs_group_acts WHERE callsign = ? ORDER BY ts ASC LIMIT ?',
+        [callsign.trim().toUpperCase(), limit]);
+    if (rows == null) return const [];
+    return [for (final r in rows) (r['wire'] ?? '').toString()];
+  }
+
   /// Every X5 group this station keeps a record for.
   List<String> followedGroups() {
     final rows = _db?.select(

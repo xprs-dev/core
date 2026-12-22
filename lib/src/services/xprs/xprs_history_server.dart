@@ -41,6 +41,8 @@ import 'xprs_group_read.dart';
 import 'xprs_group_index.dart' show xprsIsOpenGroupName;
 import 'xprs_groups.dart';
 import '../reticulum/rns_service.dart';
+import 'xprs_group_chain.dart' show xprsIsFounding;
+import 'xprs_group_keys.dart';
 import 'xprs_id.dart';
 import 'xprs_ingest.dart';
 import 'xprs_owned_stations.dart';
@@ -743,12 +745,33 @@ class XprsHistoryServer {
       // be checked without them. Served only where the history reached back
       // to it, a fresh reader of Embaixada got eleven acts and no founding,
       // and showed a callsign with nothing in it (2026-12-22).
+      // The founding is taken from the group's record too (XprsGroupKeys),
+      // where it is kept with the acts: an archive that lost it to an older
+      // rule still serves it.
       if (onlyBase.startsWith('X5') && rows.isNotEmpty) {
-        final own = archive.query(
-            from: onlyBase, types: const ['identity'], limit: 4);
-        for (final r in own.reversed) {
-          final w = r['wire'] as String;
-          if (!page.contains(w)) ids.add(w);
+        final seen = <String>{
+          for (final w in page)
+            if (XprsPacket.parse(w) case final q?) xprsIdentifier(q),
+        };
+        void add(String w) {
+          final q = XprsPacket.parse(w);
+          if (q == null || q.type != 'identity' ||
+              (q['f'] ?? '').trim().toUpperCase() != onlyBase) {
+            return;
+          }
+          if (seen.add(xprsIdentifier(q))) ids.add(w);
+        }
+        for (final w in XprsGroupKeys.instance.firstOf(onlyBase)) {
+          final q = XprsPacket.parse(w);
+          if (q != null && xprsIsFounding(q)) {
+            add(w);
+            break;
+          }
+        }
+        for (final r in archive
+            .query(from: onlyBase, types: const ['identity'], limit: 4)
+            .reversed) {
+          add(r['wire'] as String);
         }
       }
       for (final s in signers) {
