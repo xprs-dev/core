@@ -2,27 +2,26 @@
  * TerminalKeys -- the keys an archive keeps, locked, for the people who log
  * in to it from a terminal (app/docs/plan-ssh.md).
  *
- * A person enrols from their phone: the phone seals their nsec under an
- * 8-digit PIN (Argon2id, then AES-256-GCM: [sealWithPin]) and hands the
+ * A person enrols from their phone: the phone seals their nsec under a
+ * password (Argon2id, then AES-256-GCM: [sealWithPassword]) and hands the
  * archive the result. The archive adds its own lock, a pepper that lives
  * outside every store, and keeps the doubly locked blob per callsign. It is
  * never served, aired or handed to another archive.
  *
- * At login the PIN opens it into memory, for as long as a session of that
+ * At login the password opens it into memory, for as long as a session of that
  * person is open; [scalarFor] is then the fourth signer of the publisher,
  * beside the person of the device, the device X3 and the bots. The last
  * session to close wipes it.
  *
- * Guessing is held back by [PinGate], counted per callsign whatever door the
+ * Guessing is held back by [GuessGate], counted per callsign whatever door the
  * guess came through, and kept in the store so a restart forgets nothing.
  *
  * Nothing here knows SSH or Telnet: a door names itself (`ssh`, `telnet`)
- * and the only difference is that Telnet takes a PIN only from people who
+ * and the only difference is that Telnet takes a password only from people who
  * allowed it.
  *
- * People are told "password" everywhere (the login prompts, the app): "PIN"
- * sounds like something a stranger could guess. In the code a PIN is what
- * it is, [pinLength] digits.
+ * A password is [passwordMin] to [passwordMax] printable ASCII characters,
+ * taken exactly as typed ([passwordShaped]).
  */
 import 'dart:convert';
 import 'dart:typed_data';
@@ -38,9 +37,9 @@ import '../../profile/profile_crypto.dart';
 ///
 /// The first [fastTries] failures may follow each other every [fastSpacingMs];
 /// after that one try per [slowEvery]; [lockAfter] failures in a row refuse
-/// every PIN for [lockFor], and then the count starts again. A right PIN
+/// every password for [lockFor], and then the count starts again. A right password
 /// clears it all.
-class PinGate {
+class GuessGate {
   static const int fastTries = 5;
   // The spacing between guesses, not a clock: nothing ticks on it.
   static const int fastSpacingMs = 2000;
@@ -52,9 +51,9 @@ class PinGate {
   final int lastMs;
   final int lockedUntilMs;
 
-  const PinGate({this.fails = 0, this.lastMs = 0, this.lockedUntilMs = 0});
+  const GuessGate({this.fails = 0, this.lastMs = 0, this.lockedUntilMs = 0});
 
-  static PinGate fromJson(Map<String, dynamic>? j) => PinGate(
+  static GuessGate fromJson(Map<String, dynamic>? j) => GuessGate(
         fails: (j?['fails'] as num?)?.toInt() ?? 0,
         lastMs: (j?['last'] as num?)?.toInt() ?? 0,
         lockedUntilMs: (j?['until'] as num?)?.toInt() ?? 0,
@@ -75,18 +74,18 @@ class PinGate {
     return next > nowMs ? Duration(milliseconds: next - nowMs) : Duration.zero;
   }
 
-  /// The state after a wrong PIN at [nowMs].
-  PinGate failedAt(int nowMs) {
+  /// The state after a wrong password at [nowMs].
+  GuessGate failedAt(int nowMs) {
     // A lock that has run out starts the count again.
     final base = (lockedUntilMs != 0 && lockedUntilMs <= nowMs) ? 0 : fails;
     final n = base + 1;
     if (n >= lockAfter) {
-      return PinGate(
+      return GuessGate(
           fails: 0,
           lastMs: nowMs,
           lockedUntilMs: nowMs + lockFor.inMilliseconds);
     }
-    return PinGate(fails: n, lastMs: nowMs);
+    return GuessGate(fails: n, lastMs: nowMs);
   }
 
   bool get clear => fails == 0 && lockedUntilMs == 0;
@@ -97,7 +96,7 @@ enum TerminalUnlock {
   /// The key is open for this session.
   opened,
 
-  /// Wrong PIN; counted.
+  /// Wrong password; counted.
   wrong,
 
   /// Not now: [TerminalUnlockResult.wait] says how long.
@@ -106,7 +105,7 @@ enum TerminalUnlock {
   /// Nobody of that callsign enrolled here.
   unknown,
 
-  /// The person did not allow a PIN over this door (Telnet).
+  /// The person did not allow a password over this door (Telnet).
   doorClosed,
 
   /// Not eight digits: never counted, it cannot be right.
@@ -125,11 +124,11 @@ class TerminalEntry {
   final String callsign;
   final String npub;
 
-  /// The outer box: the pepper lock over the phone-made PIN box.
+  /// The outer box: the pepper lock over the phone-made password box.
   final GcmBox outer;
   final List<String> sshKeys;
   final bool telnet;
-  final PinGate gate;
+  final GuessGate gate;
 
   const TerminalEntry({
     required this.callsign,
@@ -137,10 +136,10 @@ class TerminalEntry {
     required this.outer,
     this.sshKeys = const [],
     this.telnet = false,
-    this.gate = const PinGate(),
+    this.gate = const GuessGate(),
   });
 
-  TerminalEntry withGate(PinGate g) => TerminalEntry(
+  TerminalEntry withGate(GuessGate g) => TerminalEntry(
       callsign: callsign,
       npub: npub,
       outer: outer,
@@ -165,7 +164,7 @@ class TerminalEntry {
         outer: GcmBox.fromJson((j['outer'] as Map).cast<String, dynamic>()),
         sshKeys: [for (final k in (j['ssh'] as List? ?? const [])) '$k'],
         telnet: j['telnet'] == true,
-        gate: PinGate.fromJson((j['gate'] as Map?)?.cast<String, dynamic>()),
+        gate: GuessGate.fromJson((j['gate'] as Map?)?.cast<String, dynamic>()),
       );
     } catch (_) {
       return null;
@@ -180,7 +179,7 @@ class TerminalKeys {
   /// For tests: a fresh instance with its own store and clock.
   TerminalKeys.forTest();
 
-  static const int pinLength = 8;
+  static const int passwordMin = 8, passwordMax = 64;
   static const String _pepperInfo = 'xprs-terminal-v1:';
 
   /// The store, one JSON entry per callsign. Wired by the host to a zx
@@ -197,14 +196,14 @@ class TerminalKeys {
 
   /// Argon2id on an isolate of its own, on both ends: it takes seconds on a
   /// phone, whose main isolate draws the screen (performance.md 8.1).
-  static Future<Uint8List> slowKey(String pin, Uint8List salt) =>
+  static Future<Uint8List> slowKey(String password, Uint8List salt) =>
       offThread<List<Object>, Uint8List>(
           (a) => ProfileCrypto.deriveKekPw(a[0] as String, a[1] as Uint8List),
-          [pin, salt],
-          debugLabel: 'terminal-pin');
+          [password, salt],
+          debugLabel: 'terminal-password');
 
   /// The host may replace it in tests with something faster.
-  Future<Uint8List> Function(String pin, Uint8List salt) derive = slowKey;
+  Future<Uint8List> Function(String password, Uint8List salt) derive = slowKey;
 
   final Map<String, BigInt> _open = {};
   final Map<String, int> _sessions = {};
@@ -213,16 +212,21 @@ class TerminalKeys {
   static String norm(String c) =>
       NostrCrypto.bareCallsign(c).trim().toUpperCase();
 
-  static bool pinShaped(String pin) =>
-      pin.length == pinLength && RegExp(r'^[0-9]+$').hasMatch(pin);
+  /// Printable ASCII only: it can be typed on any keyboard, and every client
+  /// sends it as the same bytes. Spaces count, also at the ends.
+  static bool passwordShaped(String p) =>
+      p.length >= passwordMin &&
+      p.length <= passwordMax &&
+      p.codeUnits.every((c) => c >= 0x20 && c <= 0x7e);
 
-  /// The phone half of enrolment: [nsec] sealed under [pin]. The archive
+  /// The phone half of enrolment: [nsec] sealed under [password]. The archive
   /// never sees either; it receives this map.
-  static Future<Map<String, dynamic>> sealWithPin(String nsec, String pin,
+  static Future<Map<String, dynamic>> sealWithPassword(
+      String nsec, String password,
       {Future<Uint8List> Function(String, Uint8List)? derive}) async {
-    if (!pinShaped(pin)) throw ArgumentError('PIN must be $pinLength digits');
+    if (!passwordShaped(password)) throw ArgumentError('not a password');
     final salt = ProfileCrypto.randomBytes(ProfileCrypto.saltLength);
-    final k = await (derive ?? slowKey)(pin, salt);
+    final k = await (derive ?? slowKey)(password, salt);
     final box = _seal(Uint8List.fromList(utf8.encode(nsec)), k);
     return {'salt': base64Encode(salt), 'box': box.toJson()};
   }
@@ -298,10 +302,10 @@ class TerminalKeys {
     }
   }
 
-  /// The archive half of enrolment: [sealed] as [sealWithPin] made it, for
-  /// the person whose key is [npub]. Replaces an earlier entry (a new PIN,
+  /// The archive half of enrolment: [sealed] as [sealWithPassword] made it, for
+  /// the person whose key is [npub]. Replaces an earlier entry (a new password,
   /// other SSH keys) and keeps nothing of it but the guess count, so a new
-  /// PIN is no way round a lock. False when the host has no pepper.
+  /// password is no way round a lock. False when the host has no pepper.
   bool enrol(String callsign, String npub, Map<String, dynamic> sealed,
       {List<String> sshKeys = const [], bool telnet = false}) {
     final c = norm(callsign);
@@ -318,7 +322,7 @@ class TerminalKeys {
                 outer: outer,
                 sshKeys: sshKeys,
                 telnet: telnet,
-                gate: before?.gate ?? const PinGate())
+                gate: before?.gate ?? const GuessGate())
             .toJson());
     return true;
   }
@@ -345,9 +349,9 @@ class TerminalKeys {
     return parts.length >= 2 ? '${parts[0]} ${parts[1]}' : null;
   }
 
-  /// Try [pin] for [callsign] through [door]. Opens the key for one more
+  /// Try [password] for [callsign] through [door]. Opens the key for one more
   /// session when right.
-  Future<TerminalUnlockResult> unlock(String callsign, String pin,
+  Future<TerminalUnlockResult> unlock(String callsign, String password,
       {required String door}) async {
     final c = norm(callsign);
     final e = entry(c);
@@ -355,7 +359,7 @@ class TerminalKeys {
     if (door == 'telnet' && !e.telnet) {
       return const TerminalUnlockResult(TerminalUnlock.doorClosed);
     }
-    if (!pinShaped(pin)) {
+    if (!passwordShaped(password)) {
       return const TerminalUnlockResult(TerminalUnlock.malformed);
     }
     final now = nowMs();
@@ -366,16 +370,16 @@ class TerminalKeys {
       return TerminalUnlockResult(TerminalUnlock.wait,
           wait > Duration.zero
               ? wait
-              : const Duration(milliseconds: PinGate.fastSpacingMs));
+              : const Duration(milliseconds: GuessGate.fastSpacingMs));
     }
     _trying.add(c);
     try {
-      final nsec = await _openWith(e, pin);
+      final nsec = await _openWith(e, password);
       if (nsec == null) {
         write(c, e.withGate(e.gate.failedAt(now)).toJson());
         return const TerminalUnlockResult(TerminalUnlock.wrong);
       }
-      if (!e.gate.clear) write(c, e.withGate(const PinGate()).toJson());
+      if (!e.gate.clear) write(c, e.withGate(const GuessGate()).toJson());
       final d = _scalarOf(nsec);
       if (d == null) return const TerminalUnlockResult(TerminalUnlock.wrong);
       _open[c] = d;
@@ -386,7 +390,7 @@ class TerminalKeys {
     }
   }
 
-  Future<String?> _openWith(TerminalEntry e, String pin) async {
+  Future<String?> _openWith(TerminalEntry e, String password) async {
     final k = _pepperKey(e.callsign);
     if (k == null) return null;
     try {
@@ -395,7 +399,7 @@ class TerminalKeys {
       final salt = base64Decode(inner['salt'] as String);
       final box =
           GcmBox.fromJson((inner['box'] as Map).cast<String, dynamic>());
-      final pk = await derive(pin, Uint8List.fromList(salt));
+      final pk = await derive(password, Uint8List.fromList(salt));
       final nsec = utf8.decode(_open1(box, pk));
       // The key must be the one the person enrolled with.
       if (NostrKeyGenerator.derivePublicKey(nsec) != e.npub) return null;
@@ -440,6 +444,6 @@ class TerminalKeys {
   void lift(String callsign) {
     final c = norm(callsign);
     final e = entry(c);
-    if (e != null && !e.gate.clear) write(c, e.withGate(const PinGate()).toJson());
+    if (e != null && !e.gate.clear) write(c, e.withGate(const GuessGate()).toJson());
   }
 }

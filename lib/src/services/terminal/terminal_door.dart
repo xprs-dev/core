@@ -71,7 +71,7 @@ class TerminalDoor {
   }
 
   /// Somebody not enrolled or not allowed is told what a wrong password is
-  /// told. A refusal is held back for as long as [PinGate] refuses the next
+  /// told. A refusal is held back for as long as [GuessGate] refuses the next
   /// try, as sshd and login do: somebody who mistyped and types again at
   /// once is then never refused with the right password.
   Future<TerminalUnlockResult> _try(
@@ -84,7 +84,7 @@ class TerminalDoor {
       case TerminalUnlock.unknown:
       case TerminalUnlock.malformed:
         await Future<void>.delayed(
-            const Duration(milliseconds: PinGate.fastSpacingMs));
+            const Duration(milliseconds: GuessGate.fastSpacingMs));
       case TerminalUnlock.opened:
       case TerminalUnlock.doorClosed:
       case TerminalUnlock.wait:
@@ -133,7 +133,7 @@ class TerminalDoor {
         final user = TerminalKeys.norm(name);
         if (user.isEmpty) return;
         final password = await login.askSecret('Password: ');
-        final r = await _try(user, password.trim(), 'telnet');
+        final r = await _try(user, password, 'telnet');
         if (!r.ok) {
           c.writeText('${why(r, wrong: 'Login incorrect')}\r\n\r\n');
           if (++tries >= telnetTries) c.close();
@@ -183,7 +183,7 @@ class TerminalDoor {
       extra: {
         'unlock': (sh, _) async {
           if (open) return sh.say('Your key is open for this session.\n');
-          final password = (await sh.line.askSecret('Password: ')).trim();
+          final password = await sh.line.askSecret('Password: ');
           if (password.isEmpty) return;
           final r = await _try(user, password, door);
           if (!r.ok) return sh.say('${why(r, wrong: 'Wrong password.')}\n');

@@ -47,7 +47,7 @@ class Machine {
       admits: (_) => true,
       owners: () => [if (person != null) person!.call],
       seal: (nsec, pin) =>
-          TerminalKeys.sealWithPin(nsec, pin, derive: fastDerive),
+          TerminalKeys.sealWithPassword(nsec, pin, derive: fastDerive),
     );
   }
   final String dir, call;
@@ -139,19 +139,19 @@ void main() {
     final m = Machine('${dir.path}/t', 'X3PHONE', person: me);
     final port = await freePort();
     await m.t.act({'action': 'terminal.telnet', 'on': true, 'port': port});
-    expect(await m.t.act({'action': 'terminal.enrol', 'pin': '1234'}),
-        'the password is 8 digits');
+    expect(await m.t.act({'action': 'terminal.enrol', 'password': '1234'}),
+        startsWith('the password is 8 to 64'));
     expect(
         await m.t.act({
           'action': 'terminal.enrol',
-          'pin': '24681357',
+          'password': '24681357',
           'ssh_keys': 'not a key',
         }),
         'not an SSH key we take');
     expect(
         await m.t.act({
           'action': 'terminal.enrol',
-          'pin': '24681357',
+          'password': '24681357',
           'ssh_keys': sshLine,
           'telnet': true,
         }),
@@ -189,7 +189,7 @@ void main() {
     final m = Machine('${dir.path}/t', 'X3PHONE', person: me);
     final port = await freePort();
     await m.t.act({'action': 'terminal.telnet', 'on': true, 'port': port});
-    await m.t.act({'action': 'terminal.enrol', 'pin': '24681357'});
+    await m.t.act({'action': 'terminal.enrol', 'password': '24681357'});
     final s = await Socket.connect('127.0.0.1', port);
     final out = BytesBuilder();
     final done = Completer<void>();
@@ -246,7 +246,7 @@ void main() {
         await phone.t.act({
           'action': 'terminal.enrol',
           'archive': 'x3server',
-          'pin': '24681357',
+          'password': '24681357',
           'ssh_keys': sshLine,
         }),
         isNull);
@@ -284,7 +284,7 @@ void main() {
         Uint8List.fromList(HEX.decode(NostrCrypto.decodeNpub(me.npub)));
     final good = {
       'action': 'enrol',
-      'sealed': await TerminalKeys.sealWithPin(me.nsec, '24681357',
+      'sealed': await TerminalKeys.sealWithPassword(me.nsec, '24681357',
           derive: fastDerive),
       'ssh_keys': <String>[],
     };

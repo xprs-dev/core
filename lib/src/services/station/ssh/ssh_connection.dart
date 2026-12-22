@@ -741,7 +741,7 @@ class SshConnection implements DoorConnection {
     if (method == 'password' && door.password != null) {
       // TRUE asks to change the password, which is done from the app.
       if (r.boolean()) return _failure();
-      final v = await door.password!(user, r.text().trim());
+      final v = await door.password!(user, r.text());
       if (v.ok) {
         // Gone while it was being checked: what it opened is closed.
         if (_closed) {

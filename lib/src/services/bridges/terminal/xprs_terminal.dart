@@ -5,12 +5,12 @@
  *
  *   the owner   SSH and Telnet on or off, their ports, who may log in
  *   the person  terminal access to this device or to another archive: their
- *               key sealed under a PIN here ([TerminalKeys.sealWithPin]) and
+ *               key sealed under a password here ([TerminalKeys.sealWithPassword]) and
  *               handed over a visit, the encrypted Reticulum link on which
  *               the archive proved its callsign and the person theirs
  *   the archive [serve]: takes it, over such a link only
  *
- * Neither the PIN nor the opened key ever leaves the device that made them.
+ * Neither the password nor the opened key ever leaves the device that made them.
  */
 import 'dart:async';
 import 'dart:convert';
@@ -42,9 +42,9 @@ class XprsTerminal {
     this.visit,
     this.admits,
     this.owners,
-    Future<Map<String, dynamic>> Function(String nsec, String pin)? seal,
+    Future<Map<String, dynamic>> Function(String nsec, String password)? seal,
   })  : doors = doors ?? TerminalDoors.instance,
-        _seal = seal ?? TerminalKeys.sealWithPin;
+        _seal = seal ?? TerminalKeys.sealWithPassword;
 
   static final XprsTerminal instance = XprsTerminal();
 
@@ -57,7 +57,8 @@ class XprsTerminal {
   static const int defaultTelnetPort = 2323;
 
   final TerminalDoors doors;
-  final Future<Map<String, dynamic>> Function(String nsec, String pin) _seal;
+  final Future<Map<String, dynamic>> Function(String nsec, String password)
+      _seal;
 
   // The defaults are the running core; tests give their own.
   final KeyValueStore? settings;
@@ -214,7 +215,7 @@ class XprsTerminal {
       case 'terminal.enrol':
         return _enrol(
             '${b['archive'] ?? ''}',
-            '${b['pin'] ?? ''}',
+            '${b['password'] ?? ''}',
             [
               for (final l in '${b['ssh_keys'] ?? ''}'.split('\n'))
                 if (l.trim().isNotEmpty) l.trim()
@@ -248,14 +249,15 @@ class XprsTerminal {
   bool _here(String archive) => archive.isEmpty || archive == deviceCall();
 
   Future<String?> _enrol(
-      String to, String pin, List<String> sshKeys, bool telnet) async {
+      String to, String password, List<String> sshKeys, bool telnet) async {
     final p = _person();
     if (p == null) return 'the profile is locked or has no key';
-    if (!TerminalKeys.pinShaped(pin)) {
-      return 'the password is ${TerminalKeys.pinLength} digits';
+    if (!TerminalKeys.passwordShaped(password)) {
+      return 'the password is ${TerminalKeys.passwordMin} to '
+          '${TerminalKeys.passwordMax} plain letters, digits and symbols';
     }
     final archive = TerminalKeys.norm(to);
-    final sealed = await _seal(p.nsec, pin);
+    final sealed = await _seal(p.nsec, password);
     final fault = TerminalKeys.faultOf(sealed, sshKeys);
     if (fault != null) return fault;
     final row = <String, dynamic>{
@@ -354,7 +356,7 @@ class XprsTerminal {
   }) async {
     (int, Map<String, dynamic>) no(int status, String why) =>
         (status, {'ok': false, 'error': why});
-    // A sealed key and the PIN box in it are worth guessing at: they cross
+    // A sealed key and the password box in it are worth guessing at: they cross
     // an encrypted link to a proven station, never plain HTTP.
     if (!peer.startsWith('rns:')) return no(403, 'only over Reticulum');
     final c = TerminalKeys.norm(call);

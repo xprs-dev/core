@@ -43,6 +43,9 @@ Future<void> until(bool Function() ok) async {
 
 /// SSH into the shell through the whole door: the password or an enrolled key,
 /// the owner list, the prompt and the folders.
+/// What a password may hold: spaces (one at the end), quotes, symbols.
+const secret = r"Two words, 1 'quote' & a $ ~ ";
+
 void main() {
   final hasSsh = File('/usr/bin/ssh').existsSync();
   late Directory dir;
@@ -68,10 +71,10 @@ void main() {
       ..pepper = (() => Uint8List.fromList(List.generate(32, (i) => i * 3)))
       ..derive = fastDerive;
     keys.enrol(call, k.npub,
-        await TerminalKeys.sealWithPin(k.nsec, '13572468', derive: fastDerive),
+        await TerminalKeys.sealWithPassword(k.nsec, secret, derive: fastDerive),
         sshKeys: [pubLine]);
     File('${dir.path}/askpass.sh')
-      ..writeAsStringSync('#!/bin/sh\necho "\$XPRS_TEST_PIN"\n');
+      ..writeAsStringSync('#!/bin/sh\nprintf "%s\\n" "\$XPRS_TEST_PIN"\n');
     await Process.run('chmod', ['700', '${dir.path}/askpass.sh']);
     final door = TerminalDoor(
         keys: keys,
@@ -120,7 +123,7 @@ void main() {
   }, skip: !hasSsh);
 
   test('the password opens the key for the session and closes it after', () async {
-    final r = await ssh('pwd', pin: '13572468');
+    final r = await ssh('pwd', pin: secret);
     expect(r.exitCode, 0, reason: r.stderr.toString());
     expect(r.stdout, contains('/'));
     expect(keys.isOpen(call), isFalse);
@@ -140,7 +143,7 @@ void main() {
       'SSH_ASKPASS': '${dir.path}/askpass.sh',
       'SSH_ASKPASS_REQUIRE': 'force',
       'DISPLAY': ':0',
-      'XPRS_TEST_PIN': '13572468',
+      'XPRS_TEST_PIN': secret,
     });
     await until(() => keys.isOpen(call));
     p.kill();
@@ -157,7 +160,7 @@ void main() {
         '${call.toLowerCase()}@127.0.0.1: '
         'Permission denied (publickey,password).');
     // The refusal took as long as the next try has to wait.
-    final again = await ssh('pwd', pin: '13572468');
+    final again = await ssh('pwd', pin: secret);
     expect(again.exitCode, 0, reason: again.stderr.toString());
     allow = {'X1SOMEONE'};
     final k = await ssh('pwd');

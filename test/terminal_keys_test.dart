@@ -41,7 +41,7 @@ void main() {
 
   Future<void> enrol({bool telnet = false, List<String> ssh = const []}) async {
     final sealed =
-        await TerminalKeys.sealWithPin(nsec, '12345678', derive: fastDerive);
+        await TerminalKeys.sealWithPassword(nsec, '12345678', derive: fastDerive);
     expect(keys.enrol(call, npub, sealed, sshKeys: ssh, telnet: telnet), isTrue);
   }
 
@@ -51,7 +51,7 @@ void main() {
     expect(jsonEncode(store), isNot(contains(NostrCrypto.decodeNsec(nsec))));
   });
 
-  test('the right PIN opens the key, the publisher can sign, close wipes',
+  test('the right password opens the key, the publisher can sign, close wipes',
       () async {
     await enrol();
     expect(keys.scalarFor(call), isNull);
@@ -66,7 +66,7 @@ void main() {
     expect(keys.scalarFor(call), isNull);
   });
 
-  test('a wrong PIN is counted and refused', () async {
+  test('a wrong password is counted and refused', () async {
     await enrol();
     final r = await keys.unlock(call, '87654321', door: 'ssh');
     expect(r.outcome, TerminalUnlock.wrong);
@@ -74,9 +74,9 @@ void main() {
     expect(keys.entry(call)!.gate.fails, 1);
   });
 
-  test('not eight digits is never counted', () async {
+  test('what cannot be a password is never counted', () async {
     await enrol();
-    for (final p in ['1234', '1234567a', '123456789', '']) {
+    for (final p in ['1234', 'gr\u00fc\u00dfe aus Bonn', 'x' * 65, '']) {
       expect((await keys.unlock(call, p, door: 'ssh')).outcome,
           TerminalUnlock.malformed);
     }
@@ -90,32 +90,32 @@ void main() {
     await keys.unlock(call, '00000001', door: 'ssh');
     var r = await keys.unlock(call, '00000002', door: 'ssh');
     expect(r.outcome, TerminalUnlock.wait);
-    expect(r.wait.inMilliseconds, PinGate.fastSpacingMs);
+    expect(r.wait.inMilliseconds, GuessGate.fastSpacingMs);
     // Five fast tries, then one a minute.
-    for (var i = 2; i <= PinGate.fastTries; i++) {
-      now += PinGate.fastSpacingMs;
+    for (var i = 2; i <= GuessGate.fastTries; i++) {
+      now += GuessGate.fastSpacingMs;
       expect((await keys.unlock(call, '0000000$i', door: 'ssh')).outcome,
           TerminalUnlock.wrong);
     }
-    now += PinGate.fastSpacingMs;
+    now += GuessGate.fastSpacingMs;
     r = await keys.unlock(call, '00000099', door: 'ssh');
     expect(r.outcome, TerminalUnlock.wait);
-    for (var i = PinGate.fastTries + 1; i <= PinGate.lockAfter; i++) {
-      now += PinGate.slowEvery.inMilliseconds;
+    for (var i = GuessGate.fastTries + 1; i <= GuessGate.lockAfter; i++) {
+      now += GuessGate.slowEvery.inMilliseconds;
       expect((await keys.unlock(call, '000000${i + 10}', door: 'ssh')).outcome,
           TerminalUnlock.wrong);
     }
-    // Locked: even the right PIN waits.
-    now += PinGate.slowEvery.inMilliseconds;
+    // Locked: even the right password waits.
+    now += GuessGate.slowEvery.inMilliseconds;
     r = await keys.unlock(call, '12345678', door: 'telnet-or-ssh');
     expect(r.outcome, TerminalUnlock.wait);
     expect(r.wait.inHours, greaterThanOrEqualTo(5));
-    // A new PIN from the phone is no way round it.
+    // A new password from the phone is no way round it.
     await enrol();
     expect((await keys.unlock(call, '12345678', door: 'ssh')).outcome,
         TerminalUnlock.wait);
-    // After the lock the right PIN opens and clears the count.
-    now += PinGate.lockFor.inMilliseconds;
+    // After the lock the right password opens and clears the count.
+    now += GuessGate.lockFor.inMilliseconds;
     expect((await keys.unlock(call, '12345678', door: 'ssh')).outcome,
         TerminalUnlock.opened);
     expect(keys.entry(call)!.gate.clear, isTrue);
@@ -135,7 +135,7 @@ void main() {
         TerminalUnlock.wait);
   });
 
-  test('Telnet takes a PIN only from people who allowed it', () async {
+  test('Telnet takes a password only from people who allowed it', () async {
     await enrol();
     expect((await keys.unlock(call, '12345678', door: 'telnet')).outcome,
         TerminalUnlock.doorClosed);
@@ -153,14 +153,14 @@ void main() {
     keys.pepper = () => null;
     expect(
         keys.enrol(call, npub,
-            await TerminalKeys.sealWithPin(nsec, '12345678', derive: fastDerive)),
+            await TerminalKeys.sealWithPassword(nsec, '12345678', derive: fastDerive)),
         isFalse);
   });
 
   test('a key that is not the enrolled person never opens', () async {
     final other = NostrKeyGenerator.generateKeyPair(
         callsignLength: NostrCrypto.kDefaultCallsignLength);
-    final sealed = await TerminalKeys.sealWithPin(other.nsec, '12345678',
+    final sealed = await TerminalKeys.sealWithPassword(other.nsec, '12345678',
         derive: fastDerive);
     keys.enrol(call, npub, sealed);
     expect((await keys.unlock(call, '12345678', door: 'ssh')).outcome,
@@ -187,7 +187,7 @@ void main() {
   });
 
   test('the real Argon2id round trip (slow, once)', () async {
-    final sealed = await TerminalKeys.sealWithPin(nsec, '24681357');
+    final sealed = await TerminalKeys.sealWithPassword(nsec, '24681357');
     // The default derive: Argon2id on its own isolate.
     final real = TerminalKeys.forTest()
       ..read = ((c) => store[c])
@@ -198,4 +198,18 @@ void main() {
     expect((await real.unlock(call, '24681357', door: 'ssh')).outcome,
         TerminalUnlock.opened);
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a password is 8 to 64 printable ASCII characters', () {
+    const ok = TerminalKeys.passwordShaped;
+    String run(int from) =>
+        String.fromCharCodes(List.generate(64, (i) => from + i));
+    expect(ok('1234567'), isFalse);
+    expect(ok('12345678'), isTrue);
+    expect(ok(run(0x20)), isTrue);
+    expect(ok(run(0x3f)), isTrue);
+    expect(ok(run(0x40)), isFalse, reason: 'DEL');
+    expect(ok('x' * 65), isFalse);
+    expect(ok('sch\u00f6nes wetter'), isFalse);
+    expect(ok('tab\tinside'), isFalse);
+  });
 }
