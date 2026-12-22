@@ -94,7 +94,8 @@ class XprsEmailSender {
       final atts = <(String, String, String)>[];
       var body = words;
       var total = 0;
-      for (final ref in MediaRef.findAll(words)) {
+      final names = <String, String>{};
+      for (final ref in emailFilesIn(words)) {
         final size = media.sizeOf(ref.sha256);
         if (size == null) continue;
         total += size;
@@ -113,12 +114,9 @@ class XprsEmailSender {
           WebChatApi.fileTypes[ref.ext] ?? 'application/octet-stream',
           path
         ));
-        final token = 'file:${ref.sha256}.${ref.ext}';
-        body = body
-            .replaceAll(RegExp(r'!\[[^\]]*\]\(' + RegExp.escape(token) + r'\)'),
-                '[$name]')
-            .replaceAll(token, '[$name]');
+        names[ref.sha256] = name;
       }
+      body = emailNameFiles(body, names);
       final made = await emailPrepareOut((
         workDir: work,
         self: self,
@@ -189,4 +187,42 @@ class XprsEmailSender {
       return null;
     }
   }
+}
+
+/// A file in written text: a markdown picture or link to a reference
+/// (`![alt](<sha>.<ext>)`, what the editor writes, XPRS.md 7.7), the
+/// reference may carry the `file:` prefix.
+final RegExp _mdFile = RegExp(
+    r'!?\[[^\]]*\]\((?:file:)?([A-Za-z0-9_-]{43})\.([a-z0-9]{1,18})\)');
+final RegExp _token = RegExp(r'file:([A-Za-z0-9_-]{43})\.[a-z0-9]{1,18}');
+
+/// The files a person put in [text], each once, in the order written:
+/// markdown pictures and links to references, and bare `file:` tokens.
+List<MediaRef> emailFilesIn(String text) {
+  final seen = <String>{};
+  final out = <MediaRef>[];
+  void add(String sha, String ext) {
+    if (seen.add(sha)) {
+      out.add(MediaRef(sha256: sha, ext: ext, kind: MediaRef.classify(ext)));
+    }
+  }
+
+  for (final m in _mdFile.allMatches(text)) {
+    add(m.group(1)!, m.group(2)!);
+  }
+  for (final r in MediaRef.findAll(text.replaceAll(_mdFile, ' '))) {
+    add(r.sha256, r.ext);
+  }
+  return out;
+}
+
+/// [text] with each file in [names] (by hash) written as its attachment
+/// name, `[attachment1.jpg]`; any other file stays as written.
+String emailNameFiles(String text, Map<String, String> names) {
+  String swap(Match m) {
+    final n = names[m.group(1)!];
+    return n == null ? m.group(0)! : '[$n]';
+  }
+
+  return text.replaceAllMapped(_mdFile, swap).replaceAllMapped(_token, swap);
 }
