@@ -1,16 +1,17 @@
-/// The e-mail gateway writing out: a message an XPRS person addressed to an
-/// e-mail address, sealed to this gateway and naming it in `relay:`
-/// (XPRS.md 3.2, 9.11.5; docs/plan-email.md), becomes a mail.
+/// The e-mail gateway writing out (XPRS.md 3.2, 9.11.5; docs/plan-email.md
+/// "Send"): a person tells the gateway in `relay:` that a mail for an
+/// address waits on their device, as a sealed `.eml` with its attachments
+/// as sealed files (the incoming route reversed, xprs_email_sender.dart).
 ///
-/// - Opened with this gateway key against the writer key: only the writer
-///   could have sealed it, so the opening is the proof of who wrote it, as
-///   for any sealed message. The writer must be in the callsign directory.
-/// - One packet only: a part of a split message is not written out.
-/// - The mail is `From: <callsign>@<first domain>`. Its first line is the
-///   subject when a blank line follows it, as the gateway writes mail in.
+/// - [notice] checks the packet: signed by the writer, and what is sealed
+///   in it opens with this gateway key against the writer key. The writer must be in the callsign directory.
+/// - The listener fetches the files from the writer, opens them with the
+///   same shared key and puts the mail back together ([emailJoin]).
+/// - [out] takes the mail only when its From is the writer own address at
+///   a domain of this gateway.
 /// - Delivered inside XPRS when the address is at a domain of this gateway
-///   (no SMTP), otherwise by [send]: `mock` records it and delivers nothing
-///   (for tests), `off` takes nothing.
+///   (no SMTP), otherwise by the listener `send`: `mock` records it and
+///   delivers nothing (for tests), `off` takes nothing.
 ///
 /// Pure: the listener (email_listener_io.dart) feeds it packets and does
 /// what it returns.
@@ -24,8 +25,10 @@ import 'package:reticulum/reticulum.dart';
 
 import '../../xprs/xprs_id.dart';
 import '../../xprs/xprs_packet.dart';
-import '../../xprs/xprs_vocab.dart' show xprsParseTs;
+import '../../xprs/xprs_sig.dart' show XprsSigState, xprsVerify;
 import 'email_address.dart';
+import 'email_gateway.dart' show emailBase64Text, emailFileRef;
+import 'email_read.dart';
 
 /// One mail this gateway wrote out.
 class EmailOut {
@@ -38,6 +41,7 @@ class EmailOut {
     required this.mime,
     required this.atMs,
     required this.how,
+    this.size = 0,
   });
 
   /// The XPRS identifier of the message it was written from.
@@ -47,8 +51,15 @@ class EmailOut {
   final String subject;
   final String text;
 
-  /// The mail, as it would cross SMTP.
+  /// The mail, as it would cross SMTP, when it is small ([keepMime]);
+  /// otherwise empty and [size] says how big it was.
   final String mime;
+
+  /// Bytes of the whole mail.
+  final int size;
+
+  /// The record keeps the mail itself up to this size.
+  static const int keepMime = 64 * 1024;
   final int atMs;
 
   /// `inside` (to a domain of this gateway), `mock` (recorded only), `smtp`.
@@ -62,8 +73,35 @@ class EmailOut {
         'text': text,
         'at': atMs,
         'how': how,
+        'size': size,
         'mime': mime,
       };
+}
+
+/// A mail a person left on their device for this gateway to send out.
+class EmailNotice {
+  EmailNotice({
+    required this.id,
+    required this.writer,
+    required this.to,
+    required this.file,
+    required this.size,
+    required this.shared,
+  });
+
+  /// The identifier of the packet that named it.
+  final String id;
+
+  /// Their callsign: where the files are fetched from.
+  final String writer;
+  final String to;
+
+  /// `file:<sha>.eml`, the sealed mail.
+  final String file;
+  final int? size;
+
+  /// The key the mail and its attachments open with.
+  final Uint8List shared;
 }
 
 /// Reading and writing out, without sockets: the gateway (email_listener_io)
@@ -104,42 +142,69 @@ class EmailWriter {
     return relay.contains(me);
   }
 
-  /// [p] (one of [isOurs]) opened and, when whole, written as a mail; null
-  /// while parts are missing, already written, or not openable.
-  EmailOut? take(XprsPacket p) {
-    final writer = NostrCrypto.bareCallsign(p['f'] ?? '');
+  /// [p] (one of [isOurs]) checked: the mail it names, to fetch from the
+  /// writer; null when it names none, is a repeat, or does not open.
+  EmailNotice? notice(XprsPacket p) {
+    final writer = NostrCrypto.bareCallsign(p['f'] ?? '').toUpperCase();
     final to = xprsEmailAddress(p['d'] ?? '');
-    if (to == null || writer.isEmpty || writer.contains('@')) return null;
-    final key = keyFor(writer);
-    final d = gatewayScalar();
-    if (key == null || d == null) {
-      unopened++;
+    final file = emailFileRef(p['file'] ?? '');
+    if (to == null || file == null || writer.isEmpty || writer.contains('@')) {
       return null;
     }
-    final clear = _open(p['x'], d, key);
-    if (clear == null) {
+    final key = keyFor(writer);
+    final d = gatewayScalar();
+    final shared = key == null || d == null
+        ? null
+        : XprsCrypto.ecdhShared(d, Uint8List.fromList(HEX.decode(key)));
+    // The writer signed it, and what is sealed in it opens with their key:
+    // only they could have written it. One check per mail, not per packet.
+    if (shared == null ||
+        xprsVerify(p, Uint8List.fromList(HEX.decode(key!))) !=
+            XprsSigState.verified ||
+        (p.has('x') && _open(p['x'], d!, key) == null)) {
       unopened++;
       return null;
     }
     opened++;
-    final whole = p.without(const {'x', 'sig', 'via'}).with_('m', clear);
-    final id = xprsIdentifier(whole);
+    final id = xprsIdentifier(p.without(const {'sig', 'via'}));
     if (!_done.add(id)) return null;
     if (_done.length > _maxDone) _done.remove(_done.first);
-    final text = whole['m'] ?? '';
-    final (subject, body) = _subjectOf(text);
-    final from = '${writer.toLowerCase()}@${domains.first}';
-    final now = _nowMs();
-    return EmailOut(
+    return EmailNotice(
       id: id,
-      from: from,
+      writer: writer,
       to: to,
-      subject: subject,
-      text: body,
-      mime: _mime(from, to, subject, body,
-          id: id, tsMs: xprsParseTs(p['ts']) ?? now),
-      atMs: now,
-      how: domains.contains(to.substring(to.indexOf('@') + 1)) ? 'inside' : '',
+      file: 'file:${file.sha256}.${file.ext}',
+      size: int.tryParse(p['size'] ?? ''),
+      shared: shared,
+    );
+  }
+
+  /// A notice whose mail could not be fetched may be tried again when it
+  /// comes again.
+  void forget(String id) => _done.remove(id);
+
+  /// The mail [read] (the whole of it, [size] bytes, [mime] when small)
+  /// that [n] named, as written out; null when its From is not the writer.
+  EmailOut? out(EmailNotice n, EmailRead read, int size, String mime) {
+    final from = xprsEmailAddress(read.from);
+    final at = from == null ? -1 : from.indexOf('@');
+    if (from == null ||
+        from.substring(0, at).toUpperCase() != n.writer ||
+        !domains.contains(from.substring(at + 1))) {
+      return null;
+    }
+    return EmailOut(
+      id: n.id,
+      from: from,
+      to: n.to,
+      subject: read.subject,
+      text: read.text,
+      mime: size <= EmailOut.keepMime ? mime : '',
+      size: size,
+      atMs: _nowMs(),
+      how: domains.contains(n.to.substring(n.to.indexOf('@') + 1))
+          ? 'inside'
+          : '',
     );
   }
 
@@ -153,37 +218,6 @@ class EmailWriter {
     } catch (_) {
       return null;
     }
-  }
-
-  /// The first line is the subject when a blank line follows it.
-  static (String, String) _subjectOf(String text) {
-    final t = text.replaceAll('\r\n', '\n');
-    final cut = t.indexOf('\n\n');
-    if (cut > 0 && !t.substring(0, cut).contains('\n') && cut <= 200) {
-      return (t.substring(0, cut).trim(), t.substring(cut + 2));
-    }
-    return ('', t);
-  }
-
-  String _mime(String from, String to, String subject, String body,
-      {required String id, required int tsMs}) {
-    final date = _rfc2822(DateTime.fromMillisecondsSinceEpoch(tsMs, isUtc: true));
-    final b = StringBuffer()
-      ..write('From: $from\r\n')
-      ..write('To: $to\r\n')
-      ..write('Subject: ${_encodeWord(subject)}\r\n')
-      ..write('Date: $date\r\n')
-      ..write('Message-ID: <$id.$tsMs@${domains.first}>\r\n')
-      ..write('MIME-Version: 1.0\r\n')
-      ..write('Content-Type: text/plain; charset=utf-8\r\n')
-      ..write('Content-Transfer-Encoding: base64\r\n')
-      ..write('\r\n');
-    final enc = base64.encode(utf8.encode(body.replaceAll('\n', '\r\n')));
-    for (var i = 0; i < enc.length; i += 76) {
-      b.write(enc.substring(i, i + 76 > enc.length ? enc.length : i + 76));
-      b.write('\r\n');
-    }
-    return b.toString();
   }
 
   static String _encodeWord(String s) {
@@ -204,16 +238,18 @@ class EmailWriter {
   }
 }
 
-/// A mail as a mail program would write it: plain text, optionally an HTML
-/// alternative, and attachments (`(name, type, base64)`). For the test API
-/// and the tests: what arrives from outside.
-String emailCompose({
+/// A mail as a mail program would write it, in frames: the attachment
+/// bodies (base64 lines, [emailBase64Lines]) go between them, so a caller
+/// streams them from disk (xprs_email_out_io.dart) and nothing large is
+/// ever whole in memory. [attachments] are `(name, type)`; one more frame
+/// than attachments.
+List<String> emailComposeFrames({
   required String from,
   required String to,
   required String subject,
   required String text,
   String? html,
-  List<(String, String, String)> attachments = const [],
+  List<(String, String)> attachments = const [],
   String domain = 'example.org',
   int? nowMs,
 }) {
@@ -222,20 +258,10 @@ String emailCompose({
       isUtc: true);
   final id = '${now.microsecondsSinceEpoch.toRadixString(36)}'
       '.${text.hashCode.toUnsigned(32).toRadixString(36)}';
-  String b64Lines(List<int> bytes) {
-    final enc = base64.encode(bytes);
-    final b = StringBuffer();
-    for (var i = 0; i < enc.length; i += 76) {
-      b.write(enc.substring(i, i + 76 > enc.length ? enc.length : i + 76));
-      b.write('\r\n');
-    }
-    return b.toString();
-  }
-
   String textPart(String type, String body) =>
       'Content-Type: $type; charset=utf-8\r\n'
       'Content-Transfer-Encoding: base64\r\n\r\n'
-      '${b64Lines(utf8.encode(body.replaceAll('\n', '\r\n')))}';
+      '${emailBase64Text(utf8.encode(body.replaceAll('\n', '\r\n')))}';
 
   final head = StringBuffer()
     ..write('From: $from\r\n')
@@ -250,18 +276,51 @@ String emailCompose({
           '--alt-$id\r\n${textPart('text/plain', text)}'
           '--alt-$id\r\n${textPart('text/html', html)}'
           '--alt-$id--\r\n';
-  if (attachments.isEmpty) return '$head$body';
-  final b = StringBuffer('$head'
-      'Content-Type: multipart/mixed; boundary="mix-$id"\r\n\r\n'
-      '--mix-$id\r\n$body');
-  for (final (name, type, data) in attachments) {
-    b
-      ..write('--mix-$id\r\n')
-      ..write('Content-Type: $type; name="$name"\r\n')
-      ..write('Content-Disposition: attachment; filename="$name"\r\n')
-      ..write('Content-Transfer-Encoding: base64\r\n\r\n')
-      ..write(b64Lines(base64.decode(data)));
+  if (attachments.isEmpty) return ['$head$body'];
+  String partHead((String, String) a) {
+    final name = a.$1.replaceAll('"', "'").replaceAll(RegExp(r'[\r\n]'), ' ');
+    return '--mix-$id\r\n'
+        'Content-Type: ${a.$2}; name="$name"\r\n'
+        'Content-Disposition: attachment; filename="$name"\r\n'
+        'Content-Transfer-Encoding: base64\r\n\r\n';
   }
-  b.write('--mix-$id--\r\n');
+
+  return [
+    '$head'
+        'Content-Type: multipart/mixed; boundary="mix-$id"\r\n\r\n'
+        '--mix-$id\r\n$body${partHead(attachments.first)}',
+    for (final a in attachments.skip(1)) partHead(a),
+    '--mix-$id--\r\n',
+  ];
+}
+
+/// A whole mail in memory, for the test API and the tests: what arrives
+/// from outside. Attachments are `(name, type, base64)`.
+String emailCompose({
+  required String from,
+  required String to,
+  required String subject,
+  required String text,
+  String? html,
+  List<(String, String, String)> attachments = const [],
+  String domain = 'example.org',
+  int? nowMs,
+}) {
+  final frames = emailComposeFrames(
+    from: from,
+    to: to,
+    subject: subject,
+    text: text,
+    html: html,
+    attachments: [for (final a in attachments) (a.$1, a.$2)],
+    domain: domain,
+    nowMs: nowMs,
+  );
+  final b = StringBuffer(frames.first);
+  for (var k = 0; k < attachments.length; k++) {
+    b
+      ..write(emailBase64Text(base64.decode(attachments[k].$3)))
+      ..write(frames[k + 1]);
+  }
   return b.toString();
 }

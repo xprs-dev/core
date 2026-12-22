@@ -17,8 +17,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
+import 'package:hex/hex.dart';
+import 'package:reticulum/reticulum.dart' show MediaRef;
+
 import '../../../platform/off_thread.dart';
 import '../../../profile/device_identity.dart';
+import '../../../util/digest_sink.dart';
+import '../../bridges/email/xprs_email_reader.dart';
 import '../../log_service.dart';
 import '../../mesh/mesh_service.dart';
 import '../../receive/packet_gateway.dart';
@@ -28,6 +34,7 @@ import '../../xprs/xprs_sig.dart' show xprsProfileScalar;
 import '../../xprs/xprs_ingest.dart';
 import '../../xprs/xprs_packet.dart';
 import 'email_address.dart';
+import 'email_read.dart';
 import 'email_gateway.dart';
 import 'email_writer.dart';
 import 'email_split_io.dart';
@@ -154,6 +161,7 @@ class XprsEmailGateway {
 
   Future<void> stop() async {
     if (XprsIngest.onGatewayOut == takeOut) XprsIngest.onGatewayOut = null;
+    await outDone();
     await _server?.close();
     _server = null;
     for (final c in _conns.toList()) {
@@ -198,41 +206,135 @@ class XprsEmailGateway {
     unawaited(_refreshTls().whenComplete(c.start));
   }
 
-  /// A message for an e-mail address that names this gateway in `relay:`:
-  /// taken (true), and written out once whole. The receive-door hook.
+  /// Mails being fetched and written out at once; a notice past this is
+  /// left to come again.
+  static const int maxOutBusy = 4;
+  int _outBusy = 0;
+
+  /// A person telling this gateway that a mail waits on their device
+  /// (xprs_email_sender.dart): taken (true), fetched, put back together and
+  /// written out. The receive-door hook; the work starts on the packet,
+  /// never on a clock.
   bool takeOut(XprsPacket p) {
     if (!_writer.isOurs(p)) return false;
-    final out = _writer.take(p);
-    if (out == null) return true; // a part, a repeat, or not openable
-    final domain = out.to.substring(out.to.indexOf('@') + 1);
-    if (domains.contains(domain)) {
-      unawaited(_inside(out));
-    } else if (send == 'mock') {
-      _record(out, 'mock');
-    } else {
-      LogService.instance.add('email: not sending to $domain (sending is $send)');
+    final n = _writer.notice(p);
+    if (n == null) return true; // a repeat, or not the writer's
+    if (_outBusy >= maxOutBusy) {
+      _writer.forget(n.id);
+      LogService.instance.add('email: busy, a mail from ${n.writer} waits');
       return true;
     }
+    _outBusy++;
+    late final Future<void> f;
+    f = _writeOut(n).whenComplete(() {
+      _outBusy--;
+      _outs.remove(f);
+    });
+    _outs.add(f);
     return true;
+  }
+
+  final Set<Future<void>> _outs = {};
+
+  /// Done when every mail being written out is (stop, and the tests).
+  Future<void> outDone() => Future.wait(_outs.toList());
+
+  /// How a file a mail names is fetched to a path: the one file door,
+  /// asking the writer first. Injectable for tests.
+  Future<bool> Function(MediaRef ref, String path,
+      {required String from, int? size, int? max}) fetchFile = _fetchFile;
+
+  static Future<bool> _fetchFile(MediaRef ref, String path,
+          {required String from, int? size, int? max}) =>
+      XprsEmailReader.fetchToFile(ref, path, from: from, size: size, max: max);
+
+  Future<void> _writeOut(EmailNotice n) async {
+    final work = '$spoolDir/out-${n.id.length > 16 ? n.id.substring(0, 16) : n.id}';
+    await Directory(work).create(recursive: true);
+    try {
+      final got = await _fetchOut(n, work, maxBytes);
+      if (got == null) {
+        _writer.forget(n.id);
+        LogService.instance.add('email: the mail ${n.writer} left was not fetched');
+        return;
+      }
+      final out = _writer.out(n, got.read, got.size, got.mime);
+      if (out == null) {
+        LogService.instance
+            .add('email: a mail from ${n.writer} refused: From is not theirs');
+        return;
+      }
+      final domain = out.to.substring(out.to.indexOf('@') + 1);
+      if (domains.contains(domain)) {
+        await _inside(out, got.path);
+      } else if (send == 'mock') {
+        _record(out, 'mock');
+      } else {
+        LogService.instance.add('email: not sending to $domain (sending is $send)');
+      }
+    } catch (e) {
+      LogService.instance.add('email: writing out failed: $e');
+    } finally {
+      await Directory(work).delete(recursive: true).catchError((_) => Directory(work));
+    }
+  }
+
+  Future<EmailFetched?> _fetchOut(
+      EmailNotice n, String work, int maxBytes) async {
+    final ref = MediaRef.parse(n.file);
+    if (ref == null || (n.size ?? 0) > maxBytes) return null;
+    final enc = '$work/mail.enc';
+    if (!await fetchFile(ref, enc,
+        from: n.writer, size: n.size, max: maxBytes)) {
+      return null;
+    }
+    final opened = await offThread(_openOutMail, (enc, n.shared),
+        debugLabel: 'email-out-open');
+    if (opened == null) return null;
+    final (template, atts) = opened;
+    var total = 0;
+    final files = <String, (String, String)>{};
+    for (final (file, sha, size) in atts) {
+      total += size;
+      final r = MediaRef.parse(file);
+      if (r == null || total > maxBytes) return null;
+      final path = '$work/a${files.length}';
+      if (!await fetchFile(r, path, from: n.writer, max: maxBytes)) {
+        return null;
+      }
+      files[file] = (path, sha);
+    }
+    final whole = '$work/whole.eml';
+    final j = await offThread(_joinOutMail, (template, files, n.shared, whole),
+        debugLabel: 'email-out-join');
+    if (j == null) return null;
+    final (from, subject, text, size, mime) = j;
+    return EmailFetched(
+      path: whole,
+      read: EmailRead(from: from, subject: subject, text: text),
+      size: size,
+      mime: mime,
+    );
   }
 
   void _record(EmailOut out, String how) {
     sent.add(EmailOut(
         id: out.id, from: out.from, to: out.to, subject: out.subject,
-        text: out.text, mime: out.mime, atMs: out.atMs, how: how));
+        text: out.text, mime: out.mime, size: out.size, atMs: out.atMs,
+        how: how));
     if (sent.length > _maxSent) sent.removeAt(0);
-    LogService.instance.add('perf: email out ${out.mime.length}B $how');
+    LogService.instance.add('perf: email out ${out.size}B $how');
   }
 
   /// To a person of one of these domains: the same path a mail from outside
   /// takes, so they read it as mail from [EmailOut.from].
-  Future<void> _inside(EmailOut out) async {
+  Future<void> _inside(EmailOut out, String path) async {
     final local = out.to.substring(0, out.to.indexOf('@')).toUpperCase();
     if (keyFor(local) == null) {
       LogService.instance.add('email: no callsign ${out.to} here, not delivered');
       return;
     }
-    final reply = await inject(utf8.encode(out.mime), out.from, {out.to: local});
+    final reply = await _deliver(path, out.from, {out.to: local});
     _record(out, 'inside');
     if (!reply.startsWith('250')) {
       LogService.instance.add('email: inside delivery refused: $reply');
@@ -653,4 +755,91 @@ class _Conn implements SmtpHost {
       await File(path).delete().catchError((_) => File(path));
     }
   }
+}
+
+/// A mail a person left, fetched and whole: on disk at [path], what it
+/// says, its size, and the mail itself when small.
+class EmailFetched {
+  EmailFetched(
+      {required this.path,
+      required this.read,
+      required this.size,
+      required this.mime});
+  final String path;
+  final EmailRead read;
+  final int size;
+  final String mime;
+}
+
+/// On a worker: the sealed mail at [job.$1] opened with [job.$2]; the
+/// mail without its attachments (small: they were cut out) and the
+/// attachments it names as (file, sha256 hex, size), or null when it does
+/// not open.
+Future<(Uint8List, List<(String, String, int)>)?> _openOutMail(
+    (String, Uint8List) job) async {
+  final (enc, shared) = job;
+  final b = BytesBuilder(copy: false);
+  if (!await emailCbcOpen(File(enc).openRead(), shared, null, b.add)) {
+    return null;
+  }
+  final template = b.takeBytes();
+  final r = emailRead(template);
+  return (
+    template,
+    [for (final a in r.attachments) (a.file, a.sha256, a.size)]
+  );
+}
+
+/// On a worker: the mail put back together at [job.$4], each attachment
+/// opened with the key the mail names, checked against its content hash
+/// and written in as base64 while it is read (never whole in memory);
+/// (from, subject, text, size, the mail when small), or null.
+Future<(String, String, String, int, String)?> _joinOutMail(
+    (Uint8List, Map<String, (String, String)>, Uint8List, String) job) async {
+  final (template, files, shared, whole) = job;
+  final plan = emailJoinPlan(template);
+  if (plan == null) return null;
+  final sink = File(whole).openWrite();
+  var ok = true;
+  try {
+    for (final (text, file) in plan) {
+      sink.write(text);
+      if (file == null) continue;
+      final f = files[file];
+      if (f == null) {
+        ok = false;
+        break;
+      }
+      final (path, shaHex) = f;
+      final (key, iv) = emailAttachmentKey(shared, HEX.decode(shaHex));
+      final enc = EmailBase64Encoder();
+      final digest = DigestSink();
+      final hash = crypto.sha256.startChunkedConversion(digest);
+      final opened = await emailCbcOpen(File(path).openRead(), key, iv, (b) {
+        hash.add(b);
+        sink.write(enc.add(b));
+      });
+      hash.close();
+      sink.write(enc.close());
+      if (!opened || emailHex(digest.value?.bytes ?? const []) != shaHex) {
+        ok = false;
+        break;
+      }
+      await sink.flush();
+    }
+  } finally {
+    await sink.close();
+  }
+  if (!ok) return null;
+  final size = await File(whole).length();
+  final r = emailRead(template);
+  return (
+    r.from,
+    r.subject,
+    r.text,
+    size,
+    size <= EmailOut.keepMime
+        ? await File(whole).openRead(0, EmailOut.keepMime).transform(latin1.decoder).join()
+        : '',
+  );
 }

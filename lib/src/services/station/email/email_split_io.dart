@@ -44,6 +44,11 @@ const int _maxWords = 16 * 1024;
 
 /// Read the mail at [path], seal it for [to], and say what to keep and
 /// hand on. Temporary files go in [workDir] (the caller removes it).
+///
+/// The same cut serves mail going out (xprs_email_sender.dart): the
+/// writer seals for the gateway ([to] is the gateway, [gatewayScalar] the
+/// writer key), [asFile] always, and [close] finishes the notice as the
+/// writer packet (`f:` the writer, `relay:` the gateway, signed).
 Future<EmailPrepared> emailPrepareFile({
   required String path,
   required String workDir,
@@ -52,6 +57,8 @@ Future<EmailPrepared> emailPrepareFile({
   required BigInt gatewayScalar,
   required String gatewayName,
   required int nowMs,
+  bool asFile = false,
+  EmailClose? close,
 }) async {
   await Directory(workDir).create(recursive: true);
   final split = _Split(workDir);
@@ -78,7 +85,7 @@ Future<EmailPrepared> emailPrepareFile({
       fallbackId: split.digest,
       nowMs: nowMs,
     );
-    if (words != null) {
+    if (words != null && !asFile) {
       final text = subject.isEmpty ? words : '$subject\n\n$words';
       final wires =
           emailSealedParts(head, text, gatewayScalar, pub, gatewayName);
@@ -136,12 +143,14 @@ Future<EmailPrepared> emailPrepareFile({
     final mailToken = emailToken(await f.close(), 'eml');
     files.insert(0, EmailFile(mailPath, 'eml', 'mail.eml', mailToken, f.size));
     final notice = emailNotice(
-      head.with_('file', mailToken).with_('size', '${f.size}'),
+      // The field holds `<sha>.<ext>` (XPRS.md 7.7), not the token.
+      head.with_('file', mailToken.substring(5)).with_('size', '${f.size}'),
       subject,
       [for (final a in split.atts) (a.name, a.size)],
       gatewayScalar,
       pub,
       gatewayName,
+      close: close,
     );
     if (notice == null) {
       return EmailPrepared(refusal: '451 4.3.0 could not seal the mail');

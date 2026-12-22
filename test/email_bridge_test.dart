@@ -10,11 +10,10 @@ import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/platform/key_value_store.dart';
 import 'package:xprs_core/src/services/bridges/email/xprs_email_bridge.dart';
+import 'package:xprs_core/src/services/bridges/email/xprs_email_out.dart';
 import 'package:xprs_core/src/services/station/email/email_listener_io.dart';
 import 'package:xprs_core/src/services/station/email/email_writer.dart';
-import 'package:xprs_core/src/services/xprs/xprs_body.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
-import 'package:xprs_core/src/services/xprs/xprs_presence.dart';
 
 BigInt _big(String hex) {
   var r = BigInt.zero;
@@ -34,26 +33,6 @@ final String mePub = NostrCrypto.derivePublicKey(mePriv);
 final String youPub = NostrCrypto.derivePublicKey(youPriv);
 final String gwCall =
     'X3${NostrCrypto.encodeNpub(gwPub).substring(5, 9).toUpperCase()}';
-
-/// What the person device sends to an address: sealed to the gateway,
-/// `relay:` naming it (XprsSend does the same with these two calls).
-List<XprsPacket> _toAddress(String to, String text) {
-  final head = XprsPacket.of({
-    't': 'message',
-    'f': 'X1ME',
-    'd': xprsDestOf(to),
-    'ts': '2026-12-21_20:00:00',
-    'relay': gwCall,
-  });
-  final built = xprsBuildDirect(
-      head: head,
-      text: text,
-      private: true,
-      recipientKeyHex: gwPub,
-      signingKey: meD);
-  expect(built.ok, isTrue, reason: '${built.refusal}');
-  return built.packets;
-}
 
 EmailWriter _writer() => EmailWriter(
       domains: {'xprs.chat'},
@@ -126,6 +105,34 @@ void main() {
           isNotNull);
     });
 
+    test('mail out only where the gateway sends; inside its domain always',
+        () async {
+      String? answer(String send) => jsonEncode({
+            'domains': ['xprs.chat'],
+            'gateway': gwCall,
+            'gateway_key': gwPub,
+            'receive': true,
+            'send': send,
+          });
+      var said = answer('off');
+      final b = XprsEmailBridge(
+          fetch: (_) async => said,
+          selfCallsign: () => 'X1ME',
+          store: MemoryKeyValueStore());
+      await b.check();
+      expect(b.maySendTo('x1you@xprs.chat'), isTrue, reason: 'inside XPRS');
+      expect(b.maySendTo('alice@example.org'), isFalse,
+          reason: 'the gateway would drop it');
+      said = answer('mock');
+      await b.check();
+      expect(b.maySendTo('alice@example.org'), isTrue);
+      said = null; // offline: what the domain said last still holds
+      await b.check();
+      expect(b.status.reachable, isFalse);
+      expect(b.gatewayKey, gwPub);
+      expect(b.maySendTo('alice@example.org'), isTrue);
+    });
+
     test('switches', () async {
       final b = bridge(null);
       await b.act({'action': 'email.send', 'on': false});
@@ -137,50 +144,171 @@ void main() {
     });
   });
 
-  group('writing out', () {
-    test('a message to an address is sealed to the gateway, never in clear',
-        () {
-      final ps = _toAddress('Alice@Example.ORG', 'Lunch\n\nAt noon?');
-      expect(ps.single['d'], 'alice@example.org');
-      expect(ps.single.has('x'), isTrue);
-      expect(ps.single.has('m'), isFalse);
+  group('writing out: the mail stays on the device, the gateway fetches it',
+      () {
+    late Directory tmp;
+    late XprsEmailGateway gw;
+    final kept = <String, String>{}; // token -> path, what the device holds
+    final handed = <String>[];
+
+    setUp(() async {
+      tmp = await Directory.systemTemp.createTemp('email-out');
+      kept.clear();
+      handed.clear();
+      gw = XprsEmailGateway(
+          domains: {'xprs.chat'},
+          spoolDir: '${tmp.path}/spool',
+          port: 0,
+          address: '127.0.0.1',
+          send: 'mock')
+        ..keyFor = ((c) => switch (c) {
+              'X1ME' => mePub,
+              'X1YOU' => youPub,
+              _ when c == gwCall => gwPub,
+              _ => null,
+            })
+        ..gatewayName = (() => gwCall)
+        ..gatewayScalar = (() => gwD)
+        ..store = ((f, _) async => f.token)
+        ..hand = ((from, w) => handed.add(w))
+        // The writer's archive serving the files by hash.
+        ..fetchFile = (ref, path, {required from, size, max}) async {
+          expect(from, 'X1ME', reason: 'asked of the writer');
+          final src = kept['file:${ref.sha256}.${ref.ext}'];
+          if (src == null) return false;
+          await File(src).copy(path);
+          return true;
+        };
     });
 
-    test('the gateway opens it and writes the mail', () {
-      final w = _writer();
-      final p = _toAddress('alice@example.org', 'Lunch\n\nAt noon?').single;
-      expect(w.isOurs(p), isTrue);
-      final out = w.take(p)!;
+    tearDown(() async {
+      await gw.stop();
+      await tmp.delete(recursive: true);
+    });
+
+    /// What the phone does (XprsEmailSender): the mail written and sealed on
+    /// a worker; the files it keeps; the one packet it sends.
+    Future<XprsPacket> write(String to,
+        {String from = 'x1me@xprs.chat',
+        String subject = 'Lunch',
+        String text = 'At noon?\nThe menu is attached.',
+        List<int>? pdf}) async {
+      final work = '${tmp.path}/out-${kept.length}';
+      await Directory(work).create(recursive: true);
+      final atts = <(String, String, String)>[];
+      if (pdf != null) {
+        await File('$work/menu').writeAsBytes(pdf);
+        atts.add(('menu.pdf', 'application/pdf', '$work/menu'));
+      }
+      final made = await emailPrepareOut((
+        workDir: work,
+        self: 'X1ME',
+        writer: meD,
+        from: from,
+        to: to,
+        subject: subject,
+        text: text,
+        attachments: atts,
+        domain: 'xprs.chat',
+        gateway: gwCall,
+        gatewayPubHex: gwPub,
+        nowMs: DateTime.utc(2026, 12, 22, 9).millisecondsSinceEpoch,
+      ));
+      expect(made, isNotNull);
+      for (final (path, ext, token) in made!.files) {
+        final keep = '${tmp.path}/kept-${kept.length}.$ext';
+        await File(path).copy(keep);
+        kept[token] = keep;
+      }
+      return XprsPacket.parse(made.wire)!;
+    }
+
+    test('one signed packet names the sealed mail; no words in clear',
+        () async {
+      final big = 'A long mail. ' * 400; // far more than any packet holds
+      final p = await write('Alice@Example.ORG'.toLowerCase(),
+          text: big, pdf: List.generate(3000, (i) => i % 251));
+      expect(p.type, 'message');
+      expect(p['f'], 'X1ME');
+      expect(p['d'], 'alice@example.org');
+      expect(p['relay'], gwCall);
+      expect(p['file'], endsWith('.eml'));
+      expect(p['file'], isNot(startsWith('file:')), reason: 'XPRS.md 7.7');
+      expect(int.parse(p['size']!), greaterThan(big.length));
+      expect(p.has('x'), isTrue, reason: 'the subject, sealed');
+      expect(p.has('zmid'), isFalse);
+      expect(p.has('m'), isFalse);
+      expect(p.has('via'), isFalse);
+      expect(p.has('sig'), isTrue);
+      expect(p.has('n'), isFalse, reason: 'never parts');
+      expect(p.fits, isTrue);
+      expect(kept.length, 2, reason: 'the mail and the attachment, apart');
+      expect(kept.keys.where((k) => k.endsWith('.eml')).single,
+          'file:${p['file']}');
+    });
+
+    test('the gateway fetches the mail and its attachment, and writes it out',
+        () async {
+      final pdf = List.generate(5000, (i) => (i * 7) % 256);
+      final p = await write('alice@example.org', pdf: pdf);
+      expect(gw.takeOut(p), isTrue);
+      await gw.outDone();
+      final out = gw.sent.single;
+      expect(out.how, 'mock');
       expect(out.from, 'x1me@xprs.chat');
       expect(out.to, 'alice@example.org');
       expect(out.subject, 'Lunch');
-      expect(out.text, 'At noon?');
-      expect(out.mime, contains('From: x1me@xprs.chat\r\n'));
-      expect(out.mime, contains('Subject: Lunch\r\n'));
-      expect(w.take(p), isNull, reason: 'a repeat is written once');
+      expect(out.text, 'At noon?\nThe menu is attached.');
+      expect(out.mime, contains('Date: Tue, 22 Dec 2026 09:00:00 +0000'));
+      expect(out.mime, contains('filename="menu.pdf"'));
+      expect(out.mime, isNot(contains('x-xprs-file')),
+          reason: 'the attachment is put back in the mail');
+      expect(out.mime.replaceAll('\r\n', ''), contains(base64.encode(pdf)));
+      expect(gw.takeOut(p), isTrue);
+      await gw.outDone();
+      expect(gw.sent.length, 1, reason: 'a repeat is written once');
     });
 
-    test('a split message is not written out: mail is one packet', () {
-      final w = _writer();
-      final words = List.generate(30, (i) => 'word$i').join(' ');
-      final ps = _toAddress('alice@example.org', 'Long one\n\n$words');
-      expect(ps.length, greaterThan(1));
-      for (final p in ps) {
-        expect(w.isOurs(p), isFalse);
-      }
+    test('to a person of this domain: delivered inside XPRS', () async {
+      final p = await write('x1you@xprs.chat');
+      gw.takeOut(p);
+      await gw.outDone();
+      expect(gw.sent.single.how, 'inside');
+      final w = XprsPacket.parse(handed.single)!;
+      expect(w['f'], 'x1me@xprs.chat');
+      expect(w['d'], 'X1YOU');
     });
 
-    test('not ours: another gateway, or a writer this gateway does not know',
-        () {
-      final w = _writer();
-      final p = _toAddress('alice@example.org', 'hi').single;
-      expect(w.isOurs(p.with_('relay', 'X3OTHER')), isFalse);
-      final stranger = EmailWriter(
+    test('refused: a From that is not the writer, a writer it does not know',
+        () async {
+      final forged = await write('alice@example.org', from: 'x1boss@xprs.chat');
+      gw.takeOut(forged);
+      await gw.outDone();
+      expect(gw.sent, isEmpty);
+
+      final p = await write('alice@example.org', subject: 'Other');
+      final w = EmailWriter(
           domains: {'xprs.chat'},
           gatewayName: () => gwCall,
           gatewayScalar: () => gwD,
           keyFor: (_) => null);
-      expect(stranger.take(p), isNull);
+      expect(w.isOurs(p), isTrue);
+      expect(w.notice(p), isNull);
+      expect(_writer().isOurs(p.with_('relay', 'X3OTHER')), isFalse);
+    });
+
+    test('a mail the writer no longer holds is tried again when it comes again',
+        () async {
+      final p = await write('alice@example.org');
+      final saved = Map.of(kept);
+      kept.clear();
+      gw.takeOut(p);
+      await gw.outDone();
+      expect(gw.sent, isEmpty);
+      kept.addAll(saved);
+      gw.takeOut(p);
+      await gw.outDone();
+      expect(gw.sent.length, 1);
     });
   });
 
@@ -280,28 +408,6 @@ void main() {
       expect(code, 200);
       final p = XprsPacket.parse(handed.single)!;
       expect(p['file'], endsWith('.eml'));
-    });
-
-    test('mail out: to another domain recorded (mock), to ours delivered inside',
-        () async {
-      final ps = _toAddress('carol@example.com', 'Plans\n\nTomorrow');
-      expect(gw.takeOut(ps.single), isTrue);
-      final (_, sent) = await call('GET', '/api/email/sent');
-      final rows = sent['sent'] as List;
-      expect(rows.single['to'], 'carol@example.com');
-      expect(rows.single['how'], 'mock');
-      expect(rows.single['subject'], 'Plans');
-      // The Date: header is the message time, not a time in milliseconds
-      // read as seconds (year 58942 on the first live run).
-      expect(rows.single['mime'] as String,
-          contains(' ${DateTime.now().toUtc().year} '));
-
-      expect(gw.takeOut(_toAddress('X1YOU@xprs.chat', 'Hi\n\nyou').single),
-          isTrue);
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      final p = XprsPacket.parse(handed.last)!;
-      expect(p['f'], 'x1me@xprs.chat');
-      expect(p['d'], 'X1YOU');
     });
 
     test('unknown recipients, and the test paths from elsewhere, refused',

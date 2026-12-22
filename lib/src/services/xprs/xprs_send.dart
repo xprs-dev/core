@@ -232,24 +232,27 @@ class XprsSend {
     }
     XprsSelf.instance.noteOutbound(dest, self);
 
-    // An e-mail address (XPRS.md 3.2, 9.11.5): sealed to the gateway that
-    // writes it out as mail, named in `relay:`, which is also where the
-    // copy is left (XprsMailbox.holdersOf). Never in the clear: the words
-    // cross the internet to a station that is not the reader.
-    String? sealTo;
+    // An e-mail address (XPRS.md 3.2, 9.11.5; docs/plan-email.md "Send"):
+    // the words become a mail this device keeps as files, and the gateway
+    // in `relay:` is told to fetch it (XprsEmailSender). The identifier
+    // stands for the words; the packet that leaves is built from the mail.
     if (xprsIsEmailDest(dest)) {
       final email = XprsEmailBridge.instance;
-      final key = email.gatewayKey;
-      if (!email.maySend || key == null || original.isNotEmpty) {
+      final out = foreignSend['email'];
+      final whole = head.with_('relay', email.gateway).with_('m', text);
+      final id = xprsIdentifier(whole);
+      if (!email.maySendTo(dest) ||
+          out == null ||
+          original.isNotEmpty ||
+          !out(dest, text, parent, id)) {
         refused++;
         LogService.instance.add('XPRS send to an e-mail address refused: '
-            '${!email.enabled || !email.send ? 'sending is off' : 'no gateway key'}');
+            '${!email.enabled || !email.send ? 'sending is off' : !email.maySend ? 'no gateway key' : 'the gateway does not send out'}');
         return const XprsSendOutcome(
             form: '', id: '', parts: 0, refusal: XprsSealRefusal.noRecipientKey);
       }
-      head = head.with_('relay', email.gateway);
-      sealTo = key;
-      private = true;
+      sent++;
+      return XprsSendOutcome(form: 'x', id: id, parts: 1);
     }
 
     // A shared file's reference goes in the envelope, not in the sentence
@@ -398,17 +401,10 @@ class XprsSend {
       // The key the recipient published in their own `t:identity` (§9.3),
       // learned from the air and re-announced every half hour (§18.1).
       recipientKeyHex: private
-          ? (sealTo ?? RnsService.instance.pubkeyForCallsign(dest) ?? '')
+          ? (RnsService.instance.pubkeyForCallsign(dest) ?? '')
           : null,
     );
 
-    // Mail to an e-mail address is one packet, never parts (owner,
-    // 2026-12-21): what does not fit is not sent.
-    if (built.ok && sealTo != null && built.packets.length > 1) {
-      refused++;
-      return const XprsSendOutcome(
-          form: '', id: '', parts: 0, refusal: XprsSealRefusal.tooLong);
-    }
     if (!built.ok) {
       refused++;
       if (built.refusal == XprsSealRefusal.noRecipientKey) {

@@ -1,0 +1,192 @@
+/*
+ * XprsEmailSender — a person writing to an e-mail address
+ * (app/docs/plan-email.md "Send"; XPRS.md 3.2, 9.11.5).
+ *
+ * The incoming route reversed. The words a wapp hands `hal_xprs_post` for
+ * an address become a mail (an EML), sealed to the gateway like every mail
+ * the gateway seals for a person, its attachments cut out as sealed files
+ * of their own. This device keeps those files: its X3 is an archive and
+ * serves them by hash (archiver.md). What goes to the gateway is ONE signed
+ * packet that says "a mail for this address, fetch it from me":
+ *
+ *   t:message f:<X1> d:<address> ts: zmid: relay:<gateway>
+ *     file:<sealed eml> size: x:<sealed subject + attachment list> sig:
+ *
+ * The gateway fetches the mail and its attachments through the one file
+ * door, opens them, puts the mail back together and sends it out
+ * (email_listener_io.dart). The packet is held for the gateway like any
+ * mail while it is out of reach (XprsMailbox).
+ *
+ * Main isolate: reading the store and writing the files kept, in pieces.
+ * Writing and sealing the mail: a worker, once per mail (xprs_email_out).
+ */
+
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:reticulum/reticulum.dart';
+
+import '../../../platform/core_host.dart';
+import '../../../platform/fs.dart';
+import '../../../services/log_service.dart';
+import '../../mesh/mesh_service.dart';
+import '../../web_chat_api.dart' show WebChatApi;
+import '../../xprs/xprs_publisher.dart';
+import '../../xprs/xprs_self.dart';
+import '../../xprs/xprs_send.dart';
+import '../../xprs/xprs_sig.dart' show xprsProfileScalar;
+import 'xprs_email_bridge.dart';
+import 'xprs_email_out.dart';
+import 'xprs_email_reader.dart';
+
+class XprsEmailSender {
+  XprsEmailSender._();
+  static final XprsEmailSender instance = XprsEmailSender._();
+
+  /// A mail with its attachments, at most (docs/plan-email.md 5).
+  static const int maxMail = 10 * 1024 * 1024;
+
+  /// Mails being written at once; more are refused, not queued.
+  static const int maxBusy = 4;
+
+  int _busy = 0;
+  bool _started = false;
+
+  /// Counters, for the log line.
+  int sent = 0;
+  int failed = 0;
+
+  void start() {
+    if (_started) return;
+    _started = true;
+    XprsSend.foreignSend['email'] = _send;
+  }
+
+  bool _send(String to, String text, String replyTo, String id) {
+    final b = XprsEmailBridge.instance;
+    final key = b.gatewayKey;
+    final d = xprsProfileScalar();
+    final self = XprsSelf.instance.forPeer(to);
+    if (!b.maySendTo(to) ||
+        key == null ||
+        d == null ||
+        b.address.isEmpty ||
+        self.isEmpty ||
+        MeshService.instance.media == null ||
+        _busy >= maxBusy) {
+      return false;
+    }
+    _busy++;
+    unawaited(_out(to, text, id, self, d, key, b).whenComplete(() => _busy--));
+    return true;
+  }
+
+  Future<void> _out(String to, String text, String id, String self, BigInt d,
+      String key, XprsEmailBridge b) async {
+    final media = MeshService.instance.media!;
+    final base = await CoreHost.appSupportDir() ?? '.';
+    final work = '$base/email/out/${id.length > 16 ? id.substring(0, 16) : id}';
+    await fs.directory(work).create(recursive: true);
+    try {
+      final (subject, words) = _subjectOf(text);
+      // Files the writer put in the text (the editor's picture button) go
+      // as attachments; the text names each one.
+      final atts = <(String, String, String)>[];
+      var body = words;
+      var total = 0;
+      for (final ref in MediaRef.findAll(words)) {
+        final size = media.sizeOf(ref.sha256);
+        if (size == null) continue;
+        total += size;
+        if (total > maxMail) {
+          _fail(id, 'attachments too large');
+          return;
+        }
+        final name = 'attachment${atts.length + 1}.${ref.ext}';
+        final path = '$work/a${atts.length}';
+        if (!await XprsEmailReader.copyOut(media, ref.sha256, size, path)) {
+          _fail(id, 'attachment not readable');
+          return;
+        }
+        atts.add((
+          name,
+          WebChatApi.fileTypes[ref.ext] ?? 'application/octet-stream',
+          path
+        ));
+        final token = 'file:${ref.sha256}.${ref.ext}';
+        body = body
+            .replaceAll(RegExp(r'!\[[^\]]*\]\(' + RegExp.escape(token) + r'\)'),
+                '[$name]')
+            .replaceAll(token, '[$name]');
+      }
+      final made = await emailPrepareOut((
+        workDir: work,
+        self: self,
+        writer: d,
+        from: b.address,
+        to: to,
+        subject: subject,
+        text: body,
+        attachments: atts,
+        domain: b.domain,
+        gateway: b.gateway,
+        gatewayPubHex: key,
+        nowMs: DateTime.now().millisecondsSinceEpoch,
+      ));
+      if (made == null) {
+        _fail(id, 'could not be written');
+        return;
+      }
+      // Kept before the packet naming them leaves: no packet names bytes
+      // nobody holds (docs/plan-email.md 3).
+      for (final (path, ext, token) in made.files) {
+        if (await _keep(media, path, ext) != token) {
+          _fail(id, 'could not be kept');
+          return;
+        }
+      }
+      unawaited(XprsPublisher.instance.publishWire(made.wire));
+      sent++;
+      LogService.instance.add('perf: email out ${made.files.length} file(s) '
+          '${atts.length} attachment(s)');
+    } catch (e) {
+      _fail(id, '$e');
+    } finally {
+      try {
+        await fs.directory(work).delete(recursive: true);
+      } catch (_) {}
+    }
+  }
+
+  void _fail(String id, String why) {
+    failed++;
+    LogService.instance.add('email: a mail was not sent ($why)');
+  }
+
+  /// The first line is the subject when a blank line follows it, as the
+  /// Emails wapp writes a mail.
+  static (String, String) _subjectOf(String text) {
+    final t = text.replaceAll('\r\n', '\n');
+    final cut = t.indexOf('\n\n');
+    if (cut > 0 && !t.substring(0, cut).contains('\n') && cut <= 200) {
+      return (t.substring(0, cut).trim(), t.substring(cut + 2));
+    }
+    return ('', t);
+  }
+
+  /// [path] kept in the store as our own file, in pieces; its token.
+  static Future<String?> _keep(MediaArchive media, String path, String ext) async {
+    final w = media.beginHosted(ext, originPubHex: '', tier: 0);
+    if (w == null) return null;
+    try {
+      await for (final chunk in fs.file(path).openRead()) {
+        w.add(Uint8List.fromList(chunk));
+      }
+      final key = w.finish();
+      return key == null ? null : 'file:$key.$ext';
+    } catch (e) {
+      w.abort();
+      return null;
+    }
+  }
+}

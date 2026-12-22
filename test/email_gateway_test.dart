@@ -165,7 +165,7 @@ void main() {
       expect(att.name, 'report.pdf');
 
       final p = XprsPacket.parse(out.wires.single)!;
-      expect(p['file'], body.token);
+      expect('file:${p['file']}', body.token, reason: 'XPRS.md 7.7: <sha>.<ext>');
       expect(p['size'], '${_bytes(body).length}');
       expect(p['f'], 'alice@example.org');
       expect(p['via'], 'X3N5K5');
@@ -403,7 +403,7 @@ void main() {
     expect(handed.length, 1);
     final p = XprsPacket.parse(handed.single)!;
     expect(p['f'], 'alice@example.org');
-    expect(stored.keys, contains(p['file']));
+    expect(stored.keys, contains('file:${p['file']}'));
     expect(gw.received, 1);
     expect(Directory('${dir.path}/spool').listSync(), isEmpty);
     await dir.delete(recursive: true);

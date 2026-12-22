@@ -22,7 +22,6 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:hex/hex.dart';
-import 'package:pointycastle/export.dart';
 import 'package:reticulum/reticulum.dart';
 
 import '../../../platform/core_host.dart';
@@ -34,7 +33,7 @@ import '../../media/media_fetch.dart';
 import '../../mesh/mesh_service.dart';
 import '../../receive/core_state.dart';
 import '../../station/email/email_gateway.dart'
-    show emailAttachmentKey, emailHex;
+    show emailAttachmentKey, emailCbcOpen, emailFileRef, emailHex;
 import '../../station/email/email_read.dart';
 import '../../xprs/xprs_sig.dart' show xprsProfileScalar;
 import 'xprs_email_bridge.dart';
@@ -49,9 +48,17 @@ class XprsEmailReader {
   /// a real one is far smaller).
   static const int maxMail = 8 * 1024 * 1024;
 
+  /// An attachment larger than this is not fetched (a mail and its
+  /// attachments are at most 10 MB at the gateway).
+  static const int maxAttachment = 10 * 1024 * 1024;
+
   final Map<String, Map<String, Object?>> _mails = {};
   final Map<String, Map<String, Object?>> _files = {};
   static const int _keep = 40;
+
+  /// The opened mails kept are bounded in characters too, not only in
+  /// rows (performance.md 8.7): a row may be a long mail.
+  static const int _keepChars = 2 * 1024 * 1024;
 
   /// What is known of the mail [file]: `state` (`fetching`, `opening`,
   /// `ready`, `failed`), and `mail` once ready.
@@ -66,8 +73,14 @@ class XprsEmailReader {
       Map<String, Object?> v) {
     m.remove(file);
     m[file] = {'file': file, ...v};
-    while (m.length > _keep) {
-      m.remove(m.keys.first);
+    int chars(Map<String, Object?> e) =>
+        '${(e['mail'] as Map?)?['text'] ?? ''}'.length;
+    var total = 0;
+    for (final e in m.values) {
+      total += chars(e);
+    }
+    while (m.length > 1 && (m.length > _keep || total > _keepChars)) {
+      total -= chars(m.remove(m.keys.first)!);
     }
     CoreState.instance.changed(topic);
   }
@@ -80,7 +93,7 @@ class XprsEmailReader {
   }
 
   Future<void> _open(String file, String gateway, int? size) async {
-    final ref = MediaRef.parse(file);
+    final ref = emailFileRef(file);
     final shared = _shared(gateway);
     if (ref == null || shared == null) {
       _set(_mails, file, {'state': 'failed', 'why': shared == null ? 'no key' : 'not a file'});
@@ -95,9 +108,15 @@ class XprsEmailReader {
     _set(_mails, file, {'state': 'opening'});
     try {
       final m = await offThread(_openMail, (enc, shared), debugLabel: 'email-open');
+      // The HTML is not kept: the client shows the text, and the state is
+      // read (as JSON) at every change.
+      final html = m?.remove('html');
       _set(_mails, file, m == null
           ? {'state': 'failed', 'why': 'does not open'}
-          : {'state': 'ready', 'mail': m});
+          : {
+              'state': 'ready',
+              'mail': {...m, 'has_html': '${html ?? ''}'.isNotEmpty}
+            });
     } catch (e) {
       LogService.instance.add('email: could not open a mail: $e');
       _set(_mails, file, {'state': 'failed', 'why': 'does not open'});
@@ -125,7 +144,7 @@ class XprsEmailReader {
 
   Future<void> _attachment(String file, String sha256, String name,
       String gateway, int? size) async {
-    final ref = MediaRef.parse(file);
+    final ref = emailFileRef(file);
     final shared = _shared(gateway);
     if (ref == null || shared == null || sha256.length != 64) {
       _set(_files, file, {'state': 'failed'});
@@ -172,27 +191,52 @@ class XprsEmailReader {
   /// media store in pieces to a work file; its path, or null.
   Future<String?> _fetchToFile(
       MediaRef ref, String gateway, int? size, String kind) async {
-    final ok = await MediaFetch.instance
-        .want(ref, from: gateway, size: size, userTapped: true);
-    final media = MeshService.instance.media;
-    if (!ok || media == null) return null;
-    final total = media.sizeOf(ref.sha256);
-    if (total == null || (kind == 'mail' && total > maxMail)) return null;
     final dir = await _dir('work');
     final path = '$dir/$kind-${ref.sha256.substring(0, 16)}';
+    final ok = await fetchToFile(ref, path,
+        from: gateway,
+        size: size,
+        max: kind == 'mail' ? maxMail : maxAttachment,
+        userTapped: true);
+    return ok ? path : null;
+  }
+
+  /// [ref] through the one file door (MediaFetch.want, [from] the holder
+  /// first), then copied out of the media store to [path] in pieces, so a
+  /// large file is never whole on the heap. False when it is not had or is
+  /// larger than [max]. Also the gateway's, for mail going out.
+  static Future<bool> fetchToFile(MediaRef ref, String path,
+      {required String from,
+      int? size,
+      int? max,
+      bool userTapped = false}) async {
+    final ok = await MediaFetch.instance
+        .want(ref, from: from, size: size, userTapped: userTapped);
+    final media = MeshService.instance.media;
+    if (!ok || media == null) return false;
+    final total = media.sizeOf(ref.sha256);
+    if (total == null || (max != null && total > max)) return false;
+    return copyOut(media, ref.sha256, total, path);
+  }
+
+  /// The [total] bytes of [sha] copied out of the media store to [path], a
+  /// piece at a time.
+  static Future<bool> copyOut(
+      MediaArchive media, String sha, int total, String path) async {
     final sink = fs.file(path).openWrite();
     try {
       const piece = 256 * 1024;
       for (var off = 0; off < total; off += piece) {
         final n = total - off < piece ? total - off : piece;
-        final b = media.readRange(ref.sha256, off, n);
-        if (b == null) return null;
+        final b = media.readRange(sha, off, n);
+        if (b == null) return false;
         sink.add(b);
+        await sink.flush();
       }
     } finally {
       await sink.close();
     }
-    return path;
+    return true;
   }
 
   Future<String> _dir(String sub) async {
@@ -219,7 +263,7 @@ class XprsEmailReader {
 Future<Map<String, Object?>?> _openMail((String, Uint8List) job) async {
   final (path, shared) = job;
   final out = BytesBuilder(copy: false);
-  final ok = await _decryptFile(path, shared, null, out.add);
+  final ok = await emailCbcOpen(fs.file(path).openRead(), shared, null, out.add);
   if (!ok) return null;
   return emailRead(out.takeBytes()).toJson();
 }
@@ -234,7 +278,7 @@ Future<bool> _openAttachment((String, String, Uint8List, String) job) async {
   final hasher = crypto.sha256.startChunkedConversion(sha);
   var ok = false;
   try {
-    ok = await _decryptFile(path, key, iv, (b) {
+    ok = await emailCbcOpen(fs.file(path).openRead(), key, iv, (b) {
       sink.add(b);
       hasher.add(b);
     });
@@ -246,53 +290,5 @@ Future<bool> _openAttachment((String, String, Uint8List, String) job) async {
     await XprsEmailReader._delete(out);
     return false;
   }
-  return true;
-}
-
-/// AES-256-CBC with PKCS#7 padding, read in pieces; [iv] null means the
-/// file starts with it. The last block is held back to take the padding off.
-Future<bool> _decryptFile(String path, Uint8List key, Uint8List? iv,
-    void Function(Uint8List) out) async {
-  final pending = BytesBuilder(copy: true);
-  CBCBlockCipher? c;
-  Uint8List? last;
-  void start(Uint8List v) {
-    c = CBCBlockCipher(AESEngine())
-      ..init(false, ParametersWithIV(KeyParameter(key), v));
-  }
-
-  if (iv != null) start(iv);
-  await for (final chunk in fs.file(path).openRead()) {
-    pending.add(chunk);
-    if (c == null) {
-      if (pending.length < 16) continue;
-      final all = pending.takeBytes();
-      start(Uint8List.sublistView(all, 0, 16));
-      pending.add(Uint8List.sublistView(all, 16));
-    }
-    if (pending.length < 32) continue;
-    final all = pending.takeBytes();
-    // Keep at least one whole block back for the end.
-    var full = all.length - all.length % 16;
-    if (full == all.length) full -= 16;
-    final dec = Uint8List(full);
-    for (var o = 0; o < full; o += 16) {
-      c!.processBlock(all, o, dec, o);
-    }
-    pending.add(Uint8List.sublistView(all, full));
-    if (last != null) out(last);
-    last = dec;
-  }
-  final rest = pending.takeBytes();
-  if (c == null || rest.length != 16) return false;
-  final tail = Uint8List(16);
-  c!.processBlock(rest, 0, tail, 0);
-  final pad = tail[15];
-  if (pad < 1 || pad > 16) return false;
-  for (var i = 16 - pad; i < 16; i++) {
-    if (tail[i] != pad) return false;
-  }
-  if (last != null) out(last);
-  out(Uint8List.sublistView(tail, 0, 16 - pad));
   return true;
 }

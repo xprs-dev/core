@@ -36,6 +36,7 @@ import '../../../util/observable.dart';
 import '../../preferences_service.dart';
 import '../../reticulum/rns_service.dart';
 import '../../xprs/xprs_self.dart';
+import 'xprs_email_sender.dart';
 
 /// What the domain says of itself, as last asked.
 class EmailDomainStatus {
@@ -134,6 +135,7 @@ class XprsEmailBridge {
       if (enabled && !status.reachable) unawaited(check());
     });
     if (enabled) unawaited(check());
+    XprsEmailSender.instance.start();
   }
 
   void stop() {
@@ -205,6 +207,17 @@ class XprsEmailBridge {
 
   /// Mail may go out: on, sending on, a gateway, and its key.
   bool get maySend => enabled && send && gateway.isNotEmpty && gatewayKey != null;
+
+  /// Mail to [address] may go out: [maySend], and the gateway either sends
+  /// mail out (what the domain last said) or [address] is at its own
+  /// domain, which it delivers inside XPRS. A mail the gateway would drop
+  /// is not written.
+  bool maySendTo(String address) {
+    if (!maySend) return false;
+    final at = address.lastIndexOf('@');
+    final inside = at > 0 && address.substring(at + 1).toLowerCase() == domain;
+    return inside || status.sendsAtAll;
+  }
 
   /// Mail from an address reaches this person.
   bool get mayReceive => enabled && receive;
@@ -321,7 +334,15 @@ class XprsEmailBridge {
     }
     if (d != domain) return; // changed while asking
     if (body == null) {
-      status = EmailDomainStatus(checkedMs: now, error: error);
+      // No answer (offline, say) does not undo what the domain said last:
+      // a mail written now still goes when the gateway is back.
+      status = EmailDomainStatus(
+          checkedMs: now,
+          error: error,
+          receives: status.receives,
+          sends: status.sends,
+          gateway: status.gateway,
+          gatewayKey: status.gatewayKey);
       _save();
       return;
     }

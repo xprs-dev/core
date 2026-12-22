@@ -120,42 +120,52 @@ XprsPacket emailHead({
   });
 }
 
+/// How a packet of a mail is finished: the wire, or null when it does not
+/// fit one packet.
+typedef EmailClose = String? Function(XprsPacket p);
+
 /// [text] sealed into ONE packet (XPRS.md 6.2), unsigned, `via:` the
 /// gateway; null when it does not fit one. Mail is never split: what does
-/// not fit travels as the mail file (owner, 2026-12-21).
+/// not fit travels as the mail file (owner, 2026-12-21). [close] finishes
+/// the packet another way (a person writing out: `relay:` and signed).
 List<String>? emailSealedParts(XprsPacket head, String text, BigInt d,
-    Uint8List pub, String via) {
+    Uint8List pub, String via, {EmailClose? close}) {
+  String? fin(XprsPacket p) {
+    if (close != null) return close(p);
+    final v = p.with_('via', via);
+    return v.fits ? v.encode() : null;
+  }
+
   if (text.isEmpty) {
-    final p = head.with_('via', via);
-    return p.fits ? [p.encode()] : null;
+    final w = fin(head);
+    return w == null ? null : [w];
   }
   final blob =
       XprsCrypto.encryptFor(d, pub, Uint8List.fromList(utf8.encode(text)));
   if (blob == null) return null;
-  final p = head
-      .with_('x', base64Url.encode(blob).replaceAll('=', ''))
-      .with_('via', via);
-  return p.fits ? [p.encode()] : null;
+  final w = fin(head.with_('x', base64Url.encode(blob).replaceAll('=', '')));
+  return w == null ? null : [w];
 }
 
 /// The one packet for a mail that travels as a file: "a new e-mail", with
 /// the subject and the attachment list sealed in it, as much as fits one
 /// packet (the mail file has it all).
 List<String>? emailNotice(XprsPacket head, String subject,
-    List<(String, int)> attachments, BigInt d, Uint8List pub, String via) {
+    List<(String, int)> attachments, BigInt d, Uint8List pub, String via,
+    {EmailClose? close}) {
   final lines = <String>[
     if (subject.isNotEmpty) subject,
     for (final a in attachments) '${a.$1} (${emailSize(a.$2)})',
   ];
   for (var keep = lines.length; keep >= 0; keep--) {
-    final wires =
-        emailSealedParts(head, lines.take(keep).join('\n'), d, pub, via);
+    final wires = emailSealedParts(
+        head, lines.take(keep).join('\n'), d, pub, via, close: close);
     if (wires != null) return wires;
     // The subject alone too long: shorter, rather than nothing.
     if (keep == 1 && subject.isNotEmpty) {
       for (var n = subject.length - 8; n > 8; n -= 8) {
         final w = emailSealedParts(
-            head, '${subject.substring(0, n)}...', d, pub, via);
+            head, '${subject.substring(0, n)}...', d, pub, via, close: close);
         if (w != null) return w;
       }
     }
@@ -215,6 +225,11 @@ String emailAttachmentStub({
       '\r\n';
 }
 
+/// The file a packet `file:` names (XPRS.md 7.7: `<sha>.<ext>`), also
+/// read in the token form `file:<sha>.<ext>`; null when it is neither.
+MediaRef? emailFileRef(String v) =>
+    MediaRef.parse(v.startsWith('file:') ? v : 'file:$v');
+
 /// `file:<sha256 b64url>.<ext>` for a SHA-256 digest.
 String emailToken(List<int> sha256, String ext) =>
     'file:${base64Url.encode(sha256).replaceAll('=', '')}.$ext';
@@ -236,3 +251,158 @@ String emailSize(int n) {
 String emailHex(List<int> b) =>
     b.map((v) => v.toRadixString(16).padLeft(2, '0')).join();
 
+/// AES-256-CBC with PKCS#7 padding over [input], in pieces; [iv] null means
+/// the input starts with it. The last block is held back to take the
+/// padding off. False when it does not open.
+Future<bool> emailCbcOpen(Stream<List<int>> input, Uint8List key,
+    Uint8List? iv, void Function(Uint8List) out) async {
+  final pending = BytesBuilder(copy: true);
+  CBCBlockCipher? c;
+  Uint8List? last;
+  void start(Uint8List v) {
+    c = CBCBlockCipher(AESEngine())
+      ..init(false, ParametersWithIV(KeyParameter(key), v));
+  }
+
+  if (iv != null) start(iv);
+  await for (final chunk in input) {
+    pending.add(chunk);
+    if (c == null) {
+      if (pending.length < 16) continue;
+      final all = pending.takeBytes();
+      start(Uint8List.sublistView(all, 0, 16));
+      pending.add(Uint8List.sublistView(all, 16));
+    }
+    if (pending.length < 32) continue;
+    final all = pending.takeBytes();
+    // Keep at least one whole block back for the end.
+    var full = all.length - all.length % 16;
+    if (full == all.length) full -= 16;
+    final dec = Uint8List(full);
+    for (var o = 0; o < full; o += 16) {
+      c!.processBlock(all, o, dec, o);
+    }
+    pending.add(Uint8List.sublistView(all, full));
+    if (last != null) out(last);
+    last = dec;
+  }
+  final rest = pending.takeBytes();
+  if (c == null || rest.length != 16) return false;
+  final tail = Uint8List(16);
+  c!.processBlock(rest, 0, tail, 0);
+  final pad = tail[15];
+  if (pad < 1 || pad > 16) return false;
+  for (var i = 16 - pad; i < 16; i++) {
+    if (tail[i] != pad) return false;
+  }
+  if (last != null) out(last);
+  out(Uint8List.sublistView(tail, 0, 16 - pad));
+  return true;
+}
+
+/// [bytes] in base64, 76 characters a line, each line ending CRLF (RFC
+/// 2045 6.8); an empty input is one empty line.
+String emailBase64Text(List<int> bytes) {
+  final enc = base64.encode(bytes);
+  if (enc.isEmpty) return '\r\n';
+  final b = StringBuffer();
+  for (var i = 0; i < enc.length; i += 76) {
+    b
+      ..write(enc.substring(i, i + 76 > enc.length ? enc.length : i + 76))
+      ..write('\r\n');
+  }
+  return b.toString();
+}
+
+/// Base64 lines as [emailBase64Text] writes them, fed in pieces: 57
+/// bytes make one line, so only a line is held between [add]s.
+class EmailBase64Encoder {
+  final List<int> _carry = [];
+  bool _any = false;
+
+  /// The whole lines [bytes] completes.
+  String add(List<int> bytes) {
+    _carry.addAll(bytes);
+    final whole = _carry.length - _carry.length % 57;
+    if (whole == 0) return '';
+    _any = true;
+    final out = emailBase64Text(_carry.sublist(0, whole));
+    _carry.removeRange(0, whole);
+    return out;
+  }
+
+  /// The last line (an empty input is one empty line).
+  String close() {
+    final out = _carry.isNotEmpty || !_any ? emailBase64Text(_carry) : '';
+    _carry.clear();
+    return out;
+  }
+}
+
+/// [input] in base64 lines, streamed ([EmailBase64Encoder]).
+Stream<String> emailBase64Lines(Stream<List<int>> input) async* {
+  final e = EmailBase64Encoder();
+  await for (final chunk in input) {
+    final lines = e.add(chunk);
+    if (lines.isNotEmpty) yield lines;
+  }
+  yield e.close();
+}
+
+const String _stubHead =
+    'Content-Type: message/external-body; access-type=x-xprs-file;\r\n';
+
+/// How a mail is put back together from [template] (the reverse of the
+/// cut, email_split_io.dart): text to copy as it is, and after each piece
+/// but the last the attachment `file=` whose content goes there in base64
+/// ([emailBase64Lines]). Each stub becomes its own content headers and a
+/// base64 transfer encoding; the content itself is the caller to stream.
+/// Null when a stub is malformed.
+List<(String, String?)>? emailJoinPlan(Uint8List template) {
+  final t = latin1.decode(template);
+  final out = <(String, String?)>[];
+  var pos = 0;
+  var text = StringBuffer();
+  while (true) {
+    final i = t.indexOf(_stubHead, pos);
+    if (i < 0) break;
+    final j = t.indexOf('\r\n\r\n', i);
+    if (j < 0) return null;
+    final file = RegExp(r'file="([^"]+)"').firstMatch(t.substring(i, j));
+    final k = t.indexOf('\r\n\r\n\r\n', j + 4);
+    if (file == null || k < 0) return null;
+    text
+      ..write(t.substring(pos, i))
+      ..write(t.substring(j + 4, k))
+      ..write('\r\nContent-Transfer-Encoding: base64\r\n\r\n');
+    out.add((text.toString(), file.group(1)!));
+    text = StringBuffer();
+    pos = k + 6;
+  }
+  text.write(t.substring(pos));
+  out.add((text.toString(), null));
+  return out;
+}
+
+/// One mail going out, for the worker that writes and seals it
+/// (xprs_email_out_io.dart): who writes ([self], their key [writer], their
+/// address [from]), to whom, the words, the attachments as
+/// `(name, type, path)` work files, and the gateway it is sealed to.
+typedef EmailOutJob = ({
+  String workDir,
+  String self,
+  BigInt writer,
+  String from,
+  String to,
+  String subject,
+  String text,
+  List<(String, String, String)> attachments,
+  String domain,
+  String gateway,
+  String gatewayPubHex,
+  int nowMs,
+});
+
+/// What the worker made: the one packet to send, and the sealed files to
+/// keep first, as `(path, ext, token)`.
+typedef EmailOutMade = ({String wire, List<(String, String, String)> files});
