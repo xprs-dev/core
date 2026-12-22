@@ -235,6 +235,10 @@ class XprsEmailGateway {
     if (XprsIngest.onGatewayOut == takeOut) XprsIngest.onGatewayOut = null;
     // What is still being fetched comes again: its writer was not told yet.
     _stopping = true;
+    for (final t in _retries.values) {
+      t.cancel();
+    }
+    _retries.clear();
     await outDone().timeout(const Duration(seconds: 5), onTimeout: () {});
     await outbound?.stop();
     if (_limitsSave != null) {
@@ -299,7 +303,21 @@ class XprsEmailGateway {
 
   /// How long a file a mail names is waited for. Later than this it is
   /// taken when it does arrive ([_writeOut]).
-  Duration fetchWait = const Duration(minutes: 2);
+  Duration fetchWait = const Duration(seconds: 40);
+
+  /// When a file did not come, it is asked for again after each of these:
+  /// an ask is one packet, and one sent while the phone is reconnecting is
+  /// lost. One-shot timers, for as long as a mail waits.
+  List<Duration> fetchAgain = const [
+    Duration(seconds: 5),
+    Duration(seconds: 30),
+    Duration(minutes: 2),
+    Duration(minutes: 10),
+    Duration(minutes: 30),
+    Duration(hours: 2),
+  ];
+  final Map<String, Timer> _retries = {};
+
 
   /// A person telling this gateway that a mail waits on their device
   /// (xprs_email_sender.dart): taken (true), fetched, put back together and
@@ -340,11 +358,30 @@ class XprsEmailGateway {
   }
 
   void _begin(EmailNotice n) {
+    _retries.remove(n.key)?.cancel();
     _outWriters.add(n.writer);
     _track(_writeOut(n).whenComplete(() {
       _outWriters.remove(n.writer);
       _nextWaiting();
     }));
+  }
+
+  /// [n] taken up again after the next pause; false when it was asked for
+  /// often enough (its writer still has it, and hands it over again).
+  bool _askAgain(EmailNotice n) {
+    if (_stopping || n.tries >= fetchAgain.length) return false;
+    // A writer with many mails that do not come is not worth many timers.
+    if (!_retries.containsKey(n.key) &&
+        (_retries.length >= _laterMax || !limits.mayFetch(n.writer))) {
+      return false;
+    }
+    _retries[n.key]?.cancel();
+    _retries[n.key] = Timer(fetchAgain[n.tries++], () {
+      _retries.remove(n.key);
+      _waits(n);
+      _nextWaiting();
+    });
+    return true;
   }
 
   /// Notices that came while their writer, or this server, was busy: taken
@@ -443,6 +480,7 @@ class XprsEmailGateway {
       final got = await _fetchOut(n, work, maxBytes);
       if (got == null) {
         _writer.forget(n);
+        if (_askAgain(n)) return;
         limits.fetchFailed(n.writer);
         _limitsChanged();
         LogService.instance.add('email: the mail ${n.writer} left was not fetched');

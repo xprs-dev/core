@@ -435,8 +435,27 @@ void main() {
           reason: 'late, not lost');
     });
 
+    test('an ask that is lost is made again; the mail goes once', () async {
+      gw.fetchAgain = List.filled(4, const Duration(milliseconds: 20));
+      var asks = 0;
+      final real = gw.fetchFile;
+      gw.fetchFile = (ref, path, {required from, size, max}) async =>
+          ++asks > 3 && await real(ref, path, from: from, size: size, max: max);
+      final p = await write('alice@example.org');
+      gw.takeOut(p);
+      for (var i = 0; i < 100 && gw.sent.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(gw.sent.length, 1);
+      expect(asks, 4);
+      gw.takeOut(p);
+      await gw.outDone();
+      expect(gw.sent.length, 1);
+    });
+
     test('files nobody has: the writer is not listened to for a while',
         () async {
+      gw.fetchAgain = const [];
       for (var i = 0; i < EmailLimits.outFailed.max + 5; i++) {
         final p = await write('alice@example.org', subject: 'None $i');
         kept.clear();

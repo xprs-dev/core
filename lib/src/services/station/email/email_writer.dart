@@ -108,6 +108,9 @@ class EmailNotice {
 
   /// The key the mail and its attachments open with.
   final Uint8List shared;
+
+  /// How often its files were asked for in vain.
+  int tries = 0;
 }
 
 /// Reading and writing out, without sockets: the gateway (email_listener_io)
