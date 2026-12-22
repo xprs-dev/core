@@ -289,9 +289,11 @@ class XprsProfiles {
       return false;
     }
     final chain = XprsGroups.instance.chainOf(call);
-    if (chain == null) return false;
     final at = xprsParseTs(p['ts']) ?? 0;
-    if (chain.adminAt(at).keyHex != hex) return false;
+    if (chain == null || chain.adminAt(at).keyHex != hex) {
+      _awaitChain(call);
+      return false;
+    }
     final ok = xprsVerify(p, Uint8List.fromList(HEX.decode(hex))) ==
         XprsSigState.verified;
     if (ok) {
@@ -299,6 +301,25 @@ class XprsProfiles {
       if (_verdict.length > 512) _verdict.remove(_verdict.keys.first);
     }
     return ok;
+  }
+
+  /// Groups with a decoration refused for want of their chain. The rows
+  /// were read once (_loaded), so without this a name signed after the
+  /// founding stayed refused until the next start, and after a start too
+  /// when the archive was read before the group's acts were: n5 showed
+  /// folders by their founding names, 2026-12-22. Told by
+  /// [XprsGroups.changes], never on a clock.
+  final Set<String> _waitingChain = {};
+  StreamSubscription<String>? _chainSub;
+
+  void _awaitChain(String group) {
+    if (_waitingChain.length >= _maxStations) {
+      _waitingChain.remove(_waitingChain.first);
+    }
+    _waitingChain.add(group);
+    _chainSub ??= XprsGroups.instance.changes.listen((g) {
+      if (_waitingChain.remove(g)) keyLearned(g);
+    });
   }
 
   /// The person (npub) who goes by [call]: from the people record, or, for
