@@ -445,10 +445,9 @@ class XprsGroupRead {
           told = true;
         }
         if (told) {
-          final id = XprsGroupAct.identity(
+          for (final id in XprsGroupAct.identities(
               group: g, npub: npub, scalar: scalar, nick: own.nick,
-              hold: XprsGroups.instance.holdOf(g));
-          if (id != null) {
+              hold: XprsGroups.instance.holdOf(g))) {
             XprsGroups.instance.offerIdentity(id);
             await air(id.encode());
           }
@@ -507,10 +506,9 @@ class XprsGroupRead {
       // Said again now, so the newcomer's screen reads "Friends", not a
       // callsign.
       if (handed) {
-        final id = XprsGroupAct.identity(
+        for (final id in XprsGroupAct.identities(
             group: g, npub: npub, scalar: scalar, nick: own.nick,
-            hold: XprsGroups.instance.holdOf(g));
-        if (id != null) {
+            hold: XprsGroups.instance.holdOf(g))) {
           XprsGroups.instance.offerIdentity(id);
           await air(id.encode());
         }

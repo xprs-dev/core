@@ -1389,13 +1389,12 @@ class MeshService {
               final scalar = xprsProfileScalar();
               final pub = xprsProfilePubXonly();
               if (scalar != null && pub != null) {
-                final fresh = XprsGroupAct.identity(
+                for (final fresh in XprsGroupAct.identities(
                     group: g,
                     npub: NostrCrypto.encodeNpub(HEX.encode(pub)),
                     scalar: scalar,
                     nick: XprsGroups.instance.nickOf(g),
-                    hold: XprsGroups.instance.holdOf(g));
-                if (fresh != null) {
+                    hold: XprsGroups.instance.holdOf(g))) {
                   XprsGroups.instance.offerIdentity(fresh);
                   add(fresh.encode());
                   XprsArchive.instance.admit(fresh, bearer: 'local', own: true);

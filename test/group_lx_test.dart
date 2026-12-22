@@ -43,17 +43,17 @@ void main() {
 
   test("the group's identity says where its admin is", () {
     XprsGroupAct.ownLx = () => lx;
-    final p = XprsGroupAct.identity(group: 'X5TEST', npub: npub, scalar: group)!;
+    final p = XprsGroupAct.identities(group: 'X5TEST', npub: npub, scalar: group).first;
     expect(p['lx'], lx);
     expect(xprsVerify(p, Uint8List.fromList(pub)), XprsSigState.verified);
     XprsGroupAct.ownLx = () => null;
-    expect(XprsGroupAct.identity(group: 'X5TEST', npub: npub, scalar: group)!
+    expect(XprsGroupAct.identities(group: 'X5TEST', npub: npub, scalar: group).first
         .has('lx'), isFalse, reason: 'no address known: no field');
   });
 
   test('a station that heard it can address the group', () {
     XprsGroupAct.ownLx = () => lx;
-    final p = XprsGroupAct.identity(group: 'X5TEST', npub: npub, scalar: group)!;
+    final p = XprsGroupAct.identities(group: 'X5TEST', npub: npub, scalar: group).first;
     RnsService.instance.noteSignedLx(p);
     expect(RnsService.instance.lxmfDestForCallsign('X5TEST'), lx);
   });

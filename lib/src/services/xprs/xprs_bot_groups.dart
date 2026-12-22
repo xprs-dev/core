@@ -65,6 +65,10 @@ Map<String, dynamic> _op(XprsGroupSigner as, Map j) {
       // folder is founded with the group's hold), so whoever is in the
       // group reads it there: nobody is invited folder by folder.
       return {'ok': true, 'group': f.callsign, 'nick': f.nick};
+    case 'rename':
+      // A new name for a group or folder the bot administers (10.1, 10.2):
+      // the name a gateway's other network gave it, kept in step.
+      return result(XprsGroupOps.rename(group, s('nick'), as: as));
     case 'held':
       // One packet this station holds of a group the bot administers, by
       // its identifier: its fields, so a gateway can say on the other

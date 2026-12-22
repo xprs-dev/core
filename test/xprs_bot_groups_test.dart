@@ -10,6 +10,7 @@ import 'package:xprs_core/src/services/people/xprs_people.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_bot_groups.dart';
 import 'package:xprs_core/src/services/xprs/xprs_bots.dart';
+import 'package:xprs_core/src/services/xprs/xprs_group_ops.dart';
 import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
@@ -109,6 +110,15 @@ void main() {
       XprsArchive.instance.close();
       dir.deleteSync(recursive: true);
     });
+    // This station is the group's chosen archive, as the gateway's server
+    // is: what it signs counts at once (10.6.1).
+    final chosen = XprsGroupOps.chosenArchivers, ours = XprsGroups.instance.isOurs;
+    XprsGroupOps.chosenArchivers = () => const ['X3TEST'];
+    XprsGroups.instance.isOurs = (c) => c == 'X3TEST';
+    addTearDown(() {
+      XprsGroupOps.chosenArchivers = chosen;
+      XprsGroups.instance.isOurs = ours;
+    });
     final b = (await bots.create(nick: 'Bridge'))!;
     await bots.update(b.callsign, on: true);
     final g = ask(b.callsign, {'op': 'found', 'nick': 'Bridge test'})['group']
@@ -120,6 +130,21 @@ void main() {
     final f = ask(b.callsign, {'op': 'folder', 'group': g, 'nick': 'Antennas'});
     expect(f['ok'], isTrue, reason: '$f');
     final folder = f['group'] as String;
+    // Its name is the topic's as people wrote it (10.1), and the gateway
+    // keeps it in step when the topic is renamed.
+    final named = ask(b.callsign, {
+      'op': 'folder',
+      'group': g,
+      'nick': 'Teoria da conspiração (Nem todas são verdade)'
+    });
+    expect(named['nick'], 'Teoria_da_conspiração_(Nem_todas_são_verdade)');
+    expect(XprsGroups.instance.nickOf(named['group'] as String),
+        'Teoria_da_conspiração_(Nem_todas_são_verdade)',
+        reason: 'the whole name is held, not the founding cut');
+    expect(
+        ask(b.callsign, {'op': 'rename', 'group': folder, 'nick': 'News and happenings'})['ok'],
+        isTrue);
+    expect(XprsGroups.instance.nickOf(folder), 'News_and_happenings');
     // The folder keeps its messages where its group does.
     expect(XprsGroups.instance.holdOf(folder), XprsGroups.instance.holdOf(g));
     expect(folder, startsWith('X5'));

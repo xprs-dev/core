@@ -17,6 +17,7 @@
 /// transmit unsigned, which the spec permits and the log states.
 library;
 
+import 'xprs_group_act.dart' show xprsGroupName;
 import 'xprs_group_deposit.dart';
 import '../people/xprs_people.dart';
 import '../../profile/iwi_profile.dart';
@@ -2028,10 +2029,12 @@ class XprsPublisher {
     String? place,
     int placeAcc = 0,
     String? key,
+    bool groupName = false,
   }) {
     final c = call.trim().toUpperCase();
     if (c.isEmpty || signingKey == null) return const [];
-    var n = xprsNickValue(nick);
+    // A group's name is a `name`, a person's a `nick` (XPRS.md 4.3, 10.1).
+    var n = groupName ? xprsGroupName(nick) : xprsNickValue(nick);
     final ref = fileToken.startsWith('file:') ? fileToken.substring(5) : '';
     final f = ref.isEmpty ? '-' : ref;
     final m = about.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -2060,7 +2063,8 @@ class XprsPublisher {
       if (a == null) return const [];
       if (bytes(a) <= decorationFrameMax) break;
       if (n.isEmpty) return const [];
-      n = n.length > 1 ? n.substring(0, n.length - 1) : '';
+      final r = n.runes.toList();
+      n = r.length > 1 ? String.fromCharCodes(r.sublist(0, r.length - 1)) : '';
     }
     // The address with them if it still fits, else in a packet of its own.
     String? alone;

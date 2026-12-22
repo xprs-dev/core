@@ -9,6 +9,8 @@
  * admin or a moderator, with their own key and `f:` their own callsign. The
  * group's identity packets carry the signer's key in `k:`.
  */
+import 'dart:convert';
+
 import 'xprs_group_chain.dart';
 import 'xprs_groups.dart';
 import 'xprs_packet.dart';
@@ -55,19 +57,21 @@ class XprsGroupAct {
     }
     final h = _holdList(hold, g);
     final lx = (ownLx?.call() ?? '').trim().toLowerCase();
-    final p = XprsPacket.of({
+    // The founding must exist whatever the name: it carries as much of the
+    // name as fits, and [identities] says the whole name after it (10.1).
+    return _signedFitting({
       't': 'identity', 'f': g, 'ts': ts, 'k': npub,
-      'nick': _nick(nick), 'hold': h.isEmpty ? null : h.join(','),
+      'hold': h.isEmpty ? null : h.join(','),
       'lx': lx.length == 32 ? lx : null,
-    });
-    if (!p.fits) return null;
-    return xprsSign(p, scalar);
+    }, xprsGroupName(nick), scalar, shorten: true);
   }
 
-  /// A later identity of the group, signed by its admin with their own key
-  /// (10.1): its name, its chosen archivers and where its admin is written
-  /// to now. Null when it does not compose.
-  static XprsPacket? identity({
+  /// The later identities of the group, signed by its admin with their own
+  /// key (10.1): its name, its chosen archivers and where its admin is
+  /// written to now. One packet when the name fits beside them; else that
+  /// packet without the name, then the name in an identity of its own
+  /// ([named]). Empty when nothing composes.
+  static List<XprsPacket> identities({
     required String group,
     required String npub,
     required BigInt scalar,
@@ -76,18 +80,69 @@ class XprsGroupAct {
     int? nowMs,
   }) {
     final g = group.trim().toUpperCase();
-    if (g.isEmpty || !npub.startsWith('npub1')) return null;
-    final n = _nick(nick);
+    if (g.isEmpty || !npub.startsWith('npub1')) return const [];
+    final n = xprsGroupName(nick);
     final h = _holdList(hold, g);
     final lx = (ownLx?.call() ?? '').trim().toLowerCase();
-    final p = XprsPacket.of({
+    final head = <String, String?>{
       't': 'identity', 'f': g, 'ts': xprsNowTs(nowMs), 'k': npub,
-      'nick': n, 'hold': h.isEmpty ? null : h.join(','),
+      'hold': h.isEmpty ? null : h.join(','),
       'lx': lx.length == 32 ? lx : null,
-    });
-    if (!p.fits) return null;
-    return xprsSign(p, scalar);
+    };
+    final whole = _signedFitting(head, n, scalar);
+    if (whole != null) return [whole];
+    final bare = _signedFitting(head, '', scalar);
+    final name = named(group: g, npub: npub, scalar: scalar, nick: n, nowMs: nowMs);
+    return [?bare, ?name];
   }
+
+  /// The group's whole name in an identity packet of its own, signed by its
+  /// admin (10.1): what a long name needs, as it does not fit beside `hold:`
+  /// and `lx:`. Null when there is no name.
+  static XprsPacket? named({
+    required String group,
+    required String npub,
+    required BigInt scalar,
+    required String nick,
+    int? nowMs,
+  }) {
+    final n = xprsGroupName(nick);
+    if (n.isEmpty) return null;
+    return _signedFitting({
+      't': 'identity', 'f': group.trim().toUpperCase(),
+      'ts': xprsNowTs(nowMs), 'k': npub,
+    }, n, scalar, shorten: true);
+  }
+
+  /// [head] with `nick:` [name], signed, when it fits the 250 bytes signed.
+  /// [shorten]: drop the name's last characters until it does (the founding
+  /// and a name alone must exist); otherwise null when it does not.
+  static XprsPacket? _signedFitting(
+      Map<String, String?> head, String name, BigInt scalar,
+      {bool shorten = false}) {
+    // Measured unsigned, plus the signature's fixed ` sig:<60>`: one
+    // signing, however many characters are dropped.
+    XprsPacket build(String n) => XprsPacket.of({
+          for (final e in head.entries) ...{
+            e.key: e.value,
+            if (e.key == 'k') 'nick': n.isEmpty ? null : n,
+          },
+        });
+    var runes = name.runes.toList();
+    while (true) {
+      final n = String.fromCharCodes(runes).replaceAll(RegExp(r'_+$'), '');
+      final p = build(n);
+      if (p.byteLength + _sigBytes <= XprsPacket.maxBytes) {
+        final signed = xprsSign(p, scalar);
+        return signed.fits ? signed : null;
+      }
+      if (!shorten || runes.isEmpty) return null;
+      runes = runes.sublist(0, runes.length - 1);
+    }
+  }
+
+  /// ` sig:` and its 60 characters (XPRS.md 6.1).
+  static const int _sigBytes = 65;
 
   /// Handing the group on (10.6): `grant:<next> role:admin r:<newest link>`,
   /// signed by the admin. The person named becomes admin when they accept
@@ -323,16 +378,32 @@ class XprsGroupAct {
         'ts': xprsNowTs(nowMs),
         ...rest,
       });
-
-  /// `nick:` is a `nick` (section 4.3): no spaces, and short enough to leave
-  /// room for the signature. A group's name is typed as words ("Book club"),
-  /// so a space travels as `_` and [xprsGroupNickShown] reads it back (10.1);
-  /// `-` stays a dash, as in `lisboa-net`.
-  static String _nick(String v) {
-    final s = v.trim().replaceAll(RegExp(r'\s+'), '_');
-    return s.length > 24 ? s.substring(0, 24) : s;
-  }
 }
+
+/// A group's name as `nick:` carries it (XPRS.md 4.3 `name`, 10.1): the
+/// words as typed, in any script, accents and punctuation kept, a space
+/// written `_`, control characters dropped, at most 50 characters and 64
+/// bytes. A name already in that form comes back unchanged.
+String xprsGroupName(String typed) {
+  final words = typed
+      .replaceAll(RegExp(r'[\u0000-\u001f\u007f\u2028\u2029]'), ' ')
+      .trim()
+      .replaceAll(RegExp(r'\s+'), '_');
+  final out = StringBuffer();
+  var bytes = 0, chars = 0;
+  for (final r in words.runes) {
+    final b = utf8.encode(String.fromCharCode(r)).length;
+    if (chars == xprsGroupNameChars || bytes + b > xprsGroupNameBytes) break;
+    out.writeCharCode(r);
+    bytes += b;
+    chars++;
+  }
+  return out.toString().replaceAll(RegExp(r'_+$'), '');
+}
+
+/// The bounds of a group's name (XPRS.md 4.3 `name`).
+const int xprsGroupNameChars = 50;
+const int xprsGroupNameBytes = 64;
 
 /// A group's `nick:` as people read it: `_` is the space its admin typed
 /// (XPRS.md 10.1). Only for a group's name -- a person's nick is shown as sent.

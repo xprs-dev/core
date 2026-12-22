@@ -13,6 +13,7 @@
  * replay of packets, so neither of them needs to know a publisher exists.
  */
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:reticulum/reticulum.dart';
 import '../media/media_fetch.dart';
@@ -89,11 +90,24 @@ class XprsGroupOps {
         hold: witnesses.toSet().toList());
     if (p == null) return null;
     final g = (p['f'] ?? '').toUpperCase();
-    // A station never hears itself: our own record takes it now.
-    XprsGroups.instance.offerIdentity(p);
-    XprsArchive.instance.admit(p, bearer: 'local', own: true);
-    unawaited(_air(p));
-    return (callsign: g, nick: xprsNickValue(nick));
+    final name = xprsGroupName(nick);
+    // A name too long to go beside `hold:` and `lx:` is said whole in an
+    // identity of its own, dated after the founding second (10.1).
+    final whole = (p['nick'] ?? '') == name
+        ? null
+        : XprsGroupAct.named(
+            group: g,
+            npub: npub,
+            scalar: scalar,
+            nick: name,
+            nowMs: (xprsParseTs(p['ts']) ?? 0) + 1000);
+    for (final q in [p, ?whole]) {
+      // A station never hears itself: our own record takes it now.
+      XprsGroups.instance.offerIdentity(q);
+      XprsArchive.instance.admit(q, bearer: 'local', own: true);
+      unawaited(_air(q));
+    }
+    return (callsign: g, nick: name);
   }
 
   static String _hex(List<int> b) =>
@@ -194,20 +208,26 @@ class XprsGroupOps {
   ///
   /// The picture goes out with it, as the name goes out with the picture
   /// ([setPicture]): a decoration states every field it has.
-  static XprsGroupOpResult rename(String group, String nick) {
+  static XprsGroupOpResult rename(String group, String nick,
+      {XprsGroupSigner? as}) {
     final g = group.trim().replaceFirst('#', '').toUpperCase();
-    final a = _asAdmin(g);
+    final a = _asAdmin(g, as: as);
     if (a == null) {
       return XprsGroupOpResult.failed('only the admin of $g can do that');
     }
-    final n = xprsNickValue(nick);
+    // A group's name is a `name` (4.3, 10.1): words, accents kept.
+    final n = xprsGroupName(nick);
     if (n.isEmpty) return const XprsGroupOpResult.failed('a group needs a name');
     final wires = XprsPublisher.composeDecoration(
       call: g,
       nick: n,
+      groupName: true,
       fileToken: XprsProfiles.instance.pictureFor(g)?.token ?? '',
       about: '',
-      ts: xprsNowTs(),
+      // Dated after the founding second: a packet in it derives the callsign
+      // too and would be taken for a second founding (10.1).
+      ts: xprsNowTs(max(DateTime.now().millisecondsSinceEpoch,
+          (XprsGroups.instance.foundingOf(g)?.tsMs ?? 0) + 1000)),
       signingKey: a.scalar,
       key: a.npub,
     );
