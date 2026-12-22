@@ -8,6 +8,8 @@
  * ends the session. Bytes in, ANSI text out: pure, so SSH and Telnet share
  * it and tests drive it without a terminal.
  */
+import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -67,9 +69,50 @@ class TermLine {
   /// Draw the prompt; call once the session is ready.
   void start() => _draw();
 
-  /// Ask for a secret (a PIN): typed characters are not shown and the line
-  /// is not kept in the history.
-  void hidden(bool on) => _hidden = on;
+  /// Keys typed while a command runs, taken up after it (as a shell does).
+  final Queue<int> _ahead = Queue();
+  static const int aheadMax = 4096;
+  Completer<String>? _ask;
+  String _askLabel = '';
+  bool _stopped = false;
+
+  /// Ask for a secret (a PIN) from inside a command: [label] is the prompt,
+  /// what is typed is not shown and not kept in the history. Empty when the
+  /// person gave up (Ctrl-C).
+  Future<String> askSecret(String label) {
+    final c = _ask = Completer<String>();
+    _askLabel = label;
+    _hidden = true;
+    _busy = false;
+    _draw();
+    scheduleMicrotask(_catchUp);
+    return c.future;
+  }
+
+  void _answer(String text) {
+    final c = _ask;
+    _ask = null;
+    _hidden = false;
+    _busy = true; // the command that asked goes on
+    _line = [];
+    _cur = 0;
+    c?.complete(text);
+  }
+
+  /// This editor is done (a login that became a shell): it draws no more,
+  /// and what was typed ahead of it is handed on.
+  Uint8List stop() {
+    _stopped = true;
+    final rest = Uint8List.fromList(utf8.encode(String.fromCharCodes(_ahead)));
+    _ahead.clear();
+    return rest;
+  }
+
+  void _catchUp() {
+    while (!_busy && !_stopped && _ahead.isNotEmpty) {
+      _key(_ahead.removeFirst());
+    }
+  }
 
   void feed(Uint8List bytes) {
     _pending.add(bytes);
@@ -93,7 +136,10 @@ class TermLine {
   }
 
   void _key(int r) {
-    if (_busy) return; // a command is running; its own input is not ours
+    if (_busy) {
+      if (_ahead.length < aheadMax) _ahead.add(r);
+      return;
+    }
     if (_esc.isNotEmpty) return _escape(r);
     final tab = r == 9;
     if (!tab) _lastTab = false;
@@ -131,6 +177,7 @@ class TermLine {
         _move(1);
       case 3:
         write('^C\r\n');
+        if (_ask != null) return _answer('');
         _line = [];
         _cur = 0;
         _hist = history.length;
@@ -234,18 +281,20 @@ class TermLine {
   }
 
   void _draw() {
+    if (_stopped) return;
     final shown = _hidden ? '' : line;
     final back = _hidden ? 0 : _line.length - _cur;
-    write('\r${prompt()}$shown\x1b[K${back > 0 ? '\x1b[${back}D' : ''}');
+    final lead = _ask == null ? prompt() : _askLabel;
+    write('\r$lead$shown\x1b[K${back > 0 ? '\x1b[${back}D' : ''}');
   }
 
   Future<void> _enter() async {
     final text = line;
     write('\r\n');
-    final secret = _hidden;
+    if (_ask != null) return _answer(text);
     _line = [];
     _cur = 0;
-    if (!secret && text.trim().isNotEmpty &&
+    if (text.trim().isNotEmpty &&
         (history.isEmpty || history.last != text)) {
       history.add(text);
       if (history.length > historyMax) history.removeAt(0);
@@ -260,6 +309,7 @@ class TermLine {
       _busy = false;
     }
     _draw();
+    _catchUp();
   }
 
   Future<void> _tab() async {
@@ -268,21 +318,31 @@ class TermLine {
     final again = _lastTab;
     _lastTab = true;
     final text = line;
-    final done = await c(text, _cur);
+    // Offsets in the text count UTF-16 units, the cursor counts characters.
+    final at = String.fromCharCodes(_line.sublist(0, _cur)).length;
+    _busy = true;
+    final TermCompletion? done;
+    try {
+      done = await c(text, at);
+    } finally {
+      _busy = false;
+      scheduleMicrotask(_catchUp);
+    }
     if (done == null || done.options.isEmpty) {
       write('\x07');
       return;
     }
-    final word = text.substring(done.start, _cur);
+    final word = text.substring(done.start, at);
+    final from = text.substring(0, done.start).runes.length;
     final opts = done.options;
     if (opts.length == 1) {
       final o = opts.first;
-      _replace(done.start, o.endsWith('/') ? o : '$o ');
+      _replace(from, o.endsWith('/') ? o : '$o ');
       return;
     }
     final common = _commonPrefix(opts);
     if (common.length > word.length) {
-      _replace(done.start, common);
+      _replace(from, common);
       return;
     }
     if (!again) {

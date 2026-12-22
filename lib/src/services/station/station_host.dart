@@ -50,7 +50,7 @@ import '../xprs/xprs_sig.dart';
 import 'station_api.dart';
 import 'station_visitors.dart';
 import 'station_visits.dart';
-import '../terminal/terminal_doors_io.dart';
+import '../bridges/terminal/xprs_terminal.dart';
 
 /// The key for a callsign: what the core heard, or this node's own. A node
 /// never hears its own identity, so without the fallback it could not verify
@@ -315,19 +315,6 @@ class StationHost {
   /// keep shared rooms in step with their peers (XPRS.md 10.10.1), and let
   /// the node verify its own acts by its own key. Once; a second call is
   /// ignored.
-  /// Open or close the terminal doors to match the settings (Bridges on a
-  /// phone or a desktop, the config on a server). Called at start and by
-  /// whoever changes them.
-  Future<void> applyTerminalDoors() async {
-    final p = await PreferencesService.instance();
-    await TerminalDoors.instance.apply(
-      sshOn: p.sshDoorOn,
-      sshPort: p.sshDoorPort,
-      host: () => XprsArchive.instance.archiverName,
-      allow: () => TerminalDoors.allowList(p.terminalDoorAllow),
-    );
-  }
-
   void run(WebChatApi a) {
     api = a;
     if (_running) return;
@@ -338,8 +325,14 @@ class StationHost {
     XprsGroups.instance.keyResolver = (c) => heard?.call(c) ?? stationKeyFor(c);
     applyMesh(a.settings);
     a.onSettings = applyMesh;
-    // The terminal doors (SSH, app/docs/plan-ssh.md), as the owner set them.
-    unawaited(applyTerminalDoors());
+    // The terminal doors (SSH and Telnet, app/docs/plan-ssh.md), as the
+    // owner set them.
+    a.terminal = (call, body, peer) => XprsTerminal.instance.serve(call, body,
+        peer: peer,
+        keyOf: stationKeyFor,
+        host: a.addresses?.call().urls.map((u) => Uri.tryParse(u)?.host ?? '')
+                .where((h) => h.isNotEmpty).firstOrNull ?? '');
+    unawaited(XprsTerminal.instance.apply());
     final mirror = XprsGroupMirror.instance;
     mirror.store = a.store;
     mirror.selfCallsign = selfCall;

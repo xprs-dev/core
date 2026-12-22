@@ -33,6 +33,7 @@ import '../people/xprs_people.dart' show XprsIdType;
 import '../reticulum/rns_service.dart';
 import 'bridge_identities.dart';
 import 'email/xprs_email_bridge.dart';
+import 'terminal/xprs_terminal.dart';
 import 'telegram/xprs_telegram.dart';
 
 /// What the profile in use says, as far as bridges care.
@@ -501,6 +502,7 @@ class XprsBridges {
       },
       'telegram': XprsTelegram.instance.state(),
       'email': XprsEmailBridge.instance.state(),
+      'terminal': XprsTerminal.instance.state(),
     };
   }
 
@@ -514,6 +516,9 @@ class XprsBridges {
     }
     if ('${b['action']}'.startsWith('email.')) {
       return XprsEmailBridge.instance.act(b);
+    }
+    if ('${b['action']}'.startsWith('terminal.')) {
+      return XprsTerminal.instance.act(b);
     }
     switch (b['action']) {
       case 'bridges.renew':

@@ -83,6 +83,10 @@ String _xprsBaseDir() {
   return '$home/.local/share/xprs';
 }
 
+/// The folder of what belongs to the machine and not to a profile, for the
+/// few files that need a path of their own (a store, a key file).
+String xprsBaseDir() => _xprsBaseDir();
+
 /// Root storage — everything the XPRS launcher persists lives under this.
 /// Non-profile data (profiles.json itself, future cross-profile caches)
 /// is written directly here; everything else flows through

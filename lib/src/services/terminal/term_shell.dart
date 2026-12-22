@@ -40,6 +40,9 @@ class TermShell {
   final void Function(String text) out;
   final void Function() exit;
   final Map<String, TermCommand> extra;
+
+  /// One line of help for each of [extra].
+  final Map<String, String> extraHelp;
   int width = 80;
 
   List<String> cwd = [];
@@ -53,6 +56,7 @@ class TermShell {
     required this.out,
     required this.exit,
     this.extra = const {},
+    this.extraHelp = const {},
   }) {
     line = TermLine(
       write: out,
@@ -223,7 +227,7 @@ class TermShell {
         '  cd <folder>                 go in; cd .. back; cd / to the top; cd - before\n'
         '  pwd, whoami, history, clear, exit\n');
     for (final k in extra.keys.toList()..sort()) {
-      say('  $k\n');
+      say('  ${k.padRight(28)}${extraHelp[k] ?? ''}\n');
     }
     say('Tab completes; up and down walk the history.\n');
   }

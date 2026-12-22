@@ -243,6 +243,54 @@ class TerminalKeys {
 
   bool enrolled(String callsign) => entry(callsign) != null;
 
+  /// How many people one archive keeps, and how many SSH keys for each.
+  static const int maxEntries = 2000;
+  static const int maxSshKeys = 8;
+
+  /// How many are enrolled; wired with the store.
+  int Function() count = () => 0;
+
+  /// Why an enrolment as it came over the network is not one, or null.
+  static String? faultOf(Object? sealed, Object? sshKeys) {
+    if (sealed is! Map) return 'no sealed key';
+    try {
+      if (base64Decode(sealed['salt'] as String).length !=
+          ProfileCrypto.saltLength) {
+        return 'bad salt';
+      }
+      final b = GcmBox.fromJson((sealed['box'] as Map).cast<String, dynamic>());
+      if (b.iv.length != 12 || b.mac.length != 16 || b.ct.length > 200) {
+        return 'bad sealed key';
+      }
+    } catch (_) {
+      return 'bad sealed key';
+    }
+    if (sshKeys is! List) return 'bad SSH keys';
+    if (sshKeys.length > maxSshKeys) return 'at most $maxSshKeys SSH keys';
+    for (final k in sshKeys) {
+      if (k is! String || !sshKeyLine(k)) return 'not an SSH key we take';
+    }
+    return null;
+  }
+
+  /// A public key line the SSH door can check: ssh-ed25519 or ssh-rsa.
+  static bool sshKeyLine(String line) {
+    final parts = line.trim().split(RegExp(r'\s+'));
+    if (parts.length < 2 || line.length > 2000 || line.contains('\n')) {
+      return false;
+    }
+    if (!const ['ssh-ed25519', 'ssh-rsa'].contains(parts[0])) return false;
+    try {
+      final b = base64Decode(parts[1]);
+      final n = parts[0].length;
+      return b.length > n + 8 &&
+          b[3] == n &&
+          utf8.decode(b.sublist(4, 4 + n)) == parts[0];
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// The archive half of enrolment: [sealed] as [sealWithPin] made it, for
   /// the person whose key is [npub]. Replaces an earlier entry (a new PIN,
   /// other SSH keys) and keeps nothing of it but the guess count, so a new
@@ -254,6 +302,7 @@ class TerminalKeys {
     if (k == null || c.isEmpty || npub.isEmpty) return false;
     final outer = _seal(Uint8List.fromList(utf8.encode(jsonEncode(sealed))), k);
     final before = entry(c);
+    if (before == null && count() >= maxEntries) return false;
     write(
         c,
         TerminalEntry(

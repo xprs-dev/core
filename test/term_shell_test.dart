@@ -190,6 +190,42 @@ void main() {
     expect(ended, isTrue);
   });
 
+  test('keys typed while a command runs are taken up after it', () async {
+    sh.line.start();
+    await type('cd chat\rpwd\rls ra\t');
+    for (var i = 0; i < 10; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(plain(), contains('/chat\n'));
+    expect(sh.line.line, 'ls radio-');
+  });
+
+  test('a secret is asked without showing or keeping it', () async {
+    String? got;
+    final s2 = TermShell(
+        user: 'X1WATT',
+        host: 'X3N5K5',
+        tree: tree,
+        out: out.write,
+        exit: () {},
+        extra: {'pin': (sh, _) async => got = await sh.line.askSecret('PIN: ')});
+    s2.line.start();
+    s2.line.feed(Uint8List.fromList('pin\r12345678\rpwd\r'.codeUnits));
+    for (var i = 0; i < 20; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(got, '12345678');
+    expect(plain(), contains('PIN: '));
+    expect(plain(), isNot(contains('1234')));
+    expect(s2.line.history, ['pin', 'pwd']);
+  });
+
+  test('Tab after a character outside the basic plane', () async {
+    sh.line.start();
+    await type('ls \u{1F600} ch\t');
+    expect(sh.line.line, 'ls \u{1F600} chat/');
+  });
+
   test('words: quotes and backslashes as in sh', () {
     expect(TermShell.words(r'''ls "a b" 'c d' e\ f g'''),
         ['ls', 'a b', 'c d', 'e f', 'g']);

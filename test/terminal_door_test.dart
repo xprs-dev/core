@@ -34,6 +34,13 @@ class Rooms implements TermTree {
       };
 }
 
+Future<void> until(bool Function() ok) async {
+  for (var i = 0; i < 100 && !ok(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+  }
+  expect(ok(), isTrue);
+}
+
 /// SSH into the shell through the whole door: the PIN or an enrolled key,
 /// the owner list, the prompt and the folders.
 void main() {
@@ -69,7 +76,7 @@ void main() {
     final door = TerminalDoor(
         keys: keys,
         host: () => 'X3N5K5',
-        allow: () => allow,
+        allow: (c) => allow.isEmpty || allow.contains(c),
         treeFor: (_) => Rooms());
     server = await SshServer.withKeyFile(door.ssh(), '${dir.path}/host');
     await server.listen(0, address: InternetAddress.loopbackIPv4);
@@ -118,6 +125,28 @@ void main() {
     expect(r.exitCode, 0, reason: r.stderr.toString());
     expect(r.stdout, contains('/'));
     expect(keys.isOpen(call), isFalse);
+  }, skip: !hasSsh);
+
+  test('a login that never opens a shell closes the key with the connection',
+      () async {
+    // -N: no session at all, only the login.
+    final p = await Process.start('ssh', [
+      '-N', '-p', '${server.port}', //
+      '-o', 'PubkeyAuthentication=no',
+      '-o', 'PreferredAuthentications=keyboard-interactive',
+      '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
+      '-o', 'LogLevel=ERROR', '$call@127.0.0.1',
+    ], environment: {
+      ...Platform.environment,
+      'SSH_ASKPASS': '${dir.path}/askpass.sh',
+      'SSH_ASKPASS_REQUIRE': 'force',
+      'DISPLAY': ':0',
+      'XPRS_TEST_PIN': '13572468',
+    });
+    await until(() => keys.isOpen(call));
+    p.kill();
+    await p.exitCode;
+    await until(() => !keys.isOpen(call));
   }, skip: !hasSsh);
 
   test('a wrong PIN says so, and the owner list keeps others out', () async {

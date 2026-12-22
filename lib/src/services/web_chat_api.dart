@@ -336,6 +336,12 @@ class WebChatApi {
   /// state, `POST` its `bridges.*` actions. Null: not offered on this host.
   XprsBridges? bridges;
 
+  /// Terminal access asked for by a visitor who proved their key
+  /// (`POST /api/terminal`): the callsign, the body, the peer. A status and
+  /// a body. Null: not offered.
+  Future<(int, Map<String, dynamic>)> Function(
+      String call, Map<String, dynamic> body, String peer)? terminal;
+
   /// This station's own signed `t:identity`, for a host whose archive does
   /// not hold one (the proof of `/xprs/prove`).
   String? Function()? ownIdentity;
@@ -716,6 +722,23 @@ class WebChatApi {
     if (path == '/api/session') {
       if (method == 'GET') return _challenge(peer);
       if (method == 'POST') return _prove(_wireOf(body), peer);
+    }
+    if (method == 'POST' && path == '/api/terminal' && terminal != null) {
+      if (!_allowed(peer)) {
+        return const WebChatReply(429, {'ok': false, 'error': 'slow down'});
+      }
+      Map<String, dynamic> b;
+      try {
+        b = (jsonDecode(body) as Map).cast<String, dynamic>();
+      } catch (_) {
+        return const WebChatReply(400, {'ok': false, 'error': 'malformed'});
+      }
+      final call = sessionCall('${b['session'] ?? ''}');
+      if (call == null) {
+        return const WebChatReply(403, {'ok': false, 'error': 'prove your key first'});
+      }
+      final (status, json) = await terminal!(call, b, peer);
+      return WebChatReply(status, json);
     }
     if (path == '/api/names' && names != null) {
       if (method == 'GET') {

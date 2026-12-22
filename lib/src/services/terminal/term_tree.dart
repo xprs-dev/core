@@ -24,7 +24,7 @@ class XprsTermTree implements TermTree {
   static String _slug(String nick) => nick
       .trim()
       .replaceAll(RegExp(r'\s+'), '_')
-      .replaceAll(RegExp(r'[/\x00-\x1f]'), '');
+      .replaceAll(RegExp(r'[/\x00-\x1f\x7f-\x9f]'), '');
 
   /// The groups under [parent] (null: the top), named for the shell.
   Map<String, String> _named(String? parent) {

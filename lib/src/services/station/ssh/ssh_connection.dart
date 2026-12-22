@@ -24,6 +24,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart';
 import 'package:pointycastle/export.dart' as pc;
 
+import '../../terminal/door_connection.dart';
 import 'ssh_wire.dart';
 
 /// Message numbers (RFC 4250 4.1.2, 4256, 8308).
@@ -69,6 +70,10 @@ class SshDoor {
   /// A session channel asked for a shell or a command.
   final void Function(SshSession s) session;
 
+  /// The connection of somebody who had logged in (by `key` or `pin`) is
+  /// over: told once for each login, whether or not a session was opened.
+  final void Function(String user, String by)? ended;
+
   /// Said before login, once (SSH_MSG_USERAUTH_BANNER). Empty: nothing.
   final String banner;
 
@@ -76,6 +81,7 @@ class SshDoor {
     required this.keyAllowed,
     required this.session,
     this.pin,
+    this.ended,
     this.pinPrompt = 'PIN: ',
     this.pinInstruction = '',
     this.banner = '',
@@ -83,7 +89,7 @@ class SshDoor {
 }
 
 /// One shell or command, as the host sees it.
-class SshSession {
+class SshSession implements TextSession {
   final SshConnection _c;
   final _Channel _ch;
 
@@ -94,7 +100,9 @@ class SshSession {
   /// The command of an `exec`, null for a shell.
   final String? command;
   final String term;
-  int cols, rows;
+  @override
+  int cols;
+  int rows;
 
   final StreamController<Uint8List> _input = StreamController(sync: true);
   final StreamController<void> _resized = StreamController.broadcast();
@@ -104,18 +112,22 @@ class SshSession {
       this.term, this.cols, this.rows);
 
   /// What the person types.
+  @override
   Stream<Uint8List> get input => _input.stream;
 
   /// The terminal changed size ([cols], [rows] are already the new ones).
+  @override
   Stream<void> get resized => _resized.stream;
 
   void write(List<int> bytes) {
     if (!_closed) _c._channelWrite(_ch, Uint8List.fromList(bytes));
   }
 
+  @override
   void writeText(String s) => write(utf8.encode(s));
 
   /// End this session with [exitStatus].
+  @override
   void close([int exitStatus = 0]) {
     if (_closed) return;
     _closed = true;
@@ -177,14 +189,22 @@ class _Keys {
     return n;
   }
 
-  void step() => counter = (counter + 1) & 0xffffffffffffffff;
+  void step() => counter++;
 }
 
-class SshConnection {
+class SshConnection implements DoorConnection {
   static const String version = 'SSH-2.0-XPRS_1.0';
   static const int maxPacket = 35000;
   static const int localWindowSize = 2 * 1024 * 1024;
   static const int localMaxPacket = 32768;
+
+  /// What may wait here unread: little from somebody who has not logged in,
+  /// and never more than the windows we gave could fill.
+  static const int maxWaitingBefore = 256 * 1024;
+  static const int maxWaiting = 8 * 1024 * 1024;
+
+  /// Login tries on one connection, as OpenSSH bounds them.
+  static const int maxAuthTries = 10;
 
   static const _kexAlgs = ['curve25519-sha256', 'curve25519-sha256@libssh.org'];
   static const _ciphers = ['aes256-gcm@openssh.com', 'aes128-gcm@openssh.com'];
@@ -227,9 +247,24 @@ class SshConnection {
   final Map<int, _Channel> _channels = {};
   bool _closed = false;
   Future<void> _work = Future.value();
+  int _tries = 0;
 
   /// True once the key exchange and the login are done.
+  @override
   bool get loggedIn => _authed;
+
+  @override
+  int lastTypedMs = DateTime.now().millisecondsSinceEpoch;
+
+  void _typed() => lastTypedMs = DateTime.now().millisecondsSinceEpoch;
+
+  @override
+  void sendAway(String why) {
+    for (final ch in _channels.values) {
+      ch.session?.writeText('\r\n$why\r\n');
+    }
+    _disconnect(11, why);
+  }
   String get user => _user;
 
   /// SHA-256 fingerprint of the host key, as OpenSSH prints it.
@@ -242,14 +277,20 @@ class SshConnection {
     return 'SHA256:${base64.encode(d).replaceAll('=', '')}';
   }
 
+  @override
   void start() {
     send(Uint8List.fromList(utf8.encode('$version\r\n')));
     _sendKexinit();
   }
 
   /// Bytes from the client. Handled in order, one packet at a time.
+  @override
   void feed(Uint8List bytes) {
     if (_closed) return;
+    if (_in.length + _buf.length + bytes.length >
+        (_authed ? maxWaiting : maxWaitingBefore)) {
+      return _disconnect(2, 'too much at once');
+    }
     _in.add(bytes);
     _work = _work.then((_) => _drain()).catchError((Object e) {
       _disconnect(2, 'protocol error');
@@ -391,10 +432,12 @@ class SshConnection {
       ch.session?._gone();
     }
     _channels.clear();
+    if (_authed) door.ended?.call(_user, _loggedInBy);
     hangUp();
   }
 
   /// The client went away.
+  @override
   void lost() => _close();
 
   // ---- key exchange ----
@@ -635,6 +678,7 @@ class SshConnection {
   // ---- login ----
 
   void _failure([String methods = 'publickey,keyboard-interactive']) {
+    if (++_tries > maxAuthTries) return _disconnect(14, 'too many tries');
     final m = door.pin == null ? 'publickey' : methods;
     _sendPacket((SshWriter()
           ..byte(SshMsg.userauthFailure)
@@ -725,7 +769,15 @@ class SshConnection {
     final user = _kbUser;
     _kbUser = '';
     final v = await door.pin!(user, answer.trim());
-    if (v.ok) return _success(user, 'pin');
+    if (v.ok) {
+      // Gone while the PIN was being checked: what it opened is closed.
+      if (_closed) {
+        door.ended?.call(user, 'pin');
+        return;
+      }
+      return _success(user, 'pin');
+    }
+    if (_closed) return;
     if (v.message.isNotEmpty) _say(v.message);
     _failure();
   }
@@ -801,6 +853,7 @@ class SshConnection {
   }
 
   void _onChannelRequest(Uint8List p) {
+    _typed();
     final r = SshReader(p, 1);
     final ch = _channels[r.uint32()];
     final type = r.text();
@@ -849,6 +902,7 @@ class SshConnection {
   }
 
   void _onChannelData(Uint8List p) {
+    _typed();
     final r = SshReader(p, 1);
     final ch = _channels[r.uint32()];
     final data = r.string();
