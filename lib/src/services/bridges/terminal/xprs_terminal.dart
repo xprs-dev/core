@@ -302,18 +302,37 @@ class XprsTerminal {
     return null;
   }
 
+  /// Ask [archive], proven and by our proven key. A link kept from before may
+  /// have died with a restart at the far end: no answer on the first one is
+  /// tried again on a fresh one (every act here may be repeated).
   Future<(String?, Map<String, dynamic>?)> _ask(
       String archive, Map<String, dynamic> body) async {
-    final v = await (visit ?? StationVisits.instance.to)(archive);
-    if (v == null) return ('$archive could not be reached', null);
-    final session = await v.session();
-    if (session == null) return ('$archive did not accept your identity', null);
-    final r = await v.call('POST', apiPath, const {},
-        Uint8List.fromList(utf8.encode(jsonEncode({...body, 'session': session}))));
-    if (r == null) return ('$archive did not answer', null);
-    if (r.status == 404) return ('$archive does not offer terminal access', null);
-    if (!r.ok) return ('$archive: ${r.json['error'] ?? r.status}', null);
-    return (null, r.json);
+    var why = '';
+    for (var i = 0; i < 2; i++) {
+      final v = await (visit ?? StationVisits.instance.to)(archive);
+      if (v == null) return ('$archive could not be reached', null);
+      final session = await v.session();
+      if (session == null) {
+        why = '$archive did not accept your identity';
+        continue;
+      }
+      final r = await v.call(
+          'POST',
+          apiPath,
+          const {},
+          Uint8List.fromList(
+              utf8.encode(jsonEncode({...body, 'session': session}))));
+      if (r == null) {
+        why = '$archive did not answer';
+        continue;
+      }
+      if (r.status == 404) {
+        return ('$archive does not offer terminal access', null);
+      }
+      if (!r.ok) return ('$archive: ${r.json['error'] ?? r.status}', null);
+      return (null, r.json);
+    }
+    return (why, null);
   }
 
   // ---- the archive ----

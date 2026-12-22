@@ -322,10 +322,21 @@ class TermShell {
     final sorted = List.of(entries)
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     if (long) {
+      // Columns that line up, and no date column where nothing has a date.
+      final dated = sorted.any((e) => e.time != null);
+      String name(TermEntry e) => e.dir ? '${e.name}/' : e.name;
+      final w = sorted.fold(0, (m, e) {
+        final n = name(e).runes.length;
+        return n > m ? n : m;
+      });
       for (final e in sorted) {
-        final t = e.time == null ? ''.padRight(16) : _when(e.time!);
-        say('${e.dir ? 'd' : '-'} $t  ${e.dir ? '${e.name}/' : e.name}'
-            '${e.info.isEmpty ? '' : '  ${e.info}'}\n');
+        final t = !dated
+            ? ''
+            : '${e.time == null ? ''.padRight(16) : _when(e.time!)}  ';
+        final pad = e.info.isEmpty
+            ? ''
+            : '${' ' * (w - name(e).runes.length)}  ${e.info}';
+        say('${e.dir ? 'd' : '-'} $t${name(e)}$pad\n');
       }
       return;
     }

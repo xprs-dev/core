@@ -210,6 +210,7 @@ void main() {
     final port = await freePort();
     await server.t.act({'action': 'terminal.ssh', 'on': true, 'port': port});
     final seen = <String>[];
+    var dead = 0; // answers lost, as on a link a restart left behind
     final phone = Machine('${dir.path}/p', 'X3PHONE', person: me,
         visit: (call) async {
       expect(call, 'X3SERVER');
@@ -218,6 +219,10 @@ void main() {
         (method, path, query, body, {headers = const {}}) async {
           StationReply json(int s, Map m) =>
               StationReply(s, json: m.cast<String, dynamic>());
+          if (dead > 0) {
+            dead--;
+            return null;
+          }
           if (path == '/api/session') {
             return json(200, method == 'GET'
                 ? {'ok': true, 'nonce': 'abcdefgh'}
@@ -255,6 +260,14 @@ void main() {
     expect(
         (await server.keys.unlock(me.call, '24681357', door: 'ssh')).outcome,
         TerminalUnlock.opened);
+    dead = 5;
+    expect(
+        await phone.t
+            .act({'action': 'terminal.forget', 'archive': 'X3SERVER'}),
+        isNotNull);
+    expect(phone.t.state()['access'], hasLength(1),
+        reason: 'kept while the archive may still hold the key');
+    dead = 1;
     expect(
         await phone.t
             .act({'action': 'terminal.forget', 'archive': 'X3SERVER'}),
