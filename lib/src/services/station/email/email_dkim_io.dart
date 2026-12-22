@@ -6,7 +6,6 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -19,8 +18,12 @@ import 'email_policy.dart' show emailOrgDomain;
 
 const int _maxHead = 256 * 1024;
 
+final RegExp _field = RegExp(r'^[!-9;-~]+[ \t]*:');
+
 /// The header fields of the mail at [path], raw (folds kept, no final line
-/// break), and where its body starts; null when it has no end of headers.
+/// break), and where its body starts. Null when it has no end of headers,
+/// or a line there that is no field and no fold: two readers of such a
+/// block can each find their own `From:`, so nobody reads it.
 Future<(List<String>, int)?> emailHeadOf(String path) async {
   final f = await File(path).open();
   final Uint8List b;
@@ -33,11 +36,13 @@ Future<(List<String>, int)?> emailHeadOf(String path) async {
   final end = t.indexOf('\r\n\r\n');
   if (end < 0) return null;
   final fields = <String>[];
-  for (final l in t.substring(0, max(end, 0)).split('\r\n')) {
+  for (final l in t.substring(0, end).split('\r\n')) {
     if ((l.startsWith(' ') || l.startsWith('\t')) && fields.isNotEmpty) {
       fields.last += '\r\n$l';
-    } else {
+    } else if (_field.hasMatch(l) && !l.contains('\r') && !l.contains('\n')) {
       fields.add(l);
+    } else {
+      return null;
     }
   }
   return (fields, end + 4);

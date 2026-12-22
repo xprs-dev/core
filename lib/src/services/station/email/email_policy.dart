@@ -133,9 +133,17 @@ List<int>? _parse(String s) {
 String emailOrgDomain(String domain) {
   final l = domain.toLowerCase().split('.');
   if (l.length <= 2) return l.join('.');
-  final two = const {'co', 'com', 'org', 'net', 'gov', 'ac', 'edu', 'gob', 'gv'}
-          .contains(l[l.length - 2]) &&
-      l.last.length == 2;
+  final two = (const {
+            'co', 'com', 'org', 'net', 'gov', 'ac', 'edu', 'gob', 'gv', //
+            'me', 'ltd', 'plc', 'sch', 'or', 'ne', 'go', 'nom', 'id',
+          }.contains(l[l.length - 2]) &&
+          l.last.length == 2) ||
+      // Names anybody gets a name under.
+      const {
+        'eu.org', 'github.io', 'pages.dev', 'workers.dev', 'netlify.app', //
+        'vercel.app', 'herokuapp.com', 'web.app', 'firebaseapp.com',
+        'duckdns.org', 'blogspot.com', 'xprs.dev',
+      }.contains('${l[l.length - 2]}.${l.last}');
   return l.sublist(l.length - (two ? 3 : 2)).join('.');
 }
 

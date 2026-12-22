@@ -83,6 +83,8 @@ import '../xprs/xprs_public_moderators_sync.dart';
 import '../xprs/xprs_station_policy.dart';
 import '../xprs/xprs_archiver_choice.dart';
 import '../xprs/xprs_copy_ledger.dart';
+import '../station/email/email_address.dart' show xprsIsEmailAddress;
+import '../bridges/email/xprs_email_sender.dart';
 import '../xprs/xprs_mailbox.dart';
 import '../xprs/xprs_key_handover.dart';
 import '../notifications/notification.dart';
@@ -835,6 +837,10 @@ class MeshService {
           // not wait for the minute sweep.
           if (XprsLinePeers.instance.isConnected(target)) {
             unawaited(XprsMailbox.instance.sweepHeld());
+          } else if (xprsIsEmailAddress(author)) {
+            // An e-mail, which nobody but its gateway has: it waited up to
+            // a minute and a half for the sweep with the phone in reach.
+            unawaited(XprsMailbox.instance.deliverNow(target));
           }
         };
         // Two handlers want t:result: the history poller and the file fetch.
@@ -858,6 +864,7 @@ class MeshService {
           // Remember it even when we held nothing: a copy that reaches us
           // AFTER the receipt must not be parked all over again.
           MeshStore.instance.recordReceivedAm(id);
+          XprsEmailSender.instance.confirm(id, p['f'] ?? '');
 
           // AND TELL WHOEVER SENT IT. Releasing custody is only half of what
           // a receipt is for: the other half is the sender learning that the

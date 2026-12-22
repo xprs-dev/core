@@ -213,10 +213,14 @@ String emailAttachmentStub({
   required String plainSha256Hex,
   required String contentHeaders,
 }) {
-  final n = name.replaceAll('"', "'").replaceAll(RegExp(r'[\r\n]'), ' ');
+  final clean = name.replaceAll('"', "'").replaceAll(RegExp(r'[\x00-\x1f]'), ' ');
+  // Any alphabet but plain ASCII goes as RFC 2231 has it.
+  final n = clean.codeUnits.every((c) => c < 127)
+      ? 'name="$clean"'
+      : "name*=UTF-8''${Uri.encodeComponent(clean)}";
   return 'Content-Type: message/external-body; access-type=x-xprs-file;\r\n'
       ' file="$fileToken"; size=$size;\r\n'
-      ' sha256=$plainSha256Hex; name="$n"\r\n'
+      ' sha256=$plainSha256Hex; $n\r\n'
       '\r\n'
       // The phantom headers, the blank line that ends them, and the line
       // break that belongs to the delimiter after (the body is empty).

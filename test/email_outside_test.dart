@@ -9,11 +9,13 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:pointycastle/export.dart';
-import 'package:reticulum/reticulum.dart' show NostrCrypto;
+import 'package:hex/hex.dart';
+import 'package:reticulum/reticulum.dart' show NostrCrypto, XprsCrypto;
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/station/email/email_dkim_io.dart';
 import 'package:xprs_core/src/services/station/email/email_dkim_key_io.dart';
 import 'package:xprs_core/src/services/station/email/email_dns_io.dart';
+import 'package:xprs_core/src/services/station/email/email_gateway.dart' show emailCbcOpen;
 import 'package:xprs_core/src/services/station/email/email_limits.dart';
 import 'package:xprs_core/src/services/station/email/email_listener_io.dart';
 import 'package:xprs_core/src/services/station/email/email_outbound_io.dart';
@@ -183,6 +185,27 @@ void main() {
       }
       expect(l.takeIn('198.51.100.99', 't@example.org', ['X1V']),
           startsWith('452'));
+    });
+
+    test('ten addresses of one domain are one sender to a person', () {
+      var taken = 0;
+      for (var i = 0; i < 100; i++) {
+        if (l.takeIn('198.51.100.$i', 'n$i@bulk.example', ['X1V']) == null) {
+          taken++;
+        }
+      }
+      expect(taken, EmailLimits.inDomainPair.max);
+      expect(l.takeIn('192.0.2.1', 'friend@example.org', ['X1V']), isNull);
+    });
+
+    test('strangers making up addresses push out no callsign', () {
+      for (var i = 0; i < EmailLimits.newHour.max; i++) {
+        l.takeOut('X1NEW', 'a@example.org');
+      }
+      for (var i = 0; i < EmailLimits.maxKeys + 100; i++) {
+        l.ask('2001:db8:${(i >> 16).toRadixString(16)}:${(i & 0xffff).toRadixString(16)}::1');
+      }
+      expect(l.takeOut('X1NEW', 'a@example.org'), isNotNull);
     });
 
     test('guessing callsigns: counted by address, an IPv6 /64 is one', () {
@@ -363,9 +386,11 @@ void main() {
       final plain = '$got\r\n'.replaceAll('\r\n..', '\r\n.');
       final rec = '${tmp.path}/received.eml';
       await File(rec).writeAsString(plain);
-      expect(await emailDkimPasses((rec, 'xprs.dev', dns)), isTrue);
-      await File(rec).writeAsString(plain.replaceFirst('One', 'Two'));
+      // Everybody gets a name under xprs.dev: each is its own organisation.
       expect(await emailDkimPasses((rec, 'xprs.dev', dns)), isFalse);
+      expect(await emailDkimPasses((rec, 'x3n5k5.xprs.dev', dns)), isTrue);
+      await File(rec).writeAsString(plain.replaceFirst('One', 'Two'));
+      expect(await emailDkimPasses((rec, 'x3n5k5.xprs.dev', dns)), isFalse);
     });
 
     test('a text in base64 leaves as text; other letters quoted', () async {
@@ -403,6 +428,28 @@ void main() {
       await send(out);
       expect(failed.single, 'X1ME a@example.org 550 5.1.1 no such user');
       expect(out.waiting, 0);
+    });
+
+    test('a server that goes silent is left, and holds up no other domain',
+        () async {
+      final mute = await ServerSocket.bind('127.0.0.1', 0);
+      mute.listen((c) => c.listen((_) {}, onError: (_) {}));
+      out = box(mute.port)..attempt = const Duration(milliseconds: 300);
+      await out.start();
+      final sw = Stopwatch()..start();
+      for (var i = 0; i < 3; i++) {
+        await out.add(await mail(), id: 'k$i', writer: 'X1ME',
+            from: 'x1me@xprs.chat', to: 'a@example.org');
+      }
+      await out.settled();
+      expect(sw.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(out.waiting, 3, reason: 'tried again later');
+      await mute.close();
+    });
+
+    test('the log says why, never who', () {
+      expect(emailBareReason('550 5.1.1 <bob@example.org> unknown'),
+          '550 5.1.1 <(address)> unknown');
     });
 
     test('later: kept across a restart, tried again, then delivered', () async {
@@ -497,6 +544,18 @@ void main() {
         await s.close();
       }
     });
+  });
+
+  test('text of HTML: one pass, whatever a stranger writes', () {
+    expect(
+        emailTextOfHtml('<head><title>x</title></head><p>Ol&#225; &amp;lt; you</p>'
+            '<script>a<b</script>\n\n\n<ul><li>one<li>two</ul>&#99999999;&#0;'),
+        'Olá &lt; you\n\n- one- two&#99999999;');
+    final sw = Stopwatch()..start();
+    for (final t in ['<head>', '<script ', '<', '&', ' \t', '<style></x>']) {
+      emailTextOfHtml(t * 200000);
+    }
+    expect(sw.elapsed, lessThan(const Duration(seconds: 5)));
   });
 
   test('the DNS client: MX, TXT in pieces, no such name, a wrong id', () async {
@@ -672,6 +731,60 @@ void main() {
           contains('550 5.6.0'));
       expect(await talk(mail('Subject: who')), contains('550 5.6.0'));
       expect(handed, isEmpty);
+    });
+
+    test('headers two readers could read differently are read by nobody',
+        () async {
+      for (final h in [
+        '\r\nFrom: a@example.org\r\nSubject: blank line first',
+        'From: a@example.org\r\njunk\r\n <x1boss@xprs.chat>',
+        'From: a@example.org\r\n: none\r\n\t<x1boss@xprs.chat>',
+        ' <x1boss@xprs.chat>\r\nFrom: a@example.org',
+      ]) {
+        final r = await talk('EHLO c\r\nMAIL FROM:<x1boss@xprs.chat>\r\n'
+            'RCPT TO:<x1abcd@xprs.chat>\r\nDATA\r\n$h\r\n\r\nHi\r\n.\r\n');
+        expect(r, contains('550 5.6.0'), reason: h);
+      }
+      expect(handed, isEmpty);
+    });
+
+    test('the packet names the sender that was checked', () async {
+      await talk(mail('From: "Boss <x1boss@xprs.chat>" <a@example.org>'));
+      expect(handed.single, contains('f:a@example.org '));
+    });
+
+    test('a flood of lines waits its turn and is let go', () async {
+      final s = await Socket.connect('127.0.0.1', gw.boundPort!);
+      s.done.ignore();
+      s.listen((_) {}, onError: (_) {});
+      s.add(Uint8List(4 * 1024 * 1024)..fillRange(0, 4 * 1024 * 1024, 10));
+      await s.flush().timeout(const Duration(seconds: 5), onTimeout: () {})
+          .catchError((_) {});
+      s.destroy();
+      expect(await talk(mail('From: a@example.org')), contains('250 2.0.0'),
+          reason: 'others are served');
+    });
+
+    test('an attachment named in another alphabet is taken, name and all',
+        () async {
+      final kept = <String, List<int>>{};
+      gw.store = (f, _) async {
+        kept[f.token] = await File(f.path).readAsBytes();
+        return f.token;
+      };
+      final r = await talk('EHLO c\r\nMAIL FROM:<a@example.org>\r\n'
+          'RCPT TO:<x1abcd@xprs.chat>\r\nDATA\r\nFrom: a@example.org\r\n'
+          'Content-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\n\r\nHi\r\n'
+          '--b\r\nContent-Type: application/pdf\r\nContent-Disposition: '
+          'attachment; filename="=?utf-8?B?${base64.encode(utf8.encode('отчёт €.pdf'))}?="'
+          '\r\n\r\nPDF\r\n--b--\r\n.\r\n');
+      expect(r, contains('250 2.0.0'));
+      final eml = kept.entries.firstWhere((e) => e.key.endsWith('.eml')).value;
+      final shared = XprsCrypto.ecdhShared(
+          BigInt.from(7), Uint8List.fromList(HEX.decode(pub)))!;
+      final b = BytesBuilder();
+      expect(await emailCbcOpen(Stream.value(eml), shared, null, b.add), isTrue);
+      expect(emailRead(b.takeBytes()).attachments.single.name, 'отчёт €.pdf');
     });
 
     test('one mail cannot hide a second behind lone line feeds', () async {

@@ -111,33 +111,72 @@ EmailRead emailRead(Uint8List mail) {
 /// Readable text of [html], for a mail that has no plain part: blocks
 /// become line breaks, tags go, the common entities are decoded. Not a
 /// renderer; the HTML itself is kept for one.
+///
+/// One pass, whatever it is given: patterns that search on to the end from
+/// every tag took seconds for a few thousand tags, and a mail is written by
+/// a stranger.
 String emailTextOfHtml(String html) {
-  if (html.isEmpty) return '';
-  var s = html.replaceAll(
-      RegExp(r'<(script|style|head)[^>]*>.*?</\1>',
-          caseSensitive: false, dotAll: true),
-      '');
-  s = s.replaceAll(
-      RegExp(r'<(br|/p|/div|/li|/tr|/h[1-6])[^>]*>', caseSensitive: false),
-      '\n');
-  s = s.replaceAll(RegExp(r'<li[^>]*>', caseSensitive: false), '- ');
-  s = s.replaceAll(RegExp(r'<[^>]*>'), '');
-  const ent = {
-    '&nbsp;': ' ',
-    '&lt;': '<',
-    '&gt;': '>',
-    '&quot;': '"',
-    '&#39;': "'",
-    '&apos;': "'",
-  };
-  ent.forEach((k, v) => s = s.replaceAll(k, v));
-  s = s.replaceAllMapped(RegExp(r'&#(\d+);'),
-      (m) => String.fromCharCode(int.tryParse(m[1]!) ?? 32));
-  s = s.replaceAll('&amp;', '&');
-  s = s.replaceAll(RegExp(r'[ \t]+\n'), '\n');
-  s = s.replaceAll(RegExp(r'\n{3,}'), '\n\n');
-  return s.trim();
+  final s = html.length > _maxHtml ? html.substring(0, _maxHtml) : html;
+  final low = s.toLowerCase();
+  final out = StringBuffer();
+  var i = 0;
+  while (i < s.length) {
+    final lt = s.indexOf('<', i);
+    if (lt < 0) {
+      out.write(_entities(s.substring(i)));
+      break;
+    }
+    if (lt > i) out.write(_entities(s.substring(i, lt)));
+    final gt = s.indexOf('>', lt);
+    if (gt < 0) break; // a tag that never ends
+    final end = gt - lt > 40 ? lt + 40 : gt;
+    final tag = RegExp(r'^</?[a-zA-Z0-9]+')
+            .stringMatch(s.substring(lt, end))
+            ?.substring(1)
+            .toLowerCase() ??
+        '';
+    i = gt + 1;
+    switch (tag) {
+      case 'script' || 'style' || 'head':
+        // No end tag: nothing after it is text, and it is looked for once.
+        final close = low.length == s.length ? low.indexOf('</$tag', i) : -1;
+        final after = close < 0 ? -1 : s.indexOf('>', close);
+        i = after < 0 ? s.length : after + 1;
+      case 'br' || '/p' || '/div' || '/li' || '/tr' || '/h1' || '/h2' ||
+            '/h3' || '/h4' || '/h5' || '/h6':
+        out.write('\n');
+      case 'li':
+        out.write('- ');
+    }
+  }
+  final lines = <String>[];
+  for (final l in '$out'.split('\n')) {
+    final t = l.trimRight();
+    // One empty line between texts, not more.
+    if (t.isEmpty && lines.isNotEmpty && lines.last.isEmpty) continue;
+    lines.add(t);
+  }
+  return lines.join('\n').trim();
 }
+
+const int _maxHtml = 1024 * 1024;
+
+String _entities(String s) => !s.contains('&')
+    ? s
+    : s.replaceAllMapped(RegExp(r'&(#\d{1,7}|[a-z]{2,6});'), (m) {
+        final e = m[1]!;
+        if (e.startsWith('#')) {
+          final c = int.parse(e.substring(1));
+          return c < 32 || c > 0x10ffff || (c >= 0xd800 && c < 0xe000)
+              ? ' '
+              : String.fromCharCode(c);
+        }
+        return const {
+              'nbsp': ' ', 'lt': '<', 'gt': '>', 'quot': '"', //
+              'apos': "'", 'amp': '&',
+            }[e] ??
+            m[0]!;
+      });
 
 class _Parts {
   String? text;

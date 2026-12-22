@@ -14,6 +14,8 @@
 /// Pure: the listener asks and keeps [toJson] across restarts.
 library;
 
+import 'email_policy.dart' show emailOrgDomain;
+
 /// One limit: at most [max] in [window].
 class EmailLimit {
   const EmailLimit(this.max, this.window);
@@ -38,8 +40,8 @@ class EmailLimits {
   static const outDay = EmailLimit(60, _day);
   static const outStrangers = EmailLimit(25, _day);
   static const outSamePerson = EmailLimit(10, _hour);
-  static const newHour = EmailLimit(6, _hour);
-  static const newDay = EmailLimit(12, _day);
+  static const newHour = EmailLimit(10, _hour);
+  static const newDay = EmailLimit(20, _day);
   static const newStrangers = EmailLimit(6, _day);
   // Out, everybody together: what protects the name of the domain.
   static const outAll = EmailLimit(500, _day);
@@ -52,22 +54,34 @@ class EmailLimits {
   static const inSenderDay = EmailLimit(60, _day);
   static const inPair = EmailLimit(20, _hour);
   static const inPerson = EmailLimit(200, _day);
+  // One organisation: ten addresses of one domain are still one sender.
+  static const inDomainPair = EmailLimit(60, _day);
+  static const inDomain = EmailLimit(600, _day);
   static const inAll = EmailLimit(3000, _day);
 
-  /// Notices telling a writer a mail did not go: never a flood of them.
+  /// Fetches that brought nothing, by writer: naming files nobody has must
+  /// not keep this server busy.
+  static const outFailed = EmailLimit(12, _hour);
+
+  /// Notices telling a writer a mail is over a limit: never a flood of them.
   static const notices = EmailLimit(5, _hour);
 
   /// Keys remembered at most; the oldest used go first.
   static const int maxKeys = 20000;
 
-  final Map<String, List<int>> _times = {};
+  /// What strangers can make up (connection addresses, senders) is kept
+  /// apart from the callsigns, so a flood of it pushes out no callsign.
+  final Map<String, List<int>> _strangers = {};
+  final Map<String, List<int>> _callsigns = {};
+  Map<String, List<int>> _of(String key) =>
+      key.startsWith('i') ? _strangers : _callsigns;
   final Map<String, int> _firstOut = {};
 
   int refusedOut = 0;
   int refusedIn = 0;
 
   bool _full(String key, EmailLimit l) {
-    final t = _times[key];
+    final t = _of(key)[key];
     if (t == null) return false;
     final since = _nowMs() - l.window.inMilliseconds;
     var n = 0;
@@ -79,19 +93,20 @@ class EmailLimits {
 
   void _note(String key) {
     // Moved to the end: the first keys are the longest unused.
-    final t = _times.remove(key) ?? <int>[];
+    final times = _of(key);
+    final t = times.remove(key) ?? <int>[];
     final now = _nowMs();
     final old = now - _day.inMilliseconds;
     if (t.isNotEmpty && t.first <= old) t.removeWhere((v) => v <= old);
     t.add(now);
-    _times[key] = t;
-    while (_times.length > maxKeys) {
-      _times.remove(_times.keys.first);
+    times[key] = t;
+    while (times.length > maxKeys) {
+      times.remove(times.keys.first);
     }
   }
 
   bool _within(String key, Duration d) {
-    final t = _times[key];
+    final t = _of(key)[key];
     return t != null && t.isNotEmpty && _nowMs() - t.last < d.inMilliseconds;
   }
 
@@ -153,10 +168,12 @@ class EmailLimits {
   /// counted), else an SMTP reply that makes the other server try later.
   String? takeIn(String peer, String sender, Iterable<String> callsigns) {
     final s = sender.toLowerCase();
+    final o = emailOrgDomain(s.substring(s.indexOf('@') + 1));
     final n = netOf(peer);
     final to = {for (final c in callsigns) c.toUpperCase()};
     String? why;
-    if (_full('i $n', inPeerMails) || _full('is $s', inSenderDay)) {
+    if (_full('i $n', inPeerMails) || _full('is $s', inSenderDay) ||
+        _full('io $o', inDomain)) {
       why = '451 4.7.1 too many messages, try again later';
     } else if (_full('iall', inAll)) {
       why = '451 4.7.1 busy, try again later';
@@ -166,7 +183,9 @@ class EmailLimits {
         why = '451 4.7.1 too many recipients, try again later';
       }
       for (final c in to) {
-        if (_full('ip $s $c', inPair) || _full('id $c', inPerson)) {
+        if (_full('ip $s $c', inPair) ||
+            _full('iq $o $c', inDomainPair) ||
+            _full('id $c', inPerson)) {
           why = '452 4.2.2 this mailbox takes no more for now';
         }
       }
@@ -177,10 +196,12 @@ class EmailLimits {
     }
     _note('i $n');
     _note('is $s');
+    _note('io $o');
     _note('iall');
     for (final c in to) {
       if (!_within('ip $s $c', _day)) _note('ist $s');
       _note('ip $s $c');
+      _note('iq $o $c');
       _note('id $c');
     }
     return null;
@@ -188,8 +209,13 @@ class EmailLimits {
 
   int _count(String key, EmailLimit l) {
     final since = _nowMs() - l.window.inMilliseconds;
-    return _times[key]?.where((v) => v > since).length ?? 0;
+    return _of(key)[key]?.where((v) => v > since).length ?? 0;
   }
+
+  /// Whether [writer] may name one more file to fetch; [fetchFailed] says
+  /// one brought nothing.
+  bool mayFetch(String writer) => !_full('f ${writer.toUpperCase()}', outFailed);
+  void fetchFailed(String writer) => _note('f ${writer.toUpperCase()}');
 
   /// Whether [writer] may be told once more that a mail did not go.
   bool notice(String writer) {
@@ -216,12 +242,13 @@ class EmailLimits {
     return '${left.take(4).join(':')}::/64';
   }
 
-  Map<String, Object?> toJson() => {'times': _times, 'first': _firstOut};
+  Map<String, Object?> toJson() =>
+      {'times': {..._strangers, ..._callsigns}, 'first': _firstOut};
 
   void load(Map m) {
     try {
       (m['times'] as Map).forEach((k, v) =>
-          _times['$k'] = [for (final t in v as List) (t as num).toInt()]);
+          _of('$k')['$k'] = [for (final t in v as List) (t as num).toInt()]);
       (m['first'] as Map)
           .forEach((k, v) => _firstOut['$k'] = (v as num).toInt());
     } catch (_) {}

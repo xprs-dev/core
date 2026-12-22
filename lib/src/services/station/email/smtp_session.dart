@@ -156,7 +156,8 @@ class SmtpSession {
           return _refuse('550 5.7.1 relaying denied');
         }
         if (_rcpts.length >= maxRcpts) {
-          return _refuse('452 4.5.3 too many recipients');
+          // The rest comes in another mail (RFC 5321 4.5.3.1.10): no fault.
+          return say('452 4.5.3 too many recipients');
         }
         if (!host.mayAsk()) {
           return _refuse('452 4.7.1 too many recipients, try again later');

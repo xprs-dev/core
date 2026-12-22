@@ -33,16 +33,28 @@ class EmailDns {
   /// `(preference, host)`, the preferred first. A host of `''` is the null
   /// MX of RFC 7505: the domain takes no mail.
   Future<List<(int, String)>> mx(String name) async {
-    final out = [
-      for (final (m, at, _) in await _ask(name, _mx))
-        ((m[at] << 8) | m[at + 1], _name(m, at + 2).$1)
-    ];
+    final rows = await _ask(name, _mx);
+    final out = _read(name, () => [
+          for (final (m, at, _) in rows)
+            ((m[at] << 8) | m[at + 1], _name(m, at + 2).$1)
+        ]);
     return out..sort((a, b) => a.$1.compareTo(b.$1));
   }
 
-  Future<List<String>> txt(String name) async => [
-        for (final (m, at, len) in await _ask(name, _txt)) _strings(m, at, len)
-      ];
+  Future<List<String>> txt(String name) async {
+    final rows = await _ask(name, _txt);
+    return _read(name,
+        () => [for (final (m, at, len) in rows) _strings(m, at, len)]);
+  }
+
+  /// A record that cannot be read is no answer, not an error of ours.
+  static T _read<T>(String name, T Function() f) {
+    try {
+      return f();
+    } catch (_) {
+      throw EmailDnsUnavailable(name);
+    }
+  }
 
   Future<List<InternetAddress>> a(String name) => _addresses(name, _a, 4);
   Future<List<InternetAddress>> aaaa(String name) => _addresses(name, _aaaa, 16);

@@ -715,11 +715,45 @@ class XprsMailbox {
       return await _sweepHeld(max: max);
     } finally {
       _sweeping = false;
+      _sweepAsked();
     }
   }
 
-  Future<int> _sweepHeld({required int max}) async {
-    final rows = held?.call() ?? const <HeldMail>[];
+  /// Recipients whose mail came in while a sweep was running.
+  final Set<String> _now = {};
+
+  /// Mail for [target] was just kept: hand it over now when they are in
+  /// reach, not at the next minute. The arrival is the event; what cannot be
+  /// handed over now stays for [sweepHeld].
+  Future<int> deliverNow(String target) async {
+    _now.add(target.trim().toUpperCase());
+    if (_sweeping) return 0;
+    _sweeping = true;
+    var n = 0;
+    try {
+      while (_now.isNotEmpty) {
+        final t = _now.first;
+        _now.remove(t);
+        n += await _sweepHeld(max: 8, only: t);
+      }
+    } finally {
+      _sweeping = false;
+    }
+    return n;
+  }
+
+  void _sweepAsked() {
+    if (_now.isNotEmpty) unawaited(deliverNow(_now.first));
+  }
+
+  Future<int> _sweepHeld({required int max, String? only}) async {
+    final all = held?.call() ?? const <HeldMail>[];
+    final rows = only == null
+        ? all
+        : [
+            for (final m in all)
+              if (m.target.trim().toUpperCase() == only) m
+          ];
     if (rows.isEmpty) return 0;
     final me = (selfCallsign?.call() ?? '').trim().toUpperCase();
     // One asker, one question (12.9.4, 12.10.2): of several held asks from
@@ -836,6 +870,7 @@ class XprsMailbox {
     _deposited.clear();
     _waiting.clear();
     _again.clear();
+    _now.clear();
     _waitingCount = 0;
     _sweeping = false;
     canHand = null;

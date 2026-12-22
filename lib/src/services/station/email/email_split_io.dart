@@ -49,6 +49,7 @@ const int _maxWords = 16 * 1024;
 /// writer seals for the gateway ([to] is the gateway, [gatewayScalar] the
 /// writer key), [asFile] always, and [close] finishes the notice as the
 /// writer packet (`f:` the writer, `relay:` the gateway, signed).
+/// [vettedFrom] is the sender a check at the door already settled.
 Future<EmailPrepared> emailPrepareFile({
   required String path,
   required String workDir,
@@ -58,13 +59,17 @@ Future<EmailPrepared> emailPrepareFile({
   required String gatewayName,
   required int nowMs,
   bool asFile = false,
+  String? vettedFrom,
   EmailClose? close,
 }) async {
   await Directory(workDir).create(recursive: true);
   final split = _Split(workDir);
   await split.run(path);
   final top = split.top ?? MimeHeaders(const []);
-  final from = xprsEmailFromHeader(top['from'] ?? '') ??
+  // A mail from outside is from the address that was checked at the door,
+  // never from another reading of it.
+  final from = vettedFrom ??
+      xprsEmailFromHeader(top['from'] ?? '') ??
       xprsEmailAddress(envelopeFrom);
   if (from == null) {
     return EmailPrepared(refusal: '550 5.1.7 no sender address XPRS can carry');

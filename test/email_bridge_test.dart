@@ -385,6 +385,60 @@ void main() {
       expect(told['d'], 'X1ME');
     });
 
+    test('a phone that does not answer holds up nobody else, and its mail goes '
+        'when it does', () async {
+      final slow = await write('alice@example.org', subject: 'Slow');
+      final second = await write('alice@example.org', subject: 'Second');
+      final gate = Completer<void>();
+      final real = gw.fetchFile;
+      gw
+        ..fetchWait = const Duration(milliseconds: 200)
+        ..fetchFile = (ref, path, {required from, size, max}) async {
+          if (slow['file']!.startsWith(ref.sha256)) await gate.future;
+          return real(ref, path, from: from, size: size, max: max);
+        };
+      gw.takeOut(slow);
+      gw.takeOut(second);
+      await gw.outDone();
+      await gw.outDone();
+      expect([for (final o in gw.sent) o.subject], ['Second']);
+      gate.complete();
+      // Real files: the late copy fails, then the whole is fetched again.
+      for (var i = 0; i < 100 && gw.sent.length < 2; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect([for (final o in gw.sent) o.subject], ['Second', 'Slow'],
+          reason: 'late, not lost');
+    });
+
+    test('files nobody has: the writer is not listened to for a while',
+        () async {
+      for (var i = 0; i < EmailLimits.outFailed.max + 5; i++) {
+        final p = await write('alice@example.org', subject: 'None $i');
+        kept.clear();
+        gw.takeOut(p);
+        await gw.outDone();
+      }
+      expect(gw.limits.mayFetch('X1ME'), isFalse);
+      expect(gw.limits.mayFetch('X1YOU'), isTrue);
+    });
+
+    test('a mail that claims to be small and is not is not put together',
+        () async {
+      gw = XprsEmailGateway(
+          domains: {'xprs.chat'}, spoolDir: '${tmp.path}/spool3', port: 0,
+          address: '127.0.0.1', send: 'mock', maxBytes: 6000)
+        ..keyFor = gw.keyFor
+        ..gatewayName = gw.gatewayName
+        ..gatewayScalar = gw.gatewayScalar
+        ..air = aired.add
+        ..fetchFile = gw.fetchFile;
+      gw.takeOut(await write('alice@example.org',
+          pdf: List.generate(9000, (i) => i % 256)));
+      await gw.outDone();
+      expect(gw.sent, isEmpty);
+    });
+
     test('a mail the writer no longer holds is tried again when it comes again',
         () async {
       final p = await write('alice@example.org');
@@ -414,6 +468,12 @@ void main() {
     expect(acl.authorized(hex, gwCall), isTrue);
     expect(acl.authorized(hex, 'X1ME'), isTrue);
     expect(acl.authorized(hex, 'X3OTHER'), isFalse);
+    // A hyphen is part of an address, not of a callsign.
+    for (final to in ['john-doe@example.org', 'maria.silva-costa@example.org']) {
+      acl.bindFromMessage(p(to), selfCallsign: 'X1ME');
+      expect(acl.isOpen(hex), isFalse, reason: to);
+      expect(acl.authorized(hex, gwCall), isTrue, reason: to);
+    }
     // Between two people `relay:` is a path, not somebody it is meant for.
     acl.bindFromMessage(p('X1YOU'), selfCallsign: 'X1ME');
     expect(acl.authorized(hex, gwCall), isFalse);
@@ -424,11 +484,9 @@ void main() {
   test('the device keeps a mail until its gateway confirms it', () async {
     final store = MemoryKeyValueStore();
     final again = <(String, String)>[];
-    final acked = <String>{};
     var now = 1000;
     final s = XprsEmailSender.instance
       ..kv = (() => store)
-      ..confirmed = acked.contains
       ..nowMs = (() => now)
       ..handAgain = (gw, w) async {
         again.add((gw, w));
@@ -437,16 +495,24 @@ void main() {
     String wire(String n) =>
         't:message f:X1ME d:$n@example.org ts:2026-12-22_10:00:00 relay:$gwCall m:hi';
     await s.keepWaiting(wire('a'), gwCall);
-    await s.keepWaiting(wire('b'), gwCall);
+    await s.keepWaiting(wire('b'), gwCall, as: 'idb');
     expect(await s.resend(), 2);
     expect(again, [(gwCall, wire('a')), (gwCall, wire('b'))]);
-    acked.add(xprsIdentifier(XprsPacket.parse(wire('a'))!));
+    final a = xprsIdentifier(XprsPacket.parse(wire('a'))!);
+    s.confirm(a, 'X3EVIL'); // signed, but not by who has the mail
+    expect(await s.resend(), 2);
+    s.confirm(a, gwCall);
+    await pumpEventQueue();
     again.clear();
     expect(await s.resend(), 1);
     expect(again.single.$2, wire('b'));
     now += XprsEmailSender.waitingMaxAge.inMilliseconds + 1;
     expect(await s.resend(), 0);
     expect(store.getString('email.out.waiting'), isNull);
+    expect(s.unsent.single['why'], contains('did not collect'));
+    s.clearUnsent();
+    await pumpEventQueue();
+    expect(s.unsent, isEmpty);
   });
 
   group('the gateway test API', () {

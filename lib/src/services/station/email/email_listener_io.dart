@@ -130,8 +130,13 @@ class XprsEmailGateway {
   );
 
   /// At most this many connections at once, and this many from one address.
-  static const int maxConnections = 8;
+  /// An IPv6 host has as many addresses as it likes, so they are counted by
+  /// network ([EmailLimits.netOf]).
+  static const int maxConnections = 32;
   static const int maxPerAddress = 3;
+
+  /// A whole conversation, at most.
+  static const Duration session = Duration(minutes: 15);
   static const Duration idle = Duration(minutes: 5);
 
   // Injected for tests; the core singletons otherwise.
@@ -227,7 +232,9 @@ class XprsEmailGateway {
 
   Future<void> stop() async {
     if (XprsIngest.onGatewayOut == takeOut) XprsIngest.onGatewayOut = null;
-    await outDone();
+    // What is still being fetched comes again: its writer was not told yet.
+    _stopping = true;
+    await outDone().timeout(const Duration(seconds: 5), onTimeout: () {});
     await outbound?.stop();
     if (_limitsSave != null) {
       _limitsSave!.cancel();
@@ -265,7 +272,9 @@ class XprsEmailGateway {
 
   void _accept(RawSocket s) {
     final peer = s.remoteAddress.address;
-    final fromPeer = _conns.where((c) => c.peer == peer).length;
+    final net = EmailLimits.netOf(peer);
+    final fromPeer =
+        _conns.where((c) => EmailLimits.netOf(c.peer) == net).length;
     if (_conns.length >= maxConnections || fromPeer >= maxPerAddress) {
       s.write(utf8.encode('421 4.7.0 busy, try again later\r\n'));
       s.close();
@@ -279,8 +288,17 @@ class XprsEmailGateway {
 
   /// Mails being fetched and written out at once; a notice past this is
   /// left to come again.
-  static const int maxOutBusy = 4;
+  static const int maxOutBusy = 8;
   int _outBusy = 0;
+  bool _stopping = false;
+
+  /// Writers with a mail being fetched: one each, so one of them (their
+  /// phone gone, or files that do not exist) never stops the others.
+  final Set<String> _outWriters = {};
+
+  /// How long a file a mail names is waited for. Later than this it is
+  /// taken when it does arrive ([_writeOut]).
+  Duration fetchWait = const Duration(minutes: 2);
 
   /// A person telling this gateway that a mail waits on their device
   /// (xprs_email_sender.dart): taken (true), fetched, put back together and
@@ -299,8 +317,11 @@ class XprsEmailGateway {
     }
     final n = _writer.notice(p);
     if (n == null) return true; // a repeat, or not the writer's
-    if (_outBusy >= maxOutBusy) {
+    if (_outBusy >= maxOutBusy ||
+        _outWriters.contains(n.writer) ||
+        !limits.mayFetch(n.writer)) {
       _writer.forget(n);
+      _waits(n);
       LogService.instance.add('email: busy, a mail from ${n.writer} waits');
       return true;
     }
@@ -313,8 +334,46 @@ class XprsEmailGateway {
       _track(_refuseOut(n, over));
       return true;
     }
-    _track(_writeOut(n));
+    _begin(n);
     return true;
+  }
+
+  void _begin(EmailNotice n) {
+    _outWriters.add(n.writer);
+    _track(_writeOut(n).whenComplete(() {
+      _outWriters.remove(n.writer);
+      _nextWaiting();
+    }));
+  }
+
+  /// Notices that came while their writer, or this server, was busy: taken
+  /// up as places come free, a few per writer.
+  final List<EmailNotice> _later = [];
+  static const int _laterMax = 200;
+  static const int _laterEach = 10;
+
+  void _waits(EmailNotice n) {
+    if (_later.length >= _laterMax ||
+        _later.where((o) => o.writer == n.writer).length >= _laterEach ||
+        _later.any((o) => o.key == n.key) ||
+        !limits.mayFetch(n.writer)) {
+      return; // the writer hands it over again
+    }
+    _later.add(n);
+  }
+
+  void _nextWaiting() {
+    if (_stopping) return;
+    for (var i = 0; i < _later.length && _outBusy < maxOutBusy;) {
+      final n = _later[i];
+      if (_outWriters.contains(n.writer)) {
+        i++;
+        continue;
+      }
+      _later.removeAt(i);
+      if (_written.containsKey(n.key)) continue;
+      _begin(n);
+    }
   }
 
   /// [work] counted as busy, and waited for by [outDone], until it ends.
@@ -328,10 +387,15 @@ class XprsEmailGateway {
     _outs.add(f);
   }
 
+  /// Files one mail may name.
+  static const int _maxOutFiles = 50;
+
   final Set<Future<void>> _outs = {};
 
   /// Done when every mail being written out is (stop, and the tests).
-  Future<void> outDone() => Future.wait(_outs.toList());
+  Future<void> outDone() async {
+    await Future.wait(_outs.toList());
+  }
 
   /// How a file a mail names is fetched to a path: the one file door,
   /// asking the writer first. Injectable for tests.
@@ -340,7 +404,31 @@ class XprsEmailGateway {
 
   static Future<bool> _fetchFile(MediaRef ref, String path,
           {required String from, int? size, int? max}) =>
-      XprsEmailReader.fetchToFile(ref, path, from: from, size: size, max: max);
+      // As if a person asked: whatever its size (its limit is [max]) and
+      // whatever lane the writer can be reached on.
+      XprsEmailReader.fetchToFile(ref, path,
+          from: from, size: size, max: max, userTapped: true);
+
+  /// [fetchFile] with [fetchWait]. What comes later than that is not lost:
+  /// the notice is taken up again when the file is here.
+  Future<bool> _fetchSoon(EmailNotice n, MediaRef ref, String path,
+      {int? size, required int max}) async {
+    var late = false;
+    final f = fetchFile(ref, path, from: n.writer, size: size, max: max);
+    void arrived(bool ok) {
+      if (!late || !ok || _stopping || _written.containsKey(n.key)) return;
+      _waits(n);
+      _nextWaiting();
+    }
+
+    // Late, the file is in the store and the work folder it was for is
+    // gone: an error then is an arrival too.
+    unawaited(f.then(arrived, onError: (_) => arrived(true)));
+    return f.timeout(fetchWait, onTimeout: () {
+      late = true;
+      return false;
+    });
+  }
 
   Future<void> _writeOut(EmailNotice n) async {
     final work = '$spoolDir/out-${n.id.length > 16 ? n.id.substring(0, 16) : n.id}';
@@ -349,6 +437,8 @@ class XprsEmailGateway {
       final got = await _fetchOut(n, work, maxBytes);
       if (got == null) {
         _writer.forget(n);
+        limits.fetchFailed(n.writer);
+        _limitsChanged();
         LogService.instance.add('email: the mail ${n.writer} left was not fetched');
         return;
       }
@@ -386,12 +476,19 @@ class XprsEmailGateway {
         _record(out, 'smtp');
       } else {
         LogService.instance.add('email: not sending to $domain (sending is $send)');
+        await _markWritten(n.key, n.writer);
+        _ack(n.id, n.writer);
+        await _notDelivered(n.writer, out.from, out.to,
+            'this server does not send to other domains');
         return;
       }
       await _markWritten(n.key, n.writer);
       _ack(n.id, n.writer);
     } catch (e) {
-      LogService.instance.add('email: writing out failed: $e');
+      // Not ours to lose: the writer keeps it, and it is taken when it
+      // comes again.
+      _writer.forget(n);
+      LogService.instance.add('email: writing out failed: ${e.runtimeType}');
     } finally {
       await Directory(work).delete(recursive: true).catchError((_) => Directory(work));
     }
@@ -407,6 +504,9 @@ class XprsEmailGateway {
   Future<void> _refuseOut(EmailNotice n, String why) async {
     await _markWritten(n.key, n.writer);
     _ack(n.id, n.writer);
+    final told = limits.notice(n.writer);
+    _limitsChanged();
+    if (!told) return;
     await _notDelivered(
         n.writer, '${n.writer.toLowerCase()}@${domains.first}', n.to, why);
   }
@@ -416,9 +516,7 @@ class XprsEmailGateway {
   Future<void> _notDelivered(
       String writer, String address, String to, String why) async {
     final call = writer.toUpperCase();
-    final ok = limits.notice(call);
-    _limitsChanged();
-    if (!ok || keyFor(call) == null) return;
+    if (keyFor(call) == null) return;
     final reply = await inject(
         utf8.encode(emailCompose(
           from: 'mailer-daemon@${domains.first}',
@@ -495,21 +593,24 @@ class XprsEmailGateway {
 
   /// A mail from outside at the door, before it is read any further: who it
   /// says it is from, whether it may, and whether that sender, that address
-  /// and these people have had enough. The reply that refuses it, or null.
-  Future<String?> _admit(String path, String peer, String envelope,
+  /// and these people have had enough. The reply that refuses it, or null,
+  /// and the sender as it was checked: the only one used from here on.
+  Future<(String?, String)> _admit(String path, String peer, String envelope,
       Map<String, String> rcpts) async {
     final from = await emailFromOf(path);
-    if (from == null) return '550 5.6.0 exactly one usable From: is needed';
+    if (from == null) {
+      return ('550 5.6.0 clean headers and exactly one From: are needed', '');
+    }
     // Nobody writes from this domain over SMTP: its people write through
     // XPRS, signed with their key.
     if (domains.contains(from.substring(from.indexOf('@') + 1))) {
-      return '550 5.7.1 mail from this domain does not come from outside';
+      return ('550 5.7.1 mail from this domain does not come from outside', '');
     }
     final no = await vouched(path, peer, envelope, from);
-    if (no != null) return no;
+    if (no != null) return (no, '');
     final over = limits.takeIn(peer, from, rcpts.values);
     _limitsChanged();
-    return over;
+    return (over, from);
   }
 
   /// How a receipt leaves; injectable for tests.
@@ -572,28 +673,35 @@ class XprsEmailGateway {
     final ref = MediaRef.parse(n.file);
     if (ref == null || (n.size ?? 0) > maxBytes) return null;
     final enc = '$work/mail.enc';
-    if (!await fetchFile(ref, enc,
-        from: n.writer, size: n.size, max: maxBytes)) {
+    if (!await _fetchSoon(n, ref, enc, size: n.size, max: maxBytes)) {
       return null;
     }
     final opened = await offThread(_openOutMail, (enc, n.shared),
         debugLabel: 'email-out-open');
     if (opened == null) return null;
     final (template, atts) = opened;
-    var total = 0;
+    // What a mail says of its own size is only said: the files count as
+    // they are, each once, and the whole again as it is written.
+    if (atts.length > _maxOutFiles) return null;
+    var total = await File(enc).length();
     final files = <String, (String, String)>{};
     for (final (file, sha, size) in atts) {
-      total += size;
       final r = MediaRef.parse(file);
-      if (r == null || total > maxBytes) return null;
+      if (r == null || size < 0 || total + size > maxBytes) return null;
+      if (files.containsKey(file)) continue;
       final path = '$work/a${files.length}';
-      if (!await fetchFile(r, path, from: n.writer, max: maxBytes)) {
+      if (!await _fetchSoon(n, r, path,
+          // Sealed in blocks of 16, the last one always padded.
+          size: size == 0 ? null : (size ~/ 16 + 1) * 16,
+          max: maxBytes - total)) {
         return null;
       }
+      total += await File(path).length();
       files[file] = (path, sha);
     }
     final whole = '$work/whole.eml';
-    final j = await offThread(_joinOutMail, (template, files, n.shared, whole),
+    final j = await offThread(_joinOutMail,
+        (template, files, n.shared, whole, maxBytes * 3 ~/ 2),
         debugLabel: 'email-out-join');
     if (j == null) return null;
     final (from, subject, text, size, mime) = j;
@@ -610,7 +718,9 @@ class XprsEmailGateway {
   void _record(EmailOut out, String how) {
     final mock = how == 'mock';
     sent.add(EmailOut(
-        id: out.id, from: out.from, to: out.to,
+        // Nor for whom it is, beyond the domain.
+        id: out.id, from: out.from,
+        to: mock ? out.to : out.to.substring(out.to.indexOf('@')),
         subject: mock ? out.subject : '',
         text: mock ? out.text : '',
         mime: mock ? out.mime : '',
@@ -630,10 +740,11 @@ class XprsEmailGateway {
     }
     final reply = await _deliver(path, out.from, {out.to: local});
     _record(out, 'inside');
-    if (!reply.startsWith('250')) {
-      LogService.instance.add('email: inside delivery refused: $reply');
-    }
-    return !reply.startsWith('4');
+    if (reply.startsWith('250')) return true;
+    LogService.instance.add('email: inside delivery refused: $reply');
+    if (reply.startsWith('4')) return false;
+    await _notDelivered(writer, out.from, out.to, reply);
+    return true;
   }
 
   /// A whole mail, as if it had come over SMTP from outside (the test API,
@@ -740,7 +851,8 @@ class XprsEmailGateway {
   /// The mail at [path] is complete: cut, seal, keep the files, hand the
   /// packets to the receive door. Returns the SMTP reply.
   Future<String> _deliver(
-      String path, String envelopeFrom, Map<String, String> rcpts) async {
+      String path, String envelopeFrom, Map<String, String> rcpts,
+      {String? vetted}) async {
     final sw = Stopwatch()..start();
     final size = await File(path).length();
     final to = <EmailRecipient>[];
@@ -759,10 +871,10 @@ class XprsEmailGateway {
       try {
         r = await offThread(_prepareInWorker,
             _Job(path, work, envelopeFrom, to, d, name,
-                DateTime.now().millisecondsSinceEpoch),
+                DateTime.now().millisecondsSinceEpoch, vetted),
             debugLabel: 'email');
       } catch (e) {
-        LogService.instance.add('email: could not read a mail: $e');
+        LogService.instance.add('email: could not read a mail: ${e.runtimeType}');
         return '451 4.3.0 could not read the mail';
       }
       if (r.refusal != null) {
@@ -807,7 +919,8 @@ class XprsEmailGateway {
 
 class _Job {
   _Job(this.path, this.work, this.envelopeFrom, this.to, this.scalar,
-      this.name, this.nowMs);
+      this.name, this.nowMs, this.vetted);
+  final String? vetted;
   final String path;
   final String work;
   final String envelopeFrom;
@@ -825,6 +938,7 @@ Future<EmailPrepared> _prepareInWorker(_Job j) => emailPrepareFile(
     gatewayScalar: j.scalar,
     gatewayName: j.name,
     nowMs: j.nowMs,
+    vettedFrom: j.vetted,
   );
 
 class _PolicyDns implements EmailPolicyDns {
@@ -875,8 +989,11 @@ class _Conn implements SmtpHost {
   /// connection is dropped rather than buffered without end.
   static const int _maxLine = 64 * 1024;
 
+  Timer? _whole;
+
   void start() {
     if (_closed) return;
+    _whole = Timer(XprsEmailGateway.session, close);
     _listen();
     _session.greet();
     _armIdle();
@@ -903,7 +1020,9 @@ class _Conn implements SmtpHost {
   void _onEvent(RawSocketEvent e) {
     switch (e) {
       case RawSocketEvent.read:
-        final data = _sock.read();
+        // A piece at a time, and none while what came is still being worked
+        // on ([_done]): a client that pours in lines waits, not this server.
+        final data = _sock.read(_maxLine);
         if (data == null || data.isEmpty) return;
         _last = DateTime.now();
         _take(data);
@@ -928,9 +1047,18 @@ class _Conn implements SmtpHost {
       start = i + 1;
       final copy = Uint8List.fromList(line);
       final epoch = _epoch;
+      _pending++;
       _chain = _chain.then((_) async {
-        if (epoch == _epoch) await _feed(copy, crlf);
+        try {
+          if (epoch == _epoch) await _feed(copy, crlf);
+        } finally {
+          _done();
+        }
       });
+    }
+    if (_pending > _maxPending) {
+      _paused = true;
+      _sock.readEventsEnabled = false;
     }
     if (start < all.length) {
       if (all.length - start > _maxLine) {
@@ -940,6 +1068,17 @@ class _Conn implements SmtpHost {
       }
       _in.add(Uint8List.sublistView(all, start));
     }
+  }
+
+  int _pending = 0;
+  bool _paused = false;
+  static const int _maxPending = 256;
+
+  void _done() {
+    _pending--;
+    if (!_paused || _pending > 0 || _closed) return;
+    _paused = false;
+    _sock.readEventsEnabled = true;
   }
 
   Future<void> _feed(Uint8List line, bool crlf) async {
@@ -985,6 +1124,8 @@ class _Conn implements SmtpHost {
 
   void _say(String line) {
     if (_closed) return;
+    // Replies nobody reads: a client that does not listen is let go.
+    if (_out.length > 2000) return close();
     _out.add(Uint8List.fromList(utf8.encode('$line\r\n')));
     _flush();
   }
@@ -1016,6 +1157,7 @@ class _Conn implements SmtpHost {
     if (_closed) return;
     _closed = true;
     _idle?.cancel();
+    _whole?.cancel();
     gw._conns.remove(this);
     unawaited(_session.closed());
     try {
@@ -1070,13 +1212,16 @@ class _Conn implements SmtpHost {
     if (path == null || sink == null) return '451 4.3.0 lost the mail';
     try {
       await sink.close();
-      final no = await gw._admit(path, peer, envelopeFrom, rcpts);
+      final (no, from) = await gw._admit(path, peer, envelopeFrom, rcpts);
       if (no != null) {
         gw.refused++;
         LogService.instance.add('email: refused a mail (${no.substring(0, 9)})');
         return no;
       }
-      return await gw._deliver(path, envelopeFrom, rcpts);
+      return await gw._deliver(path, envelopeFrom, rcpts, vetted: from);
+    } catch (e) {
+      LogService.instance.add('email: a mail could not be taken: ${e.runtimeType}');
+      return '451 4.3.0 try again later';
     } finally {
       await File(path).delete().catchError((_) => File(path));
     }
@@ -1135,14 +1280,23 @@ Future<(Uint8List, List<(String, String, int)>)?> _openOutMail(
 /// and written in as base64 while it is read (never whole in memory);
 /// (from, subject, text, size, the mail when small), or null.
 Future<(String, String, String, int, String)?> _joinOutMail(
-    (Uint8List, Map<String, (String, String)>, Uint8List, String) job) async {
-  final (template, files, shared, whole) = job;
+    (Uint8List, Map<String, (String, String)>, Uint8List, String, int) job) async {
+  final (template, files, shared, whole, limit) = job;
   final plan = emailJoinPlan(template);
   if (plan == null) return null;
   final sink = File(whole).openWrite();
   var ok = true;
+  var written = 0;
   try {
     for (final (text, file) in plan) {
+      written += text.length;
+      if (file != null && files[file] != null) {
+        written += await File(files[file]!.$1).length() * 4 ~/ 3;
+      }
+      if (written > limit) {
+        ok = false;
+        break;
+      }
       sink.write(text);
       if (file == null) continue;
       final f = files[file];

@@ -69,7 +69,11 @@ class XprsFileAcl {
     _kv = null;
   }
 
-  static String _base(String c) => c.trim().split('-').first.toUpperCase();
+  /// A callsign without its device; an e-mail address whole (a `-` in one is
+  /// part of the name).
+  static String _base(String c) => c.contains('@')
+      ? c.trim().toUpperCase()
+      : c.trim().split('-').first.toUpperCase();
 
   /// Bind [shaHex] to an audience. A later bind for the same hash replaces the
   /// earlier one (a group's membership shifts; the newest word wins). A public
@@ -115,7 +119,7 @@ class XprsFileAcl {
     XprsFileScope scope;
     String? group;
     var members = const <String>[];
-    if (d.isEmpty || xprsIsOpenGroupName(d)) {
+    if (d.isEmpty || (!d.contains('@') && xprsIsOpenGroupName(d))) {
       // Said to everybody, or to an open group, which anyone reads and
       // posts to (10.10.4). An open group's file was bound as a pair of the
       // sender and the group's name, so no archiver served it to a reader.

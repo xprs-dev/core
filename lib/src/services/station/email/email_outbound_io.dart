@@ -58,6 +58,7 @@ class EmailQueued {
   final String to;
   int tries;
   int dueMs;
+  String get domain => to.substring(to.indexOf('@') + 1);
 
   Map<String, Object?> toJson() => {
         'id': id, 'writer': writer, 'from': from, 'to': to, //
@@ -115,7 +116,13 @@ class EmailOutbound {
 
   static const int maxQueued = 500;
   static const int maxBusy = 3;
-  static const Duration _wait = Duration(minutes: 5);
+  static const Duration _wait = Duration(minutes: 2);
+
+  /// One attempt at one address, whole: a server that goes silent, or
+  /// answers a byte at a time, holds its place no longer. Three minutes
+  /// and what the mail needs at 20 kB a second.
+  Duration attempt = const Duration(minutes: 3);
+  Duration _deadline(int size) => attempt + Duration(seconds: size ~/ 20000);
   static const List<Duration> _again = [
     Duration(minutes: 5),
     Duration(minutes: 15),
@@ -147,6 +154,13 @@ class EmailOutbound {
         final m = EmailQueued.of(jsonDecode(await f.readAsString()));
         if (m != null && await File(_eml(m.id)).exists()) _queue[m.id] = m;
       } catch (_) {}
+    }
+    // What a stop left half written has no record, and is no mail.
+    await for (final f in Directory(dir).list()) {
+      final name = f.uri.pathSegments.last;
+      if (f is File && !_queue.containsKey(name.split('.').first)) {
+        await f.delete().catchError((_) => f);
+      }
     }
     _next();
   }
@@ -244,10 +258,14 @@ class EmailOutbound {
     if (_stopped) return;
     final now = _nowMs();
     int? soonest;
+    // One mail at a time to one domain: a slow one delays only itself.
+    final talking = {for (final id in _busy.keys) _queue[id]?.domain};
     for (final m in _queue.values) {
       if (_busy.containsKey(m.id)) continue;
+      if (m.dueMs <= now && talking.contains(m.domain)) continue;
       if (m.dueMs <= now) {
         if (_busy.length >= maxBusy) return; // the next to finish calls again
+        talking.add(m.domain);
         _busy[m.id] = _try(m).whenComplete(() {
           _busy.remove(m.id);
           _next();
@@ -268,11 +286,10 @@ class EmailOutbound {
     } catch (e) {
       r = EmailSendResult(EmailSendState.later, _short('$e'));
     }
-    final domain = m.to.substring(m.to.indexOf('@') + 1);
     // The domain, never the address: the log is not the place for whom
-    // people write to.
-    LogService.instance.add('email: to $domain ${r.state.name}'
-        '${r.state == EmailSendState.sent ? '' : ' (${r.why})'}');
+    // people write to, and the words of the other server often name them.
+    LogService.instance.add('email: to ${m.domain} ${r.state.name}'
+        '${r.state == EmailSendState.sent ? '' : ' (${emailBareReason(r.why)})'}');
     try {
       if (r.state == EmailSendState.sent) {
         sent++;
@@ -364,7 +381,9 @@ class EmailOutbound {
     for (final ip in ips) {
       final c = _Client(host, _wait, trust);
       try {
-        last = await c.send(ip, port, hostname, from, to, path, via, signed);
+        last = await c
+            .send(ip, port, hostname, from, to, path, via, signed)
+            .timeout(_deadline(await File(path).length()));
       } catch (e) {
         last = EmailSendResult(EmailSendState.later, _short('$host: $e'));
       } finally {
@@ -380,6 +399,10 @@ class EmailOutbound {
     return one.length > 300 ? one.substring(0, 300) : one;
   }
 }
+
+/// [why] without addresses: what a log may hold.
+String emailBareReason(String why) =>
+    why.replaceAll(RegExp(r'[^\s<>()"]+@[^\s<>()"]+'), '(address)');
 
 /// Whether [a] is an address on the public internet: not this machine, not
 /// a private, shared, link-local, multicast or reserved one.
@@ -499,7 +522,8 @@ class _Client {
         context: trust,
         // Between mail servers a certificate rarely checks, and the choice
         // is TLS or nothing at all; a relay must be who it says.
-        onBadCertificate: must ? null : (_) => true);
+        onBadCertificate: must ? null : (_) => true)
+        .timeout(const Duration(seconds: 30));
     await _sub?.cancel();
     _s = t;
     _gone = null;
@@ -530,11 +554,11 @@ class _Client {
         if (!r.ok) return r.failure;
       }
     }
+    if (via != null && !secure) {
+      return const EmailSendResult(EmailSendState.later,
+          'the relay offers no TLS; nothing was sent');
+    }
     if (via != null && via.user.isNotEmpty) {
-      if (!secure) {
-        return const EmailSendResult(EmailSendState.later,
-            'the relay offers no TLS; the password was not sent');
-      }
       final a = await _say('AUTH PLAIN ${base64.encode(
           utf8.encode('\x00${via.user}\x00${via.password}'))}');
       if (!a.ok) {
