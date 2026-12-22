@@ -361,10 +361,10 @@ class XprsGroupOps {
   }
 
   static XprsGroupOpResult revoke(String group, List<String> calls,
-      {String until = '', String since = ''}) {
+      {String until = '', String since = '', XprsGroupSigner? as}) {
     // A moderator revokes with their own key (10.3); `since:` voids a
     // moderator's record and is the admin's alone.
-    final mod = _asModerator(group);
+    final mod = as == null ? _asModerator(group) : null;
     if (mod != null && since.isEmpty) {
       return _finish(XprsGroupAct.revoke(
           group: group,
@@ -381,7 +381,8 @@ class XprsGroupOps {
             scalar: scalar,
             signer: me,
             until: until,
-            since: since));
+            since: since),
+        as: as);
   }
 
   /// Close [group] to new posts, or open it again (XPRS.md 10.4.2), signed

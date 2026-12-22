@@ -65,6 +65,15 @@ Map<String, dynamic> _op(XprsGroupSigner as, Map j) {
       // folder is founded with the group's hold), so whoever is in the
       // group reads it there: nobody is invited folder by folder.
       return {'ok': true, 'group': f.callsign, 'nick': f.nick};
+    case 'remove':
+      // Callsigns, or a folder, out of a group the bot administers (10.3,
+      // 10.2): a folder that can no longer be read is replaced, not kept.
+      final out = [
+        for (final c in s('calls').split(','))
+          if (c.trim().isNotEmpty) c.trim().toUpperCase(),
+      ];
+      if (out.isEmpty) return {'ok': false, 'error': 'nobody to remove'};
+      return result(XprsGroupOps.revoke(group, out, as: as));
     case 'rename':
       // A new name for a group or folder the bot administers (10.1, 10.2):
       // the name a gateway's other network gave it, kept in step.

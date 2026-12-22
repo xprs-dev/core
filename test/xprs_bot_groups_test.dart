@@ -145,6 +145,12 @@ void main() {
         ask(b.callsign, {'op': 'rename', 'group': folder, 'nick': 'News and happenings'})['ok'],
         isTrue);
     expect(XprsGroups.instance.nickOf(folder), 'News_and_happenings');
+    // A folder replaced: out of its group's listing (a later second than
+    // its listing, as acts are ordered by time).
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    expect(ask(b.callsign, {'op': 'remove', 'group': g, 'calls': named['group'] as String})['ok'],
+        isTrue);
+    expect(XprsGroups.instance.rosterOf(g).roles[named['group']], isNot(XprsRole.sub));
     // The folder keeps its messages where its group does.
     expect(XprsGroups.instance.holdOf(folder), XprsGroups.instance.holdOf(g));
     expect(folder, startsWith('X5'));
