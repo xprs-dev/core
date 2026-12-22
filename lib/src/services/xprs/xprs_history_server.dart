@@ -1077,6 +1077,9 @@ class XprsHistoryServer {
   /// the bearer does not admit, a hosted room not shared), so a page thinned
   /// by them still says 206 and still says where to go on from; counting
   /// after the drop answered 200 on a window that held more.
+  /// The most acts of a group's record one first page carries.
+  static const int rosterMax = 128;
+
   ({List<Map<String, dynamic>> rows, String? until, int withheld}) _page(
       XprsPacket p,
       {required String from,
@@ -1210,17 +1213,21 @@ class XprsHistoryServer {
     // roster is rebuilt from there, not from the general archive. Served
     // from the archive alone, n5 knew Embaixada's 23 folders and handed a
     // reader the 16 its archive still held: the rest stood as groups of
-    // their own, or not at all (2026-12-22). Within the asked window,
-    // under the same gate as the archive's rows.
-    if (!ownOnly && onlyBase.startsWith('X5')) {
+    // their own, or not at all (2026-12-22). The whole roster within the
+    // asked window rides the first page, outside the page's size: paged
+    // with the talk, a reader who lost its copy got eight folders, saw the
+    // others as groups and was asked to join again, and the rest came one
+    // page per ten minutes.
+    final roster = <Map<String, dynamic>>[];
+    if (!ownOnly && onlyBase.startsWith('X5') && p['until'] == null) {
       final want = {
         for (final k in kinds)
           if (k == 'moderate' || k == 'identity') k
       };
       if (want.isNotEmpty) {
         final have = {for (final r in raw) r['id']};
-        var added = false;
         for (final w in XprsGroupKeys.instance.actsFor(onlyBase)) {
+          if (roster.length >= rosterMax) break;
           final q = XprsPacket.parse(w);
           if (q == null || !want.contains(q.type)) continue;
           final at = xprsParseTs(q['ts']);
@@ -1228,7 +1235,7 @@ class XprsHistoryServer {
           if (sinceMs != null && at < sinceMs) continue;
           final id = xprsIdentifier(q);
           if (!have.add(id)) continue;
-          raw.add({
+          roster.add({
             'id': id,
             'ts': at ~/ 1000,
             'type': q.type,
@@ -1236,11 +1243,6 @@ class XprsHistoryServer {
             'wire': w,
             'own': true,
           });
-          added = true;
-        }
-        if (added) {
-          raw.sort((a, b) =>
-              ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
         }
       }
     }
@@ -1271,6 +1273,8 @@ class XprsHistoryServer {
       }
       coHeldServed += covered.where((r) => ids.contains(r['id'])).length;
     }
+    // The roster first, oldest first, as the acts were made (26.4).
+    if (roster.isNotEmpty) covered.insertAll(0, roster);
     // XPRS.md 9.11: never served out of range. A record whose scope does
     // not admit the bearer this answer leaves on stays here (a Local-room
     // message asked for over Reticulum), and so does one heard on a bearer
