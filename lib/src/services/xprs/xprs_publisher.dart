@@ -67,6 +67,7 @@ import 'xprs_group_index.dart' show XprsGroupRanking, xprsIsOpenGroupName;
 import 'xprs_groups.dart';
 import 'xprs_presence.dart' show XprsKind, xprsKindOf, xprsNetworkOf;
 import 'xprs_bots.dart';
+import '../terminal/terminal_keys.dart';
 import '../receive/packet_gateway.dart';
 import 'xprs_vocab.dart';
 import 'package:meta/meta.dart';
@@ -2429,8 +2430,11 @@ class XprsPublisher {
       if (d != null) p = xprsSign(p, d);
     } else if (!verbatim && !datagram && xprsSignsByDefault(p)) {
       // A bot this install runs (XPRS.md 3.3) signs with its own key: the
-      // third signer, beside the person and the device.
-      final d = XprsBots.instance.scalarFor(from);
+      // third signer, beside the person and the device. The fourth is a
+      // person logged in from a terminal, while their key is open here
+      // (TerminalKeys, app/docs/plan-ssh.md).
+      final d = XprsBots.instance.scalarFor(from) ??
+          TerminalKeys.instance.scalarFor(from);
       if (d != null) p = xprsSign(p, d);
     }
     final wire = p.encode();
