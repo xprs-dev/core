@@ -1503,6 +1503,23 @@ class XprsGroups {
     return kept;
   }
 
+  /// The group that lists [folder] as its folder (10.2) and the act that
+  /// does, newest first: what a reader who knows only the folder needs to
+  /// draw it inside its group. Null for a group that is no folder.
+  ({String parent, String id})? listingOf(String folder) {
+    final f = _base(folder);
+    final parent = parents()[f];
+    if (parent == null) return null;
+    final acts = _acts[parent];
+    if (acts == null) return null;
+    _Act? best;
+    for (final a in acts) {
+      if (a.role != 'sub' || !a.grant.contains(f)) continue;
+      if (best == null || a.ts > best.ts) best = a;
+    }
+    return best == null ? null : (parent: parent, id: best.id);
+  }
+
   /// Bumped whenever a roster is rebuilt or dropped ([parents]' memo).
   int _rev = 0;
   Map<String, String>? _parentsMemo;

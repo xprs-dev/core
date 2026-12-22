@@ -761,13 +761,28 @@ class XprsHistoryServer {
           }
           if (seen.add(xprsIdentifier(q))) ids.add(w);
         }
-        for (final w in XprsGroupKeys.instance.firstOf(onlyBase)) {
-          final q = XprsPacket.parse(w);
-          if (q != null && xprsIsFounding(q)) {
-            add(w);
-            break;
+        void founding(String group) {
+          for (final w in XprsGroupKeys.instance.firstOf(group)) {
+            final q = XprsPacket.parse(w);
+            if (q != null && xprsIsFounding(q)) {
+              if (seen.add(xprsIdentifier(q))) ids.add(w);
+              return;
+            }
           }
         }
+
+        // A folder (10.2): its group's founding and the act listing it come
+        // first, so a reader who knows only the folder draws it inside its
+        // group, not as a group of its own (Embaixada's topics, 2026-12-22).
+        final listing = XprsGroups.instance.listingOf(onlyBase);
+        if (listing != null) {
+          founding(listing.parent);
+          final act =
+              XprsGroupKeys.instance.actWire(listing.parent, listing.id);
+          final q = act == null ? null : XprsPacket.parse(act);
+          if (q != null && seen.add(xprsIdentifier(q))) ids.add(act!);
+        }
+        founding(onlyBase);
         for (final r in archive
             .query(from: onlyBase, types: const ['identity'], limit: 4)
             .reversed) {
