@@ -607,9 +607,28 @@ class XprsGroups {
     return hold;
   }
 
-  /// The group's name now: the newest `nick:` its admins gave it.
+  /// The group's name now: the newest `nick:` its admins gave it. Kept
+  /// until anything about any group changes ([_rev]): a wapp's group list
+  /// asks it for every group at every refresh, and resolving the chain each
+  /// time is work redone forever (performance.md 3.2).
   String nickOf(String group) {
     final g = group.trim().toUpperCase();
+    if (_nickMemoRev != _rev) {
+      _nickMemo.clear();
+      _nickMemoRev = _rev;
+    }
+    final hit = _nickMemo[g];
+    if (hit != null) return hit;
+    final nick = _nickNow(g);
+    if (_nickMemo.length >= 4096) _nickMemo.clear();
+    _nickMemo[g] = nick;
+    return nick;
+  }
+
+  final Map<String, String> _nickMemo = {};
+  int _nickMemoRev = -1;
+
+  String _nickNow(String g) {
     final f = _founding[g];
     if (f == null) return '';
     var nick = f.nick;

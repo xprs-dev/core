@@ -2127,6 +2127,17 @@ is the read side; `ReleaseAsset.signedWire` carries the proof along.
   known yet is read again on `XprsGroups.changes`. The shape for any check
   that depends on state another service learns later: remember the refusal,
   listen once, retry on the event.
+- The name a screen shows for a group is `XprsGroups.nickOf` (the name its
+  chain of admins gave it, memoised on the groups revision), never the
+  newest identity row alone: that may state something else (a Telegram
+  link). In the app, `wappGroupName` (`lib/wapp/wapp_groups_order.dart`) is
+  the one choice, with the newest identity carrying `nick:` as the fallback.
+- A history page about an `X5` carries the identities of the group itself
+  first (`XprsHistoryServer`, beside the keys of the authors): a page whose
+  rows verify against a key the asker may not hold carries that key.
+- The next page of a follow pull starts at the `until:` the archive put on
+  its 206 (`_onFollowResult`), as in the conversation poll; counting rows
+  here is only the fallback.
 - `EmailDkimKey` (`email_dkim_key_io.dart`): the key mail is signed with, made
   once, and its DNS record; `EmailOutbound` signs for every name whose DNS
   publishes it. `DesecDns.setTxt`: a TXT record in the keeper zone.

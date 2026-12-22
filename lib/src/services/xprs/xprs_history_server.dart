@@ -738,6 +738,19 @@ class XprsHistoryServer {
         }
       }
       final ids = <String>[];
+      // And the group's own identities, first: its founding names its key,
+      // its name and its archives (10.1), and nothing else on the page can
+      // be checked without them. Served only where the history reached back
+      // to it, a fresh reader of Embaixada got eleven acts and no founding,
+      // and showed a callsign with nothing in it (2026-12-22).
+      if (onlyBase.startsWith('X5') && rows.isNotEmpty) {
+        final own = archive.query(
+            from: onlyBase, types: const ['identity'], limit: 4);
+        for (final r in own.reversed) {
+          final w = r['wire'] as String;
+          if (!page.contains(w)) ids.add(w);
+        }
+      }
       for (final s in signers) {
         final id = archive.query(from: s, types: const ['identity'], limit: 1);
         if (id.isNotEmpty) {

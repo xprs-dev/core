@@ -1394,7 +1394,8 @@ class XprsCatchup {
     }
     final followAsk = _followPending[r];
     if (followAsk != null) {
-      _onFollowResult(r, followAsk, int.tryParse(p['code'] ?? '') ?? 0);
+      _onFollowResult(r, followAsk, int.tryParse(p['code'] ?? '') ?? 0,
+          untilMs: xprsParseTs(p['until']));
       return;
     }
     final ask = _pending[r];
@@ -1782,10 +1783,38 @@ class XprsCatchup {
     }
     final chosen = archivers.toSet();
     if (holders.isNotEmpty) {
-      archivers = oneNameEach([
-        for (final h in holders.values) ...h,
+      // In the order most likely to answer: the group's own archives (10.1
+      // `hold:`), the holders the person also chose, the archives the
+      // person named (they answer at once, holding it or not), then the
+      // rest the indexes name; one that let its last ask go unanswered
+      // waits behind all that answer. A closed group's index lists every
+      // member's phone that counted its posts, and those do not answer a
+      // stranger: walked first, forty seconds each, they kept a fresh
+      // reader of Embaixada from its own archive (n5, one the reader
+      // named) for as long as the group was open (2026-12-22).
+      final all = {for (final h in holders.values) ...h};
+      final own = {
+        for (final g in holders.keys)
+          for (final c in XprsGroups.instance.keptWith(g))
+            if (all.contains(_base(c))) _base(c),
+      };
+      final named = {
+        for (final c in PreferencesService.instanceSync?.xprsNamedArchivers ??
+            const <String>[])
+          _base(c),
+        ..._mine,
+      };
+      final ordered = oneNameEach([
+        ...own,
+        ...all.where(named.contains),
+        ...archivers.where(named.contains),
+        ...all,
         ...archivers,
       ]);
+      archivers = [
+        ...ordered.where((a) => !_silentLast.contains(a)),
+        ...ordered.where(_silentLast.contains),
+      ];
     }
     if (followed.isEmpty || archivers.isEmpty || _busy(now)) return;
     final followEvery =
@@ -1943,7 +1972,7 @@ class XprsCatchup {
     return true;
   }
 
-  void _onFollowResult(String r, _FollowAsk ask, int code) {
+  void _onFollowResult(String r, _FollowAsk ask, int code, {int? untilMs}) {
     if (code == 429) {
       _followPending.remove(r);
       followRefused++;
@@ -1961,8 +1990,11 @@ class XprsCatchup {
     if (code == 206) {
       // More held than served: ask for what came before the oldest row this
       // page brought. A continuation that reaches back no further than the
-      // last one is a loop, and is dropped back to the period.
-      final oldest = _followOldest[k];
+      // last one is a loop, and is dropped back to the period. The
+      // archive's own `until:` wins over what was counted here: a page
+      // whose rows carried `via:` counted none, and the next ask was the
+      // first page again (Embaixada for a newcomer, 2026-12-22).
+      final oldest = untilMs ?? _followOldest[k];
       if (oldest == null || oldest == _followLastResume[k]) {
         _followResume.remove(k);
         _followLastResume.remove(k);
