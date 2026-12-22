@@ -51,7 +51,7 @@ import 'smtp_session.dart';
 
 class XprsEmailGateway {
   XprsEmailGateway({
-    required this.domains,
+    required Set<String> domains,
     required this.spoolDir,
     this.tlsDir,
     this.port = 25,
@@ -60,10 +60,13 @@ class XprsEmailGateway {
     this.hostname,
     this.send = 'off',
     this.relay,
+    this.sendAs,
     EmailLimits? limits,
-  }) : limits = limits ?? EmailLimits();
+  })  : domains = {...domains, if (sendAs != null) sendAs},
+        limits = limits ?? EmailLimits();
 
-  /// The domains mail is taken for, lower case.
+  /// The domains mail is taken for, lower case ([sendAs] among them, so an
+  /// answer to it arrives).
   final Set<String> domains;
 
   /// Where mail is written while it arrives (removed once handed on).
@@ -94,6 +97,12 @@ class XprsEmailGateway {
   /// The key mail is signed with, once made; its DNS record is what a
   /// domain publishes (`/api/email`, `dkim`).
   EmailDkimKey? dkim;
+
+  /// The domain mail to the outside is from, when not the writer own
+  /// (`x1abcd@xprs.chat` leaves as `x1abcd@<sendAs>`). For a domain others
+  /// do not trust: a new one, or one on a blocklist, is refused whatever
+  /// the mail says (xprs.chat on the Spamhaus DBL, 2026-12-22).
+  final String? sendAs;
 
   /// What one callsign, sender or address may move (email_limits.dart).
   final EmailLimits limits;
@@ -193,7 +202,8 @@ class XprsEmailGateway {
       final key = dkim ??= await EmailDkimKey.open(_dkimPath);
       final o = outbound ??= EmailOutbound(
           dir: _queueDir,
-          hostname: hostname ?? domains.first,
+          // The greeting is judged like the sender.
+          hostname: sendAs ?? hostname ?? domains.first,
           relay: relay,
           dkim: key,
           signFor: () => stationNames(),
@@ -363,7 +373,12 @@ class XprsEmailGateway {
       } else if (send == 'on' && queue != null) {
         // On disk here before the writer is told it is out.
         if (!await queue.add(got.path,
-            id: _fileId(n.key), writer: n.writer, from: out.from, to: out.to)) {
+            id: _fileId(n.key),
+            writer: n.writer,
+            from: sendAs == null
+                ? out.from
+                : '${out.from.substring(0, out.from.indexOf('@'))}@$sendAs',
+            to: out.to)) {
           _writer.forget(n);
           LogService.instance.add('email: the queue is full, a mail waits');
           return;
@@ -663,7 +678,7 @@ class XprsEmailGateway {
         // Public by nature: what each domain puts in its DNS.
         if (dkim != null)
           'dkim': {
-            'name': EmailDkimKey.recordName(domains.first),
+            'name': EmailDkimKey.recordName(sendAs ?? domains.first),
             'txt': dkim!.record,
           },
       });

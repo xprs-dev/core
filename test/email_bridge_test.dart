@@ -13,6 +13,7 @@ import 'package:xprs_core/src/services/bridges/email/xprs_email_bridge.dart';
 import 'package:xprs_core/src/services/bridges/email/xprs_email_out.dart';
 import 'package:xprs_core/src/services/bridges/email/xprs_email_sender.dart';
 import 'package:xprs_core/src/services/station/email/email_listener_io.dart';
+import 'package:xprs_core/src/services/station/email/email_outbound_io.dart';
 import 'package:xprs_core/src/services/station/email/email_writer.dart';
 import 'package:xprs_core/src/services/station/email/email_limits.dart';
 import 'package:xprs_core/src/services/xprs/xprs_file_acl.dart';
@@ -37,6 +38,21 @@ final String mePub = NostrCrypto.derivePublicKey(mePriv);
 final String youPub = NostrCrypto.derivePublicKey(youPriv);
 final String gwCall =
     'X3${NostrCrypto.encodeNpub(gwPub).substring(5, 9).toUpperCase()}';
+
+class _Queue extends EmailOutbound {
+  _Queue(this.got, String dir)
+      : super(dir: dir, hostname: 'x', failed: (_, _) async {});
+  final List<(String, String)> got;
+  @override
+  Future<bool> add(String path,
+      {required String id,
+      required String writer,
+      required String from,
+      required String to}) async {
+    got.add((from, to));
+    return true;
+  }
+}
 
 EmailWriter _writer() => EmailWriter(
       domains: {'xprs.chat'},
@@ -274,6 +290,27 @@ void main() {
       expect(gw.takeOut(p), isTrue);
       await gw.outDone();
       expect(gw.sent.length, 1, reason: 'a repeat is written once');
+    });
+
+    test('sent under another name of the server: the writer kept, answers come',
+        () async {
+      await gw.stop();
+      final queued = <(String, String)>[];
+      final g = XprsEmailGateway(
+          domains: {'xprs.chat'}, spoolDir: '${tmp.path}/spool2', port: 0,
+          address: '127.0.0.1', send: 'on', sendAs: 'x3n5k5.xprs.dev')
+        ..keyFor = gw.keyFor
+        ..gatewayName = gw.gatewayName
+        ..gatewayScalar = gw.gatewayScalar
+        ..fetchFile = gw.fetchFile
+        ..air = aired.add
+        ..outbound = _Queue(queued, '${tmp.path}/q');
+      await g.start();
+      expect(g.domains, {'xprs.chat', 'x3n5k5.xprs.dev'});
+      g.takeOut(await write('alice@example.org'));
+      await g.outDone();
+      expect(queued, [('x1me@x3n5k5.xprs.dev', 'alice@example.org')]);
+      await g.stop();
     });
 
     test('to a person of this domain: delivered inside XPRS', () async {
