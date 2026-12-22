@@ -431,6 +431,18 @@ class XprsCatchup {
   /// asked for somebody looking at it for [pagingFor] after, though its
   /// urgent round ([_urgent]) ends once every archive was asked once.
   final Map<String, int> _openedAtMs = {};
+
+  /// When each group's roster was last asked whole of each archive
+  /// (`station@archiver`). In memory, bounded: a restart asks a week back,
+  /// which carries it anyway.
+  final Map<String, int> _rosterAt = {};
+
+  /// How often a group's roster is asked whole of each archive. An act lost
+  /// on the way (a replay is not retried) is older than every later ask's
+  /// `since:`, so it came back only with a restart: a member's copy of
+  /// Embaixada kept a folder outside the group for as long as the app ran
+  /// (2026-12-22). The ask is the acts alone, about thirty packets.
+  static const Duration rosterEvery = Duration(hours: 6);
   static const Duration pagingFor = Duration(minutes: 15);
 
   bool _looking(String group, int now) =>
@@ -711,6 +723,7 @@ class XprsCatchup {
     _urgent.clear();
     _urgentPaging.clear();
     _openedAtMs.clear();
+    _rosterAt.clear();
     followAsks = followRows = followRefused = 0;
   }
 
@@ -1970,6 +1983,19 @@ class XprsCatchup {
     if (me && held == null) sinceMs = now - selfFirstWindow.inMilliseconds;
     if (sinceMs < floorMs && !opened && !me) sinceMs = floorMs;
     final untilMs = _followResume[k];
+    // A group's roster, asked whole now and then (XprsHistoryServer
+    // rosterFreshLook): the acts alone, a week back, unmarked and unpaged.
+    final roster = group &&
+        held != null &&
+        untilMs == null &&
+        now - (_rosterAt[k] ?? 0) >= rosterEvery.inMilliseconds;
+    if (roster) sinceMs = now - maxWindow.inMilliseconds;
+    if (group && untilMs == null && (roster || held == null)) {
+      if (_rosterAt.length >= 256 && !_rosterAt.containsKey(k)) {
+        _rosterAt.remove(_rosterAt.keys.first);
+      }
+      _rosterAt[k] = now;
+    }
     // A station: identity first, since the observations verify against a key
     // that may ride the same page (the order XprsGossip.askAlwaysOn uses).
     // A closed group's traffic is served to its members, who are people
@@ -1985,7 +2011,14 @@ class XprsCatchup {
       'ts': _ts(now),
       'cmd': 'history',
       // The person: everything they said or were sent (no `kind:`).
-      'kind': me ? null : kind ?? (group ? _groupKinds : 'identity,observation'),
+      'kind': me
+          ? null
+          : kind ??
+              (roster
+                  ? 'identity,moderate'
+                  : group
+                      ? _groupKinds
+                      : 'identity,observation'),
       'only': kind != null ? null : station,
       'since': _ts(sinceMs),
       'until': untilMs == null ? null : _ts(untilMs),
@@ -1995,8 +2028,13 @@ class XprsCatchup {
     if (_followPending.length >= _pendingMax) {
       _followPending.remove(_followPending.keys.first);
     }
-    _followPending[id] = _FollowAsk(archiver, station, now, group || me,
-        group && (_looking(station, now) || _urgentPaging.contains(k)));
+    _followPending[id] = _FollowAsk(
+        archiver,
+        station,
+        now,
+        (group || me) && !roster,
+        group && !roster && (_looking(station, now) || _urgentPaging.contains(k)),
+        roster);
     if (names) _namesAnswered.remove(k);
     _followAskedAtMs[k] = now;
     _followArchiverAtMs[archiver] = now;
@@ -2024,6 +2062,8 @@ class XprsCatchup {
     _land(ask.archiver);
     final k = _fk(ask.station, ask.archiver);
     if (ask.station == namesTarget) _namesAnswered.add(k);
+    // The roster rode the first page whole; the talk is the other asks'.
+    if (ask.roster) return;
     if (code == 206) {
       // More held than served: ask for what came before the oldest row this
       // page brought. A continuation that reaches back no further than the
@@ -2159,7 +2199,10 @@ class _Flight {
 /// One outstanding fetch of a followed station: which archiver, for whom.
 class _FollowAsk {
   const _FollowAsk(this.archiver, this.station,
-      [this.atMs = 0, this.marked = false, this.urgent = false]);
+      [this.atMs = 0,
+      this.marked = false,
+      this.urgent = false,
+      this.roster = false]);
   final String archiver;
   final String station;
   final int atMs;
@@ -2170,4 +2213,7 @@ class _FollowAsk {
 
   /// Asked for somebody looking at the group: its next page is too.
   final bool urgent;
+
+  /// The group's roster asked whole ([XprsCatchup.rosterEvery]).
+  final bool roster;
 }

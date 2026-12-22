@@ -1068,6 +1068,15 @@ class XprsHistoryServer {
     _airControl(selfBase, from, cmdId, lines.length > pageSize ? 206 : 200);
   }
 
+  /// The most acts of a group's record one first page carries.
+  static const int rosterMax = 128;
+
+  /// An ask reaching back this far is a fresh look at a group: its whole
+  /// roster rides the first page, whatever the acts' age. Embaixada's
+  /// folders were made on 2026-12-21; filtered by a week's window, a member
+  /// joining a week later would have been given none of them.
+  static const Duration rosterFreshLook = Duration(days: 6);
+
   /// One page of a `cmd:history` answer, the same on every door: what [from]
   /// may be served of the asked window, newest first, at most [size].
   ///
@@ -1077,9 +1086,6 @@ class XprsHistoryServer {
   /// the bearer does not admit, a hosted room not shared), so a page thinned
   /// by them still says 206 and still says where to go on from; counting
   /// after the drop answered 200 on a window that held more.
-  /// The most acts of a group's record one first page carries.
-  static const int rosterMax = 128;
-
   ({List<Map<String, dynamic>> rows, String? until, int withheld}) _page(
       XprsPacket p,
       {required String from,
@@ -1213,8 +1219,9 @@ class XprsHistoryServer {
     // roster is rebuilt from there, not from the general archive. Served
     // from the archive alone, n5 knew Embaixada's 23 folders and handed a
     // reader the 16 its archive still held: the rest stood as groups of
-    // their own, or not at all (2026-12-22). The whole roster within the
-    // asked window rides the first page, outside the page's size: paged
+    // their own, or not at all (2026-12-22). The roster within the asked
+    // window, or whole for a fresh look ([rosterFreshLook]), rides the
+    // first page, outside the page's size: paged
     // with the talk, a reader who lost its copy got eight folders, saw the
     // others as groups and was asked to join again, and the rest came one
     // page per ten minutes.
@@ -1226,13 +1233,15 @@ class XprsHistoryServer {
       };
       if (want.isNotEmpty) {
         final have = {for (final r in raw) r['id']};
+        final since = sinceMs ?? 0;
+        final whole = now - since >= rosterFreshLook.inMilliseconds;
         for (final w in XprsGroupKeys.instance.actsFor(onlyBase)) {
           if (roster.length >= rosterMax) break;
           final q = XprsPacket.parse(w);
           if (q == null || !want.contains(q.type)) continue;
           final at = xprsParseTs(q['ts']);
           if (at == null || at >= untilMs) continue;
-          if (sinceMs != null && at < sinceMs) continue;
+          if (!whole && at < since) continue;
           final id = xprsIdentifier(q);
           if (!have.add(id)) continue;
           roster.add({

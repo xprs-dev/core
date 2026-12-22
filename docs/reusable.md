@@ -2141,3 +2141,22 @@ is the read side; `ReleaseAsset.signedWire` carries the proof along.
 - `EmailDkimKey` (`email_dkim_key_io.dart`): the key mail is signed with, made
   once, and its DNS record; `EmailOutbound` signs for every name whose DNS
   publishes it. `DesecDns.setTxt`: a TXT record in the keeper zone.
+
+## A group's state, served and recovered whole (2026-12-22)
+
+- **Where a folder sits:** `XprsGroups.listingOf(folder)` gives the parent
+  and the id of the act listing it; `XprsGroupKeys.actWire(group, id)` and
+  `firstOf(group)` give the act and the founding from the group's own
+  record. Use these to put a folder's context in front of anything served
+  about it (`XprsHistoryServer`, a folder's page).
+- **The roster is the record, not the archive:** `XprsGroupKeys.actsFor` is
+  what the history server adds to a group's first page (whole for a fresh
+  look, `XprsHistoryServer.rosterFreshLook`). Anything that serves or syncs
+  a closed group's acts reads the record.
+- **A lost act comes back by itself:** `XprsCatchup.rosterEvery` asks each
+  group's roster whole (`kind:identity,moderate`, a week back, unmarked and
+  unpaged). Another per-group state that a lost packet can leave stale is
+  refreshed the same way, not with a new word.
+- **Our own acts coming back:** `XprsIngest._ownAct` hands a `t:moderate`
+  under our own callsign to the roster before the echo return, on both
+  lanes. Any other state of ours an archive may hand back goes there too.
