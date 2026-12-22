@@ -433,6 +433,16 @@ class XprsIngest {
   /// not record (XPRS.md 10.6.1).
   static int witnessRefused = 0;
 
+  /// A group act of our own, coming back: the roster takes it like anyone
+  /// else's (`offer` verifies it and knows one it has). An echo it already
+  /// holds; but a member whose copy was lost (a reinstall, a new device of
+  /// theirs) gets its own acceptance back only this way, from the group's
+  /// archive. Dropped as an echo, Embaixada asked its member to join again
+  /// (2026-12-22).
+  static void _ownAct(XprsPacket p, String carrier) {
+    if (p.type == 'moderate') XprsGroups.instance.offer(p, carrier: carrier);
+  }
+
   static Tier _shelfFor(String fromBase, bool forUs, XprsPacket p,
       {bool served = false}) {
     final t = _tierOf(fromBase, forUs);
@@ -502,6 +512,7 @@ class XprsIngest {
     dispatchHeard(p);
     if (from.isEmpty) return;
     if (from == self) {
+      _ownAct(p, _base(peer));
       // Our echo, or what another device of ours said (XprsOwnDevices).
       XprsOwnDevices.instance
           .heard(p, bearer: bearer, answerOn: _archiveBearer(bearer));
@@ -1307,6 +1318,7 @@ class XprsIngest {
     dispatchHeard(p); // before the echo check, as on the radio lane
     if (fromC.isEmpty) return;
     if (self.isNotEmpty && fromC == self) {
+      _ownAct(p, from);
       // Our echo, or another device of ours depositing (XprsOwnDevices).
       XprsOwnDevices.instance.heard(p, bearer: bearer, answerOn: 'rns');
       return;
