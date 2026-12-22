@@ -342,6 +342,34 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(gave, ['X3GATE']);
     });
+
+    test('the gateway is also a chosen archive: it still gets its own copy',
+        () async {
+      // Found on TANK2: the phone's chosen archives were X3XZTZ, X3N5K5 and
+      // X3PTZM, X3N5K5 also the gateway. One side, one copy: another
+      // archive back first took it, and the gateway's wait was dropped.
+      preferred = ['X3HOME', 'X3GATE'];
+      recipientHolds = ['X3GATE'];
+      XprsMailbox.instance.armDeposit(mail);
+      await Future<void>.delayed(Duration.zero);
+      expect(gave, isEmpty);
+      inReach.add('X3HOME'); // another chosen archive is back first
+      await XprsMailbox.instance.flushWaiting();
+      expect(gave, ['X3HOME']);
+      inReach.add('X3GATE');
+      await XprsMailbox.instance.flushWaiting();
+      expect(gave, ['X3HOME', 'X3GATE'],
+          reason: 'only the gateway writes the mail out');
+    });
+
+    test('online, a chosen archive and the gateway each take one', () async {
+      preferred = ['X3HOME', 'X3GATE'];
+      recipientHolds = ['X3GATE'];
+      inReach = {'X3HOME', 'X3GATE'};
+      XprsMailbox.instance.armDeposit(mail);
+      await Future<void>.delayed(Duration.zero);
+      expect(gave.toSet(), {'X3HOME', 'X3GATE'});
+    });
   });
 }
 

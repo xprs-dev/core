@@ -348,9 +348,20 @@ class XprsMailbox {
     final self = (selfCallsign?.call() ?? '').trim().toUpperCase();
     final dest = (p['d'] ?? '').trim().toUpperCase();
     bool fit(String c) => c.isNotEmpty && c != self && c != dest;
+    // An e-mail address is written out by its gateway alone, so the gateway
+    // is never one of a side that another archive answers for: when it is
+    // also a chosen archive, it still gets a copy of its own (step 2).
+    final gateways = xprsIsEmailDest(dest)
+        ? {
+            for (final c in holdersOf?.call(dest) ?? const <String>[])
+              c.trim().toUpperCase()
+          }
+        : const <String>{};
     final preferred = [
       for (final c in archivers?.call() ?? const <String>[])
-        if (fit(c.trim().toUpperCase())) c.trim().toUpperCase(),
+        if (fit(c.trim().toUpperCase()) &&
+            !gateways.contains(c.trim().toUpperCase()))
+          c.trim().toUpperCase(),
     ];
     final ledger = XprsCopyLedger.instance;
     var sent = 0, waiting = 0, extra = 0;
