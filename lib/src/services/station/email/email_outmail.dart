@@ -7,6 +7,8 @@
 /// Pure.
 library;
 
+import 'dart:convert';
+
 const Set<String> _through = {
   'subject',
   'date',
@@ -21,12 +23,14 @@ final RegExp _field = RegExp(r'^([!-9;-~]+):');
 
 /// The header block for the mail whose own is [head] (without the blank
 /// line that ends it), from [from] to [to], named [id] at [domain]. Ends
-/// with that blank line.
+/// with that blank line. [encoding] is the transfer encoding of a body
+/// that was written again.
 String emailOutHead(String head,
     {required String from,
     required String to,
     required String id,
-    required String domain}) {
+    required String domain,
+    String? encoding}) {
   final fields = <String>[];
   for (final line in head.split(RegExp(r'\r\n|\r|\n'))) {
     if (line.isEmpty) break;
@@ -36,13 +40,17 @@ String emailOutHead(String head,
       fields.add(line);
     }
   }
-  final seen = <String>{};
+  final seen = <String>{if (encoding != null) 'content-transfer-encoding'};
   final out = StringBuffer()
     // In brackets: a bare address in `To:` counts as spam with some filters.
-    ..write('From: <$from>\r\n')
+    ..write('From: ${from.substring(0, from.indexOf('@')).toUpperCase()} '
+        '<$from>\r\n')
     ..write('To: <$to>\r\n')
     ..write('Message-ID: <$id@$domain>\r\n')
     ..write('MIME-Version: 1.0\r\n');
+  if (encoding != null) {
+    out.write('Content-Transfer-Encoding: $encoding\r\n');
+  }
   for (final f in fields) {
     final name = _field.firstMatch(f)?.group(1)!.toLowerCase();
     if (name == null || !_through.contains(name) || !seen.add(name)) continue;
@@ -50,6 +58,23 @@ String emailOutHead(String head,
   }
   out.write('\r\n');
   return out.toString();
+}
+
+/// The body of a mail that is one text in base64 (what the app wrote until
+/// 2026-12-22), decoded; null for any other mail.
+String? emailPlainOf(String head, String body) {
+  final h = head.replaceAll(RegExp(r'\r?\n[ \t]+'), ' ').toLowerCase();
+  if (!RegExp(r'^content-type: *text/plain; *charset="?utf-8', multiLine: true)
+          .hasMatch(h) ||
+      !RegExp(r'^content-transfer-encoding: *base64', multiLine: true)
+          .hasMatch(h)) {
+    return null;
+  }
+  try {
+    return utf8.decode(base64.decode(body.replaceAll(RegExp(r'\s'), '')));
+  } catch (_) {
+    return null;
+  }
 }
 
 /// Bytes of a mail made safe for DATA (RFC 5321 2.3.8, 4.5.2), fed in

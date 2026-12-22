@@ -19,6 +19,7 @@ import 'package:xprs_core/src/services/station/email/email_listener_io.dart';
 import 'package:xprs_core/src/services/station/email/email_outbound_io.dart';
 import 'package:xprs_core/src/services/station/email/email_outmail.dart';
 import 'package:xprs_core/src/services/station/email/email_policy.dart';
+import 'package:xprs_core/src/services/station/email/email_read.dart';
 
 /// Names answered from a table; a name listed as null has no answer at all.
 class _Dns extends EmailDns implements EmailPolicyDns {
@@ -215,7 +216,7 @@ void main() {
           domain: 'xprs.chat');
       expect(
           h,
-          'From: <x1me@xprs.chat>\r\nTo: <a@example.org>\r\n'
+          'From: X1ME <x1me@xprs.chat>\r\nTo: <a@example.org>\r\n'
           'Message-ID: <k1@xprs.chat>\r\nMIME-Version: 1.0\r\n'
           'Subject: Hi\r\n there\r\nContent-Type: text/plain\r\n\r\n');
     });
@@ -365,6 +366,34 @@ void main() {
       expect(await emailDkimPasses((rec, 'xprs.dev', dns)), isTrue);
       await File(rec).writeAsString(plain.replaceFirst('One', 'Two'));
       expect(await emailDkimPasses((rec, 'xprs.dev', dns)), isFalse);
+    });
+
+    test('a text in base64 leaves as text; other letters quoted', () async {
+      final mta = await _Mta.start();
+      out = box(mta.server.port);
+      await out.start();
+      Future<String> leave(String id, String text) async {
+        final p = '${tmp.path}/$id.eml';
+        await File(p).writeAsString('From: x1me@xprs.chat\r\nSubject: Hi\r\n'
+            'Content-Type: text/plain; charset=utf-8\r\n'
+            'Content-Transfer-Encoding: base64\r\n\r\n'
+            '${base64.encode(utf8.encode(text))}\r\n');
+        await out.add(p, id: id, writer: 'X1ME', from: 'x1me@xprs.chat',
+            to: 'a@example.org');
+        await out.settled();
+        return mta.mails.last;
+      }
+
+      final plain = await leave('k1', 'At noon?\r\nBring the menu.');
+      expect(plain, contains('Content-Transfer-Encoding: 7bit'));
+      expect(plain, isNot(contains('base64')));
+      expect(plain, endsWith('\r\n\r\nAt noon?\r\nBring the menu.'));
+      const long = 'Olá, amanhã às 9 = ótimo. ';
+      final quoted = await leave('k2', long * 20);
+      expect(quoted, contains('Content-Transfer-Encoding: quoted-printable'));
+      expect(quoted.split('\r\n').every((l) => l.length <= 76), isTrue);
+      expect(emailRead(Uint8List.fromList(latin1.encode('$quoted\r\n'))).text.trim(),
+          (long * 20).trim());
     });
 
     test('refused for good: the writer hears why', () async {

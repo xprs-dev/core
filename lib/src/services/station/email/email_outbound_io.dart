@@ -25,6 +25,7 @@ import '../../log_service.dart';
 import 'email_dkim_key_io.dart';
 import 'email_dns_io.dart';
 import 'email_outmail.dart';
+import 'email_writer.dart' show emailTextBody;
 
 /// A server that sends on for us.
 class EmailRelay {
@@ -195,13 +196,25 @@ class EmailOutbound {
     final text = latin1.decode(start);
     final end = RegExp(r'\r?\n\r?\n').firstMatch(text);
     if (end == null) throw const FormatException('a mail without a body');
+    final head = text.substring(0, end.start);
+    // One text, all of it read: written so that it can be read.
+    final plain = await File(path).length() == start.length
+        ? emailPlainOf(head, text.substring(end.end))
+        : null;
+    final (how, body) = plain == null ? (null, '') : emailTextBody(plain);
     final out = File(_eml(m.id)).openWrite();
     try {
-      out.add(latin1.encode(emailOutHead(text.substring(0, end.start),
+      out.add(latin1.encode(emailOutHead(head,
+          encoding: how,
           from: m.from,
           to: m.to,
           id: m.id,
           domain: m.from.substring(m.from.indexOf('@') + 1))));
+      if (plain != null) {
+        out.add(latin1.encode(body));
+        await out.flush();
+        return;
+      }
       // Line breaks made whole here, so what is signed is what is sent.
       final whole = EmailDotStuffer(dots: false);
       await out.addStream(File(path).openRead(end.end).map(whole.add));

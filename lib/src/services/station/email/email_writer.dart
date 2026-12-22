@@ -244,6 +244,40 @@ class EmailWriter {
   }
 }
 
+/// [text] as the body of a mail: (transfer encoding, body). Readable as it
+/// is, `7bit`, or `quoted-printable` when it has other letters or long
+/// lines. Never base64: a text hidden in base64 is how spam looks, and
+/// Proton refused for it what it took as plain text (2026-12-22).
+(String, String) emailTextBody(String text) {
+  final lines = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
+  if (lines.last.isEmpty) lines.removeLast();
+  if (lines.every((l) =>
+      l.length <= 900 && l.codeUnits.every((c) => c == 9 || (c >= 32 && c < 127)))) {
+    return ('7bit', '${lines.join('\r\n')}\r\n');
+  }
+  final out = StringBuffer();
+  for (final l in lines) {
+    final bytes = utf8.encode(l);
+    var width = 0;
+    for (var i = 0; i < bytes.length; i++) {
+      final c = bytes[i];
+      final end = i == bytes.length - 1;
+      final plain = c == 32 || c == 9 ? !end : c > 32 && c < 127 && c != 61;
+      final s = plain
+          ? String.fromCharCode(c)
+          : '=${c.toRadixString(16).toUpperCase().padLeft(2, '0')}';
+      if (width + s.length > 75) {
+        out.write('=\r\n');
+        width = 0;
+      }
+      out.write(s);
+      width += s.length;
+    }
+    out.write('\r\n');
+  }
+  return ('quoted-printable', '$out');
+}
+
 /// A mail as a mail program would write it, in frames: the attachment
 /// bodies (base64 lines, [emailBase64Lines]) go between them, so a caller
 /// streams them from disk (xprs_email_out_io.dart) and nothing large is
@@ -264,10 +298,11 @@ List<String> emailComposeFrames({
       isUtc: true);
   final id = '${now.microsecondsSinceEpoch.toRadixString(36)}'
       '.${text.hashCode.toUnsigned(32).toRadixString(36)}';
-  String textPart(String type, String body) =>
-      'Content-Type: $type; charset=utf-8\r\n'
-      'Content-Transfer-Encoding: base64\r\n\r\n'
-      '${emailBase64Text(utf8.encode(body.replaceAll('\n', '\r\n')))}';
+  String textPart(String type, String body) {
+    final (how, encoded) = emailTextBody(body);
+    return 'Content-Type: $type; charset=utf-8\r\n'
+        'Content-Transfer-Encoding: $how\r\n\r\n$encoded';
+  }
 
   final head = StringBuffer()
     ..write('From: $from\r\n')
