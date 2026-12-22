@@ -278,6 +278,8 @@ class XprsCatchup {
     if (now - f.atMs > _inFlightGrace.inMilliseconds) {
       _flight = null;
       if (_silentLast.length < 512) _silentLast.add(f.archiver);
+      // A page nobody answered is asked again at the floor, not past it.
+      _urgentPaging.removeWhere((k) => k.endsWith('@${f.archiver}'));
       return false;
     }
     return true;
@@ -417,6 +419,13 @@ class XprsCatchup {
   /// Groups a person just joined or opened, asked for on the next pass past
   /// the archiver's floor (once each).
   final Set<String> _urgent = {};
+
+  /// Pages (`station@archiver`) of an urgent group the archive said it has
+  /// more of (206): the rest of one answer for somebody looking at the room,
+  /// asked past the floor too until the archive says it is all. Asked at
+  /// the floor, Embaixada's older pages, which hold most of its folders,
+  /// came one per ten minutes (2026-12-22).
+  final Set<String> _urgentPaging = {};
 
   /// Ask for [group]'s history now: somebody joined it or opened it to read,
   /// and is looking at an empty room.
@@ -686,6 +695,7 @@ class XprsCatchup {
     _groupMark.clear();
     _namesAnswered.clear();
     _urgent.clear();
+    _urgentPaging.clear();
     followAsks = followRows = followRefused = 0;
   }
 
@@ -1859,7 +1869,10 @@ class XprsCatchup {
       // A person who just joined or opened a group is waiting for it: that
       // one ask is theirs, not the background's, and goes past the floor
       // once. A refusal still stands.
-      final urgent = due.where(_urgent.contains).toList();
+      final urgent = [
+        for (final c in due)
+          if (_urgent.contains(c) || _urgentPaging.contains(_fk(c, a))) c
+      ];
       final last = math.max(_lastAskMs[a] ?? 0, _followArchiverAtMs[a] ?? 0);
       // Another device of the person is the same station, never metered
       // (architecture.md "The device and its people"): only the period
@@ -1927,7 +1940,9 @@ class XprsCatchup {
     // deliberate fetch 12.10.1 rule 4 leaves room for: what was said in it
     // this month, as a fresh install gets its first month of Global
     // ([backfillWindow]). The background asks after it keep their week.
-    final opened = group && held == null && _urgent.contains(station);
+    final opened = group &&
+        held == null &&
+        (_urgent.contains(station) || _urgentPaging.contains(k));
     if (opened) sinceMs = now - backfillWindow.inMilliseconds;
     // The person's own words are their page (a home text written a year
     // ago is still it): never asked before of this archiver, all of them.
@@ -1959,7 +1974,8 @@ class XprsCatchup {
     if (_followPending.length >= _pendingMax) {
       _followPending.remove(_followPending.keys.first);
     }
-    _followPending[id] = _FollowAsk(archiver, station, now, group || me);
+    _followPending[id] = _FollowAsk(archiver, station, now, group || me,
+        group && (_urgent.contains(station) || _urgentPaging.contains(k)));
     if (names) _namesAnswered.remove(k);
     _followAskedAtMs[k] = now;
     _followArchiverAtMs[archiver] = now;
@@ -1998,14 +2014,19 @@ class XprsCatchup {
       if (oldest == null || oldest == _followLastResume[k]) {
         _followResume.remove(k);
         _followLastResume.remove(k);
+        _urgentPaging.remove(k);
       } else {
         _followResume[k] = oldest;
         _followLastResume[k] = oldest;
+        if (ask.urgent && _urgentPaging.length < _pendingMax) {
+          _urgentPaging.add(k);
+        }
       }
       return;
     }
     _followResume.remove(k);
     _followLastResume.remove(k);
+    _urgentPaging.remove(k);
     // A group's window at THIS archiver is closed: the next ask of it starts
     // where this one did. Another archiver's window stays its own.
     if (ask.marked && ask.atMs > 0) {
@@ -2117,7 +2138,7 @@ class _Flight {
 /// One outstanding fetch of a followed station: which archiver, for whom.
 class _FollowAsk {
   const _FollowAsk(this.archiver, this.station,
-      [this.atMs = 0, this.marked = false]);
+      [this.atMs = 0, this.marked = false, this.urgent = false]);
   final String archiver;
   final String station;
   final int atMs;
@@ -2125,4 +2146,7 @@ class _FollowAsk {
   /// A group or the person: the next ask of it at this archiver starts
   /// where this one did (`_groupMark`), once answered.
   final bool marked;
+
+  /// Asked for somebody looking at the group: its next page is too.
+  final bool urgent;
 }
