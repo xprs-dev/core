@@ -31,9 +31,17 @@ import '../../receive/packet_gateway.dart';
 import '../../reticulum/rns_service.dart';
 import '../../xprs/xprs_archive.dart';
 import '../../xprs/xprs_sig.dart' show xprsProfileScalar;
+import '../../xprs/xprs_id.dart';
 import '../../xprs/xprs_ingest.dart';
 import '../../xprs/xprs_packet.dart';
+import '../../xprs/xprs_publisher.dart';
+import '../../xprs/xprs_receipt.dart';
 import 'email_address.dart';
+import 'email_dkim_io.dart';
+import 'email_dns_io.dart';
+import 'email_limits.dart';
+import 'email_outbound_io.dart';
+import 'email_policy.dart';
 import 'email_read.dart';
 import 'email_gateway.dart';
 import 'email_writer.dart';
@@ -50,7 +58,9 @@ class XprsEmailGateway {
     this.maxBytes = 10 * 1024 * 1024,
     this.hostname,
     this.send = 'off',
-  });
+    this.relay,
+    EmailLimits? limits,
+  }) : limits = limits ?? EmailLimits();
 
   /// The domains mail is taken for, lower case.
   final Set<String> domains;
@@ -68,10 +78,28 @@ class XprsEmailGateway {
   /// The name in the greeting; the first domain by default.
   final String? hostname;
 
-  /// Writing out to other domains: `off`, or `mock` (recorded, never
-  /// delivered: for tests). Mail between people of these domains stays
-  /// inside XPRS whatever this says.
+  /// Writing out to other domains: `off`, `on` (delivered over SMTP,
+  /// email_outbound_io.dart), or `mock` (recorded, never delivered: for
+  /// tests). Mail between people of these domains stays inside XPRS
+  /// whatever this says.
   final String send;
+
+  /// The server mail to other domains goes through; their own when null.
+  final EmailRelay? relay;
+
+  /// What one callsign, sender or address may move (email_limits.dart).
+  final EmailLimits limits;
+
+  /// DNS, for the sender checks and for finding mail servers.
+  EmailDns dns = EmailDns();
+
+  /// Whether a mail from outside may claim its `From:` ([_vouched]);
+  /// injectable for tests. The reply that refuses it, or null.
+  late Future<String?> Function(String path, String peer, String envelope,
+      String from) vouched = _vouched;
+
+  /// The queue to other domains, while [send] is `on`.
+  EmailOutbound? outbound;
 
   /// What [send] `mock` recorded, newest last; read by the test API.
   final List<EmailOut> sent = [];
@@ -143,7 +171,22 @@ class XprsEmailGateway {
     await Directory(spoolDir).create(recursive: true);
     // A spool left by a stop in the middle of a mail is not a mail.
     await for (final f in Directory(spoolDir).list()) {
-      if (f is File) await f.delete().catchError((_) => f);
+      if (f is File && f.path != _writtenPath && f.path != _limitsPath) {
+        await f.delete().catchError((_) => f);
+      } else if (f is Directory && f.path != _queueDir) {
+        await f.delete(recursive: true).catchError((_) => f);
+      }
+    }
+    await _loadWritten();
+    await _loadLimits();
+    if (send == 'on') {
+      final o = outbound ??= EmailOutbound(
+          dir: _queueDir,
+          hostname: hostname ?? domains.first,
+          relay: relay,
+          dns: dns,
+          failed: (m, why) => _notDelivered(m.writer, m.from, m.to, why));
+      await o.start();
     }
     await _refreshTls();
     XprsIngest.onGatewayOut = takeOut;
@@ -162,6 +205,11 @@ class XprsEmailGateway {
   Future<void> stop() async {
     if (XprsIngest.onGatewayOut == takeOut) XprsIngest.onGatewayOut = null;
     await outDone();
+    await outbound?.stop();
+    if (_limitsSave != null) {
+      _limitsSave!.cancel();
+      await _saveLimits();
+    }
     await _server?.close();
     _server = null;
     for (final c in _conns.toList()) {
@@ -217,6 +265,14 @@ class XprsEmailGateway {
   /// never on a clock.
   bool takeOut(XprsPacket p) {
     if (!_writer.isOurs(p)) return false;
+    // Written out already: the writer did not hear the receipt (it keeps
+    // the mail until it does). Confirmed again, never written twice.
+    final id = xprsIdentifier(p.without(const {'sig', 'via'}));
+    final writer = _written[id];
+    if (writer != null) {
+      _ack(id, writer);
+      return true;
+    }
     final n = _writer.notice(p);
     if (n == null) return true; // a repeat, or not the writer's
     if (_outBusy >= maxOutBusy) {
@@ -224,14 +280,28 @@ class XprsEmailGateway {
       LogService.instance.add('email: busy, a mail from ${n.writer} waits');
       return true;
     }
+    // Before anything is fetched: a flood costs this server nothing.
+    // Counted once the mail is here (_writeOut): one that cannot be fetched
+    // yet comes again and must not use up its writer's share.
+    final over = limits.takeOut(n.writer, n.to, count: false);
+    if (over != null) {
+      LogService.instance.add('email: ${n.writer} over a limit: $over');
+      _track(_refuseOut(n, over));
+      return true;
+    }
+    _track(_writeOut(n));
+    return true;
+  }
+
+  /// [work] counted as busy, and waited for by [outDone], until it ends.
+  void _track(Future<void> work) {
     _outBusy++;
     late final Future<void> f;
-    f = _writeOut(n).whenComplete(() {
+    f = work.whenComplete(() {
       _outBusy--;
       _outs.remove(f);
     });
     _outs.add(f);
-    return true;
   }
 
   final Set<Future<void>> _outs = {};
@@ -264,19 +334,207 @@ class XprsEmailGateway {
             .add('email: a mail from ${n.writer} refused: From is not theirs');
         return;
       }
+      final over = limits.takeOut(n.writer, n.to);
+      _limitsChanged();
+      if (over != null) return await _refuseOut(n, over);
       final domain = out.to.substring(out.to.indexOf('@') + 1);
+      final queue = outbound;
       if (domains.contains(domain)) {
-        await _inside(out, got.path);
+        if (!await _inside(out, got.path, n.writer)) {
+          _writer.forget(n.id);
+          return;
+        }
       } else if (send == 'mock') {
         _record(out, 'mock');
+      } else if (send == 'on' && queue != null) {
+        // On disk here before the writer is told it is out.
+        if (!await queue.add(got.path,
+            id: _fileId(n.id), writer: n.writer, from: out.from, to: out.to)) {
+          _writer.forget(n.id);
+          LogService.instance.add('email: the queue is full, a mail waits');
+          return;
+        }
+        _record(out, 'smtp');
       } else {
         LogService.instance.add('email: not sending to $domain (sending is $send)');
+        return;
       }
+      await _markWritten(n.id, n.writer);
+      _ack(n.id, n.writer);
     } catch (e) {
       LogService.instance.add('email: writing out failed: $e');
     } finally {
       await Directory(work).delete(recursive: true).catchError((_) => Directory(work));
     }
+  }
+
+  static String _fileId(String id) {
+    final v = id.replaceAll(RegExp('[^A-Za-z0-9]'), '');
+    return v.length > 40 ? v.substring(0, 40) : v;
+  }
+
+  /// A mail over a limit is over for good: the writer is told, and told the
+  /// gateway is done with it, so it is not handed over again and again.
+  Future<void> _refuseOut(EmailNotice n, String why) async {
+    await _markWritten(n.id, n.writer);
+    _ack(n.id, n.writer);
+    await _notDelivered(
+        n.writer, '${n.writer.toLowerCase()}@${domains.first}', n.to, why);
+  }
+
+  /// A mail that did not go, told to its writer as mail servers do: a mail
+  /// from `mailer-daemon` at this domain, delivered inside XPRS.
+  Future<void> _notDelivered(
+      String writer, String address, String to, String why) async {
+    final call = writer.toUpperCase();
+    final ok = limits.notice(call);
+    _limitsChanged();
+    if (!ok || keyFor(call) == null) return;
+    final reply = await inject(
+        utf8.encode(emailCompose(
+          from: 'mailer-daemon@${domains.first}',
+          to: address,
+          subject: 'Not delivered: $to',
+          text: 'Your e-mail to $to was not delivered.\n\nReason: $why',
+          domain: domains.first,
+        )),
+        'mailer-daemon@${domains.first}',
+        {address: call});
+    if (!reply.startsWith('250')) {
+      LogService.instance.add('email: a failure notice was refused: $reply');
+    }
+  }
+
+  // ── limits, kept across restarts ──────────────────────────────────────
+
+  String get _limitsPath => '$spoolDir/limits.json';
+  String get _queueDir => '$spoolDir/queue';
+  Timer? _limitsSave;
+
+  /// Written once, a while after the first change of a burst.
+  void _limitsChanged() {
+    _limitsSave ??= Timer(const Duration(seconds: 10), () {
+      unawaited(_saveLimits());
+    });
+  }
+
+  Future<void> _saveLimits() async {
+    _limitsSave = null;
+    try {
+      final tmp = File('$_limitsPath.tmp');
+      await tmp.writeAsString(jsonEncode(limits.toJson()));
+      await tmp.rename(_limitsPath);
+    } catch (e) {
+      LogService.instance.add('email: the limits could not be kept: $e');
+    }
+  }
+
+  Future<void> _loadLimits() async {
+    try {
+      final f = File(_limitsPath);
+      if (await f.exists()) {
+        limits.load(jsonDecode(await f.readAsString()) as Map);
+      }
+    } catch (_) {}
+  }
+
+  /// SPF, DMARC and DKIM (email_policy.dart) for a mail from outside.
+  Future<String?> _vouched(
+      String path, String peer, String envelope, String from) async {
+    var ip = InternetAddress(peer).rawAddress;
+    if (ip.length == 16 &&
+        ip.take(10).every((v) => v == 0) &&
+        ip[10] == 255 &&
+        ip[11] == 255) {
+      ip = Uint8List.sublistView(ip, 12); // IPv4 on a dual socket
+    }
+    final at = envelope.lastIndexOf('@');
+    try {
+      return await emailMayClaim(_PolicyDns(dns),
+          ip: ip,
+          envelope: at < 0 ? '' : envelope.substring(at + 1).toLowerCase(),
+          from: from.substring(from.indexOf('@') + 1),
+          dkim: (org) => _dkim(path, org, dns));
+    } on EmailDnsUnavailable {
+      return '451 4.4.3 the sender could not be checked, try again later';
+    }
+  }
+
+  static Future<bool> _dkim(String path, String org, EmailDns dns) =>
+      offThread(emailDkimPasses, (path, org, dns), debugLabel: 'email-dkim');
+
+  /// A mail from outside at the door, before it is read any further: who it
+  /// says it is from, whether it may, and whether that sender, that address
+  /// and these people have had enough. The reply that refuses it, or null.
+  Future<String?> _admit(String path, String peer, String envelope,
+      Map<String, String> rcpts) async {
+    final from = await emailFromOf(path);
+    if (from == null) return '550 5.6.0 exactly one usable From: is needed';
+    // Nobody writes from this domain over SMTP: its people write through
+    // XPRS, signed with their key.
+    if (domains.contains(from.substring(from.indexOf('@') + 1))) {
+      return '550 5.7.1 mail from this domain does not come from outside';
+    }
+    final no = await vouched(path, peer, envelope, from);
+    if (no != null) return no;
+    final over = limits.takeIn(peer, from, rcpts.values);
+    _limitsChanged();
+    return over;
+  }
+
+  /// How a receipt leaves; injectable for tests.
+  void Function(String wire) air =
+      (w) => unawaited(XprsPublisher.instance.publishWire(w));
+
+  /// Notices written out (id -> writer), kept across restarts so a notice
+  /// that comes again after one is confirmed, never written out twice.
+  final Map<String, String> _written = {};
+  static const int _writtenMax = 2000;
+  final Map<String, int> _acked = {};
+  String get _writtenPath => '$spoolDir/written.json';
+
+  Future<void> _loadWritten() async {
+    try {
+      final f = File(_writtenPath);
+      if (!await f.exists()) return;
+      final m = jsonDecode(await f.readAsString()) as Map;
+      m.forEach((k, v) => _written['$k'] = '$v');
+    } catch (_) {}
+  }
+
+  Future<void> _markWritten(String id, String writer) async {
+    _written[id] = writer;
+    while (_written.length > _writtenMax) {
+      _written.remove(_written.keys.first);
+    }
+    try {
+      final tmp = File('$_writtenPath.tmp');
+      await tmp.writeAsString(jsonEncode(_written), flush: true);
+      await tmp.rename(_writtenPath);
+    } catch (e) {
+      LogService.instance.add('email: could not note a mail written: $e');
+    }
+  }
+
+  /// The writer is told the mail is out: XPRS.md 9.7's `s:ack`, signed by
+  /// this gateway, naming the notice. Until it hears it, it keeps the mail.
+  /// The same notice, repeated, is confirmed once a minute at most.
+  void _ack(String id, String writer) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = _acked.remove(id);
+    _acked[id] = now;
+    while (_acked.length > 200) {
+      _acked.remove(_acked.keys.first);
+    }
+    if (last != null && now - last < 60000) {
+      _acked[id] = last;
+      return;
+    }
+    final key = gatewayScalar();
+    final me = gatewayName();
+    if (key == null || me.isEmpty) return;
+    final r = XprsReceipt.ackFor(id, from: me, to: writer, key: key);
+    if (r != null) air(r.encode());
   }
 
   Future<EmailFetched?> _fetchOut(
@@ -317,28 +575,35 @@ class XprsEmailGateway {
     );
   }
 
+  /// Only `mock`, which is for tests, keeps what a mail says: this server
+  /// has no business holding the words of real ones.
   void _record(EmailOut out, String how) {
+    final mock = how == 'mock';
     sent.add(EmailOut(
-        id: out.id, from: out.from, to: out.to, subject: out.subject,
-        text: out.text, mime: out.mime, size: out.size, atMs: out.atMs,
-        how: how));
+        id: out.id, from: out.from, to: out.to,
+        subject: mock ? out.subject : '',
+        text: mock ? out.text : '',
+        mime: mock ? out.mime : '',
+        size: out.size, atMs: out.atMs, how: how));
     if (sent.length > _maxSent) sent.removeAt(0);
     LogService.instance.add('perf: email out ${out.size}B $how');
   }
 
   /// To a person of one of these domains: the same path a mail from outside
   /// takes, so they read it as mail from [EmailOut.from].
-  Future<void> _inside(EmailOut out, String path) async {
+  /// False when it should be tried again.
+  Future<bool> _inside(EmailOut out, String path, String writer) async {
     final local = out.to.substring(0, out.to.indexOf('@')).toUpperCase();
     if (keyFor(local) == null) {
-      LogService.instance.add('email: no callsign ${out.to} here, not delivered');
-      return;
+      await _notDelivered(writer, out.from, out.to, 'no such callsign here');
+      return true;
     }
     final reply = await _deliver(path, out.from, {out.to: local});
     _record(out, 'inside');
     if (!reply.startsWith('250')) {
       LogService.instance.add('email: inside delivery refused: $reply');
     }
+    return !reply.startsWith('4');
   }
 
   /// A whole mail, as if it had come over SMTP from outside (the test API,
@@ -526,6 +791,23 @@ Future<EmailPrepared> _prepareInWorker(_Job j) => emailPrepareFile(
     nowMs: j.nowMs,
   );
 
+class _PolicyDns implements EmailPolicyDns {
+  _PolicyDns(this.dns);
+  final EmailDns dns;
+
+  @override
+  Future<List<String>> txt(String name) => dns.txt(name);
+
+  @override
+  Future<List<List<int>>> addresses(String name, {required bool v6}) async => [
+        for (final a in await (v6 ? dns.aaaa(name) : dns.a(name))) a.rawAddress
+      ];
+
+  @override
+  Future<List<String>> mxHosts(String name) async =>
+      [for (final (_, h) in await dns.mx(name)) h];
+}
+
 /// One client connection.
 class _Conn implements SmtpHost {
   _Conn(this.gw, this._sock, this.peer);
@@ -543,6 +825,10 @@ class _Conn implements SmtpHost {
   bool _secure = false;
   bool _closed = false;
   Future<void> _chain = Future<void>.value();
+
+  /// Raised when TLS starts: lines that came in clear before it are not
+  /// commands given inside it (CVE-2011-0411).
+  int _epoch = 0;
   Timer? _idle;
   DateTime _last = DateTime.now();
 
@@ -600,11 +886,15 @@ class _Conn implements SmtpHost {
     for (var i = 0; i < all.length; i++) {
       if (all[i] != 10) continue;
       var end = i;
-      if (end > start && all[end - 1] == 13) end--;
+      final crlf = end > start && all[end - 1] == 13;
+      if (crlf) end--;
       final line = Uint8List.sublistView(all, start, end);
       start = i + 1;
       final copy = Uint8List.fromList(line);
-      _chain = _chain.then((_) => _feed(copy));
+      final epoch = _epoch;
+      _chain = _chain.then((_) async {
+        if (epoch == _epoch) await _feed(copy, crlf);
+      });
     }
     if (start < all.length) {
       if (all.length - start > _maxLine) {
@@ -616,9 +906,9 @@ class _Conn implements SmtpHost {
     }
   }
 
-  Future<void> _feed(Uint8List line) async {
+  Future<void> _feed(Uint8List line, bool crlf) async {
     if (_closed) return;
-    await _session.feed(line);
+    await _session.feed(line, crlf: crlf);
     if (_session.wantsClose) {
       close();
     } else if (_session.wantsTls) {
@@ -638,6 +928,7 @@ class _Conn implements SmtpHost {
           subscription: sub, bufferedData: early.isEmpty ? null : early);
       _sock = s;
       _secure = true;
+      _epoch++;
       _session.tlsStarted();
       _listen();
     } catch (_) {
@@ -718,6 +1009,13 @@ class _Conn implements SmtpHost {
   }
 
   @override
+  bool mayAsk() {
+    final ok = gw.limits.ask(peer);
+    gw._limitsChanged();
+    return ok;
+  }
+
+  @override
   Future<void> beginData() async {
     await _dropSpool();
     _spool = gw._spoolPath();
@@ -736,6 +1034,12 @@ class _Conn implements SmtpHost {
     if (path == null || sink == null) return '451 4.3.0 lost the mail';
     try {
       await sink.close();
+      final no = await gw._admit(path, peer, envelopeFrom, rcpts);
+      if (no != null) {
+        gw.refused++;
+        LogService.instance.add('email: refused a mail (${no.substring(0, 9)})');
+        return no;
+      }
       return await gw._deliver(path, envelopeFrom, rcpts);
     } finally {
       await File(path).delete().catchError((_) => File(path));

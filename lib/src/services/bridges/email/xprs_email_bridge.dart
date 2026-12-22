@@ -133,6 +133,8 @@ class XprsEmailBridge {
     _load();
     _ups = RnsService.instance.uplinkUps.listen((_) {
       if (enabled && !status.reachable) unawaited(check());
+      // Mails the gateway has not confirmed go to it again.
+      unawaited(XprsEmailSender.instance.resend());
     });
     if (enabled) unawaited(check());
     XprsEmailSender.instance.start();

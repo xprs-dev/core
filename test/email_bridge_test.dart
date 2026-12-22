@@ -11,8 +11,11 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/platform/key_value_store.dart';
 import 'package:xprs_core/src/services/bridges/email/xprs_email_bridge.dart';
 import 'package:xprs_core/src/services/bridges/email/xprs_email_out.dart';
+import 'package:xprs_core/src/services/bridges/email/xprs_email_sender.dart';
 import 'package:xprs_core/src/services/station/email/email_listener_io.dart';
 import 'package:xprs_core/src/services/station/email/email_writer.dart';
+import 'package:xprs_core/src/services/station/email/email_limits.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
 BigInt _big(String hex) {
@@ -150,8 +153,10 @@ void main() {
     late XprsEmailGateway gw;
     final kept = <String, String>{}; // token -> path, what the device holds
     final handed = <String>[];
+    final aired = <String>[];
 
     setUp(() async {
+      aired.clear();
       tmp = await Directory.systemTemp.createTemp('email-out');
       kept.clear();
       handed.clear();
@@ -171,6 +176,7 @@ void main() {
         ..gatewayScalar = (() => gwD)
         ..store = ((f, _) async => f.token)
         ..hand = ((from, w) => handed.add(w))
+        ..air = aired.add
         // The writer's archive serving the files by hash.
         ..fetchFile = (ref, path, {required from, size, max}) async {
           expect(from, 'X1ME', reason: 'asked of the writer');
@@ -297,6 +303,50 @@ void main() {
       expect(_writer().isOurs(p.with_('relay', 'X3OTHER')), isFalse);
     });
 
+    test('each mail written out is confirmed, once, also after a restart',
+        () async {
+      final p = await write('alice@example.org');
+      gw.takeOut(p);
+      await gw.outDone();
+      final r = XprsPacket.parse(aired.single)!;
+      expect(r.type, 'receipt');
+      expect(r['s'], 'ack');
+      expect(r['f'], gwCall);
+      expect(r['d'], 'X1ME');
+      expect(r['r'], xprsIdentifier(p));
+      expect(r.has('sig'), isTrue);
+      gw.takeOut(p); // at once: not confirmed over and over
+      expect(aired.length, 1);
+
+      final again = XprsEmailGateway(
+          domains: {'xprs.chat'}, spoolDir: '${tmp.path}/spool', port: 0,
+          address: '127.0.0.1', send: 'mock')
+        ..keyFor = gw.keyFor
+        ..gatewayName = (() => gwCall)
+        ..gatewayScalar = (() => gwD)
+        ..air = aired.add;
+      await gw.stop();
+      await again.start();
+      expect(again.takeOut(p), isTrue);
+      await again.outDone();
+      expect(again.sent, isEmpty, reason: 'never written twice');
+      expect(aired.length, 2, reason: 'the writer had not heard');
+      await again.stop();
+    });
+
+    test('over the limit: not sent, confirmed, and the writer is told why',
+        () async {
+      for (var i = 0; i <= EmailLimits.newHour.max; i++) {
+        gw.takeOut(await write('alice@example.org', subject: 'Mail $i'));
+        await gw.outDone();
+      }
+      expect(gw.sent.length, EmailLimits.newHour.max);
+      expect(aired.length, EmailLimits.newHour.max + 1);
+      final told = XprsPacket.parse(handed.single)!;
+      expect(told['f'], 'mailer-daemon@xprs.chat');
+      expect(told['d'], 'X1ME');
+    });
+
     test('a mail the writer no longer holds is tried again when it comes again',
         () async {
       final p = await write('alice@example.org');
@@ -310,6 +360,34 @@ void main() {
       await gw.outDone();
       expect(gw.sent.length, 1);
     });
+  });
+
+  test('the device keeps a mail until its gateway confirms it', () async {
+    final store = MemoryKeyValueStore();
+    final again = <(String, String)>[];
+    final acked = <String>{};
+    var now = 1000;
+    final s = XprsEmailSender.instance
+      ..kv = (() => store)
+      ..confirmed = acked.contains
+      ..nowMs = (() => now)
+      ..handAgain = (gw, w) async {
+        again.add((gw, w));
+        return true;
+      };
+    String wire(String n) =>
+        't:message f:X1ME d:$n@example.org ts:2026-12-22_10:00:00 relay:$gwCall m:hi';
+    await s.keepWaiting(wire('a'), gwCall);
+    await s.keepWaiting(wire('b'), gwCall);
+    expect(await s.resend(), 2);
+    expect(again, [(gwCall, wire('a')), (gwCall, wire('b'))]);
+    acked.add(xprsIdentifier(XprsPacket.parse(wire('a'))!));
+    again.clear();
+    expect(await s.resend(), 1);
+    expect(again.single.$2, wire('b'));
+    now += XprsEmailSender.waitingMaxAge.inMilliseconds + 1;
+    expect(await s.resend(), 0);
+    expect(store.getString('email.out.waiting'), isNull);
   });
 
   group('the gateway test API', () {

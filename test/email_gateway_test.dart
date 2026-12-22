@@ -364,6 +364,7 @@ void main() {
         stored[t] = b;
         return t;
       })
+      ..vouched = ((_, _, _, _) async => null)
       ..hand = ((from, w) => handed.add(w));
     await gw.start();
     final sock = await Socket.connect('127.0.0.1', gw.boundPort!);
@@ -405,7 +406,10 @@ void main() {
     expect(p['f'], 'alice@example.org');
     expect(stored.keys, contains('file:${p['file']}'));
     expect(gw.received, 1);
-    expect(Directory('${dir.path}/spool').listSync(), isEmpty);
+    expect([
+      for (final f in Directory('${dir.path}/spool').listSync())
+        f.uri.pathSegments.last
+    ], ['limits.json'], reason: 'no mail is left behind');
     await dir.delete(recursive: true);
   });
 }
@@ -425,6 +429,8 @@ class _FakeHost implements SmtpHost {
       local.toUpperCase() == 'X1ABCD' ? 'X1ABCD' : null;
   @override
   bool get tlsOffered => false;
+  @override
+  bool mayAsk() => true;
   @override
   void beginData() => _buf.clear();
   @override

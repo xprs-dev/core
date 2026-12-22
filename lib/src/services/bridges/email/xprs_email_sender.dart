@@ -15,19 +15,32 @@
  * The gateway fetches the mail and its attachments through the one file
  * door, opens them, puts the mail back together and sends it out
  * (email_listener_io.dart). The packet is held for the gateway like any
- * mail while it is out of reach (XprsMailbox).
+ * mail while it is out of reach (XprsMailbox), and kept here, across
+ * restarts, until the gateway says the mail is out: its signed `s:ack`
+ * naming the packet (XPRS.md 9.7). Until then it is handed to the gateway
+ * again when the app starts and when an uplink comes up (events, no clock).
+ * A gateway handed a copy that it then lost (restarting at that second,
+ * seen 2026-12-22) is the case this is for: for a mail to an address the
+ * gateway's copy is the only way out.
  *
  * Main isolate: reading the store and writing the files kept, in pieces.
  * Writing and sealing the mail: a worker, once per mail (xprs_email_out).
  */
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:reticulum/reticulum.dart';
 
 import '../../../platform/core_host.dart';
 import '../../../platform/fs.dart';
+import '../../../platform/key_value_store.dart';
+import '../../preferences_service.dart';
+import '../../mesh/mesh_store.dart';
+import '../../xprs/xprs_id.dart';
+import '../../xprs/xprs_mailbox.dart';
+import '../../xprs/xprs_packet.dart';
 import '../../../services/log_service.dart';
 import '../../mesh/mesh_service.dart';
 import '../../web_chat_api.dart' show WebChatApi;
@@ -60,6 +73,87 @@ class XprsEmailSender {
     if (_started) return;
     _started = true;
     XprsSend.foreignSend['email'] = _send;
+    unawaited(resend());
+  }
+
+  // ── mails the gateway has not confirmed ───────────────────────────────
+
+  static const String _waitingKey = 'email.out.waiting';
+  static const int waitingMax = 200;
+  static const Duration waitingMaxAge = Duration(days: 3);
+
+  /// Injected for tests; the core's otherwise.
+  KeyValueStore? Function() kv = () => PreferencesService.instanceSync?.store;
+  bool Function(String id) confirmed =
+      (id) => MeshStore.instance.wasReceived(id);
+  Future<bool> Function(String gateway, String wire) handAgain =
+      XprsMailbox.instance.handAgain;
+  int Function() nowMs = () => DateTime.now().millisecondsSinceEpoch;
+
+  List<Map<String, Object?>> _readWaiting() {
+    final raw = kv()?.getString(_waitingKey);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      return [
+        for (final e in jsonDecode(raw) as List)
+          if (e is Map) e.cast<String, Object?>()
+      ];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _writeWaiting(List<Map<String, Object?>> w) async {
+    final store = kv();
+    if (store == null) return;
+    if (w.isEmpty) {
+      await store.remove(_waitingKey);
+    } else {
+      await store.setString(_waitingKey, jsonEncode(w));
+    }
+  }
+
+  /// [wire] (a notice to [gateway]) kept until the gateway confirms it.
+  Future<void> keepWaiting(String wire, String gateway) async {
+    final p = XprsPacket.parse(wire);
+    if (p == null) return;
+    final w = _readWaiting()
+      ..add({
+        'id': xprsIdentifier(p),
+        'gw': gateway.trim().toUpperCase(),
+        'wire': wire,
+        'ms': nowMs(),
+      });
+    while (w.length > waitingMax) {
+      w.removeAt(0);
+    }
+    await _writeWaiting(w);
+  }
+
+  /// The mails not confirmed yet, handed to their gateway again; the
+  /// confirmed ones and those past [waitingMaxAge] dropped. How many wait.
+  Future<int> resend() async {
+    final w = _readWaiting();
+    if (w.isEmpty) return 0;
+    final now = nowMs();
+    final keep = <Map<String, Object?>>[];
+    for (final e in w) {
+      final id = '${e['id'] ?? ''}';
+      if (id.isEmpty || confirmed(id)) continue;
+      if (now - ((e['ms'] as num?)?.toInt() ?? 0) >
+          waitingMaxAge.inMilliseconds) {
+        LogService.instance
+            .add('email: a mail was never confirmed by its gateway');
+        failed++;
+        continue;
+      }
+      keep.add(e);
+    }
+    await _writeWaiting(keep);
+    for (final e in keep) {
+      await handAgain('${e['gw']}', '${e['wire']}');
+    }
+    return keep.length;
   }
 
   bool _send(String to, String text, String replyTo, String id) {
@@ -143,6 +237,7 @@ class XprsEmailSender {
           return;
         }
       }
+      await keepWaiting(made.wire, b.gateway);
       unawaited(XprsPublisher.instance.publishWire(made.wire));
       sent++;
       LogService.instance.add('perf: email out ${made.files.length} file(s) '

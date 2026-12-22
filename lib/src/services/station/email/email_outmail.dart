@@ -1,0 +1,87 @@
+/// A mail about to leave for another domain: its headers written again by
+/// the gateway. The mail was composed on a device the gateway does not
+/// control, so it is trusted for what it says and never for who says it: a
+/// second `From:`, a `Sender:`, a `Reply-To:` or a `Bcc:` put in there would
+/// speak in the name of the domain. Only the headers listed go through.
+///
+/// Pure.
+library;
+
+const Set<String> _through = {
+  'subject',
+  'date',
+  'in-reply-to',
+  'references',
+  'content-type',
+  'content-transfer-encoding',
+  'content-language',
+};
+
+final RegExp _field = RegExp(r'^([!-9;-~]+):');
+
+/// The header block for the mail whose own is [head] (without the blank
+/// line that ends it), from [from] to [to], named [id] at [domain]. Ends
+/// with that blank line.
+String emailOutHead(String head,
+    {required String from,
+    required String to,
+    required String id,
+    required String domain}) {
+  final fields = <String>[];
+  for (final line in head.split(RegExp(r'\r\n|\r|\n'))) {
+    if (line.isEmpty) break;
+    if (line.startsWith(' ') || line.startsWith('\t')) {
+      if (fields.isNotEmpty) fields.last += '\r\n$line';
+    } else {
+      fields.add(line);
+    }
+  }
+  final seen = <String>{};
+  final out = StringBuffer()
+    ..write('From: $from\r\n')
+    ..write('To: $to\r\n')
+    ..write('Message-ID: <$id@$domain>\r\n')
+    ..write('MIME-Version: 1.0\r\n');
+  for (final f in fields) {
+    final name = _field.firstMatch(f)?.group(1)!.toLowerCase();
+    if (name == null || !_through.contains(name) || !seen.add(name)) continue;
+    out.write('$f\r\n');
+  }
+  out.write('\r\n');
+  return out.toString();
+}
+
+/// Bytes of a mail made safe for DATA (RFC 5321 2.3.8, 4.5.2), fed in
+/// pieces: every line break becomes CRLF, whatever it was, and a line that
+/// starts with a dot gets a second one. A lone LF or CR passed on as it was
+/// lets a mail carry a hidden end and a second, forged mail after it (SMTP
+/// smuggling).
+class EmailDotStuffer {
+  bool _start = true;
+  bool _cr = false;
+
+  List<int> add(List<int> bytes) {
+    final out = <int>[];
+    for (final c in bytes) {
+      if (c == 10 && _cr) {
+        _cr = false; // the LF of a CRLF already written
+        continue;
+      }
+      _cr = c == 13;
+      if (c == 13 || c == 10) {
+        out
+          ..add(13)
+          ..add(10);
+        _start = true;
+        continue;
+      }
+      if (_start && c == 0x2e) out.add(0x2e);
+      _start = false;
+      out.add(c);
+    }
+    return out;
+  }
+
+  /// What ends the mail: the line finished, and the dot.
+  List<int> close() => [if (!_start) ...[13, 10], 0x2e, 13, 10];
+}

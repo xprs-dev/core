@@ -21,6 +21,10 @@ abstract class SmtpHost {
   /// be sealed to; null otherwise.
   String? recipient(String local);
 
+  /// Whether this connection may ask about one more recipient; each ask
+  /// counts, or a stranger reads the callsign directory out of the replies.
+  bool mayAsk();
+
   /// Whether STARTTLS can be offered on this connection now.
   bool get tlsOffered;
 
@@ -48,7 +52,7 @@ class SmtpSession {
   final int maxBytes;
 
   /// At most this many recipients in one mail.
-  static const int maxRcpts = 50;
+  static const int maxRcpts = 10;
 
   /// After this many refused commands the connection is closed.
   static const int maxErrors = 10;
@@ -59,6 +63,8 @@ class SmtpSession {
   bool _inData = false;
   int _dataBytes = 0;
   bool _tooBig = false;
+  bool _bareLf = false; // a line of this mail ended in a lone LF
+  bool _lastBare = false; // the last one did
   int _errors = 0;
 
   /// Set when the session wants the connection upgraded to TLS (after the
@@ -91,9 +97,13 @@ class SmtpSession {
     }
   }
 
-  /// One line from the client, without its line break.
-  Future<void> feed(Uint8List line) async {
-    if (_inData) return _data(line);
+  /// One line from the client, without its line break; [crlf] says it had
+  /// the whole one.
+  Future<void> feed(Uint8List line, {bool crlf = true}) async {
+    if (_inData) {
+      if (!crlf) _bareLf = true;
+      return _data(line, crlf);
+    }
     final text = latin1.decode(line);
     final sp = text.indexOf(' ');
     final verb = (sp < 0 ? text : text.substring(0, sp)).toUpperCase();
@@ -148,6 +158,9 @@ class SmtpSession {
         if (_rcpts.length >= maxRcpts) {
           return _refuse('452 4.5.3 too many recipients');
         }
+        if (!host.mayAsk()) {
+          return _refuse('452 4.7.1 too many recipients, try again later');
+        }
         final call = host.recipient(addr.substring(0, at));
         if (call == null) return _refuse('550 5.1.1 no such callsign here');
         _rcpts[addr] = call;
@@ -160,6 +173,7 @@ class SmtpSession {
         _inData = true;
         _dataBytes = 0;
         _tooBig = false;
+        _bareLf = _lastBare = false;
         say('354 end with <CRLF>.<CRLF>');
       case 'RSET':
         _reset();
@@ -178,8 +192,10 @@ class SmtpSession {
 
   static final Uint8List _crlf = Uint8List.fromList([13, 10]);
 
-  Future<void> _data(Uint8List line) async {
-    if (line.length == 1 && line[0] == 0x2e) {
+  Future<void> _data(Uint8List line, bool crlf) async {
+    // Only CRLF . CRLF ends a mail. A dot on a line ended by a lone LF is
+    // how one mail hides a second behind itself (SMTP smuggling).
+    if (crlf && !_lastBare && line.length == 1 && line[0] == 0x2e) {
       _inData = false;
       final from = _from ?? '';
       final rcpts = Map<String, String>.of(_rcpts);
@@ -189,9 +205,15 @@ class SmtpSession {
         say('552 5.3.4 message too big');
         return;
       }
+      if (_bareLf) {
+        await host.abortData();
+        say('550 5.5.2 lines end with CRLF');
+        return;
+      }
       say(await host.endData(from, rcpts));
       return;
     }
+    _lastBare = !crlf;
     // RFC 5321 4.5.2: a leading dot was doubled by the sender.
     final body = line.isNotEmpty && line[0] == 0x2e ? line.sublist(1) : line;
     _dataBytes += body.length + 2;

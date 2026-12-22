@@ -283,6 +283,25 @@ class XprsReceipt {
     return (r: r, d: d);
   }
 
+  /// The signed `s:ack` [from] sends [to] for the packet named [id], when
+  /// [from] acts on a message addressed to somebody else: an e-mail gateway
+  /// confirming a mail it wrote out (XPRS.md 9.11.5). Null when it does not
+  /// fit. The same packet [compose] builds.
+  static XprsPacket? ackFor(String id,
+      {required String from, required String to, required BigInt key}) {
+    final signed = xprsSign(
+        XprsPacket.of({
+          't': 'receipt',
+          'f': _base(from),
+          'd': _base(to),
+          'r': id,
+          'ts': _nowIso(),
+          's': 'ack',
+        }),
+        key);
+    return signed.fits ? signed : null;
+  }
+
   /// Read an inbound `t:receipt`. Returns the identifier it releases, or null
   /// when it releases nothing.
   ///

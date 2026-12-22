@@ -2092,3 +2092,20 @@ is the read side; `ReleaseAsset.signedWire` carries the proof along.
   which re-airs the binding through `ProfileService`'s notifiers. The
   firmware keeps the same leases in `xprs_auth/xlease.c` (a text file
   under /idx, asked only when an identity arrives).
+
+## Mail to and from other domains (`services/station/email/`, 2026-12-22)
+
+- `EmailLimits` (`email_limits.dart`, pure): sliding windows by key, kept as
+  JSON across restarts, with a smaller share and one common pool for new
+  callsigns. The shape for any gateway a callsign can spend: a callsign costs
+  nothing to make, so a limit by callsign alone limits nobody.
+- `EmailDns` (`email_dns_io.dart`): MX, TXT, A and AAAA from the machine own
+  resolver; `dart:io` has no MX or TXT.
+- `EmailOutbound` (`email_outbound_io.dart`): a queue on disk with one timer
+  for the next thing due (none while nothing waits) and an SMTP client, direct
+  or through a relay. `emailIsPublicAddress`: ask it before connecting
+  anywhere a stranger named.
+- `emailMayClaim`, `emailSpf`, `emailDmarcPolicy` (`email_policy.dart`, pure)
+  and `emailDkimPasses` (`email_dkim_io.dart`, a worker).
+- `XprsReceipt.ackFor` and `XprsMailbox.handAgain`: a station that acts on a
+  message for somebody else confirms it; the writer hands it over until then.

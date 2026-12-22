@@ -530,6 +530,29 @@ class XprsMailbox {
     }
   }
 
+  /// Copies owed to their station again although the ledger says they
+  /// were handed once ([handAgain]).
+  final Set<String> _again = {};
+
+  /// [wire] to [archive] again, although it was handed once: the station
+  /// that must act on it has not confirmed (an e-mail gateway's receipt,
+  /// xprs_email_sender.dart). Now when it is in reach, else when it comes
+  /// back ([flushWaiting]). True when it was handed now.
+  Future<bool> handAgain(String archive, String wire) async {
+    final p = XprsPacket.parse(wire);
+    final a = archive.trim().toUpperCase();
+    if (p == null || a.isEmpty) return false;
+    final ident = xprsIdentifier(p);
+    if (canHand?.call(a) ?? true) {
+      if (await _give(a, ident, wire, p.type, (p['d'] ?? '').trim())) {
+        return true;
+      }
+    }
+    _again.add(ident);
+    _wait(a, ident, wire, side: [a]);
+    return false;
+  }
+
   bool _answered(String ident) {
     final state = outboxState?.call(ident);
     if (state != null) return state != 'sent';
@@ -548,7 +571,9 @@ class XprsMailbox {
     bool stale((String, String, int, bool, List<String>) e) {
       if (now - e.$3 > waitingMaxAge.inMilliseconds) return true;
       // Another archive of the same side took it: it hands it on.
-      if (e.$5.any((s) => ledger.has(e.$1, s))) return true;
+      if (!_again.contains(e.$1) && e.$5.any((s) => ledger.has(e.$1, s))) {
+        return true;
+      }
       // An ask answered meanwhile is spent; what a person said is kept.
       final p = XprsPacket.parse(e.$2);
       return p != null && !worthCarrying(p) && _answered(e.$1);
@@ -572,9 +597,11 @@ class XprsMailbox {
       _waitingCount -= go.length;
       if (list.isEmpty) _waiting.remove(a);
       for (final (ident, wire, _, _, side) in go) {
-        if (ledger.has(ident, a)) continue;
-        // Taken by another of its side earlier in this same pass.
-        if (side.any((s) => ledger.has(ident, s))) continue;
+        if (!_again.remove(ident)) {
+          if (ledger.has(ident, a)) continue;
+          // Taken by another of its side earlier in this same pass.
+          if (side.any((s) => ledger.has(ident, s))) continue;
+        }
         final p = XprsPacket.parse(wire);
         if (p == null) continue;
         final dest = (p['d'] ?? '').trim().toUpperCase();
@@ -808,6 +835,7 @@ class XprsMailbox {
     _armed.clear();
     _deposited.clear();
     _waiting.clear();
+    _again.clear();
     _waitingCount = 0;
     _sweeping = false;
     canHand = null;
