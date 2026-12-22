@@ -38,6 +38,7 @@ import '../../../platform/fs.dart';
 import '../../../platform/key_value_store.dart';
 import '../../preferences_service.dart';
 import '../../mesh/mesh_store.dart';
+import '../../xprs/xprs_file_acl.dart';
 import '../../xprs/xprs_id.dart';
 import '../../xprs/xprs_mailbox.dart';
 import '../../xprs/xprs_packet.dart';
@@ -117,6 +118,7 @@ class XprsEmailSender {
   Future<void> keepWaiting(String wire, String gateway) async {
     final p = XprsPacket.parse(wire);
     if (p == null) return;
+    XprsFileAcl.instance.bindFromMessage(p);
     final w = _readWaiting()
       ..add({
         'id': xprsIdentifier(p),
@@ -151,6 +153,8 @@ class XprsEmailSender {
     }
     await _writeWaiting(keep);
     for (final e in keep) {
+      final p = XprsPacket.parse('${e['wire']}');
+      if (p != null) XprsFileAcl.instance.bindFromMessage(p);
       await handAgain('${e['gw']}', '${e['wire']}');
     }
     return keep.length;

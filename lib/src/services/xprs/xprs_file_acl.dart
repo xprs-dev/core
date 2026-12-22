@@ -129,6 +129,11 @@ class XprsFileAcl {
         from,
         d,
         if (selfCallsign != null) _base(selfCallsign),
+        // A mail to an address is a sealed file its gateway comes for, and
+        // `relay:` names the gateway (9.11.5). Without it here the writer
+        // refused its own gateway as soon as it heard its packet repeated.
+        if (d.contains('@'))
+          for (final g in (msg['relay'] ?? '').split(',')) _base(g),
       }.where((c) => c.isNotEmpty).toList();
     }
     for (final r in refs) {

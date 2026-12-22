@@ -15,6 +15,7 @@ import 'package:xprs_core/src/services/bridges/email/xprs_email_sender.dart';
 import 'package:xprs_core/src/services/station/email/email_listener_io.dart';
 import 'package:xprs_core/src/services/station/email/email_writer.dart';
 import 'package:xprs_core/src/services/station/email/email_limits.dart';
+import 'package:xprs_core/src/services/xprs/xprs_file_acl.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
@@ -360,6 +361,27 @@ void main() {
       await gw.outDone();
       expect(gw.sent.length, 1);
     });
+  });
+
+  test('a mail heard repeated: its gateway may still fetch it, others not',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('email-acl');
+    final acl = XprsFileAcl.instance..init('${dir.path}/acl.zx');
+    final sha = 'A' * 43;
+    final hex = '00' * 32;
+    XprsPacket p(String to) => XprsPacket.of({
+          't': 'message', 'f': 'X1ME', 'd': to, 'ts': '2026-12-22_12:37:00',
+          'file': '$sha.eml', 'size': '464', 'relay': gwCall});
+    acl.bindFromMessage(p('max@example.org'), selfCallsign: 'X1ME');
+    expect(acl.isOpen(hex), isFalse);
+    expect(acl.authorized(hex, gwCall), isTrue);
+    expect(acl.authorized(hex, 'X1ME'), isTrue);
+    expect(acl.authorized(hex, 'X3OTHER'), isFalse);
+    // Between two people `relay:` is a path, not somebody it is meant for.
+    acl.bindFromMessage(p('X1YOU'), selfCallsign: 'X1ME');
+    expect(acl.authorized(hex, gwCall), isFalse);
+    acl.close();
+    await dir.delete(recursive: true);
   });
 
   test('the device keeps a mail until its gateway confirms it', () async {

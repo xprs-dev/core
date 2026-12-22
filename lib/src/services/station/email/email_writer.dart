@@ -89,8 +89,14 @@ class EmailNotice {
     required this.shared,
   });
 
-  /// The identifier of the packet that named it.
+  /// The identifier of the packet that named it: what a receipt quotes.
   final String id;
+
+  /// What the gateway remembers this mail by. The identifier is six
+  /// characters and two mails can share one; the file is the mail.
+  String get key => keyOf(id, file);
+  static String keyOf(String id, String file) =>
+      '$id.${file.replaceFirst('file:', '').split('.').first}';
 
   /// Their callsign: where the files are fetched from.
   final String writer;
@@ -167,7 +173,7 @@ class EmailWriter {
     }
     opened++;
     final id = xprsIdentifier(p.without(const {'sig', 'via'}));
-    if (!_done.add(id)) return null;
+    if (!_done.add(EmailNotice.keyOf(id, file.sha256))) return null;
     if (_done.length > _maxDone) _done.remove(_done.first);
     return EmailNotice(
       id: id,
@@ -181,7 +187,7 @@ class EmailWriter {
 
   /// A notice whose mail could not be fetched may be tried again when it
   /// comes again.
-  void forget(String id) => _done.remove(id);
+  void forget(EmailNotice n) => _done.remove(n.key);
 
   /// The mail [read] (the whole of it, [size] bytes, [mime] when small)
   /// that [n] named, as written out; null when its From is not the writer.

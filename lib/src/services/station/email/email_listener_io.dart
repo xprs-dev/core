@@ -281,7 +281,8 @@ class XprsEmailGateway {
     // Written out already: the writer did not hear the receipt (it keeps
     // the mail until it does). Confirmed again, never written twice.
     final id = xprsIdentifier(p.without(const {'sig', 'via'}));
-    final writer = _written[id];
+    final writer =
+        _written[EmailNotice.keyOf(id, emailFileRef(p['file'] ?? '')?.sha256 ?? '')];
     if (writer != null) {
       _ack(id, writer);
       return true;
@@ -289,7 +290,7 @@ class XprsEmailGateway {
     final n = _writer.notice(p);
     if (n == null) return true; // a repeat, or not the writer's
     if (_outBusy >= maxOutBusy) {
-      _writer.forget(n.id);
+      _writer.forget(n);
       LogService.instance.add('email: busy, a mail from ${n.writer} waits');
       return true;
     }
@@ -337,7 +338,7 @@ class XprsEmailGateway {
     try {
       final got = await _fetchOut(n, work, maxBytes);
       if (got == null) {
-        _writer.forget(n.id);
+        _writer.forget(n);
         LogService.instance.add('email: the mail ${n.writer} left was not fetched');
         return;
       }
@@ -354,7 +355,7 @@ class XprsEmailGateway {
       final queue = outbound;
       if (domains.contains(domain)) {
         if (!await _inside(out, got.path, n.writer)) {
-          _writer.forget(n.id);
+          _writer.forget(n);
           return;
         }
       } else if (send == 'mock') {
@@ -362,8 +363,8 @@ class XprsEmailGateway {
       } else if (send == 'on' && queue != null) {
         // On disk here before the writer is told it is out.
         if (!await queue.add(got.path,
-            id: _fileId(n.id), writer: n.writer, from: out.from, to: out.to)) {
-          _writer.forget(n.id);
+            id: _fileId(n.key), writer: n.writer, from: out.from, to: out.to)) {
+          _writer.forget(n);
           LogService.instance.add('email: the queue is full, a mail waits');
           return;
         }
@@ -372,7 +373,7 @@ class XprsEmailGateway {
         LogService.instance.add('email: not sending to $domain (sending is $send)');
         return;
       }
-      await _markWritten(n.id, n.writer);
+      await _markWritten(n.key, n.writer);
       _ack(n.id, n.writer);
     } catch (e) {
       LogService.instance.add('email: writing out failed: $e');
@@ -389,7 +390,7 @@ class XprsEmailGateway {
   /// A mail over a limit is over for good: the writer is told, and told the
   /// gateway is done with it, so it is not handed over again and again.
   Future<void> _refuseOut(EmailNotice n, String why) async {
-    await _markWritten(n.id, n.writer);
+    await _markWritten(n.key, n.writer);
     _ack(n.id, n.writer);
     await _notDelivered(
         n.writer, '${n.writer.toLowerCase()}@${domains.first}', n.to, why);
@@ -500,7 +501,7 @@ class XprsEmailGateway {
   void Function(String wire) air =
       (w) => unawaited(XprsPublisher.instance.publishWire(w));
 
-  /// Notices written out (id -> writer), kept across restarts so a notice
+  /// Notices written out ([EmailNotice.key] -> writer), kept across restarts so a notice
   /// that comes again after one is confirmed, never written out twice.
   final Map<String, String> _written = {};
   static const int _writtenMax = 2000;
