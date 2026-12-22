@@ -252,7 +252,7 @@ class XprsTerminal {
     final p = _person();
     if (p == null) return 'the profile is locked or has no key';
     if (!TerminalKeys.pinShaped(pin)) {
-      return 'the PIN is ${TerminalKeys.pinLength} digits';
+      return 'the password is ${TerminalKeys.pinLength} digits';
     }
     final archive = TerminalKeys.norm(to);
     final sealed = await _seal(p.nsec, pin);

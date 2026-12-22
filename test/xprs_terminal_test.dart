@@ -140,7 +140,7 @@ void main() {
     final port = await freePort();
     await m.t.act({'action': 'terminal.telnet', 'on': true, 'port': port});
     expect(await m.t.act({'action': 'terminal.enrol', 'pin': '1234'}),
-        'the PIN is 8 digits');
+        'the password is 8 digits');
     expect(
         await m.t.act({
           'action': 'terminal.enrol',
@@ -177,7 +177,7 @@ void main() {
     final text = latin1.decode(out.takeBytes());
     expect(text, contains('Telnet is not encrypted'));
     expect(text, contains('login: ${me.call.toLowerCase()}'));
-    expect(text, isNot(contains('24681357')), reason: 'the PIN is not echoed');
+    expect(text, isNot(contains('24681357')), reason: 'the password is not echoed');
     expect(text, contains('${me.call.toLowerCase()}@x3phone:/\$ '));
     expect(m.keys.isOpen(me.call), isFalse, reason: 'gone with the line');
     await m.t.doors.close();
@@ -200,7 +200,7 @@ void main() {
     await done.future.timeout(const Duration(seconds: 10));
     final text = latin1.decode(out.takeBytes());
     expect('does not allow login over Telnet'.allMatches(text).length, 2);
-    expect('Wrong PIN.'.allMatches(text).length, 1);
+    expect('Login incorrect'.allMatches(text).length, 1);
     await m.t.doors.close();
   });
 

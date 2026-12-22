@@ -76,7 +76,7 @@ class TermLine {
   String _askLabel = '';
   bool _stopped = false;
 
-  /// Ask for a secret (a PIN) from inside a command: [label] is the prompt,
+  /// Ask for a secret (a password) from inside a command: [label] is the prompt,
   /// what is typed is not shown and not kept in the history. Empty when the
   /// person gave up (Ctrl-C).
   Future<String> askSecret(String label) {

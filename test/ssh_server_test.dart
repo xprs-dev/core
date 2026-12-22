@@ -40,9 +40,9 @@ void main() {
         SshDoor(
           keyAllowed: (user, line) async =>
               user == 'X1TEST' && allowed.contains(line),
-          pin: (user, pin) async => pin == '12345678'
-              ? const SshPinVerdict(true)
-              : const SshPinVerdict(false, 'Wrong PIN.'),
+          password: (user, password) async => password == '12345678'
+              ? const SshPasswordVerdict(true)
+              : const SshPasswordVerdict(false, 'Try again later.'),
           banner: 'XPRS test door',
           session: (s) {
             sessions.add(s);
@@ -128,7 +128,7 @@ void main() {
 
   List<String> pinArgs() => [
         '-o', 'PubkeyAuthentication=no', //
-        '-o', 'PreferredAuthentications=keyboard-interactive',
+        '-o', 'PreferredAuthentications=password',
         '-o', 'NumberOfPasswordPrompts=1',
       ];
   Map<String, String> pinEnv(String pin) => {
@@ -139,17 +139,18 @@ void main() {
         'XPRS_TEST_PIN': pin,
       };
 
-  test('the PIN logs in (keyboard-interactive)', () async {
+  test('the password logs in', () async {
     final r = await ssh([...pinArgs(), 'whoami'], env: pinEnv('12345678'));
     expect(r.exitCode, 0, reason: r.stderr.toString());
-    expect(r.stdout, 'hello X1TEST by pin: whoami\n');
+    expect(r.stdout, 'hello X1TEST by password: whoami\n');
   }, skip: !hasSsh);
 
-  test('a wrong PIN is refused and told why', () async {
+  test('a wrong password is refused in the words of ssh, and ours beside them', () async {
     final r = await ssh([...pinArgs(), '-o', 'LogLevel=INFO', 'whoami'],
         env: pinEnv('00000000'));
     expect(r.exitCode, 255);
-    expect(r.stderr, contains('Wrong PIN.'));
+    expect(r.stderr, allOf(contains('Try again later.'),
+        contains('Permission denied (publickey,password).')));
   }, skip: !hasSsh);
 
   test('the client sees the host key whose fingerprint we print', () async {

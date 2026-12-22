@@ -41,7 +41,7 @@ Future<void> until(bool Function() ok) async {
   expect(ok(), isTrue);
 }
 
-/// SSH into the shell through the whole door: the PIN or an enrolled key,
+/// SSH into the shell through the whole door: the password or an enrolled key,
 /// the owner list, the prompt and the folders.
 void main() {
   final hasSsh = File('/usr/bin/ssh').existsSync();
@@ -94,9 +94,8 @@ void main() {
         if (pin == null) ...['-i', '${dir.path}/id', '-o', 'BatchMode=yes'],
         if (pin != null) ...[
           '-o', 'PubkeyAuthentication=no',
-          '-o', 'PreferredAuthentications=keyboard-interactive',
+          '-o', 'PreferredAuthentications=password',
           '-o', 'NumberOfPasswordPrompts=1',
-          '-o', 'LogLevel=INFO',
         ],
         '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
         '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes',
@@ -120,7 +119,7 @@ void main() {
     expect(keys.isOpen(call), isFalse, reason: 'a key alone opens nothing');
   }, skip: !hasSsh);
 
-  test('the PIN opens the key for the session and closes it after', () async {
+  test('the password opens the key for the session and closes it after', () async {
     final r = await ssh('pwd', pin: '13572468');
     expect(r.exitCode, 0, reason: r.stderr.toString());
     expect(r.stdout, contains('/'));
@@ -133,7 +132,7 @@ void main() {
     final p = await Process.start('ssh', [
       '-N', '-p', '${server.port}', //
       '-o', 'PubkeyAuthentication=no',
-      '-o', 'PreferredAuthentications=keyboard-interactive',
+      '-o', 'PreferredAuthentications=password',
       '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
       '-o', 'LogLevel=ERROR', '$call@127.0.0.1',
     ], environment: {
@@ -149,11 +148,17 @@ void main() {
     await until(() => !keys.isOpen(call));
   }, skip: !hasSsh);
 
-  test('a wrong PIN says so, and the owner list keeps others out', () async {
-    // After the earlier success the count is clear; one wrong PIN.
+  test('a wrong password reads as it does with any sshd, and the owner list keeps others out', () async {
+    // After the earlier success the count is clear; one wrong password.
     final r = await ssh('pwd', pin: '00000000');
     expect(r.exitCode, 255);
-    expect(r.stderr, contains('Wrong PIN.'));
+    // Nothing but the line ssh prints itself.
+    expect((r.stderr as String).trim(),
+        '${call.toLowerCase()}@127.0.0.1: '
+        'Permission denied (publickey,password).');
+    // The refusal took as long as the next try has to wait.
+    final again = await ssh('pwd', pin: '13572468');
+    expect(again.exitCode, 0, reason: again.stderr.toString());
     allow = {'X1SOMEONE'};
     final k = await ssh('pwd');
     expect(k.exitCode, 255);

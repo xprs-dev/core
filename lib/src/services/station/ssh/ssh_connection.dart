@@ -7,7 +7,7 @@
  *               key exchange (kex-strict-s-v00@openssh.com), rekeying when
  *               the client asks, server-sig-algs for RSA clients
  *   login       publickey (ssh-ed25519, rsa-sha2-256, rsa-sha2-512) and
- *               keyboard-interactive, both decided by [SshDoor]
+ *               password, both decided by [SshDoor]
  *   session     one or more `session` channels: pty-req, window-change,
  *               env, shell, exec, flow control by window, exit-status
  *   refused     port forwarding, agent forwarding, X11, subsystems
@@ -27,7 +27,7 @@ import 'package:pointycastle/export.dart' as pc;
 import '../../terminal/door_connection.dart';
 import 'ssh_wire.dart';
 
-/// Message numbers (RFC 4250 4.1.2, 4256, 8308).
+/// Message numbers (RFC 4250 4.1.2, 8308).
 class SshMsg {
   static const disconnect = 1, ignore = 2, unimplemented = 3, debug = 4;
   static const serviceRequest = 5, serviceAccept = 6, extInfo = 7;
@@ -35,8 +35,7 @@ class SshMsg {
   static const kexEcdhInit = 30, kexEcdhReply = 31;
   static const userauthRequest = 50, userauthFailure = 51;
   static const userauthSuccess = 52, userauthBanner = 53;
-  static const userauthPkOk = 60, userauthInfoRequest = 60;
-  static const userauthInfoResponse = 61;
+  static const userauthPkOk = 60;
   static const globalRequest = 80, requestSuccess = 81, requestFailure = 82;
   static const channelOpen = 90, channelOpenConfirmation = 91;
   static const channelOpenFailure = 92, channelWindowAdjust = 93;
@@ -45,13 +44,14 @@ class SshMsg {
   static const channelSuccess = 99, channelFailure = 100;
 }
 
-/// What a PIN typed at login came to.
-class SshPinVerdict {
+/// What a password typed at login came to.
+class SshPasswordVerdict {
   final bool ok;
 
-  /// Said to the person when not ok ("Wrong PIN", "Wait 6 hours").
+  /// Said to the person beside the refusal the client prints itself; only
+  /// for what that does not tell ("Try again in 6 h").
   final String message;
-  const SshPinVerdict(this.ok, [this.message = '']);
+  const SshPasswordVerdict(this.ok, [this.message = '']);
 }
 
 /// The decisions a connection asks of its host.
@@ -60,17 +60,15 @@ class SshDoor {
   /// authorized_keys line without its comment.
   final Future<bool> Function(String user, String keyLine) keyAllowed;
 
-  /// The PIN [user] typed (keyboard-interactive). Null: no PIN login here.
-  final Future<SshPinVerdict> Function(String user, String pin)? pin;
-
-  /// The prompt and its instruction for keyboard-interactive.
-  final String pinPrompt;
-  final String pinInstruction;
+  /// The password [user] typed (the `password` method, so the client asks
+  /// in its own words: "user@host's password:"). Null: keys only.
+  final Future<SshPasswordVerdict> Function(String user, String password)?
+      password;
 
   /// A session channel asked for a shell or a command.
   final void Function(SshSession s) session;
 
-  /// The connection of somebody who had logged in (by `key` or `pin`) is
+  /// The connection of somebody who had logged in (by `key` or `password`) is
   /// over: told once for each login, whether or not a session was opened.
   final void Function(String user, String by)? ended;
 
@@ -80,10 +78,8 @@ class SshDoor {
   const SshDoor({
     required this.keyAllowed,
     required this.session,
-    this.pin,
+    this.password,
     this.ended,
-    this.pinPrompt = 'PIN: ',
-    this.pinInstruction = '',
     this.banner = '',
   });
 }
@@ -93,7 +89,7 @@ class SshSession implements TextSession {
   final SshConnection _c;
   final _Channel _ch;
 
-  /// Who logged in, and how: `key` or `pin`.
+  /// Who logged in, and how: `key` or `password`.
   final String user;
   final String loggedInBy;
 
@@ -241,7 +237,6 @@ class SshConnection implements DoorConnection {
   final List<Uint8List> _heldOut = [];
   bool _authed = false;
   String _user = '';
-  String _kbUser = '';
   bool _bannerSent = false;
   int _nextChannel = 0;
   final Map<int, _Channel> _channels = {};
@@ -629,8 +624,6 @@ class SshConnection implements DoorConnection {
         return;
       case SshMsg.userauthRequest:
         return _onAuth(p);
-      case SshMsg.userauthInfoResponse:
-        return _onInfoResponse(p);
     }
     if (!_authed) return _disconnect(2, 'log in first');
     switch (t) {
@@ -677,9 +670,9 @@ class SshConnection implements DoorConnection {
 
   // ---- login ----
 
-  void _failure([String methods = 'publickey,keyboard-interactive']) {
+  void _failure([String methods = 'publickey,password']) {
     if (++_tries > maxAuthTries) return _disconnect(14, 'too many tries');
-    final m = door.pin == null ? 'publickey' : methods;
+    final m = door.password == null ? 'publickey' : methods;
     _sendPacket((SshWriter()
           ..byte(SshMsg.userauthFailure)
           ..text(m)
@@ -745,41 +738,23 @@ class SshConnection implements DoorConnection {
       if (await _verify(alg, blob, sig, data)) return _success(user, 'key');
       return _failure();
     }
-    if (method == 'keyboard-interactive' && door.pin != null) {
-      _kbUser = user;
-      _sendPacket((SshWriter()
-            ..byte(SshMsg.userauthInfoRequest)
-            ..text('')
-            ..text(door.pinInstruction)
-            ..text('')
-            ..uint32(1)
-            ..text(door.pinPrompt)
-            ..boolean(false))
-          .bytes());
-      return;
+    if (method == 'password' && door.password != null) {
+      // TRUE asks to change the password, which is done from the app.
+      if (r.boolean()) return _failure();
+      final v = await door.password!(user, r.text().trim());
+      if (v.ok) {
+        // Gone while it was being checked: what it opened is closed.
+        if (_closed) {
+          door.ended?.call(user, 'password');
+          return;
+        }
+        return _success(user, 'password');
+      }
+      if (_closed) return;
+      if (v.message.isNotEmpty) _say(v.message);
+      return _failure();
     }
     return _failure();
-  }
-
-  Future<void> _onInfoResponse(Uint8List p) async {
-    if (_authed || _kbUser.isEmpty || door.pin == null) return;
-    final r = SshReader(p, 1);
-    final n = r.uint32();
-    final answer = n >= 1 ? r.text() : '';
-    final user = _kbUser;
-    _kbUser = '';
-    final v = await door.pin!(user, answer.trim());
-    if (v.ok) {
-      // Gone while the PIN was being checked: what it opened is closed.
-      if (_closed) {
-        door.ended?.call(user, 'pin');
-        return;
-      }
-      return _success(user, 'pin');
-    }
-    if (_closed) return;
-    if (v.message.isNotEmpty) _say(v.message);
-    _failure();
   }
 
   static String? _keyTypeOf(Uint8List blob) {

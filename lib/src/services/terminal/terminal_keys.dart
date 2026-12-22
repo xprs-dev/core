@@ -19,6 +19,10 @@
  * Nothing here knows SSH or Telnet: a door names itself (`ssh`, `telnet`)
  * and the only difference is that Telnet takes a PIN only from people who
  * allowed it.
+ *
+ * People are told "password" everywhere (the login prompts, the app): "PIN"
+ * sounds like something a stranger could guess. In the code a PIN is what
+ * it is, [pinLength] digits.
  */
 import 'dart:convert';
 import 'dart:typed_data';

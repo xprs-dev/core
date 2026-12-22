@@ -1,6 +1,6 @@
 /*
  * TerminalDoor -- who may come in through SSH or Telnet, and what they find:
- * the PIN or an enrolled key (TerminalKeys), the owner list of allowed
+ * the password or an enrolled key (TerminalKeys), the owner list of allowed
  * callsigns, and the shell (TermShell over XprsTermTree).
  *
  * Pure: the sockets are DoorListener's. Every host (phone, desktop, server)
@@ -38,7 +38,7 @@ class TerminalDoor {
   })  : keys = keys ?? TerminalKeys.instance,
         treeFor = treeFor ?? ((u) => XprsTermTree(u));
 
-  /// PIN tries on one Telnet connection.
+  /// Password tries on one Telnet connection.
   static const int telnetTries = 3;
 
   bool allowed(String user) {
@@ -46,16 +46,17 @@ class TerminalDoor {
     return u.isNotEmpty && allow(u) && keys.enrolled(u);
   }
 
-  /// The words for a PIN that did not open the key.
-  static String why(TerminalUnlockResult r) {
+  /// The words for a password that did not open the key; [wrong] is what
+  /// this door says to a wrong one. How a password is made up is told in the
+  /// app that sets it, never to somebody guessing at a door.
+  static String why(TerminalUnlockResult r, {required String wrong}) {
     switch (r.outcome) {
       case TerminalUnlock.opened:
         return '';
       case TerminalUnlock.wrong:
       case TerminalUnlock.unknown:
-        return 'Wrong PIN.';
       case TerminalUnlock.malformed:
-        return 'The PIN is ${TerminalKeys.pinLength} digits.';
+        return wrong;
       case TerminalUnlock.doorClosed:
         return 'This account does not allow login over Telnet. Use SSH.';
       case TerminalUnlock.wait:
@@ -65,41 +66,59 @@ class TerminalDoor {
             : w.inMinutes >= 1
                 ? '${w.inMinutes} min'
                 : '${w.inSeconds.clamp(1, 59)} s';
-        return 'Too many tries. Wait $say.';
+        return 'Too many failed logins. Try again in $say.';
     }
   }
 
-  /// Somebody not enrolled or not allowed is told what a wrong PIN is told.
-  Future<TerminalUnlockResult> _try(String user, String pin, String door) =>
-      allowed(user)
-          ? keys.unlock(user, pin, door: door)
-          : Future.value(const TerminalUnlockResult(TerminalUnlock.wrong));
+  /// Somebody not enrolled or not allowed is told what a wrong password is
+  /// told. A refusal is held back for as long as [PinGate] refuses the next
+  /// try, as sshd and login do: somebody who mistyped and types again at
+  /// once is then never refused with the right password.
+  Future<TerminalUnlockResult> _try(
+      String user, String password, String door) async {
+    final r = allowed(user)
+        ? await keys.unlock(user, password, door: door)
+        : const TerminalUnlockResult(TerminalUnlock.wrong);
+    switch (r.outcome) {
+      case TerminalUnlock.wrong:
+      case TerminalUnlock.unknown:
+      case TerminalUnlock.malformed:
+        await Future<void>.delayed(
+            const Duration(milliseconds: PinGate.fastSpacingMs));
+      case TerminalUnlock.opened:
+      case TerminalUnlock.doorClosed:
+      case TerminalUnlock.wait:
+        break;
+    }
+    return r;
+  }
 
   // ---- SSH ----
 
   SshDoor ssh() => SshDoor(
-        banner: 'XPRS on ${host()}\r\n',
         keyAllowed: (user, line) async =>
             allowed(user) && keys.sshKeyKnown(user, line),
-        pin: (user, pin) async {
-          final r = await _try(user, pin, 'ssh');
-          return SshPinVerdict(r.ok, why(r));
+        // Nothing said before the login and nothing to a wrong password: the
+        // client has its own words for both, the ones people know.
+        password: (user, password) async {
+          final r = await _try(user, password, 'ssh');
+          return SshPasswordVerdict(r.ok, why(r, wrong: ''));
         },
-        // The key a PIN opened lives as long as the connection, whatever
+        // The key a password opened lives as long as the connection, whatever
         // the client did with it.
         ended: (user, by) {
-          if (by == 'pin') keys.close(user);
+          if (by == 'password') keys.close(user);
         },
         session: (s) => _shell(s, TerminalKeys.norm(s.user),
-            unlocked: s.loggedInBy == 'pin', door: 'ssh', command: s.command),
+            unlocked: s.loggedInBy == 'password', door: 'ssh', command: s.command),
       );
 
   // ---- Telnet ----
 
-  /// Login and PIN over a Telnet line, then the same shell.
+  /// Login and password over a Telnet line, then the same shell.
   void telnet(TelnetConnection c) {
     c.writeText('XPRS on ${host()}\r\n'
-        'Telnet is not encrypted: anybody on the way can read your PIN.\r\n'
+        'Telnet is not encrypted: anybody on the way can read your password.\r\n'
         'Use SSH for anything private.\r\n\r\n');
     var tries = 0;
     var gone = false;
@@ -113,10 +132,10 @@ class TerminalDoor {
       onLine: (name) async {
         final user = TerminalKeys.norm(name);
         if (user.isEmpty) return;
-        final pin = await login.askSecret('PIN: ');
-        final r = await _try(user, pin.trim(), 'telnet');
+        final password = await login.askSecret('Password: ');
+        final r = await _try(user, password.trim(), 'telnet');
         if (!r.ok) {
-          c.writeText('${why(r)}\r\n');
+          c.writeText('${why(r, wrong: 'Login incorrect')}\r\n\r\n');
           if (++tries >= telnetTries) c.close();
           return;
         }
@@ -164,16 +183,16 @@ class TerminalDoor {
       extra: {
         'unlock': (sh, _) async {
           if (open) return sh.say('Your key is open for this session.\n');
-          final r = await keys.unlock(
-              user, (await sh.line.askSecret('PIN: ')).trim(),
-              door: door);
-          if (!r.ok) return sh.say('${why(r)}\n');
+          final password = (await sh.line.askSecret('Password: ')).trim();
+          if (password.isEmpty) return;
+          final r = await _try(user, password, door);
+          if (!r.ok) return sh.say('${why(r, wrong: 'Wrong password.')}\n');
           if (ended) return keys.close(user);
           open = mine = true;
           sh.say('Your key is open for this session.\n');
         },
       },
-      extraHelp: const {'unlock': 'open your key with the PIN, to write'},
+      extraHelp: const {'unlock': 'open your key with your password, to write'},
     )..width = s.cols;
     s.resized.listen((_) => sh.width = s.cols);
     if (command != null) {
@@ -188,7 +207,7 @@ class TerminalDoor {
     if (input) s.input.listen(sh.line.feed, onDone: end);
     sh.say('Signed in as ${user.toLowerCase()}.\n'
         '${open ? '' : 'You came in with an SSH key: type unlock to open your '
-            'XPRS key with the PIN.\n'}'
+            'XPRS key with your password.\n'}'
         'Type help for the commands, Tab to complete.\n');
     sh.line.start();
     return sh;
