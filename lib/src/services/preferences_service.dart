@@ -86,6 +86,24 @@ class PreferencesService {
   bool get remoteApiEnabled => _prefs.getBool('remoteApi.enabled') ?? false;
   set remoteApiEnabled(bool v) => _prefs.setBool('remoteApi.enabled', v);
 
+  /// The terminal doors (app/docs/plan-ssh.md): SSH and Telnet into this
+  /// archive. Off until the owner turns them on (Bridges); a phone may not
+  /// open ports under 1024, so the defaults are 2222 and 2323, and a server
+  /// sets 22 and 23 from its config.
+  bool get sshDoorOn => _prefs.getBool('door.ssh.on') ?? false;
+  set sshDoorOn(bool v) => _prefs.setBool('door.ssh.on', v);
+  int get sshDoorPort => _prefs.getInt('door.ssh.port') ?? 2222;
+  set sshDoorPort(int v) => _prefs.setInt('door.ssh.port', v);
+  bool get telnetDoorOn => _prefs.getBool('door.telnet.on') ?? false;
+  set telnetDoorOn(bool v) => _prefs.setBool('door.telnet.on', v);
+  int get telnetDoorPort => _prefs.getInt('door.telnet.port') ?? 2323;
+  set telnetDoorPort(int v) => _prefs.setInt('door.telnet.port', v);
+
+  /// The callsigns that may log in through either door, comma separated;
+  /// empty lets in everybody who enrolled terminal access here.
+  String get terminalDoorAllow => _prefs.getString('door.allow') ?? '';
+  set terminalDoorAllow(String v) => _prefs.setString('door.allow', v);
+
   /// A Telegram Mini App opened by this person's own Telegram account may
   /// be given their key (XprsKeyHandover). On by default: the owner chose
   /// it automatic; this switch turns it off.

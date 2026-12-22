@@ -1,0 +1,203 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:test/test.dart';
+import 'package:xprs_core/src/services/terminal/term_line.dart';
+import 'package:xprs_core/src/services/terminal/term_shell.dart';
+
+class MapTree implements TermTree {
+  final Map<String, List<TermEntry>> dirs;
+  MapTree(this.dirs);
+  @override
+  Future<List<TermEntry>?> list(List<String> path) async =>
+      dirs['/${path.join('/')}'];
+}
+
+final tree = MapTree({
+  '/': const [
+    TermEntry('chat', dir: true),
+    TermEntry('blog', dir: true),
+    TermEntry('bots', dir: true),
+    TermEntry('.hidden', dir: true),
+  ],
+  '/.hidden': const [],
+  '/blog': const [],
+  '/bots': const [],
+  '/chat': const [
+    TermEntry('radio-club', dir: true, info: 'X5NPUE 12 members'),
+    TermEntry('radio-net', dir: true),
+    TermEntry('family', dir: true),
+    TermEntry('Big Room', dir: true),
+    TermEntry('notes.txt'),
+  ],
+  '/chat/radio-club': const [TermEntry('Repeaters', dir: true)],
+  '/chat/radio-club/Repeaters': const [],
+  '/chat/radio-net': const [],
+  '/chat/family': const [],
+  '/chat/Big Room': const [],
+});
+
+void main() {
+  late TermShell sh;
+  late StringBuffer out;
+  var ended = false;
+
+  setUp(() {
+    out = StringBuffer();
+    ended = false;
+    sh = TermShell(
+        user: 'X1WATT',
+        host: 'X3N5K5',
+        tree: tree,
+        out: out.write,
+        exit: () => ended = true);
+  });
+
+  String plain() => out
+      .toString()
+      .replaceAll(RegExp(r'\x1b\[[0-9;]*[A-Za-z]'), '')
+      .replaceAll('\r', '');
+
+  Future<String> run(String cmd) async {
+    out.clear();
+    await sh.run(cmd);
+    return plain();
+  }
+
+  Future<void> type(String s) async {
+    sh.line.feed(Uint8List.fromList(utf8.encode(s)));
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+  }
+
+  test('the prompt names who, where and the folder', () async {
+    expect(sh.prompt(), r'x1watt@x3n5k5:/$ ');
+    await run('cd chat');
+    expect(sh.prompt(), r'x1watt@x3n5k5:/chat$ ');
+  });
+
+  test('cd in, cd .., cd /, cd -, and a folder that is not there', () async {
+    await run('cd chat/radio-club');
+    expect(sh.path, '/chat/radio-club');
+    await run('cd ..');
+    expect(sh.path, '/chat');
+    await run('cd /');
+    expect(sh.path, '/');
+    await run('cd -');
+    expect(sh.path, '/chat');
+    expect(await run('cd nowhere'), 'cd: nowhere: No such folder\n');
+    expect(await run('cd notes.txt'), contains('No such folder'));
+    await run('cd "Big Room"');
+    expect(sh.path, '/chat/Big Room');
+    await run(r'cd ../Big\ Room/..');
+    expect(sh.path, '/chat');
+    await run('cd');
+    expect(sh.path, '/');
+  });
+
+  test('ls lists, hides dot names unless -a, and patterns filter', () async {
+    expect(await run('ls'), isNot(contains('.hidden')));
+    expect(await run('ls -a'), contains('.hidden/'));
+    await run('cd chat');
+    final all = await run('ls');
+    expect(all, contains('radio-club/'));
+    expect(all, contains('notes.txt'));
+    final radio = await run('ls radio*');
+    expect(radio, contains('radio-club/'));
+    expect(radio, contains('radio-net/'));
+    expect(radio, isNot(contains('family')));
+    expect(await run('ls *.txt'), 'notes.txt\n');
+    expect(await run('ls ?amily'), contains('family/'));
+    expect(await run('ls [f]*'), contains('family/'));
+    expect(await run('ls [!fr]*'), contains('Big Room/'));
+    expect(await run('ls zz*'), contains("cannot access 'zz*'"));
+  });
+
+  test('ls of one folder shows its inside, ls -l shows the line', () async {
+    expect(await run('ls chat/radio-club'), 'Repeaters/\n');
+    final l = await run('ls -l /chat');
+    expect(l, contains('d '));
+    expect(l, contains('radio-club/  X5NPUE 12 members'));
+    expect(await run('ls -x'), contains('invalid option'));
+  });
+
+  test('unknown commands, pwd, whoami, exit', () async {
+    expect(await run('frob'), 'frob: command not found (try help)\n');
+    await run('cd chat');
+    expect(await run('pwd'), '/chat\n');
+    expect(await run('whoami'), 'x1watt\n');
+    await run('exit');
+    expect(ended, isTrue);
+  });
+
+  test('Tab completes commands, folders and escaped names', () async {
+    var c = await sh.completeAt('l', 1);
+    expect(c!.options, ['logout', 'ls']);
+    c = await sh.completeAt('cd ch', 5);
+    expect(c!.options, ['chat/']);
+    expect(c.start, 3);
+    c = await sh.completeAt('ls chat/ra', 10);
+    expect(c!.options, ['chat/radio-club/', 'chat/radio-net/']);
+    await run('cd chat');
+    c = await sh.completeAt('cd B', 4);
+    expect(c!.options, [r'Big\ Room/']);
+    // cd offers folders only, ls offers files too.
+    c = await sh.completeAt('cd n', 4);
+    expect(c!.options, isEmpty);
+    c = await sh.completeAt('ls n', 4);
+    expect(c!.options, ['notes.txt']);
+  });
+
+  test('typing: Tab fills a single match, Enter runs, the prompt follows',
+      () async {
+    sh.line.start();
+    await type('cd ch\t');
+    expect(sh.line.line, 'cd chat/');
+    await type('\r');
+    expect(sh.path, '/chat');
+    await type('cd ra\t');
+    expect(sh.line.line, 'cd radio-');
+    out.clear();
+    await type('\t\t'); // twice: the choices are shown
+    expect(plain(), contains('radio-club/'));
+    expect(plain(), contains('radio-net/'));
+  });
+
+  test('the arrows walk the history and edit the line', () async {
+    sh.line.start();
+    await type('pwd\r');
+    await type('whoami\r');
+    await type('\x1b[A');
+    expect(sh.line.line, 'whoami');
+    await type('\x1b[A');
+    expect(sh.line.line, 'pwd');
+    await type('\x1b[B\x1b[B');
+    expect(sh.line.line, '');
+    await type('lx\x1b[Ds'); // left, insert
+    expect(sh.line.line, 'lsx');
+    await type('\x05\x7f'); // end, backspace
+    expect(sh.line.line, 'ls');
+    await type('\x03'); // Ctrl-C drops it
+    expect(sh.line.line, '');
+    expect(sh.line.history, ['pwd', 'whoami']);
+  });
+
+  test('Ctrl-D on an empty line ends; CR LF counts once', () async {
+    sh.line.start();
+    await type('pwd\r\n');
+    expect(sh.line.history, ['pwd']);
+    await type('\x04');
+    expect(ended, isTrue);
+  });
+
+  test('words: quotes and backslashes as in sh', () {
+    expect(TermShell.words(r'''ls "a b" 'c d' e\ f g'''),
+        ['ls', 'a b', 'c d', 'e f', 'g']);
+    expect(TermShell.escape('Big Room'), r'Big\ Room');
+  });
+
+  test('columns lay out across the width', () {
+    final s = TermLine.columns(['a', 'bb', 'ccc', 'dddd'], 40);
+    expect(s.split('\r\n').where((l) => l.isNotEmpty).length, 1);
+  });
+}

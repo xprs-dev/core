@@ -1,0 +1,335 @@
+/*
+ * TermLine -- the line editor of the XPRS terminal (app/docs/plan-ssh.md,
+ * D4): what a person types becomes lines, as in a Linux shell.
+ *
+ * Arrows move and walk the history, Tab completes, Ctrl-A / Ctrl-E go to
+ * the start and the end, Ctrl-U and Ctrl-K cut, Ctrl-W drops a word,
+ * Ctrl-C drops the line, Ctrl-L clears the screen, Ctrl-D on an empty line
+ * ends the session. Bytes in, ANSI text out: pure, so SSH and Telnet share
+ * it and tests drive it without a terminal.
+ */
+import 'dart:convert';
+import 'dart:typed_data';
+
+/// What Tab offers: the word under the cursor starts at [start], and these
+/// are the ways it may end. A candidate ending in `/` is a folder.
+class TermCompletion {
+  final int start;
+  final List<String> options;
+  const TermCompletion(this.start, this.options);
+}
+
+class TermLine {
+  /// Text to the terminal.
+  final void Function(String text) write;
+
+  /// A whole line was entered. The editor shows no prompt until the future
+  /// completes.
+  final Future<void> Function(String line) onLine;
+
+  /// Ctrl-D on an empty line.
+  final void Function() onEnd;
+
+  /// The options for Tab, given the line and the cursor.
+  final Future<TermCompletion?> Function(String line, int cursor)? complete;
+
+  /// The prompt, asked each time it is drawn (it names the folder).
+  final String Function() prompt;
+
+  /// Columns, for laying out completions.
+  int Function() width;
+
+  static const int historyMax = 500;
+
+  TermLine({
+    required this.write,
+    required this.onLine,
+    required this.onEnd,
+    required this.prompt,
+    this.complete,
+    int Function()? width,
+  }) : width = width ?? (() => 80);
+
+  final List<String> history = [];
+  List<int> _line = []; // runes
+  int _cur = 0;
+  int _hist = 0; // == history.length when on the line being typed
+  List<int> _typed = [];
+  bool _busy = false;
+  bool _lastTab = false;
+  final BytesBuilder _pending = BytesBuilder(copy: false);
+  List<int> _esc = [];
+  bool _afterCr = false;
+  bool _hidden = false;
+
+  String get line => String.fromCharCodes(_line);
+
+  /// Draw the prompt; call once the session is ready.
+  void start() => _draw();
+
+  /// Ask for a secret (a PIN): typed characters are not shown and the line
+  /// is not kept in the history.
+  void hidden(bool on) => _hidden = on;
+
+  void feed(Uint8List bytes) {
+    _pending.add(bytes);
+    var data = _pending.takeBytes();
+    // Keep an incomplete UTF-8 sequence for the next chunk.
+    var cut = data.length;
+    for (var i = data.length - 1; i >= 0 && i >= data.length - 4; i--) {
+      final b = data[i];
+      if (b & 0xC0 == 0x80) continue;
+      final need = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
+      if (data.length - i < need) cut = i;
+      break;
+    }
+    if (cut < data.length) {
+      _pending.add(data.sublist(cut));
+      data = data.sublist(0, cut);
+    }
+    for (final r in utf8.decode(data, allowMalformed: true).runes) {
+      _key(r);
+    }
+  }
+
+  void _key(int r) {
+    if (_busy) return; // a command is running; its own input is not ours
+    if (_esc.isNotEmpty) return _escape(r);
+    final tab = r == 9;
+    if (!tab) _lastTab = false;
+    switch (r) {
+      case 27:
+        _esc = [27];
+      case 13:
+        _afterCr = true;
+        _enter();
+      case 10:
+        if (_afterCr) {
+          _afterCr = false;
+        } else {
+          _enter();
+        }
+      case 0:
+        break; // Telnet sends CR NUL
+      case 9:
+        _tab();
+      case 127:
+      case 8:
+        if (_cur > 0) {
+          _line.removeAt(--_cur);
+          _draw();
+        }
+      case 1:
+        _cur = 0;
+        _draw();
+      case 5:
+        _cur = _line.length;
+        _draw();
+      case 2:
+        _move(-1);
+      case 6:
+        _move(1);
+      case 3:
+        write('^C\r\n');
+        _line = [];
+        _cur = 0;
+        _hist = history.length;
+        _draw();
+      case 4:
+        if (_line.isEmpty) {
+          write('\r\n');
+          onEnd();
+        } else if (_cur < _line.length) {
+          _line.removeAt(_cur);
+          _draw();
+        }
+      case 11:
+        _line = _line.sublist(0, _cur);
+        _draw();
+      case 21:
+        _line = _line.sublist(_cur);
+        _cur = 0;
+        _draw();
+      case 23:
+        var i = _cur;
+        while (i > 0 && _line[i - 1] == 32) {
+          i--;
+        }
+        while (i > 0 && _line[i - 1] != 32) {
+          i--;
+        }
+        _line.removeRange(i, _cur);
+        _cur = i;
+        _draw();
+      case 12:
+        write('\x1b[H\x1b[2J');
+        _draw();
+      default:
+        if (r >= 32) {
+          _line.insert(_cur++, r);
+          _draw();
+        }
+    }
+    if (r != 13) _afterCr = r == 13;
+  }
+
+  void _escape(int r) {
+    _esc.add(r);
+    if (_esc.length == 2) {
+      if (r != 91 && r != 79) _esc = []; // ESC [ or ESC O, else drop
+      return;
+    }
+    // Parameters until a final byte (0x40..0x7E).
+    if (r < 0x40 || r > 0x7e) {
+      if (_esc.length > 8) _esc = [];
+      return;
+    }
+    final params = String.fromCharCodes(_esc.sublist(2, _esc.length - 1));
+    _esc = [];
+    switch (String.fromCharCode(r)) {
+      case 'A':
+        _walk(-1);
+      case 'B':
+        _walk(1);
+      case 'C':
+        _move(1);
+      case 'D':
+        _move(-1);
+      case 'H':
+        _cur = 0;
+        _draw();
+      case 'F':
+        _cur = _line.length;
+        _draw();
+      case '~':
+        if (params == '3' && _cur < _line.length) {
+          _line.removeAt(_cur);
+          _draw();
+        } else if (params == '1' || params == '7') {
+          _cur = 0;
+          _draw();
+        } else if (params == '4' || params == '8') {
+          _cur = _line.length;
+          _draw();
+        }
+    }
+  }
+
+  void _move(int d) {
+    final n = _cur + d;
+    if (n < 0 || n > _line.length) return;
+    _cur = n;
+    _draw();
+  }
+
+  void _walk(int d) {
+    if (_hidden || history.isEmpty) return;
+    if (_hist == history.length) _typed = List.of(_line);
+    final n = _hist + d;
+    if (n < 0 || n > history.length) return;
+    _hist = n;
+    _line = n == history.length ? List.of(_typed) : history[n].runes.toList();
+    _cur = _line.length;
+    _draw();
+  }
+
+  void _draw() {
+    final shown = _hidden ? '' : line;
+    final back = _hidden ? 0 : _line.length - _cur;
+    write('\r${prompt()}$shown\x1b[K${back > 0 ? '\x1b[${back}D' : ''}');
+  }
+
+  Future<void> _enter() async {
+    final text = line;
+    write('\r\n');
+    final secret = _hidden;
+    _line = [];
+    _cur = 0;
+    if (!secret && text.trim().isNotEmpty &&
+        (history.isEmpty || history.last != text)) {
+      history.add(text);
+      if (history.length > historyMax) history.removeAt(0);
+    }
+    _hist = history.length;
+    _busy = true;
+    try {
+      await onLine(text);
+    } catch (e) {
+      write('error: $e\r\n');
+    } finally {
+      _busy = false;
+    }
+    _draw();
+  }
+
+  Future<void> _tab() async {
+    final c = complete;
+    if (c == null || _hidden) return;
+    final again = _lastTab;
+    _lastTab = true;
+    final text = line;
+    final done = await c(text, _cur);
+    if (done == null || done.options.isEmpty) {
+      write('\x07');
+      return;
+    }
+    final word = text.substring(done.start, _cur);
+    final opts = done.options;
+    if (opts.length == 1) {
+      final o = opts.first;
+      _replace(done.start, o.endsWith('/') ? o : '$o ');
+      return;
+    }
+    final common = _commonPrefix(opts);
+    if (common.length > word.length) {
+      _replace(done.start, common);
+      return;
+    }
+    if (!again) {
+      write('\x07');
+      return;
+    }
+    write('\r\n${columns(opts, width())}');
+    _draw();
+  }
+
+  void _replace(int start, String text) {
+    final before = String.fromCharCodes(_line.sublist(0, start));
+    final after = String.fromCharCodes(_line.sublist(_cur));
+    _line = '$before$text$after'.runes.toList();
+    _cur = (before + text).runes.length;
+    _draw();
+  }
+
+  static String _commonPrefix(List<String> s) {
+    var p = s.first;
+    for (final x in s.skip(1)) {
+      var i = 0;
+      while (i < p.length && i < x.length && p[i] == x[i]) {
+        i++;
+      }
+      p = p.substring(0, i);
+    }
+    return p;
+  }
+
+  /// [names] laid out in columns across [width], as `ls` does.
+  static String columns(List<String> names, int width) {
+    if (names.isEmpty) return '';
+    final w = names.map((n) => n.runes.length).reduce((a, b) => a > b ? a : b) + 2;
+    final per = (width ~/ w).clamp(1, names.length);
+    final rows = (names.length + per - 1) ~/ per;
+    final out = StringBuffer();
+    for (var r = 0; r < rows; r++) {
+      for (var c = 0; c < per; c++) {
+        final i = c * rows + r;
+        if (i >= names.length) continue;
+        final n = names[i];
+        final last = c == per - 1 || (c + 1) * rows + r >= names.length;
+        out.write(last ? n : n.padRight(w - (n.runes.length - n.length)));
+      }
+      out.write('\r\n');
+    }
+    return out.toString();
+  }
+}
