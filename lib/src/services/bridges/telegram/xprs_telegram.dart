@@ -1253,7 +1253,7 @@ class XprsTelegram {
           try {
             final got = await l.emojiPicture(emoji);
             if (got != null) {
-              token = archive.putBytes(got.$1, got.$2,
+              token = await archive.putBytesAsync(got.$1, got.$2,
                   name: 'telegram-topic-$emoji.${got.$2}');
               _put(_kEmoji(emoji), token);
             }
@@ -1271,7 +1271,7 @@ class XprsTelegram {
         if (token == null) {
           final png = await offThread(telegramTopicIcon, (x.color, first),
               debugLabel: 'telegram-topic-icon');
-          token = archive.putBytes(png, 'png', name: 'telegram-topic.png');
+          token = await archive.putBytesAsync(png, 'png', name: 'telegram-topic.png');
           _put(k, token);
         }
       }
@@ -1328,7 +1328,7 @@ class XprsTelegram {
       try {
         final bytes = await l.photo(e.value.key);
         if (bytes == null || bytes.isEmpty) continue;
-        final token = archive.putBytes(Uint8List.fromList(bytes), 'jpg',
+        final token = await archive.putBytesAsync(Uint8List.fromList(bytes), 'jpg',
             name: 'telegram-${e.key}.jpg');
         _put(_kPhoto(id), token);
         final ref = MediaRef.parse(token);

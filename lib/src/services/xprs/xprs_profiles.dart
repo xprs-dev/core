@@ -612,7 +612,7 @@ class XprsProfiles {
       thumb = null;
     }
     if (thumb == null) return null;
-    return a.putBytes(thumb, 'jpg', name: 'avatar.jpg');
+    return await a.putBytesAsync(thumb, 'jpg', name: 'avatar.jpg');
   }
 
   /// The bytes of our own picture, if there is one.

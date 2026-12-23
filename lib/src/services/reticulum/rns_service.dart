@@ -5207,7 +5207,7 @@ class RnsService {
                 final src = fileServeSource;
                 if (src is! MediaFileSource) return null;
                 try {
-                  final token = src.archive.putBytes(blob, 'pieces');
+                  final token = await src.archive.putBytesAsync(blob, 'pieces');
                   final sha = MediaRef.parse(token)?.sha256 ?? '';
                   final hex = sha.isEmpty ? null : MediaRef.b64uToHex(sha);
                   if (hex == null || hex.length != 64) return null;
@@ -8084,7 +8084,7 @@ class RnsService {
         blob = await _pieceListOfDiskFile(held.path, held.size);
       }
       if (blob == null) return null;
-      final token = src.archive.putBytes(blob, 'pieces');
+      final token = await src.archive.putBytesAsync(blob, 'pieces');
       final listHex = MediaRef.b64uToHex(MediaRef.parse(token)?.sha256 ?? '');
       final list = listHex == null ? null : _bytesFromHex(listHex);
       if (list == null) return null;

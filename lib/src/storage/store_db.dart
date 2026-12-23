@@ -21,9 +21,11 @@
  * - Tables are created `WITH (compression = 'fast')` by default.
  */
 
+import 'package:reticulum/reticulum.dart' show ScanGuard;
 import 'package:zx/zxdb.dart';
 
 import '../profile/profile_keyring.dart';
+import 'scan_known.dart';
 
 export 'package:zx/zxdb.dart'
     show ZxSqlDb, ZxRow, ZxRows, ZxSqlDbStatement, ZxSqlDbStats, ZxKvStore,
@@ -112,6 +114,7 @@ ZxSqlDb openStoreDbWithSecret(String absPath, String? secret,
     int pageSize = 16384,
     bool autoCompact = true,
     int pageCacheBytes = storePageCacheBytes}) {
+  _guardScans();
   if (storesUnavailable) {
     // Every store degrades to no persistence on an open failure.
     throw UnsupportedError('stores need the WebAssembly build of the page '
@@ -136,7 +139,21 @@ ZxSqlDb openStoreDbWithSecret(String absPath, String? secret,
 }
 
 /// A store in memory (tests; a store without a path).
-ZxSqlDb openMemoryStoreDb() => ZxSqlDb.memory();
+ZxSqlDb openMemoryStoreDb() {
+  _guardScans();
+  return ZxSqlDb.memory();
+}
+
+bool _scansGuarded = false;
+
+/// A statement that reads a whole table fails the test it runs in
+/// (reticulum-dart's ScanGuard; assertions on only).
+void _guardScans() {
+  if (_scansGuarded) return;
+  _scansGuarded = true;
+  ScanGuard.known.addAll(coreKnownScans);
+  ScanGuard.install();
+}
 
 /// Whether [query] (a `SELECT`) returns any row, asked of the database as
 /// one value: `SELECT EXISTS(...)`, which stops at the first match and

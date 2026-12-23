@@ -110,7 +110,7 @@ class MediaPreviews {
       skipped++;
       return null;
     }
-    final ptoken = a.putBytes(small, 'jpg',
+    final ptoken = await a.putBytesAsync(small, 'jpg',
         name: meta.name == null ? null : 'preview-${meta.name}');
     final pref = MediaRef.parse(ptoken);
     if (pref == null) return null;

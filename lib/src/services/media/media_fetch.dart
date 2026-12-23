@@ -156,27 +156,27 @@ class MediaFetch {
   Future<void> _runVisit(MediaRef ref, String station) async {
     final sha = ref.sha256;
     if (!_visiting.add(sha)) return;
-    HostedWriter? w;
+    HostedUpload? w;
     var ok = false;
     try {
       final v = await StationVisits.instance.to(station);
       final a = archive?.call();
       if (v == null || a == null) return;
-      w = a.beginHosted(ref.ext, originPubHex: '', tier: 2);
+      w = await a.beginHostedAsync(ref.ext, originPubHex: '', tier: 2);
       if (w == null) return;
       final st = await v.fileParts('$sha.${ref.ext}', (part, offset, size) async {
-        w!.add(part);
+        await w!.add(part);
         _visitBytes[sha] = (offset + part.length, size);
         if (_state[sha] != MediaState.ready) {
           _state[sha] = MediaState.fetching;
           _emit(sha, MediaState.fetching);
         }
       });
-      if (st == 200) ok = w.finish(expectKey: sha) != null;
+      if (st == 200) ok = await w.finish(expectKey: sha) != null;
     } catch (_) {
       // Counted below; the want's own timeout is not waited for.
     } finally {
-      if (!ok) w?.abort();
+      if (!ok) unawaited(w?.abort());
       _visiting.remove(sha);
       _visitBytes.remove(sha);
       if (ok) {

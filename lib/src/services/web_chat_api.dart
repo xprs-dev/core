@@ -53,7 +53,7 @@ import 'dart:typed_data';
 
 import 'package:hex/hex.dart';
 import 'package:crypto/crypto.dart' as crypto;
-import 'package:reticulum/reticulum.dart' show HostedWriter, MediaArchive;
+import 'package:reticulum/reticulum.dart' show HostedUpload, MediaArchive;
 
 import '../platform/key_value_store.dart';
 import '../util/observable.dart';
@@ -129,48 +129,59 @@ class WebAddresses {
 /// An upload under way ([WebChatApi.beginFilePut]): [reply] set means it was
 /// refused before a byte was read.
 class WebChatUpload {
-  WebChatUpload._(this.reply, this._w, this._cap, this._ref, [this._kept]);
+  WebChatUpload._(this.reply, this._begin, this._cap, this._ref, [this._kept]);
   final void Function()? _kept;
   final WebChatReply? reply;
-  final HostedWriter? _w;
+
+  /// Opens the upload in the store, on its worker (hashing and writing the
+  /// pieces on the isolate that serves held every other visitor).
+  final Future<HostedUpload?> Function()? _begin;
+  Future<HostedUpload?>? _opening;
   final int _cap;
   final String _ref;
+  int _size = 0;
   bool _over = false;
 
-  /// One piece of the body, in order.
-  void add(List<int> chunk) {
-    final w = _w;
+  Future<HostedUpload?> _w() => _opening ??= (_begin?.call() ?? Future.value(null));
+
+  /// One piece of the body, in order; wait for it before the next.
+  Future<void> add(List<int> chunk) async {
+    if (_begin == null || _over) return;
+    final w = await _w();
     if (w == null || _over) return;
-    if (w.size + chunk.length > _cap) {
+    if (_size + chunk.length > _cap) {
       _over = true;
-      w.abort();
+      await w.abort();
       return;
     }
-    w.add(chunk);
+    _size += chunk.length;
+    await w.add(chunk);
   }
 
   /// Files it when its bytes hash to the reference.
-  WebChatReply finish() {
-    final w = _w;
+  Future<WebChatReply> finish() async {
     if (reply != null) return reply!;
     if (_over) return const WebChatReply(413, {'ok': false, 'error': 'larger than this station keeps'});
-    if (w == null || w.size == 0) {
-      w?.abort();
+    final w = await _w();
+    if (w == null) return const WebChatReply(503, {'ok': false, 'error': 'no file store yet'});
+    if (_size == 0) {
+      await w.abort();
       return const WebChatReply(400, {'ok': false, 'error': 'no bytes'});
     }
-    final size = w.size;
     final sha = xprsFileSha(_ref);
     final want = sha == null ? null : base64Url.encode(HEX.decode(sha)).replaceAll('=', '');
-    final key = w.finish(expectKey: want);
+    final key = await w.finish(expectKey: want);
     if (key == null) {
       return const WebChatReply(400, {'ok': false, 'error': 'the bytes do not match the reference'});
     }
     _kept?.call();
-    return WebChatReply(200, {'ok': true, 'ref': _ref, 'size': size});
+    return WebChatReply(200, {'ok': true, 'ref': _ref, 'size': _size});
   }
 
   /// The client went away.
-  void abort() => _w?.abort();
+  Future<void> abort() async {
+    if (_opening != null) await (await _opening)?.abort();
+  }
 }
 
 /// A held file to stream ([WebChatApi.openFile]).
@@ -1613,9 +1624,9 @@ class WebChatApi {
     final store = fileStore!();
     if (store == null) return no(503, 'no file store yet');
     final ext = xprsFileExt(ref).isEmpty ? 'bin' : xprsFileExt(ref);
-    final w = store.beginHosted(ext, originPubHex: '', tier: staff ? 0 : 2, pin: staff);
-    if (w == null) return no(503, 'no file store yet');
-    return WebChatUpload._(null, w, cap, ref, () {
+    return WebChatUpload._(null,
+        () => store.beginHostedAsync(ext, originPubHex: '', tier: staff ? 0 : 2, pin: staff),
+        cap, ref, () {
       _bindUpload(sha, up.room);
       // Kept: the host says so to the network (as [_filePut] does).
       try {

@@ -228,7 +228,7 @@ class KeepService {
       if (bytes == null || bytes.isEmpty) return;
       final archive = CoreHost.mediaArchive();
       if (archive == null) return;
-      final token = archive.putHosted(
+      final token = await archive.putHostedAsync(
         bytes,
         _extOf(url),
         originPubHex: authorPub,

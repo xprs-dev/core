@@ -31,7 +31,6 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:reticulum/reticulum.dart';
 
@@ -431,16 +430,18 @@ class XprsEmailSender {
 
   /// [path] kept in the store as our own file, in pieces; its token.
   static Future<String?> _keep(MediaArchive media, String path, String ext) async {
-    final w = media.beginHosted(ext, originPubHex: '', tier: 0);
+    // On the store's worker: hashing and writing the pieces here held the
+    // isolate that draws (performance.md 8.49).
+    final w = await media.beginHostedAsync(ext, originPubHex: '', tier: 0);
     if (w == null) return null;
     try {
       await for (final chunk in fs.file(path).openRead()) {
-        w.add(Uint8List.fromList(chunk));
+        await w.add(chunk);
       }
-      final key = w.finish();
+      final key = await w.finish();
       return key == null ? null : 'file:$key.$ext';
     } catch (e) {
-      w.abort();
+      await w.abort();
       return null;
     }
   }

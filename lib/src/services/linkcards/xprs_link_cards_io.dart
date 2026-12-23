@@ -144,7 +144,7 @@ class XprsLinkCards {
     if (ext == null || img.body.length >= imageMax) return null;
     final archive = MediaPreviews.instance.archive?.call();
     if (archive == null) return null;
-    final token = archive.putBytes(img.body, ext);
+    final token = await archive.putBytesAsync(img.body, ext);
     final ref = MediaRef.parse(token);
     if (ref == null) return null;
     // The small preview travels; the full download is dropped. A picture

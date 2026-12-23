@@ -177,10 +177,10 @@ class StationShare {
     final up = api.beginFilePut(oref, q, 'self', size);
     if (up.reply == null) {
       await for (final chunk in f.openRead()) {
-        up.add(chunk);
+        await up.add(chunk);
       }
     }
-    final kept = up.finish();
+    final kept = await up.finish();
     if (kept.status != 200) {
       LogService.instance.add('station: a file was not kept (${kept.status})');
       return false;

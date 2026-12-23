@@ -254,13 +254,13 @@ class StationWebServer implements AcmeWebServer {
       }
       try {
         await for (final c in req) {
-          up.add(c);
+          await up.add(c);
         }
       } catch (_) {
-        up.abort();
+        await up.abort();
         rethrow;
       }
-      await _json(res, up.finish());
+      await _json(res, await up.finish());
       return true;
     }
     if (req.method != 'GET' && req.method != 'HEAD') return false;

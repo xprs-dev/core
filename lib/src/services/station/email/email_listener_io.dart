@@ -183,17 +183,17 @@ class XprsEmailGateway {
   static Future<String?> _storeFile(EmailFile f, String forPubHex) async {
     // Held on behalf of the recipient, as followed: evicted after
     // strangers, never pinned for ever.
-    final w = MeshService.instance.media
-        ?.beginHosted(f.ext, originPubHex: forPubHex, tier: 1);
+    final w = await MeshService.instance.media
+        ?.beginHostedAsync(f.ext, originPubHex: forPubHex, tier: 1);
     if (w == null) return null;
     try {
       await for (final chunk in File(f.path).openRead()) {
-        w.add(chunk);
+        await w.add(chunk);
       }
-      final key = w.finish();
+      final key = await w.finish();
       return key == null ? null : 'file:$key.${f.ext}';
     } catch (e) {
-      w.abort();
+      await w.abort();
       LogService.instance.add('email: could not keep a file: $e');
       return null;
     }

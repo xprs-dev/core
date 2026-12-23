@@ -110,9 +110,9 @@ void main() {
     final up = a.beginFilePut(ref, const {}, '192.168.1.9', data.length);
     expect(up.reply, isNull);
     for (var at = 0; at < data.length; at += 700) {
-      up.add(data.sublist(at, (at + 700).clamp(0, data.length)));
+      await up.add(data.sublist(at, (at + 700).clamp(0, data.length)));
     }
-    expect(up.finish().status, 200);
+    expect((await up.finish()).status, 200);
     final f = a.openFile(ref);
     expect(f.reply, isNull);
     expect(f.size, data.length);
@@ -123,11 +123,11 @@ void main() {
     final big = List<int>.filled(6000, 3);
     expect(a.beginFilePut(_ref(big, 'mp4'), const {}, '192.168.1.9', big.length).reply!.status, 413);
     final sneaky = a.beginFilePut(_ref(big, 'mp4'), const {}, '192.168.1.9', 10);
-    sneaky.add(big);
-    expect(sneaky.finish().status, 413);
+    await sneaky.add(big);
+    expect((await sneaky.finish()).status, 413);
     final wrong = a.beginFilePut(_ref([1, 2], 'jpg'), const {}, '192.168.1.9', 2);
-    wrong.add([2, 1]);
-    expect(wrong.finish().status, 400);
+    await wrong.add([2, 1]);
+    expect((await wrong.finish()).status, 400);
     expect(a.openFile(_ref([1, 2], 'jpg')).reply!.status, 404);
   });
 }

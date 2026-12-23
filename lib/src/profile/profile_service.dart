@@ -13,6 +13,7 @@
  * / delete. Everything else is a future phase.
  */
 
+import '../services/media/media_store_worker.dart';
 import 'dart:async';
 
 
@@ -177,6 +178,8 @@ class ProfileService {
     reticulum.dbOpener = (p, {bool durable = false, bool autoCompact = true}) =>
         openStoreDb(p, durable: durable, autoCompact: autoCompact);
     reticulum.dbMemoryOpener = openMemoryStoreDb;
+    // And every media store's heavy work goes to a thread of its own.
+    MediaStoreWorker.install();
     final root = xprsRootStorage();
     await root.createDirectory('');
     // The database files and profile.ear of before the zx stores: removed
