@@ -74,7 +74,7 @@ void main() {
         await TerminalKeys.sealWithPassword(k.nsec, secret, derive: fastDerive),
         sshKeys: [pubLine]);
     File('${dir.path}/askpass.sh')
-      ..writeAsStringSync('#!/bin/sh\nprintf "%s\\n" "\$XPRS_TEST_PIN"\n');
+        .writeAsStringSync('#!/bin/sh\nprintf "%s\\n" "\$XPRS_TEST_PIN"\n');
     await Process.run('chmod', ['700', '${dir.path}/askpass.sh']);
     final door = TerminalDoor(
         keys: keys,
