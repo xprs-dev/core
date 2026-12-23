@@ -132,24 +132,27 @@ void main() {
       expect(words(), contains(s));
     }
 
-    await until('Press Enter to come in.');
-    expect(out.toString(), contains('Hello, and welcome!'));
+    await until('Press Enter to continue.');
+    expect(out.toString(), contains('Welcome to XPRS!'));
     expect(out.toString(), isNot(contains('nsec1')), reason: 'nothing before they ask');
+    expect(words().toLowerCase(), isNot(matches(r'x1[a-z0-9]{4}')),
+        reason: 'an example callsign reads as the one they were given');
     p.stdin.add([13]);
-    await until('Press Enter once you have saved the key.');
+    await until('Press Enter after you saved the key.');
     final first = words();
     final nsec = RegExp(r'nsec1[a-z0-9]{58}').firstMatch(first)![0]!;
     final call = RegExp(r'X1[A-Z0-9]{4}').firstMatch(first)![0]!;
     expect(NostrKeyGenerator.deriveCallsign(
         NostrKeyGenerator.derivePublicKey(nsec)!), call);
-    expect(first, contains('shown only this once'));
+    expect(first, contains('shown only once'));
+    expect(first.replaceAll('/', ''), isNot(matches('[a-z],|\'')), reason: 'plain sentences');
     expect(first, contains('ssh ${call.toLowerCase()}@xprs.chat'));
     expect(entered, isEmpty, reason: 'not in the directory before they are in');
     expect(keys.isOpen(call), isFalse);
 
     out.clear();
     p.stdin.add([13]);
-    await until('You are in, $call.');
+    await until('You are now inside the platform as $call.');
     expect(out.toString(), contains('\x1b[3J'), reason: 'off the scrollback');
     expect(out.toString(), isNot(contains(nsec)));
     expect(entered.single, contains('f:$call'));

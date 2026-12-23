@@ -18,6 +18,7 @@ import '../wapps/text/wapp_text.dart';
 import '../people/xprs_persons.dart';
 import '../xprs/xprs_profiles.dart';
 import '../xprs/xprs_vocab.dart' show xprsNickValue;
+import 'term_line.dart';
 import 'term_shell.dart';
 
 class XprsHome implements TermTree, TermFiles {
@@ -29,6 +30,16 @@ class XprsHome implements TermTree, TermFiles {
   /// They are in: [sh] is set, what is said to them reaches them from now on.
   void start() {
     XprsPersons.instance.enter(me);
+    // In no wapp yet, so no wapp tells them.
+    me.onMail = (from) {
+      final n = XprsProfiles.instance.nickFor(from) ?? '';
+      sh.line.interject('${sh.paint(TermShell.magenta, '*')} '
+          '${sh.rich(sh.wrap(TermShell.safe('${n.isEmpty ? from : '$n ($from)'} wrote to you. Type msg $from to read it.'), 2))}\n');
+    };
+    sh
+      ..extra = _anywhere()
+      ..extraHelp = {for (final o in _offers.values) ...o.commands}
+      ..options = _completeAnywhere;
     unawaited(me.announce());
   }
 
@@ -54,11 +65,44 @@ class XprsHome implements TermTree, TermFiles {
             pace: () => me.wait,
             compose: me.compose);
         if (_closed) t.close();
+        w.onEnd = (why) => unawaited(_lost(name));
         return _ready[name] = t;
       }());
     } catch (_) {
       _open.remove(name);
       rethrow;
+    }
+  }
+
+  final Map<String, DateTime> _lostAt = {};
+
+  /// The wapp [name] is gone under them: opened again, where they were. Twice
+  /// within a minute it is left closed; `cd` opens it.
+  Future<void> _lost(String name) async {
+    _open.remove(name);
+    _ready.remove(name);
+    if (_closed) return;
+    final before = _lostAt[name], now = DateTime.now();
+    _lostAt[name] = now;
+    void tell(String s) =>
+        sh.line.interject('${sh.paint(TermShell.yellow, '* ${sh.wrap(s, 2)}')}\n');
+    final here = sh.cwd.firstOrNull == name;
+    if (!here) return;
+    if (before != null && now.difference(before) < const Duration(minutes: 1)) {
+      tell('$name had a problem again and was closed. Type cd /$name to open it.');
+      return sh.go(const []);
+    }
+    tell('$name had a problem and is starting again.');
+    try {
+      final w = await _wapp(name);
+      if (_closed || w == null) return;
+      // The room they were in, where it is still known.
+      final at = List.of(sh.cwd);
+      await sh.go(await list(at) == null ? [name] : at);
+      tell('$name works again. Please check that your last message is there.');
+    } catch (_) {
+      tell('$name does not start. Please try again later.');
+      await sh.go(const []);
     }
   }
 
@@ -120,14 +164,14 @@ class XprsHome implements TermTree, TermFiles {
     }
     if (path[1] == 'name') {
       final n = xprsNickValue(value);
-      if (n.isEmpty) return 'letters and numbers, please';
-      return await me.setProfile(nick: n) ? null : 'try again in a moment';
+      if (n.isEmpty) return 'please use only letters and numbers';
+      return await me.setProfile(nick: n) ? null : 'please try again in a moment';
     }
     if (path[1] == 'about') {
       if (value.runes.length > 160) return 'up to 160 characters';
-      return await me.setProfile(about: value) ? null : 'try again in a moment';
+      return await me.setProfile(about: value) ? null : 'please try again in a moment';
     }
-    return 'it cannot be changed';
+    return 'this cannot be changed';
   }
 
   @override
@@ -135,6 +179,23 @@ class XprsHome implements TermTree, TermFiles {
       path.length < 2 || path.first == 'settings'
           ? const []
           : (await _wapp(path.first))?.choices(path.sublist(1)) ?? const [];
+
+  /// The wapps' commands in a folder that is no wapp's, `groups` or `msg anna
+  /// hello` as the first thing typed: the wapp is started for it when need be.
+  Map<String, TermCommand> _anywhere() => {
+        for (final o in _offers.values)
+          for (final c in o.commands.keys)
+            c: (sh, args) async => (await _wapp(o.name))?.commands[c]?.call(sh, args)
+      };
+
+  Future<TermCompletion?> _completeAnywhere(String command, String args) async {
+    for (final o in _offers.values) {
+      if (o.commands.containsKey(command)) {
+        return (await _wapp(o.name))?.options(command, args);
+      }
+    }
+    return null;
+  }
 
   Future<void> entered(TermShell sh) async {
     final at = sh.cwd.firstOrNull;
@@ -144,9 +205,9 @@ class XprsHome implements TermTree, TermFiles {
     final w = _ready[at];
     // What can be done here is the wapp's to say.
     sh
-      ..extra = w?.commands ?? const {}
-      ..extraHelp = w?.help ?? const {}
-      ..options = w?.options;
+      ..extra = w?.commands ?? _anywhere()
+      ..extraHelp = w?.help ?? {for (final o in _offers.values) ...o.commands}
+      ..options = w?.options ?? _completeAnywhere;
     sh.talk = null;
     await w?.entered(sh.cwd.sublist(1));
     sh.talk = w?.talk;

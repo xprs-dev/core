@@ -70,8 +70,12 @@ class TermTalk {
       required this.bare,
       required this.say,
       required this.list,
+      this.timed = const {},
       this.complete});
   final String prompt;
+
+  /// Those of [bare] that a time must follow, for the help.
+  final Set<String> timed;
 
   /// Commands that need no `/`, each with the form of what follows it.
   final Map<String, RegExp> bare;
@@ -379,7 +383,7 @@ class TermShell {
       if (l.startsWith('/') && !l.startsWith('//')) {
         // Never said by mistake: a command nobody knows is told, not posted.
         if (!_isCommand(word.substring(1))) {
-          return bad('$word: no such command. /help lists them; // writes a line that begins with /');
+          return bad('$word: Unknown command. Type /help to see all commands. Type // to write a line that begins with /');
         }
         l = l.substring(1);
       } else {
@@ -426,7 +430,7 @@ class TermShell {
     }
     final x = extra[cmd];
     if (x != null) return x(this, args);
-    bad('$cmd: command not found (try help)');
+    bad('$cmd: Unknown command. Type help to see all commands.');
   }
 
   /// The examples in a line of help: `like 13:23:59` in green and yellow.
@@ -448,16 +452,16 @@ class TermShell {
       }
     }
 
-    part('Moving around: every feature is a folder', const {
-      'ls': 'what is here; ls *radio* only some',
-      'cd': 'cd chat goes in, cd .. back, cd / to the top, cd - to the last one',
+    part('Moving around. Every feature is a folder.', const {
+      'ls': 'shows what is here. ls *radio* shows only matching names.',
+      'cd': 'cd chat opens a folder. cd .. goes back. cd / goes to the top. cd - returns to the last folder.',
     });
     if (talk != null) {
       say('${paint(cyan, 'This is a room')}\n');
       for (final t in [
-        'What you write is said here when you press Enter. New messages appear by themselves.',
-        'ls shows the last ones, ls -100 a hundred, ls *radio* those with that word. cd .. leaves.',
-        'Other commands begin with a slash: /help. ${talk!.bare.keys.join(', ')} work without it when a time follows.',
+        'Write your message and press Enter to send it. New messages appear by themselves.',
+        'ls shows the latest messages. ls -100 shows one hundred. ls *radio* shows those with that word. cd .. leaves the room.',
+        'Other commands begin with a slash. Type /help to see them. These also work without the slash when a time follows: ${talk!.timed.join(' ')}',
       ]) {
         var l = wrap(t, 2);
         for (final c in ['ls', 'cd', '/help', ...talk!.bare.keys]) {
@@ -468,16 +472,17 @@ class TermShell {
     }
     part(talk == null ? 'Here' : 'Commands here', extraHelp);
     part('Settings', const {
-      'cat': 'cat /settings/name: what it says',
-      'set': 'set /settings/name Anna: change it',
+      'cat': 'cat /settings/name shows the value.',
+      'set': 'set /settings/name Anna changes the value.',
     });
-    part('And', const {
-      'clear': 'an empty screen',
-      'history': 'what you typed',
-      'whoami': 'your callsign; pwd says where you are',
-      'exit': 'leave (or Ctrl-D)',
+    part('Other commands', const {
+      'clear': 'clears the screen.',
+      'history': 'shows what you typed before.',
+      'whoami': 'shows your callsign.',
+      'pwd': 'shows where you are.',
+      'exit': 'closes the connection. Ctrl-D does the same.',
     });
-    say('${paint(yellow, 'Tab')} ${wrap('completes names, options and commands.', 4)}\n'
+    say('${paint(yellow, 'Tab')} ${wrap('completes names and commands.', 4)}\n'
         '${paint(yellow, 'Up')} ${wrap('brings back what you typed.', 3)}\n');
   }
 
@@ -533,7 +538,7 @@ class TermShell {
 
   Future<void> _cat(List<String> args) async {
     final t = tree;
-    if (args.isEmpty) return bad('cat: which file?');
+    if (args.isEmpty) return bad('cat: Please name a file.');
     for (final a in args) {
       final v = t is TermFiles ? await (t as TermFiles).readFile(await _asNamed(resolve(a))) : null;
       v == null ? bad('cat: $a: No such file') : say('${v.isEmpty ? paint(dim, '(empty)') : v}\n');
@@ -543,7 +548,7 @@ class TermShell {
   /// `set name Max Mustermann`; without a value it is asked for.
   Future<void> _set(List<String> args) async {
     final t = tree;
-    if (args.isEmpty) return bad('set: which file? For example: set name Max');
+    if (args.isEmpty) return bad('set: Please name a setting. Example: set name Max');
     final path = await _asNamed(resolve(args.first));
     final was = t is TermFiles ? await (t as TermFiles).readFile(path) : null;
     if (was == null) return bad('set: ${args.first}: No such file');

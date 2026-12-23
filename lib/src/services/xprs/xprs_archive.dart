@@ -3245,14 +3245,19 @@ class XprsArchive {
       // An open group's talk (7.3) is nobody's mail: asked for by its name,
       // it is served like a room's. Only a group NAME opens this -- a
       // person's callsign in only: must never let their mail through.
-      final og = (only ?? '').trim().toUpperCase();
-      final open = og.isNotEmpty && xprsAddressKind(og) == 'open';
+      // A wapp names the group in [to] instead.
+      final open = {
+        for (final g in [?only, ...?to])
+          if (g.trim().toUpperCase() case final og
+              when og.isNotEmpty && xprsAddressKind(og) == 'open')
+            og
+      };
       where.write(" AND (toc = '' OR toc = ? OR fromc = ? "
-          "OR (toc >= 'X5' AND toc < 'X6')${open ? ' OR toc = ?' : ''})");
+          "OR (toc >= 'X5' AND toc < 'X6')${' OR toc = ?' * open.length})");
       args
         ..add(a)
-        ..add(a);
-      if (open) args.add(og);
+        ..add(a)
+        ..addAll(open);
     }
     if (fromKind != null) {
       final prefix = xprsKindPrefix(fromKind);

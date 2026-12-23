@@ -57,47 +57,45 @@ class TermWelcome {
           _p(many ? '1;38;5;${_sky[i]}' : TermShell.cyan, _art[i]),
         '',
         ' ${_p(TermShell.yellow, station.isEmpty ? 'XPRS' : station)}',
-        ' ${_w('An open network of messages, over the internet, Wi-Fi, Bluetooth and radio.')}',
+        ' ${_w('An open network for messages. It works over internet / Wi-Fi / Bluetooth / radio.')}',
         _rule(),
         '',
       ].join('\n');
 
   /// For somebody new, before anything is asked of them.
+  /// No example callsign here: it reads as the one they were given. How to
+  /// come back is said with their own, once they have it ([identity]).
   String newcomer({int here = 0}) => [
         banner(),
-        ' ${_p(TermShell.green, 'Hello, and welcome!')}',
+        ' ${_p(TermShell.green, 'Welcome to XPRS!')}',
         '',
-        ' ${_w('Here you can chat with people who are on a phone, on the web, on a radio, or in a terminal like you.')}',
+        ' ${_w('Here you can chat with people everywhere. Some use a phone or the web. Others use a radio or a terminal like you.')}',
         '',
-        ' ${_w('There is nothing to sign up for. You get a callsign and a key of your own, and that is all it takes.')}',
+        ' ${_w('You do not need to sign up. You receive your own callsign and your own key.')}',
         '',
         if (here > 0) ...[
-          ' ${_w(here == 1 ? 'One person is in the terminal now.' : '$here people are in the terminal now.')}',
+          ' ${_w(here == 1 ? 'One person is using the terminal now.' : '$here people are using the terminal now.')}',
           '',
         ],
-        ' ${TermShell.wrapTo('Been here before? Leave with Ctrl-C and come back with your callsign:', 1, width)}',
-        '',
-        '   ${_p(TermShell.green, 'ssh')} ${_p(TermShell.cyan, 'x1abcd')}@$station',
-        '',
         '',
       ].join('\n');
 
   /// The identity made for them.
   String identity(String callsign, String nsec, String command) => [
         '',
-        ' This is you now:',
+        ' This is your new identity:',
         '',
         '   Callsign   ${_p(TermShell.green, callsign)}',
         '   Key        ${_p(TermShell.yellow, nsec)}',
         '',
         ' ${_p(TermShell.yellow, 'SAVE THE KEY NOW.')} '
-            '${TermShell.wrapTo('It is shown only this once and is not kept here. Whoever has it is you, and nobody can give it back to you.', 1, width, first: 19)}',
+            '${TermShell.wrapTo('It is shown only once and we do not keep a copy. Anyone who has it can write in your name. Nobody can recover it for you.', 1, width, first: 19)}',
         '',
-        ' ${_w('To come back later, type')}',
+        ' ${_w('To come back later type this command:')}',
         '',
         '   ${_p(TermShell.green, command)}',
         '',
-        ' ${_w('and paste the key when it asks for the password. The same key works in the XPRS app (Import nsec).')}',
+        ' ${_w('Paste the key when you are asked for the password. The same key also works in the XPRS app under Import nsec.')}',
         '',
         '',
       ].join('\n');
@@ -105,17 +103,19 @@ class TermWelcome {
   /// For somebody who is in.
   String inside({required String name, required bool back, required String first}) => [
         if (back) banner(),
-        ' ${_p(TermShell.green, back ? 'Welcome back, $name!' : 'You are in, $name.')}',
+        ' ${_p(TermShell.green, back ? 'Welcome back $name!' : 'You are now inside the platform as $name.')}',
         '',
         for (final (c, what) in [
-          if (first.isNotEmpty) ('cd $first', 'go in and talk'),
-          ('ls', 'see what is here'),
+          if (first.isNotEmpty) ('cd $first', 'start talking'),
+          ('groups', 'show the most active groups'),
+          ('msg anna hi', 'write to one person'),
+          ('ls', 'show what is here'),
           ('cd settings', 'choose your name'),
-          ('help', 'everything else'),
+          ('help', 'show all commands'),
         ])
           '   ${_p(TermShell.green, c.padRight(13))}$what',
         '',
-        ' The ${_p(TermShell.yellow, 'Tab')} key finishes names for you.',
+        ' The ${_p(TermShell.yellow, 'Tab')} key completes names for you.',
         '',
         '',
       ].join('\n');

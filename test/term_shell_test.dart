@@ -122,7 +122,7 @@ void main() {
   });
 
   test('unknown commands, pwd, whoami, exit', () async {
-    expect(await run('frob'), 'frob: command not found (try help)\n');
+    expect(await run('frob'), 'frob: Unknown command. Type help to see all commands.\n');
     await run('cd chat');
     expect(await run('pwd'), '/chat\n');
     expect(await run('whoami'), 'x1watt\n');

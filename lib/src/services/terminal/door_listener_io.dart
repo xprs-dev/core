@@ -98,7 +98,7 @@ class DoorListener {
       final quiet = DateTime.now().millisecondsSinceEpoch - c.lastTypedMs;
       final left = idle.inMilliseconds - quiet;
       if (left <= 0) {
-        c.sendAway('Closed: nothing typed for ${idle.inMinutes} minutes.');
+        c.sendAway('Connection closed after ${idle.inMinutes} minutes without typing.');
       } else {
         deadline = Timer(Duration(milliseconds: left), idleDue);
       }

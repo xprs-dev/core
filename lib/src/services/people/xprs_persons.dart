@@ -58,6 +58,9 @@ class XprsPerson {
   /// A row for a wapp of theirs, on [topic] (`xprs.message`, `xprs.reaction`).
   void Function(String topic, Map<String, dynamic> row)? onEvent;
 
+  /// Somebody wrote to them while nothing here shows it ([onEvent] is null).
+  void Function(String from)? onMail;
+
   /// Why something they said did not go out.
   void Function(String why)? onNotice;
 
@@ -124,7 +127,7 @@ class XprsPerson {
     }
     final words = f('text').isNotEmpty && f('react').isEmpty && f('withdraw').isEmpty;
     if (words && wait > 0) {
-      onNotice?.call('One message a minute. Try again in $wait s.');
+      onNotice?.call('You can send one message per minute. Please wait $wait seconds.');
       return XprsSendOutcome.malformed;
     }
     final want = (j['want'] as num?)?.toInt() ?? 0;
@@ -151,7 +154,7 @@ class XprsPerson {
   Future<bool> _air(List<String> wires) async {
     final a = _api;
     if (a == null) {
-      onNotice?.call('Not sent: this station takes no messages.');
+      onNotice?.call('Your message was not sent. This server takes no messages.');
       return false;
     }
     for (final w in wires) {
@@ -159,7 +162,7 @@ class XprsPerson {
           'POST', '/api/xprs/send', const {}, jsonEncode({'wire': w}),
           peer: _peer);
       if (r.status >= 300) {
-        onNotice?.call('Not sent: ${r.json['error'] ?? r.status}');
+        onNotice?.call('Your message was not sent: ${r.json['error'] ?? r.status}');
         return false;
       }
     }
@@ -224,9 +227,22 @@ class XprsPerson {
         XprsGroupRead.instance.isPublic(g);
   }
 
-  List<Map<String, dynamic>> history(String ask) => xprsWappRows([
-        for (final r in XprsHistoryAsk.parse(ask).rows(reader: call))
-          if (XprsPacket.parse('${r['wire'] ?? ''}') case final p? when mayRead(p)) r
+  List<Map<String, dynamic>> history(String ask) {
+    final q = XprsHistoryAsk.parse(ask);
+    // A group they open is read as a visitor of the page reads it: one this
+    // station never kept is fetched from who holds it.
+    for (final g in q.to ?? const <String>[]) {
+      if (g.startsWith('X5') || xprsIsOpenGroupName(g)) _api?.onGroupRead?.call(g);
+    }
+    return _readable(q);
+  }
+
+  List<Map<String, dynamic>> _readable(XprsHistoryAsk q) => xprsWappRows([
+        for (final r in q.rows(reader: call))
+          if (XprsPacket.parse('${r['wire'] ?? ''}') case final p? when mayRead(p))
+            // `own` in the archive is this station's; here it is this person's.
+            // A bot of the server was read as the reader's own words.
+            {...r, 'own': NostrCrypto.bareCallsign(p['f'] ?? '').toUpperCase() == call}
       ]);
 
   List<Map<String, dynamic>> groups() {
@@ -296,6 +312,7 @@ class XprsPerson {
       return;
     }
     if (mine && !replay) return; // their wapp drew it as it was said
+    if (onEvent == null && !mine && !replay && !p.has('edit') && !p.has('remove')) onMail?.call(from);
     onEvent?.call('xprs.message', {
       'id': xprsIdentifier(whole),
       'type': 'message',

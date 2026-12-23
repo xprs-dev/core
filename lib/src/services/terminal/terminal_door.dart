@@ -124,7 +124,7 @@ class TerminalDoor {
     final maker = newcomers();
     // Without a terminal nobody would read the key, so none is made.
     if (maker == null || s.command != null || s.term.isEmpty) {
-      say('To use XPRS open a terminal here, without a command.\n');
+      say('To use XPRS open a terminal here. Commands cannot be sent directly.\n');
       return s.close(1);
     }
     final look = _look(s);
@@ -136,8 +136,8 @@ class TerminalDoor {
     wait = TermLine(
       write: s.writeText,
       prompt: () => look.press(me == null
-          ? 'to come in. '
-          : 'once you have saved the key. '),
+          ? 'to continue. '
+          : 'after you saved the key. '),
       onEnd: s.close,
       onGiveUp: s.close,
       onLine: (_) async {

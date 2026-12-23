@@ -25,16 +25,26 @@ abstract class TextWapp {
   /// What it sends to its screen (`ui.*`, `notify`), as it sends it.
   void Function(Map<String, dynamic> msg)? onMessage;
 
-  /// A command from the person; taken before this returns.
-  void send(Map<String, dynamic> command);
+  /// A command from the person; done when the wapp has acted on it. What it
+  /// says while it does goes to [onMessage], where one is given.
+  Future<void> send(Map<String, dynamic> command,
+      {void Function(Map<String, dynamic> msg)? onMessage});
+
+  /// It is gone without having been closed (its process hung or crashed): the
+  /// host may open it again.
+  void Function(String why)? onEnd;
 
   void close();
 }
 
 /// A wapp a host offers in its terminal, opened when somebody goes in.
 class TextWappOffer {
-  const TextWappOffer(this.name, this.info, this.open);
+  const TextWappOffer(this.name, this.info, this.open, {this.commands = const {}});
   final String name;
   final String info;
   final Future<TextWapp> Function() open;
+
+  /// Its commands that need no room, with a line of help each: they work from
+  /// anywhere in the terminal.
+  final Map<String, String> commands;
 }
