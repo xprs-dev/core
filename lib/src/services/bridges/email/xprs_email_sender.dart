@@ -164,6 +164,8 @@ class XprsEmailSender {
     }
     await _writeWaiting(w);
     _armAgain(fresh: true);
+    // Written and handed over: the writer is told it waits for the server.
+    CoreState.instance.changed(CoreState.email);
   }
 
   /// A verified receipt [state] for [id] from [by]: the mail is out when it
@@ -173,9 +175,24 @@ class XprsEmailSender {
     final w = _readWaiting();
     final from = by.trim().toUpperCase();
     final n = w.length;
-    w.removeWhere((e) => e['id'] == id && e['gw'] == from);
+    final out = <String>[];
+    w.removeWhere((e) {
+      final hit = e['id'] == id && e['gw'] == from;
+      if (hit && '${e['as'] ?? ''}'.isNotEmpty) out.add('${e['as']}');
+      return hit;
+    });
     if (w.length == n) return;
     unawaited(_writeWaiting(w));
+    // The writer is told: kept until the mail client takes it ([standing]).
+    if (out.isNotEmpty) {
+      final done = _read(_sentKey)
+        ..addAll([for (final as in out) {'id': as, 'ms': nowMs()}]);
+      while (done.length > waitingMax) {
+        done.removeAt(0);
+      }
+      unawaited(_write(_sentKey, done));
+      CoreState.instance.changed(CoreState.email);
+    }
     if (w.isEmpty) {
       _againTimer?.cancel();
       _againTimer = null;
@@ -214,6 +231,27 @@ class XprsEmailSender {
     }
     unawaited(_write(_unsentKey, u));
     CoreState.instance.changed(CoreState.email);
+  }
+
+  static const String _sentKey = 'email.out.sent';
+
+  /// Where the mails handed over stand, each named as its writer knows it:
+  /// `writing` (being written and sealed), `waiting` (handed over, the
+  /// server has not said it is out), `near` (the server is in reach now),
+  /// and `sent` as `{id, ms}`, the ones the server said are out, until
+  /// [clearSent]. A mail that will not go is in [unsent].
+  Map<String, Object?> standing() => {
+        'writing': [for (final j in _read(_jobsKey)) '${j['id']}'],
+        'waiting': [
+          for (final e in _readWaiting())
+            if ('${e['as'] ?? ''}'.isNotEmpty) '${e['as']}'
+        ],
+        'near': reaches(XprsEmailBridge.instance.gateway),
+        'sent': _read(_sentKey),
+      };
+
+  void clearSent() {
+    if (_read(_sentKey).isNotEmpty) unawaited(_write(_sentKey, const []));
   }
 
   /// The mails that did not go, as `{id, why}`, until [clearUnsent].

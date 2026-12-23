@@ -578,6 +578,32 @@ void main() {
     expect(s.unsent, isEmpty);
   });
 
+  test('the writer can ask where each mail stands, and is told when it is out',
+      () async {
+    final store = MemoryKeyValueStore();
+    final s = XprsEmailSender.instance
+      ..kv = (() => store)
+      ..nowMs = (() => 5000)
+      ..reaches = ((_) => false)
+      ..handAgain = (gw, w) async => true;
+    final wire =
+        't:message f:X1ME d:c@example.org ts:2026-12-23_10:00:00 relay:$gwCall m:hi';
+    await s.keepWaiting(wire, gwCall, as: 'mine');
+    expect(s.standing()['waiting'], ['mine']);
+    expect(s.standing()['near'], isFalse);
+    expect(s.standing()['sent'], isEmpty);
+    s.confirm(xprsIdentifier(XprsPacket.parse(wire)!), gwCall);
+    await pumpEventQueue();
+    expect(s.standing()['waiting'], isEmpty);
+    expect(s.standing()['sent'], [
+      {'id': 'mine', 'ms': 5000}
+    ]);
+    s.clearSent();
+    await pumpEventQueue();
+    expect(s.standing()['sent'], isEmpty);
+    s.confirm('nothing', gwCall);
+  });
+
   test('an unconfirmed mail is handed over again after a pause, then not',
       () async {
     final store = MemoryKeyValueStore();
