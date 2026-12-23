@@ -516,6 +516,65 @@ class XprsCatchup {
     if (_selfCallsign.isNotEmpty) unawaited(tick(_selfCallsign));
   }
 
+  // ── E-mail (architecture.md 4, "E-mail is asked for") ────────────────────
+  //
+  // The gateway keeps the notices and pushes nothing. This device asks it
+  // `cmd:history only:x1abcd@xprs.chat kind:message since:<the newest it has>`:
+  // at start, when an uplink comes up, when a mail client is opened
+  // ([askMail]), and on the followed pace between. One gateway, one ask.
+
+  /// The gateway of this person's e-mail and their address there, or null
+  /// (receiving is off). Set by MeshService.
+  ({String gateway, String address})? Function()? emailBox;
+  static const String mailTarget = 'mail:';
+  static const Duration mailFirstWindow = Duration(days: 30);
+
+  /// Someone opening and closing a mail client asks this often at most.
+  static const Duration mailAskGap = Duration(seconds: 15);
+  int _mailAskedMs = 0;
+
+  /// The newest notice of the window being fetched, by the clock of the
+  /// gateway. It becomes the mark when the window is closed: a page that
+  /// was lost on the way is asked again.
+  int _mailNewestMs = 0;
+
+  /// The first ask of a run, and one a day, reach back at least this far: a
+  /// notice lost inside an answered page is older than the mark, and nothing
+  /// else would ever ask for it.
+  static const Duration mailDeep = Duration(days: 2);
+  int _mailDeepAtMs = 0;
+  bool _mailDeepAsk = false;
+
+  /// Asks in a row nobody answered: the first three are repeated after a
+  /// minute, then the ordinary pace (silence is evidence about the path).
+  int _mailTries = 0;
+
+  String _mailMarkKey(String gateway) => 'mail@$gateway@$_mailSelf';
+
+  /// Whose mail is being asked for.
+  String _mailSelf = '';
+
+  /// Ask for new e-mail now: a mail client was opened, or the internet is
+  /// back.
+  void askMail() {
+    final now = nowMs();
+    if (now - _mailAskedMs < mailAskGap.inMilliseconds) return;
+    _mailAskedMs = now;
+    _urgent.add(mailTarget);
+    _followAskedAtMs.remove(_fk(mailTarget, ''));
+    if (_selfCallsign.isNotEmpty) unawaited(tick(_selfCallsign));
+  }
+
+  Future<void> _pullMail(String self, int now, PreferencesService prefs) async {
+    final g = _base(emailBox?.call()?.gateway ?? '');
+    if (g.isEmpty || g == _base(self) || DeviceIdentity.instance.isDevice(g)) {
+      _urgent.remove(mailTarget);
+      return;
+    }
+    _mailSelf = _base(self);
+    await _pullFollowed(self, [g], now, prefs, mail: true);
+  }
+
   void pokeFor(String archiver) {
     final base = _base(archiver);
     if (base.isEmpty) return;
@@ -760,6 +819,7 @@ class XprsCatchup {
     _followLastResume.clear();
     _groupMark.clear();
     _namesAnswered.clear();
+    _mailAskedMs = _mailNewestMs = _mailDeepAtMs = _mailTries = 0;
     _urgent.clear();
     _urgentPaging.clear();
     _openedAtMs.clear();
@@ -874,10 +934,13 @@ class XprsCatchup {
   /// polling with the screen off. Enforces its own period.
   Future<void> tick(String selfCallsign) async {
     final prefs = PreferencesService.instanceSync;
-    if (prefs == null || !prefs.xprsCatchup) return;
-    if (selfCallsign.isEmpty) return;
-
+    if (prefs == null || selfCallsign.isEmpty) return;
     final now = nowMs();
+    if (!prefs.xprsCatchup) {
+      // No conversations fetched, by choice. E-mail has no other way in.
+      await _pullMail(selfCallsign, now, prefs);
+      return;
+    }
 
     // A fresh install has no hole: start keeping from now (12.10.1 rule 2).
     if (prefs.xprsCatchupWatermark == 0) {
@@ -1007,6 +1070,8 @@ class XprsCatchup {
     // answer in a second, a named archiver across the internet may take the
     // whole in-flight grace, so for them the near ones go first.
     final near = [for (final s in fresh) _base(s.callsign)];
+    // First: one small ask of one station, and somebody may be waiting.
+    await _pullMail(selfCallsign, now, prefs);
     await _pullFollowed(
         selfCallsign,
         (_urgent.isEmpty
@@ -1593,6 +1658,15 @@ class XprsCatchup {
     final now = nowMs();
     if (now - f.atMs > _inFlightGrace.inMilliseconds) return;
     final ts = xprsParseTs(p['ts']);
+    if (f.followStation == mailTarget) {
+      if (ts != null &&
+          xprsIsEmailNotice(p) &&
+          _base(p['d'] ?? '') == _mailSelf) {
+        followRows++;
+        if (ts > _mailNewestMs) _mailNewestMs = ts;
+      }
+      return;
+    }
     if (ts == null || now - ts < _replayAge.inMilliseconds) return;
     final w = f.window;
     if (w != null) {
@@ -1821,7 +1895,8 @@ class XprsCatchup {
   static bool _isKind(String target) => target.startsWith(_kindTarget);
 
   Future<void> _pullFollowed(String self, List<String> archivers, int now,
-      PreferencesService prefs, {bool groups = false, bool names = false}) async {
+      PreferencesService prefs,
+      {bool groups = false, bool names = false, bool mail = false}) async {
     archivers = oneNameEach(archivers);
     // The closed groups we are in, and those that name us in an act not
     // confirmed here yet (an invitation, a handover): their witnesses hold
@@ -1832,7 +1907,9 @@ class XprsCatchup {
             ...XprsGroups.instance.namingGroups(_base(self)),
           ]
         : const <String>[];
-    final followed = names
+    final followed = mail
+        ? const <String>[mailTarget]
+        : names
         ? const <String>[namesTarget]
         : groups
         ? <String>{
@@ -1862,7 +1939,7 @@ class XprsCatchup {
     // 2026-12-10).
     final holders = groups ? _holdersOf(followed, self) : const <String, Set<String>>{};
     final siblings = XprsOwnDevices.instance.siblings;
-    if (!groups && !names && siblings.isNotEmpty) {
+    if (!groups && !names && !mail && siblings.isNotEmpty) {
       archivers = oneNameEach([...archivers, ...siblings]);
     }
     final chosen = archivers.toSet();
@@ -1935,7 +2012,9 @@ class XprsCatchup {
                   now - (_followAskedAtMs[_fk(c, a)] ?? 0) >=
                       (names && _namesAnswered.contains(_fk(c, a))
                           ? namesEvery.inMilliseconds
-                          : followEvery)))
+                          : mail && _mailTries > 0 && _mailTries < 4
+                              ? 60000
+                              : followEvery)))
             c
       ]..sort((x, y) => (_followAskedAtMs[_fk(x, a)] ?? 0)
           .compareTo(_followAskedAtMs[_fk(y, a)] ?? 0));
@@ -1984,12 +2063,19 @@ class XprsCatchup {
     final group = kind == null && _isGroup(station);
     final me = kind == null && _isSelf(station, self);
     final names = station == namesTarget;
+    final mail = station == mailTarget;
     final k = _fk(station, archiver);
+    final mailMark = mail
+        ? PreferencesService.instanceSync?.xprsCatchupMarks[
+            _mailMarkKey(archiver)]
+        : null;
     final namesMark = names
         ? PreferencesService.instanceSync?.xprsCatchupMarks[
             _namesMarkKey(archiver)]
         : null;
-    final held = names
+    final held = mail
+        ? (mailMark == null ? null : mailMark * 1000)
+        : names
         ? (namesMark == null ? null : namesMark * 1000)
         : group || me
             ? _groupMark[k]
@@ -1999,13 +2085,20 @@ class XprsCatchup {
     // Names reach back as far as [namesFirstWindow]: 12.10.1 rule 4's week is
     // for conversation, and this is the deliberate fetch it leaves room for.
     final floorMs = now -
-        (names ? namesFirstWindow : maxWindow).inMilliseconds;
+        (names
+                ? namesFirstWindow
+                : mail
+                    ? mailFirstWindow
+                    : maxWindow)
+            .inMilliseconds;
     // A type never fetched reaches back the whole background window: what
     // was announced this week is what a person opening the wapp wants.
     var sinceMs = held ??
         now -
             (names
                     ? namesFirstWindow
+                    : mail
+                    ? mailFirstWindow
                     : kind != null || group
                         ? maxWindow
                         : followFirstWindow)
@@ -2022,6 +2115,10 @@ class XprsCatchup {
     // ago is still it): never asked before of this archiver, all of them.
     if (me && held == null) sinceMs = now - selfFirstWindow.inMilliseconds;
     if (sinceMs < floorMs && !opened && !me) sinceMs = floorMs;
+    if (mail && now - _mailDeepAtMs >= const Duration(days: 1).inMilliseconds) {
+      _mailDeepAsk = true;
+      sinceMs = math.min(sinceMs, now - mailDeep.inMilliseconds);
+    }
     final untilMs = _followResume[k];
     // A group's roster, asked whole now and then (XprsHistoryServer
     // rosterFreshLook): the acts alone, a week back, unmarked and unpaged.
@@ -2043,7 +2140,7 @@ class XprsCatchup {
     // the device (XPRS.md 12).
     // The person's own words and mail are asked as the person: their mail
     // is served to its addressee only (12.1).
-    final asker = group || me ? self : DeviceIdentity.instance.asker(self);
+    final asker = group || me || mail ? self : DeviceIdentity.instance.asker(self);
     final p = XprsPacket.of({
       't': 'command',
       'f': asker,
@@ -2053,13 +2150,15 @@ class XprsCatchup {
       // The person: everything they said or were sent (no `kind:`).
       'kind': me
           ? null
+          : mail
+          ? 'message'
           : kind ??
               (roster
                   ? 'identity,moderate'
                   : group
                       ? _groupKinds
                       : 'identity,observation'),
-      'only': kind != null ? null : station,
+      'only': mail ? emailBox?.call()?.address : kind != null ? null : station,
       'since': _ts(sinceMs),
       'until': untilMs == null ? null : _ts(untilMs),
     });
@@ -2076,6 +2175,8 @@ class XprsCatchup {
         group && !roster && (_looking(station, now) || _urgentPaging.contains(k)),
         roster);
     if (names) _namesAnswered.remove(k);
+    if (mail) _mailTries++;
+    if (mail && untilMs == null) _mailNewestMs = 0;
     _followAskedAtMs[k] = now;
     _followArchiverAtMs[archiver] = now;
     _flight = _Flight(archiver, now,
@@ -2102,6 +2203,7 @@ class XprsCatchup {
     _land(ask.archiver);
     final k = _fk(ask.station, ask.archiver);
     if (ask.station == namesTarget) _namesAnswered.add(k);
+    if (ask.station == mailTarget) _mailTries = 0;
     // The roster rode the first page whole; the talk is the other asks'.
     if (ask.roster) return;
     if (code == 206) {
@@ -2134,6 +2236,13 @@ class XprsCatchup {
       _groupMark[k] = ask.atMs;
     }
     final prefs = PreferencesService.instanceSync;
+    if (ask.station == mailTarget && _mailDeepAsk) {
+      _mailDeepAsk = false;
+      _mailDeepAtMs = nowMs();
+    }
+    if (ask.station == mailTarget && prefs != null && _mailNewestMs > 0) {
+      _setMark(_mailMarkKey(ask.archiver), _mailNewestMs ~/ 1000, prefs);
+    }
     if (ask.station == namesTarget && ask.atMs > 0 && prefs != null) {
       _setMark(_namesMarkKey(ask.archiver), ask.atMs ~/ 1000, prefs);
     }

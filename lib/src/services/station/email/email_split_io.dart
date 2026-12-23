@@ -85,7 +85,6 @@ Future<EmailPrepared> emailPrepareFile({
     final head = emailHead(
       from: from,
       to: r.callsign,
-      date: emailParseDate(top['date']),
       messageId: top['message-id'] ?? '',
       fallbackId: split.digest,
       nowMs: nowMs,

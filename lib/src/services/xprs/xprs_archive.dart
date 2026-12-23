@@ -3033,6 +3033,7 @@ class XprsArchive {
     /// the group's own business (10.9.3). Anybody else's mail is held for its
     /// addressee and "never offered to a third party".
     String? mailFor,
+    bool fromEmail = false,
     /// Only what these people said or were sent (12.9.9): rows whose author
     /// or addressee is one of them. What a person's other holder is served.
     /// At most 500 callsigns; more selects nothing.
@@ -3068,6 +3069,7 @@ class XprsArchive {
         from: from,
         fromKind: fromKind,
         mailFor: mailFor,
+        fromEmail: fromEmail,
         about: about,
         room: room,
         id: id);
@@ -3096,6 +3098,7 @@ class XprsArchive {
     String? from,
     XprsKind? fromKind,
     String? mailFor,
+    bool fromEmail = false,
     Set<String>? about,
     String? room,
     String? id,
@@ -3118,6 +3121,7 @@ class XprsArchive {
         rankFor == null &&
         fromKind == null &&
         mailFor == null &&
+        !fromEmail &&
         about == null &&
         (from == null || from.trim().isEmpty) &&
         to != null &&
@@ -3176,6 +3180,11 @@ class XprsArchive {
       }
     }
     if (ownOnly) where.write(' AND own = 1');
+    // Written by an e-mail address: the `@` in `f:`, which stands before
+    // `d:` (the column holds a callsign, cut at a dash).
+    if (fromEmail) {
+      where.write(" AND instr(substr(wire, 1, instr(wire, ' d:')), '@') > 0");
+    }
     if (from != null && from.trim().isNotEmpty) {
       where.write(' AND fromc = ?');
       args.add(_base(from));

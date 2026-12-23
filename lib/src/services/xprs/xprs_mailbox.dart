@@ -39,7 +39,7 @@
  */
 library;
 
-import 'xprs_presence.dart' show xprsIsEmailDest;
+import 'xprs_presence.dart' show xprsIsEmailDest, xprsIsEmailNotice;
 import 'dart:async';
 
 import '../log_service.dart';
@@ -307,6 +307,8 @@ class XprsMailbox {
   }
 
   static bool worthKeeping(XprsPacket p) {
+    // The devices of the person ask the gateway for it (architecture.md 4).
+    if (xprsIsEmailNotice(p)) return false;
     if (p.type == 'command') {
       final cmd = p['cmd'];
       if (p.has('x') || (cmd != 'history' && cmd != 'file')) return false;
@@ -743,45 +745,11 @@ class XprsMailbox {
       return await _sweepHeld(max: max);
     } finally {
       _sweeping = false;
-      _sweepAsked();
     }
   }
 
-  /// Recipients whose mail came in while a sweep was running.
-  final Set<String> _now = {};
-
-  /// Mail for [target] was just kept: hand it over now when they are in
-  /// reach, not at the next minute. The arrival is the event; what cannot be
-  /// handed over now stays for [sweepHeld].
-  Future<int> deliverNow(String target) async {
-    _now.add(target.trim().toUpperCase());
-    if (_sweeping) return 0;
-    _sweeping = true;
-    var n = 0;
-    try {
-      while (_now.isNotEmpty) {
-        final t = _now.first;
-        _now.remove(t);
-        n += await _sweepHeld(max: 8, only: t);
-      }
-    } finally {
-      _sweeping = false;
-    }
-    return n;
-  }
-
-  void _sweepAsked() {
-    if (_now.isNotEmpty) unawaited(deliverNow(_now.first));
-  }
-
-  Future<int> _sweepHeld({required int max, String? only}) async {
-    final all = held?.call() ?? const <HeldMail>[];
-    final rows = only == null
-        ? all
-        : [
-            for (final m in all)
-              if (m.target.trim().toUpperCase() == only) m
-          ];
+  Future<int> _sweepHeld({required int max}) async {
+    final rows = held?.call() ?? const <HeldMail>[];
     if (rows.isEmpty) return 0;
     final me = (selfCallsign?.call() ?? '').trim().toUpperCase();
     // One asker, one question (12.9.4, 12.10.2): of several held asks from
@@ -796,6 +764,11 @@ class XprsMailbox {
       if (hp != null && staleReceipt(hp)) {
         drop?.call(m.key);
         XprsMailboxCounters.receiptsExpired++;
+        continue;
+      }
+      // Parked by a version that pushed e-mail: its reader asks for it.
+      if (hp != null && xprsIsEmailNotice(hp)) {
+        drop?.call(m.key);
         continue;
       }
       // A held `t:result` is the answer to an ask, which gets no receipt
@@ -899,7 +872,6 @@ class XprsMailbox {
     _deposited.clear();
     _waiting.clear();
     _again.clear();
-    _now.clear();
     _waitingCount = 0;
     _sweeping = false;
     canHand = null;

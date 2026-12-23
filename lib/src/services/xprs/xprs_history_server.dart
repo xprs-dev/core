@@ -56,6 +56,7 @@ import 'xprs_station_api.dart';
 import 'xprs_publisher.dart';
 import 'xprs_same_station.dart';
 import 'xprs_sig.dart';
+import 'xprs_presence.dart' show xprsIsEmailNotice;
 import 'xprs_vocab.dart';
 import 'package:xprs_core/src/platform/core_host.dart';
 import '../../profile/device_identity.dart';
@@ -1082,6 +1083,13 @@ class XprsHistoryServer {
   /// joining a week later would have been given none of them.
   static const Duration rosterFreshLook = Duration(days: 6);
 
+  static bool _isEmailRow(Map<String, dynamic> r) {
+    final w = '${r['wire'] ?? ''}';
+    if (r['type'] != 'message' || !w.contains('@')) return false;
+    final q = XprsPacket.parse(w);
+    return q != null && xprsIsEmailNotice(q);
+  }
+
   /// One page of a `cmd:history` answer, the same on every door: what [from]
   /// may be served of the asked window, newest first, at most [size].
   ///
@@ -1102,13 +1110,36 @@ class XprsHistoryServer {
       required int now,
       required int size}) {
     final archive = XprsArchive.instance;
+    // Who writes e-mail to somebody is told to them alone, and only when
+    // their signature says it is them: the words are sealed, the address of
+    // the writer is not.
+    bool proven() =>
+        p.has('sig') &&
+        xprsVerify(p, archive.keyResolver?.call(from)) == XprsSigState.verified;
     final sinceMs = xprsParseTs(p['since']);
     final untilMs = xprsParseTs(p['until']) ?? (now + 1);
     final kinds = _kinds(p) ?? XprsArchive.kXprsTalk.toList();
     final ownOnly = !servingRoom &&
         !_fellowMember(p['only'], from, person) &&
         _ownOnlyFor(from, selfBase: selfBase);
+    // `only:x1abcd@example.org`: the e-mail kept for that address, asked by
+    // the person whose it is (architecture.md 4, "E-mail is asked for").
+    // Served by any gateway, public archive or not: it is nowhere else.
+    final mailbox = (p['only'] ?? '').trim();
+    final mailAsk = mailbox.contains('@');
+    final mine = mailAsk &&
+        mailbox.split('@').first.toUpperCase() == from &&
+        proven();
     final raw = [
+      if (mailAsk && mine)
+        ...archive.query(
+            sinceMs: sinceMs,
+            untilMs: untilMs,
+            to: [from],
+            types: const ['message'],
+            fromEmail: true,
+            limit: size + 1)
+      else if (!mailAsk)
       ...archive.query(
           sinceMs: sinceMs,
           untilMs: untilMs,
@@ -1347,6 +1378,9 @@ class XprsHistoryServer {
     // callsign. Rows filed before the lease existed (or before this archive
     // heard hub1) stay in the spool and are not handed on.
     covered.removeWhere(_notTheHolder);
+    if (covered.any(_isEmailRow) && !proven()) {
+      covered.removeWhere(_isEmailRow);
+    }
     // A hosted room's rows go to whom it is shared with and to nobody else
     // (10.10.1), whatever else the ask matched.
     if (hostedRoom != null) {

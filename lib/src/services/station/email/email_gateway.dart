@@ -88,24 +88,24 @@ class EmailPrepared {
   final bool asWords;
 }
 
-/// The envelope every packet of one mail shares. 9.11.5: dated to the
-/// minute and named by the other network own identifier ([messageId], or
-/// the mail itself when it has none), so two gateways that receive one
-/// mail write one packet.
+/// The envelope every packet of one mail shares: dated to the minute it
+/// came in, and named by the other network own identifier ([messageId], or
+/// the mail itself when it has none), by which a second copy is known.
+///
+/// The arrival, not the `Date:` of the mail: devices ask "what is new since"
+/// (architecture.md 4, "E-mail is asked for"), and a mail that spent an hour
+/// at the server of its writer would be older than the last ask and never
+/// found. The mail itself keeps its own date.
 XprsPacket emailHead({
   required String from,
   required String to,
-  required DateTime? date,
   required String messageId,
   required List<int> fallbackId,
   required int nowMs,
 }) {
   final now = DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true);
-  var when = date;
-  if (when == null || when.difference(now).abs() > const Duration(days: 2)) {
-    when = now;
-  }
-  when = DateTime.utc(when.year, when.month, when.day, when.hour, when.minute);
+  final when =
+      DateTime.utc(now.year, now.month, now.day, now.hour, now.minute);
   final id = messageId.trim();
   final zmid = 'em${emailHex(crypto.sha256
           .convert(id.isEmpty ? fallbackId : utf8.encode(id))

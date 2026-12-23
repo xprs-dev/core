@@ -1592,7 +1592,15 @@ class XprsIngest {
     // description of a shared picture, the ask for its bytes, a group act and
     // — above all — the RECEIPT that tells a sleeping sender their message
     // arrived are every bit as lost as a `t:message` when nobody holds them.
-    if (xprsIsMail(p) && toC != self && !forBot) {
+    // An e-mail notice is not carried: it is kept here, where the devices of
+    // the person ask for it (architecture.md 4, "E-mail is asked for"),
+    // protected, because this gateway is the only place it is.
+    if (xprsIsEmailNotice(p)) {
+      if (bearer == 'email') {
+        XprsArchive.instance.admit(p, bearer: bearer, tier: Tier.followed);
+        return;
+      }
+    } else if (xprsIsMail(p) && toC != self && !forBot) {
       try {
         onCarry?.call(p.encode(), toC);
       } catch (e) {

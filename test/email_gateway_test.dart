@@ -103,7 +103,7 @@ void main() {
       expect(p['t'], 'message');
       expect(p['f'], 'alice@example.org');
       expect(p['d'], 'X1ABCD');
-      expect(p['ts'], '2026-12-21_16:04:00'); // the Date:, to the minute, UTC
+      expect(p['ts'], '2026-12-21_16:05:00'); // when it came in, to the minute
       expect(p['via'], 'X3N5K5');
       expect(p['sig'], isNull); // never signed as the gateway own words
       expect(p['m'], isNull);

@@ -26,6 +26,7 @@ library;
 
 import 'package:reticulum/reticulum.dart';
 import 'xprs_callsign.dart';
+import 'xprs_packet.dart';
 
 /// What the callsign says this device is (XPRS.md 3.1).
 enum XprsKind {
@@ -225,6 +226,19 @@ String xprsDestOf(String to) {
 
 /// [dest] is an e-mail address: mail to it leaves through a gateway.
 bool xprsIsEmailDest(String dest) => xprsNetworkOf(dest) == 'email';
+
+/// The notice an e-mail gateway writes of a mail that came in: a message
+/// from an address to a callsign.
+///
+/// E-mail is PULLED (architecture.md 4, "E-mail is asked for"). The gateway
+/// keeps the notice and the mail, and the devices of the person ask it. No
+/// station carries, airs, re-airs or forwards one, and nobody answers it
+/// with a receipt: one callsign is on several devices, and nothing but a
+/// device itself knows whether it wants to read.
+bool xprsIsEmailNotice(XprsPacket p) =>
+    p.type == 'message' &&
+    (p['f'] ?? '').contains('@') &&
+    !(p['d'] ?? '').contains('@');
 
 
 /// What an ADDRESS names, for a wapp that has to file a conversation under

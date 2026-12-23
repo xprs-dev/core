@@ -37,6 +37,7 @@ import '../../../util/observable.dart';
 import '../../preferences_service.dart';
 import '../../reticulum/rns_service.dart';
 import '../../xprs/xprs_body.dart';
+import '../../xprs/xprs_catchup.dart';
 import '../../xprs/xprs_packet.dart';
 import '../../xprs/xprs_vocab.dart' show xprsVia;
 import '../../xprs/xprs_self.dart';
@@ -137,6 +138,7 @@ class XprsEmailBridge {
     _load();
     _ups = RnsService.instance.uplinkUps.listen((_) {
       if (enabled && !status.reachable) unawaited(check());
+      if (mayReceive) XprsCatchup.instance.askMail();
       // Mails the gateway has not confirmed go to it again.
       unawaited(XprsEmailSender.instance.resend());
     });

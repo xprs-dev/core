@@ -1,7 +1,6 @@
 // A held ask is handed over once, and a newer copy of the same question
 // replaces the older ones (12.9.4, 12.10.2). Mail is unchanged: it stays
 // held until a receipt.
-import 'dart:async';
 
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/xprs/xprs_mailbox.dart';
@@ -137,26 +136,14 @@ void main() {
     expect(sent, hasLength(1));
   });
 
-  test('mail that just came in goes now, to its recipient only', () async {
-    const wire = 't:message f:a@example.org d:X1ABCD ts:2026-12-22_16:21:00 '
-        'zmid:em1 x:abc via:X3PTZM';
+  test('an e-mail notice an older version parked is let go, never sent',
+      () async {
     store = [
-      HeldMail(key: 'other', target: 'X1ZZZZ', wire: wire),
-      HeldMail(key: 'mail', target: 'X1ABCD', wire: wire),
+      row('mail', 't:message f:a@example.org d:X3APDH ts:2026-12-22_16:21:00 '
+          'zmid:em1 x:abc via:X3PTZM'),
     ];
-    final to = <String>[];
-    final gate = Completer<void>();
-    XprsMailbox.instance.sendTo = (c, w) async {
-      to.add(c);
-      await gate.future;
-      return true;
-    };
-    final first = XprsMailbox.instance.deliverNow('x1abcd');
-    // One arriving meanwhile is not forgotten.
-    expect(await XprsMailbox.instance.deliverNow('X1ZZZZ'), 0);
-    gate.complete();
-    expect(await first, 2);
-    expect(to, ['X1ABCD', 'X1ZZZZ']);
-    expect(dropped, isEmpty, reason: 'mail stays held until its receipt');
+    expect(await XprsMailbox.instance.sweepHeld(), 0);
+    expect(sent, isEmpty);
+    expect(dropped, ['mail']);
   });
 }

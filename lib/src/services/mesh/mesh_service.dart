@@ -13,7 +13,7 @@
  * they are leaves: they see the street but the street can't route via them.
  */
 import '../bridges/email/xprs_email_bridge.dart';
-import '../xprs/xprs_presence.dart' show xprsIsEmailDest;
+import '../xprs/xprs_presence.dart' show xprsIsEmailDest, xprsIsEmailNotice;
 import '../../profile/iwi_profile.dart';
 import '../../profile/device_identity.dart';
 import '../xprs/xprs_checkin_point.dart';
@@ -83,7 +83,6 @@ import '../xprs/xprs_public_moderators_sync.dart';
 import '../xprs/xprs_station_policy.dart';
 import '../xprs/xprs_archiver_choice.dart';
 import '../xprs/xprs_copy_ledger.dart';
-import '../station/email/email_address.dart' show xprsIsEmailAddress;
 import '../bridges/email/xprs_email_sender.dart';
 import '../xprs/xprs_mailbox.dart';
 import '../xprs/xprs_key_handover.dart';
@@ -837,10 +836,6 @@ class MeshService {
           // not wait for the minute sweep.
           if (XprsLinePeers.instance.isConnected(target)) {
             unawaited(XprsMailbox.instance.sweepHeld());
-          } else if (xprsIsEmailAddress(author)) {
-            // An e-mail, which nobody but its gateway has: it waited up to
-            // a minute and a half for the sweep with the phone in reach.
-            unawaited(XprsMailbox.instance.deliverNow(target));
           }
         };
         // Two handlers want t:result: the history poller and the file fetch.
@@ -1011,6 +1006,13 @@ class MeshService {
         };
         // Poll every station in reach once a minute, off the native heartbeat
         // so it survives a pocket (docs/performance.md section 8.2).
+        // E-mail is asked for, of the gateway of the person's address.
+        XprsCatchup.instance.emailBox = () {
+          final e = XprsEmailBridge.instance;
+          return e.mayReceive && e.gateway.isNotEmpty && e.address.isNotEmpty
+              ? (gateway: e.gateway, address: e.address)
+              : null;
+        };
         XprsCatchup.instance.start(cs);
         final mediaArchive = MediaArchive.forDirectory(
             wappsDataStorage(prefs).getAbsolutePath(''));
@@ -3789,6 +3791,11 @@ class MeshService {
         if (XprsMailbox.staleReceipt(held)) {
           _dropHeld(m.key);
           XprsMailboxCounters.receiptsExpired++;
+          continue;
+        }
+        // Parked by a version that pushed e-mail: its reader asks for it.
+        if (xprsIsEmailNotice(held)) {
+          _dropHeld(m.key);
           continue;
         }
         final out = _relayable(wire);

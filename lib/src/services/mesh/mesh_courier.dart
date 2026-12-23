@@ -64,7 +64,7 @@ import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_body.dart';
 import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_send.dart' show XprsSend;
-import '../xprs/xprs_presence.dart' show xprsNetworkOf, xprsIsEmailDest;
+import '../xprs/xprs_presence.dart' show xprsNetworkOf, xprsIsEmailDest, xprsIsEmailNotice;
 import '../bridges/email/xprs_email_bridge.dart';
 import '../xprs/xprs_group_read.dart';
 import '../xprs/xprs_key_handover.dart';
@@ -1256,7 +1256,7 @@ class MeshCourier {
 
   void _acknowledge(XprsPacket p, String via,
       {List<String> partIds = const [], String id = ''}) {
-    if (_answeredByItsAccount(p)) return;
+    if (_answeredByItsAccount(p) || xprsIsEmailNotice(p)) return;
     final self = MeshService.instance.tableCallsign;
     // A repeat is answered with the receipt already signed for it: a
     // signature is a curve operation on the isolate that draws, and a
@@ -1382,7 +1382,12 @@ class MeshCourier {
   /// only to its holders, exactly as [_acknowledge] does for the parts of a
   /// set that just completed; a whole message gets the ordinary receipt.
   void _reacknowledge(XprsPacket p, String via, String id) {
-    if (id.isEmpty || p.type != 'message' || _answeredByItsAccount(p)) return;
+    if (id.isEmpty ||
+        p.type != 'message' ||
+        _answeredByItsAccount(p) ||
+        xprsIsEmailNotice(p)) {
+      return;
+    }
     final now = DateTime.now().millisecondsSinceEpoch;
     final last = _reAcked.remove(id);
     final n = last?.n ?? 0;
