@@ -219,6 +219,40 @@ class XprsProfiles {
     return _deco[c];
   }
 
+  /// The name another network gave [call] (a foreign callsign, 3.2, which
+  /// nobody can sign for), from the newest identity the archive keeps of it.
+  /// Read once per callsign, a miss too: a name that arrives later is the
+  /// monitor's, which is asked first (`XprsMonitor.foreignNickOf`).
+  String? keptForeignNick(String call) {
+    final c = _base(call);
+    final had = _foreignKept[c];
+    if (had != null) return had.isEmpty ? null : had;
+    if (identityRows == null && !XprsArchive.instance.ready) return null;
+    var nick = '';
+    var at = -1;
+    for (final r in (identityRows ?? _archiveRows)(c)) {
+      final p = XprsPacket.parse('${r['wire'] ?? ''}');
+      final n = (p?['nick'] ?? '').trim();
+      final ts = xprsParseTs(p?['ts']) ?? 0;
+      if (n.isEmpty || n == '-' || ts <= at) continue;
+      nick = n;
+      at = ts;
+    }
+    if (_foreignKept.length >= _maxStations) {
+      _foreignKept.remove(_foreignKept.keys.first);
+    }
+    _foreignKept[c] = nick;
+    return nick.isEmpty ? null : nick;
+  }
+
+  /// [call]'s name as another network gives it, heard now.
+  void foreignNickHeard(String call, String nick) {
+    final c = _base(call);
+    if (_foreignKept.containsKey(c)) _foreignKept[c] = nick;
+  }
+
+  final Map<String, String> _foreignKept = {};
+
   MediaRef? pictureFor(String call) => decorationFor(call)?.picture;
   String? nickFor(String call) => decorationFor(call)?.nick;
   String? aboutFor(String call) => decorationFor(call)?.about;

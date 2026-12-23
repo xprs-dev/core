@@ -1068,7 +1068,8 @@ class XprsHistoryServer {
     _airControl(selfBase, from, cmdId, lines.length > pageSize ? 206 : 200);
   }
 
-  /// The most acts of a group's record one first page carries.
+  /// The most acts of a group's record one first page carries, and the most
+  /// identities of its folders beside them.
   static const int rosterMax = 128;
 
   /// An ask reaching back this far is a fresh look at a group: its whole
@@ -1252,6 +1253,32 @@ class XprsHistoryServer {
             'wire': w,
             'own': true,
           });
+        }
+        // And who its folders are: each one's founding and its name now.
+        // A reader draws a folder once it holds these; fetched folder by
+        // folder, Embaixada's 22 took a phone six minutes to fill in
+        // (TANK2, 2026-12-23).
+        if (whole && want.contains('identity')) {
+          final groups = XprsGroups.instance;
+          var names = 0;
+          for (final f in groups.foldersUnder([onlyBase])) {
+            for (final id in groups.namedBy(f)) {
+              if (names >= rosterMax || !have.add(id)) continue;
+              final w = XprsGroupKeys.instance.actWire(f, id);
+              final q = w == null ? null : XprsPacket.parse(w);
+              final at = q == null ? null : xprsParseTs(q['ts']);
+              if (at == null || at >= untilMs) continue;
+              names++;
+              roster.add({
+                'id': id,
+                'ts': at ~/ 1000,
+                'type': 'identity',
+                'from': f,
+                'wire': w,
+                'own': true,
+              });
+            }
+          }
         }
       }
     }

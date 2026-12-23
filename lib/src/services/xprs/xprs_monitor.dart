@@ -579,7 +579,10 @@ class XprsMonitor {
     if (p.type == 'identity' && p.has('nick') &&
         xprsKindOf(from) == XprsKind.foreign) {
       final n = (p['nick'] ?? '').trim();
-      if (n.isNotEmpty) st.foreignNick = n;
+      if (n.isNotEmpty) {
+        st.foreignNick = n;
+        XprsProfiles.instance.foreignNickHeard(from, n);
+      }
     }
     // First-hand: no `via:` (nobody passed it on), composed in the last ten
     // minutes or by a station with no clock (10.7) -- a replay from an older
@@ -1174,9 +1177,17 @@ class XprsMonitor {
 
   /// The name another network gave a node of its own (a Meshtastic long
   /// name, through a gateway's unsigned `t:identity`), or null. Cheap: a
-  /// chat bubble asks it per sender.
-  String? foreignNickOf(String callsign) =>
-      _stations[callsign.trim().toUpperCase()]?.foreignNick;
+  /// chat bubble asks it per sender. Heard in this run, or kept in the
+  /// archive from an earlier one: the monitor starts empty, and a bridged
+  /// group's people were their numbers again after every start (TANK2 showed
+  /// TG1732480042 for Pete, 2026-12-23).
+  String? foreignNickOf(String callsign) {
+    final c = callsign.trim().toUpperCase();
+    final live = _stations[c]?.foreignNick;
+    if (live != null) return live;
+    if (xprsKindOf(c) != XprsKind.foreign) return null;
+    return XprsProfiles.instance.keptForeignNick(c);
+  }
 
   /// What the callsign says the station is (`user`, `station`, `device`,
   /// `foreign`), decided by the one rule in xprs_presence.dart so a wapp

@@ -2160,3 +2160,11 @@ is the read side; `ReleaseAsset.signedWire` carries the proof along.
 - **Our own acts coming back:** `XprsIngest._ownAct` hands a `t:moderate`
   under our own callsign to the roster before the echo return, on both
   lanes. Any other state of ours an archive may hand back goes there too.
+
+- `XprsGroups.namedBy(group)`: the ids of the identities that show a group
+  under its name (its founding, and the newest that named it as it is now).
+  A fresh look at a group sends them for each of its folders after the
+  roster (`XprsHistoryServer._page`), so a reader draws every folder at once.
+- `XprsMonitor.foreignNickOf(call)`: the name of a bridged person (nobody can
+  sign for one), heard in this run or kept in the archive
+  (`XprsProfiles.keptForeignNick`, one read per callsign).

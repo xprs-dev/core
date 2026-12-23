@@ -625,6 +625,22 @@ class XprsGroups {
     return nick;
   }
 
+  /// The identities that show [group] under its name: its founding (10.1),
+  /// and the newest one that gave it the name it has now. What a reader
+  /// needs to draw a folder it only knows from its group's listing.
+  List<String> namedBy(String group) {
+    final g = group.trim().toUpperCase();
+    final f = _founding[g];
+    if (f == null) return const [];
+    final nick = nickOf(g);
+    if (nick == f.nick) return [f.id];
+    _Ident? best;
+    for (final i in _idents[g] ?? const <_Ident>[]) {
+      if (i.nick == nick && (best == null || i.ts > best.ts)) best = i;
+    }
+    return [f.id, if (best != null) best.id];
+  }
+
   final Map<String, String> _nickMemo = {};
   int _nickMemoRev = -1;
 
