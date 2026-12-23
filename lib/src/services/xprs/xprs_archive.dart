@@ -240,6 +240,39 @@ class XprsArchive {
   bool _heardBy = false;
   bool _heardByBuilt = false;
 
+  /// `room_of` lists every talk row sent to nobody ([kXprsTalk], `toc = ''`)
+  /// under the chat room it belongs to (9.11: local, regional, global), so
+  /// "the newest messages of Local" is an index range. The room is a word in
+  /// the wire's header and was in no index: an ask for a room that holds
+  /// little read every undirected message in the window to find it (TANK2,
+  /// 2026-12-23: 383 to 806 ms for an empty Local room, at every start, on
+  /// the thread that draws; performance.md 8.51). Filled ONCE by the writer
+  /// thread ([_fillRoomOf]) and kept by every flush after; its index is
+  /// created last, so the index being there says the table is whole. Until
+  /// then a room ask is answered as before.
+  bool _roomList = false;
+  bool _roomListBuilt = false;
+
+  /// The rooms are listed ([_roomList]).
+  bool get roomListReady => _roomList;
+
+  /// Room asks answered from the list, for tests and `/api` checks.
+  int roomOfAsks = 0;
+
+  static const String _roomOfSql = 'CREATE TABLE IF NOT EXISTS room_of('
+      'id TEXT PRIMARY KEY, room TEXT NOT NULL, type TEXT NOT NULL, '
+      'pts INTEGER NOT NULL)';
+
+  /// REPLACE: an identifier taken over by another packet (the id collision
+  /// rule of the flush) is that packet's line.
+  static const String _roomOfSet =
+      'INSERT OR REPLACE INTO room_of(id,room,type,pts) VALUES(?,?,?,?)';
+
+  static const String _roomOfIndexSql =
+      'CREATE INDEX IF NOT EXISTS idx_room_of ON room_of(room, type, pts)';
+
+  static const List<String> _roomNames = ['local', 'regional', 'global'];
+
   /// Bumped by every [init] and [close]: a reply from the thread of a store
   /// that has since been closed is not applied to the next one.
   int _gen = 0;
@@ -393,6 +426,13 @@ class XprsArchive {
         _fillHeardBy(db);
         _heardBy = true;
       }
+      db.execute(_roomOfSql);
+      _roomList = storeExists(
+          db, "SELECT 1 FROM zx_schema WHERE name = 'idx_room_of'");
+      if (!_roomList && !offThreadWrites) {
+        _fillRoomOf(db);
+        _roomList = true;
+      }
       db.execute('''
         CREATE TABLE IF NOT EXISTS mailbox_decl(
           id    TEXT PRIMARY KEY,
@@ -498,6 +538,7 @@ class XprsArchive {
             if (!_typeIndex) _op(const ['typeIndex']);
             if (!_callTypeIndex) _op(const ['callTypeIndex']);
             if (!_heardBy) _op(const ['heardBy']);
+            if (!_roomList) _op(const ['roomOf']);
           }
         }));
       }
@@ -861,6 +902,7 @@ class XprsArchive {
       final tomb = db.prepare(
           'INSERT OR IGNORE INTO withdrawn(id,fromc,ts) VALUES(?,?,?)');
       final hears = db.prepare(_heardBySet);
+      final rooms = db.prepare(_roomOfSet);
       // Where the rows' time goes, kept only while a slice is being timed:
       // the check of the signature, the withdrawn lookups, the row itself,
       // and the one row that cost the most (its type, never its words).
@@ -970,6 +1012,12 @@ class XprsArchive {
               hears.execute([c, fromc, pts, id]);
             }
           }
+          // The room of a talk row sent to nobody, kept as it is filed.
+          if (res['heard'] == 1 &&
+              toWire.isEmpty &&
+              kXprsTalk.contains(p.type)) {
+            rooms.execute([id, _roomOf(p), p.type, pts]);
+          }
           if (_isWriter) {
             _notes
               ..add(p.type)
@@ -1017,6 +1065,7 @@ class XprsArchive {
         ins.dispose();
         tomb.dispose();
         hears.dispose();
+        rooms.dispose();
         oldTier.dispose();
         sameId.dispose();
       }
@@ -1267,6 +1316,7 @@ class XprsArchive {
     if (r['typeIndex'] == true) _typeIndex = true;
     if (r['callTypeIndex'] == true) _callTypeIndex = true;
     if (r['heardBy'] == true) _heardBy = true;
+    if (r['roomOf'] == true) _roomList = true;
     final stored = r['stored'] as List? ?? const [];
     if (stored.isNotEmpty) CoreState.instance.changed(CoreState.archive);
     final hook = onFiled;
@@ -1432,6 +1482,24 @@ class XprsArchive {
           _heardByBuilt = true;
           LogService.instance.add('XPRS archive: who each observation hears, '
               '$n of them, listed once in ${sw.elapsedMilliseconds} ms');
+        case 'roomOf':
+          final db = _db;
+          if (!_isWriter || db == null) return;
+          final sw = Stopwatch()..start();
+          final n = _fillRoomOf(db);
+          _roomListBuilt = true;
+          LogService.instance.add('XPRS archive: the room of each message, '
+              '$n of them, listed once in ${sw.elapsedMilliseconds} ms');
+        case 'roomGone':
+          // Lines whose packet is gone (a room ask met them): by key.
+          final db = _db;
+          if (db == null) return;
+          final ids = (op[1] as List).cast<String>();
+          db.transaction(() {
+            for (final id in ids) {
+              db.execute('DELETE FROM room_of WHERE id = ?', [id]);
+            }
+          });
       }
     } catch (e) {
       LogService.instance.add('XPRS archive: ${op[0]} failed: $e');
@@ -1557,6 +1625,7 @@ class XprsArchive {
       'typeIndex': _typeIndexBuilt,
       'callTypeIndex': _callTypeIndexBuilt,
       'heardBy': _heardByBuilt,
+      'roomOf': _roomListBuilt,
       'logs': logs,
       'ms': sw.elapsedMilliseconds,
       'slowest': slowest,
@@ -2314,6 +2383,18 @@ class XprsArchive {
             "AND (tier = 2 OR (own = 1 AND type = 'observation')) "
             "AND mine = 0 AND type != 'identity'",
             [now - maxAgeDays * 86400000]);
+        // The same age out of the list of rooms: a key range per room and
+        // type, never the whole list. (A line whose packet went another way
+        // is taken out when a room ask meets it.)
+        // Only once its index is there: before, the list is being made.
+        for (final room
+            in _roomList || _roomListBuilt ? _roomNames : const <String>[]) {
+          for (final t in kXprsTalk) {
+            db.execute(
+                'DELETE FROM room_of WHERE room = ? AND type = ? AND pts < ?',
+                [room, t, now - maxAgeDays * 86400000]);
+          }
+        }
         db.execute(
             'DELETE FROM mailbox_decl WHERE until IS NOT NULL AND until < ?',
             [now]);
@@ -3446,8 +3527,34 @@ class XprsArchive {
         ..add(me)
         ..add(me);
     }
+    // A ROOM, FROM THE LIST OF ROOMS: the talk sent to nobody that belongs
+    // to one room is an index range of `room_of`, each line then one row by
+    // its id. Only when nothing else narrows the ask (every other filter
+    // was applied to rows this would have to read anyway).
+    final viaRoomOf = _roomList &&
+        room != null &&
+        _roomNames.contains(room) &&
+        types != null &&
+        types.isNotEmpty &&
+        types.every(kXprsTalk.contains) &&
+        to != null &&
+        to.isNotEmpty &&
+        to.every((d) => d.trim().isEmpty) &&
+        rankFor == null &&
+        !ownOnly &&
+        !fromEmail &&
+        about == null &&
+        fromKind == null &&
+        (mailFor == null || mailFor.trim().isEmpty) &&
+        (only == null || only.trim().isEmpty) &&
+        (id == null || id.trim().isEmpty) &&
+        (from == null || from.trim().isEmpty);
     final List<Map<String, Object?>> rows;
-    if (byType) {
+    if (viaRoomOf) {
+      roomOfAsks++;
+      rows = _roomOfRows(db, room, {...types}, sinceMs, untilMs, lim,
+          corrections: corrections);
+    } else if (byType) {
       // The index is NAMED. Left to choose, zx's planner takes idx_pk_to for
       // `toc = ''` (most of the file) and sorts: 5 s for the forty blog rows
       // of a 315,000-row archive, 3 ms on idx_pk_type (tool/plan_probe.dart).
@@ -3506,6 +3613,135 @@ class XprsArchive {
       ..sort((a, b) => (b['pts'] as int).compareTo(a['pts'] as int));
     if (rows.length > lim) rows.length = lim;
     return rows;
+  }
+
+  // ── The room of each message ────────────────────────────────────────────
+
+  static final RegExp _editWord = RegExp(r' edit:.{6} ');
+
+  /// The newest [lim] rows of [room] among [types], within the window: the
+  /// lines of `room_of` on its index, each then one packet by its key. A
+  /// line whose packet is gone is skipped and handed to the writer to take
+  /// out ([_runOp] `roomGone`).
+  List<Map<String, Object?>> _roomOfRows(ZxSqlDb db, String room,
+      Set<String> types, int? sinceMs, int? untilMs, int lim,
+      {required bool corrections}) {
+    final byId = <Object?, Map<String, Object?>>{};
+    final gone = <String>[];
+    final row = db.prepare('${_rowCols}WHERE id = ?');
+    try {
+      for (final t in types) {
+        // Newest first, a page at a time until [lim] rows were found or the
+        // lines ran out. A page starts AT the millisecond the last one ended
+        // in, past what was read of it.
+        var before = untilMs == null ? null : untilMs - 1;
+        var readAt = <Object?>{};
+        var found = 0;
+        while (found < lim) {
+          final asked = lim + readAt.length;
+          final ids = db.select(
+              'SELECT id,pts FROM room_of INDEXED BY idx_room_of '
+              'WHERE room = ? AND type = ?'
+              '${sinceMs == null ? '' : ' AND pts >= ?'}'
+              '${before == null ? '' : ' AND pts <= ?'} '
+              'ORDER BY pts DESC LIMIT ?',
+              [
+                room,
+                t,
+                if (sinceMs != null) sinceMs,
+                if (before != null) before,
+                asked,
+              ]);
+          for (final r in ids) {
+            if (r['pts'] == before && readAt.contains(r['id'])) continue;
+            final hit = row.select([r['id']]).firstOrNull;
+            // Gone, or the identifier is another packet's now.
+            if (hit == null || hit['toc'] != '' || hit['type'] != t) {
+              if (hit == null && gone.length < 200) gone.add(r['id'] as String);
+              continue;
+            }
+            if (!corrections && _editWord.hasMatch(hit['wire'] as String)) {
+              continue;
+            }
+            byId[hit['id']] = hit;
+            if (++found >= lim) break;
+          }
+          if (ids.length < asked) break;
+          final last = ids.last['pts'] as int;
+          readAt = {
+            if (last == before) ...readAt,
+            for (final r in ids)
+              if (r['pts'] == last) r['id'],
+          };
+          before = last;
+        }
+      }
+    } finally {
+      row.dispose();
+    }
+    if (gone.isNotEmpty) {
+      if (offThreadWrites) {
+        _op(['roomGone', gone]);
+      } else {
+        _runOp(['roomGone', gone]);
+      }
+    }
+    final rows = byId.values.toList()
+      ..sort((a, b) => (b['pts'] as int).compareTo(a['pts'] as int));
+    if (rows.length > lim) rows.length = lim;
+    return rows;
+  }
+
+  /// [room_of] from every talk row sent to nobody in the file, then its
+  /// index: the writer thread's, once ([_roomList]). A page at a time on
+  /// `(toc, type, pts)`, never the whole table, and a line already there
+  /// (filed since the table was made, or by a build that did not finish) is
+  /// left as it is. Returns how many rows it read.
+  static int _fillRoomOf(ZxSqlDb db) {
+    final ins = db.prepare(
+        'INSERT OR IGNORE INTO room_of(id,room,type,pts) VALUES(?,?,?,?)');
+    final indexed =
+        storeExists(db, "SELECT 1 FROM zx_schema WHERE name = 'idx_pk_tt'");
+    var n = 0;
+    try {
+      const page = 1000;
+      for (final t in kXprsTalk) {
+        int? at;
+        var seenAt = <Object?>{};
+        while (true) {
+          final rows = db.select(
+              'SELECT id,pts,wire FROM packets '
+              '${indexed ? 'INDEXED BY idx_pk_tt ' : ''}'
+              "WHERE toc = '' AND type = ? "
+              '${at == null ? '' : 'AND pts <= ? '}ORDER BY pts DESC LIMIT ?',
+              [t, if (at != null) at, page + seenAt.length]);
+          final fresh = [
+            for (final r in rows)
+              if (r['pts'] != at || !seenAt.contains(r['id'])) r
+          ];
+          if (fresh.isEmpty) break;
+          db.transaction(() {
+            for (final r in fresh) {
+              final p = XprsPacket.parse(r['wire'] as String);
+              ins.execute(
+                  [r['id'], p == null ? 'global' : _roomOf(p), t, r['pts']]);
+            }
+          });
+          n += fresh.length;
+          final last = fresh.last['pts'] as int;
+          seenAt = {
+            if (last == at) ...seenAt,
+            for (final r in fresh)
+              if (r['pts'] == last) r['id'],
+          };
+          at = last;
+        }
+      }
+    } finally {
+      ins.dispose();
+    }
+    db.execute(_roomOfIndexSql);
+    return n;
   }
 
   // ── Who each observation hears ──────────────────────────────────────────
@@ -3747,6 +3983,9 @@ class XprsArchive {
   int roomHits = 0;
   int roomScans = 0;
 
+  /// The chat room of a packet (9.11): the scope word its author wrote, read
+  /// by the codec; everything that is neither local nor regional is Global.
+  /// The one rule for the live rooms and for the list of rooms (`room_of`).
   static String _roomOf(XprsPacket p) {
     final s = (p['scope'] ?? '').trim();
     return s == 'local' || s == 'regional' ? s : 'global';

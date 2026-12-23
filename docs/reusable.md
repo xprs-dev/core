@@ -2251,3 +2251,18 @@ A `t:file r:` naming the original behind a carried preview (XPRS.md 7.7.7)
 calls `onOriginal(previewSha)`, wired to `MediaFetch.noteDescribed`, which
 says a `MediaEvent` under the preview's hash. A screen drawing the preview
 listens to `MediaFetch.events` and reads `originalOf` again; nothing polls.
+
+### A derived list beside a big table, built once (XprsArchive)
+
+**File:** `lib/src/services/xprs/xprs_archive.dart` (`heard_by`, `room_of`)
+
+When an ask needs a fact that is only in a row's text (who an observation
+hears, which chat room a message belongs to), keep it in a small table of
+its own with the index the ask needs: written with the row in the flush,
+filled once for an old file by the writer thread a page at a time
+(`_fillHeardBy`, `_fillRoomOf`), its index created last so that the index
+being there says the list is whole, and the old path used until then. Read
+the list on its index, then each row by its key (`_heardRows`,
+`_roomOfRows`). Deletes are by key or key range, never `NOT IN` over the
+table (app/docs/performance.md 8.50, the scan guard). `_roomOf(packet)` is
+the one rule for a packet's chat room, read through the codec.
