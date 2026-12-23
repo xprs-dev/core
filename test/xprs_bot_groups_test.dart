@@ -6,14 +6,18 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
+import 'package:reticulum/reticulum.dart' show MediaArchive;
+import 'package:xprs_core/src/services/media/media_fetch.dart';
 import 'package:xprs_core/src/services/people/xprs_people.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_bot_groups.dart';
 import 'package:xprs_core/src/services/xprs/xprs_bots.dart';
+import 'package:xprs_core/src/services/xprs/xprs_group_act.dart' show xprsGroupNickShown;
 import 'package:xprs_core/src/services/xprs/xprs_group_ops.dart';
 import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/xprs/xprs_profiles.dart';
 
 void main() {
   final bots = XprsBots.instance;
@@ -202,5 +206,56 @@ void main() {
             gateway: b.callsign),
         0);
     expect(XprsPacket.parse(asIs.last)!.has('r'), isFalse);
+  });
+
+  // Embaixada's folders wear the icons Telegram draws (2026-12-23). A long
+  // name and a picture do not fit one packet beside the admin's key: the
+  // name is never cut for it.
+  test('a bot gives a folder its picture, and the name stays whole', () async {
+    final tmp = Directory.systemTemp.createTempSync('grouppic');
+    final media = MediaArchive.forDirectory(tmp.path);
+    MediaFetch.instance.archive = () => media;
+    addTearDown(() {
+      MediaFetch.instance.archive = null;
+      media.close();
+      tmp.deleteSync(recursive: true);
+    });
+    final b = (await bots.create(nick: 'Bridge'))!;
+    await bots.update(b.callsign, on: true);
+    final g = ask(b.callsign, {'op': 'found', 'nick': 'Bridge test'})['group'] as String;
+    const name = 'Teoria da conspiração (Nem todas são verdade)';
+    final f = ask(b.callsign, {'op': 'folder', 'group': g, 'nick': 'Teoria'})['group'] as String;
+    expect(ask(b.callsign, {'op': 'rename', 'group': f, 'nick': name})['ok'], isTrue);
+    final profiles = XprsProfiles.instance;
+    String shown() => xprsGroupNickShown(profiles.nickFor(f) ?? '');
+    expect(shown(), name);
+
+    // Drawn, as a topic with a colour and no emoji.
+    expect(ask(b.callsign, {'op': 'picture', 'group': f, 'color': 0x6FB9F0, 'name': name})['ok'], isTrue);
+    final drawn = profiles.pictureFor(f)!;
+    expect(drawn.ext, 'png');
+    expect(media.get(drawn.sha256), isNotNull);
+    expect(shown(), name, reason: 'the name is whole beside the picture');
+    // The same again says nothing.
+    expect(ask(b.callsign, {'op': 'picture', 'group': f, 'color': 0x6FB9F0, 'name': name})['kept'], isTrue);
+
+    // An image: kept as it came, and what a reader of the group is sent
+    // names it (its founding, its name, its picture).
+    final webp = [...'RIFF'.codeUnits, 0, 0, 0, 0, ...'WEBP'.codeUnits, 1, 2, 3];
+    expect(ask(b.callsign, {'op': 'picture', 'group': f, 'data': base64.encode(webp)})['ok'], isTrue);
+    expect(profiles.pictureFor(f)!.ext, 'webp');
+    expect(XprsGroups.instance.namedBy(f), hasLength(greaterThanOrEqualTo(2)));
+    // A rename keeps the picture.
+    expect(ask(b.callsign, {'op': 'rename', 'group': f, 'nick': '$name!'})['ok'], isTrue);
+    expect(profiles.pictureFor(f)!.ext, 'webp');
+    expect(shown(), '$name!');
+
+    // Not an image, not its admin, and taken back.
+    expect(ask(b.callsign, {'op': 'picture', 'group': f, 'data': base64.encode([1, 2, 3])})['ok'], isFalse);
+    final other = (await bots.create(nick: 'Other'))!;
+    await bots.update(other.callsign, on: true);
+    expect(ask(other.callsign, {'op': 'picture', 'group': f, 'color': 1, 'name': 'x'})['ok'], isFalse);
+    expect(ask(b.callsign, {'op': 'picture', 'group': f})['ok'], isTrue);
+    expect(profiles.pictureFor(f), isNull);
   });
 }

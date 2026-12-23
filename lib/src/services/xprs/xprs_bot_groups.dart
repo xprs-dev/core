@@ -10,6 +10,10 @@
  *   {"op":"state","group":"X5..","idtype":"..","data":"a,b"}  ("-" withdraws)
  *   {"op":"add","group":"X5..","calls":"X1..,X1.."}
  *   {"op":"stating","idtype":"..","data":".."}         -> {"group":"X5.."|""}
+ *   {"op":"picture","group":"X5..","data":"<base64 image>"}
+ *   {"op":"picture","group":"X5..","color":0x6FB9F0,"name":"Economy"}
+ *                                    a disc in that colour with its initial;
+ *                                    neither: the picture is taken back
  *   {"op":"mine"}                                      -> {"groups":["X5.."]}
  *
  * `stating` is how a bot keeps one group per identity everywhere: it asks
@@ -17,16 +21,21 @@
  * founds one only when none does. Nothing here names a bot or a network.
  */
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart' show XprsCrypto;
 
+import '../bridges/telegram/telegram_topic_icon.dart';
+import '../media/media_fetch.dart';
+import '../media/media_preview.dart';
 import 'xprs_archive.dart';
 import 'xprs_bots.dart';
 import 'xprs_group_ops.dart';
 import 'xprs_groups.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
+import 'xprs_profiles.dart';
 
 /// Answer [request] for running bot [bot]. Always a JSON object: `ok` true
 /// with what was asked for, or `ok` false with `error`.
@@ -78,6 +87,8 @@ Map<String, dynamic> _op(XprsGroupSigner as, Map j) {
       // A new name for a group or folder the bot administers (10.1, 10.2):
       // the name a gateway's other network gave it, kept in step.
       return result(XprsGroupOps.rename(group, s('nick'), as: as));
+    case 'picture':
+      return _picture(as, group, j);
     case 'held':
       // One packet this station holds of a group the bot administers, by
       // its identifier: its fields, so a gateway can say on the other
@@ -132,4 +143,73 @@ Map<String, dynamic> _op(XprsGroupSigner as, Map j) {
       };
   }
   return {'ok': false, 'error': 'unknown op'};
+}
+
+/// The picture of [group] (6.3.2, 10.1), from what a script was handed: an
+/// image, or a colour and a name to draw as another network draws a topic
+/// with no image of its own. The bytes are kept here like any shared file,
+/// within a picture's budget (performance.md 8.17), and announced only when
+/// they are not the picture the group has already.
+Map<String, dynamic> _picture(XprsGroupSigner as, String group, Map j) {
+  Map<String, dynamic> fail(String why) => {'ok': false, 'error': why};
+  if (!XprsGroupOps.signerAdministers(group, as)) {
+    return fail('only the admin of $group can do that');
+  }
+  final had = XprsProfiles.instance.pictureFor(group);
+  Uint8List? bytes;
+  var ext = '';
+  final color = j['color'];
+  final data = '${j['data'] ?? ''}';
+  if (data.isNotEmpty) {
+    try {
+      bytes = base64.decode(data);
+    } catch (_) {
+      return fail('not base64');
+    }
+    ext = _imageKind(bytes);
+    if (ext.isEmpty) return fail('not an image');
+    if (bytes.length > kAvatarMaxBytes) {
+      bytes = MediaPreviews.avatarThumb(bytes);
+      ext = 'jpg';
+    }
+  } else if (color is num) {
+    final name = '${j['name'] ?? ''}'.trim();
+    bytes = telegramTopicIcon((
+      color.toInt() & 0xffffff,
+      name.isEmpty ? '' : String.fromCharCode(name.runes.first).toUpperCase()
+    ));
+    ext = 'png';
+  } else if (had == null) {
+    return {'ok': true, 'kept': true};
+  }
+  var token = '';
+  if (data.isNotEmpty || color is num) {
+    final archive = MediaFetch.instance.archive?.call();
+    if (archive == null) return fail('no store for pictures here');
+    if (bytes == null || bytes.length > kAvatarMaxBytes) {
+      return fail('no small picture came out of it');
+    }
+    token = archive.putBytes(bytes, ext, name: 'group-picture.$ext');
+    if (had != null && token == had.token) return {'ok': true, 'kept': true};
+  }
+  final r = XprsGroupOps.setPicture(group, token, as: as);
+  return r.ok ? {'ok': true} : fail(r.error ?? 'refused');
+}
+
+/// The extension of the image [b] is, by its first bytes; '' when none.
+String _imageKind(Uint8List b) {
+  bool at(int i, List<int> w) {
+    if (b.length < i + w.length) return false;
+    for (var k = 0; k < w.length; k++) {
+      if (b[i + k] != w[k]) return false;
+    }
+    return true;
+  }
+
+  if (at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) {
+    return 'webp';
+  }
+  if (at(0, [0x89, 0x50, 0x4E, 0x47])) return 'png';
+  if (at(0, [0xFF, 0xD8, 0xFF])) return 'jpg';
+  return '';
 }

@@ -2052,11 +2052,27 @@ class XprsPublisher {
           : (url.isEmpty ? '-' : url.replaceAll(RegExp(r'\s'), '')),
       ..._placeFields(place, placeAcc),
     }..removeWhere((_, v) => v == null || v.isEmpty);
-    Map<String, String?> named() => {...env, 'nick': n.isEmpty ? '-' : n, 'file': f};
+    // A group's name is what its folder is called, so it is never shortened
+    // for its picture: what does not fit beside it goes in a packet of its
+    // own (6.3.2: an identity carries any subset of the fields).
+    var apart = false;
+    Map<String, String?> named() => {
+          ...env,
+          'nick': n.isEmpty ? '-' : n,
+          'file': apart ? null : f,
+        };
     // The whole decoration in one packet, when the smallest controller takes it.
     final whole = signed({...named(), ...u}, body: m.isEmpty ? '-' : m);
     if (whole != null && bytes(whole) <= decorationFrameMax) return [whole];
     // Otherwise the picture and the name, shortening the name until it fits.
+    String? pic;
+    if (groupName && ref.isNotEmpty) {
+      final both = signed(named());
+      if (both != null && bytes(both) > decorationFrameMax) {
+        apart = true;
+        pic = signed({...env, 'file': f});
+      }
+    }
     String? a;
     while (true) {
       a = signed(named());
@@ -2082,14 +2098,14 @@ class XprsPublisher {
     String? b;
     while (true) {
       b = signed(env, body: body);
-      if (b == null) return [a, ?alone];
+      if (b == null) return [a, ?pic, ?alone];
       if (bytes(b) <= XprsPacket.maxBytes) break;
       final cut = utf8.decode(utf8.encode(body).sublist(0, utf8.encode(body).length - 4),
           allowMalformed: true);
       body = cut.replaceAll('�', '').trimRight();
-      if (body.isEmpty) return [a, ?alone];
+      if (body.isEmpty) return [a, ?pic, ?alone];
     }
-    return [a, ?alone, b];
+    return [a, ?pic, ?alone, b];
   }
 
   /// One identity statement (6.3.3): the identities of ONE kind, signed, to

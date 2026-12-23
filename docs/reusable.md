@@ -2168,6 +2168,20 @@ is the read side; `ReleaseAsset.signedWire` carries the proof along.
 - `XprsMonitor.foreignNickOf(call)`: the name of a bridged person (nobody can
   sign for one), heard in this run or kept in the archive
   (`XprsProfiles.keptForeignNick`, one read per callsign).
+- `XprsCatchup.likeliest(archives)`: archives in the order likely to answer
+  (brought something before, unknown, last ask unanswered). Used for a
+  group's own archives and for who is asked for a group's picture.
+
+## A group's or folder's picture (2026-12-23)
+
+`XprsGroupOps.setPicture(group, token, as:)` announces it (at most 8 KiB); a
+name too long to share the packet goes in one of its own, never shortened
+(`composeDecoration(groupName: true)`). A bot hands an image or a colour and
+a name: `hal_bot_group` op `picture`, in a script `group_picture(group,
+bytes, len)` and `group_drawn(group, color, name)` (apps sdk/bot.h). Karma
+copies Telegram's topic icons and group photos with it (bots/karma/bridge.h
+"The pictures of folders"); a member's app says an icon in `cmd:ztopic
+zicon:<colour>,<custom emoji id>`.
 
 ## Reaching a callsign that moved (2026-12-23)
 

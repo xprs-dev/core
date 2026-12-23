@@ -202,6 +202,14 @@ class XprsGroupOps {
     return g;
   }
 
+  /// Now, but in a later second than anything [g]'s identity said: of two
+  /// in one second a reader keeps the first (a topic renamed and given an
+  /// icon together lost the icon), and one in the founding's second derives
+  /// the callsign too and would be taken for a second founding (10.1).
+  static String _afterLast(String g) =>
+      xprsNowTs(max(DateTime.now().millisecondsSinceEpoch,
+          XprsGroups.instance.identityAt(g) + 1000));
+
   /// A group's name, changed by its admin: the `nick:` of the group's
   /// `t:identity` (6.3.2, 10.1), signed with the admin's own key, which `k:`
   /// names. A folder is a group (10.2), so this renames a folder too.
@@ -224,10 +232,7 @@ class XprsGroupOps {
       groupName: true,
       fileToken: XprsProfiles.instance.pictureFor(g)?.token ?? '',
       about: '',
-      // Dated after the founding second: a packet in it derives the callsign
-      // too and would be taken for a second founding (10.1).
-      ts: xprsNowTs(max(DateTime.now().millisecondsSinceEpoch,
-          (XprsGroups.instance.foundingOf(g)?.tsMs ?? 0) + 1000)),
+      ts: _afterLast(g),
       signingKey: a.scalar,
       key: a.npub,
     );
@@ -284,9 +289,10 @@ class XprsGroupOps {
   /// The name goes out with it every time: a decoration states every field
   /// it has (6.3.2), so a picture announced without the name would read as
   /// the name being cleared.
-  static XprsGroupOpResult setPicture(String group, String token) {
+  static XprsGroupOpResult setPicture(String group, String token,
+      {XprsGroupSigner? as}) {
     final g = group.trim().replaceFirst('#', '').toUpperCase();
-    final a = _asAdmin(g);
+    final a = _asAdmin(g, as: as);
     if (a == null) {
       return XprsGroupOpResult.failed('only the admin of $g can do that');
     }
@@ -305,10 +311,14 @@ class XprsGroupOps {
     }
     final wires = XprsPublisher.composeDecoration(
       call: g,
-      nick: XprsGroups.instance.nickOf(g),
+      // The name its admin gave it last, though no witness recorded it yet
+      // (10.6.1): [nickOf] would say the one before, and take the name back.
+      nick: XprsProfiles.instance.nickFor(g) ??
+          XprsGroups.instance.nickOf(g),
+      groupName: true,
       fileToken: t,
       about: '',
-      ts: xprsNowTs(),
+      ts: _afterLast(g),
       signingKey: a.scalar,
       key: a.npub,
     );

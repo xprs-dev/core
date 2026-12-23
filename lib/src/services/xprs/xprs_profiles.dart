@@ -34,6 +34,7 @@ import '../log_service.dart';
 import '../media/media_fetch.dart';
 import '../media/media_preview.dart';
 import 'xprs_archive.dart';
+import 'xprs_catchup.dart';
 import 'xprs_groups.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
@@ -501,7 +502,15 @@ class XprsProfiles {
   static List<String> _defaultHolders(String call) {
     if (!call.startsWith('X5')) return [call];
     final me = _base(XprsArchive.instance.selfCallsign);
-    return [
+    // The archives its record is kept at hold its picture's bytes as well
+    // (12.9.2), and answer while its members sleep; a folder's are its
+    // group's. The one that answered before is asked first.
+    final kept = XprsCatchup.instance
+        .likeliest(XprsGroups.instance.keptWith(call))
+        .where((c) => _base(c) != me)
+        .take(_groupHolders);
+    return <String>{
+      ...kept,
       for (final e in XprsGroups.instance.rosterOf(call).roles.entries)
         if (e.key != call &&
             e.key != me &&
@@ -509,7 +518,7 @@ class XprsProfiles {
                 e.value == XprsRole.mod ||
                 e.value == XprsRole.admin))
           e.key,
-    ].take(_groupHolders).toList();
+    }.take(_groupHolders * 2).toList();
   }
 
   bool _holds(String sha) {

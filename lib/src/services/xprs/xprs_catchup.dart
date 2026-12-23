@@ -285,6 +285,28 @@ class XprsCatchup {
     return true;
   }
 
+  /// [archives] with the ones likely to answer first: those that brought
+  /// something before (kept across starts), then the rest, then those whose
+  /// last ask went unanswered. A closed group names the archives of whoever
+  /// founded it, and two of Embaixada's three are away: asked in the order
+  /// named, a new member waited minutes for the one that answers
+  /// (TANK2, 2026-12-23).
+  List<String> likeliest(Iterable<String> archives) {
+    final news = PreferencesService.instanceSync?.xprsCatchupNews ??
+        const <String, int>{};
+    int rank(String a) {
+      final b = _base(a);
+      if (_silentLast.contains(b)) return 2;
+      return _lastNewsMs.containsKey(b) || news.containsKey(b) ? 0 : 1;
+    }
+
+    final by = [<String>[], <String>[], <String>[]];
+    for (final a in archives) {
+      by[rank(a)].add(a);
+    }
+    return [for (final l in by) ...l];
+  }
+
   void _land(String base) {
     _silentLast.remove(base);
     if (_flight?.archiver != base) return;
@@ -1849,7 +1871,7 @@ class XprsCatchup {
         ..._mine,
       };
       final ordered = oneNameEach([
-        ...own,
+        ...likeliest(own),
         ...all.where(named.contains),
         ...archivers.where(named.contains),
         ...all,

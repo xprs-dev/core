@@ -68,12 +68,15 @@ enum XprsRole {
 /// A group identity packet after the founding, signed by an admin (10.1):
 /// what it says of the group's name and chosen archivers.
 class _Ident {
-  _Ident(this.id, this.keyHex, this.ts, this.nick, this.hold);
+  _Ident(this.id, this.keyHex, this.ts, this.nick, this.hold, this.pictured);
   final String id;
   final String keyHex;
   final int ts;
   final String? nick;
   final List<String>? hold;
+
+  /// It says what the group's picture is (`file:`, `-` for none).
+  final bool pictured;
   final Set<String> carriers = {};
 }
 
@@ -571,7 +574,7 @@ class XprsGroups {
         if (via.isNotEmpty && i.carriers.add(via)) _witnessChanged(g, id);
         return true;
       }
-      final i = _Ident(id, hex, ts, p['nick'], p.has('hold') ? xprsHoldOf(p) : null);
+      final i = _Ident(id, hex, ts, p['nick'], p.has('hold') ? xprsHoldOf(p) : null, p.has('file'));
       if (via.isNotEmpty) i.carriers.add(via);
       list.add(i);
       if (list.length > 16) list.removeAt(0);
@@ -625,20 +628,37 @@ class XprsGroups {
     return nick;
   }
 
-  /// The identities that show [group] under its name: its founding (10.1),
-  /// and the newest one that gave it the name it has now. What a reader
-  /// needs to draw a folder it only knows from its group's listing.
+  /// When [group]'s identity last said anything (ms), 0 when never.
+  int identityAt(String group) {
+    final g = group.trim().toUpperCase();
+    var at = _founding[g]?.tsMs ?? 0;
+    for (final i in _idents[g] ?? const <_Ident>[]) {
+      if (i.ts > at) at = i.ts;
+    }
+    return at;
+  }
+
+  /// The identities that show [group] as it is now: its founding (10.1),
+  /// the newest one that gave it its name, and the newest that said its
+  /// picture. What a reader needs to draw a folder it only knows from its
+  /// group's listing.
   List<String> namedBy(String group) {
     final g = group.trim().toUpperCase();
     final f = _founding[g];
     if (f == null) return const [];
     final nick = nickOf(g);
-    if (nick == f.nick) return [f.id];
-    _Ident? best;
+    _Ident? named, pictured;
     for (final i in _idents[g] ?? const <_Ident>[]) {
-      if (i.nick == nick && (best == null || i.ts > best.ts)) best = i;
+      if (nick != f.nick && i.nick == nick && (named == null || i.ts > named.ts)) {
+        named = i;
+      }
+      if (i.pictured && (pictured == null || i.ts > pictured.ts)) pictured = i;
     }
-    return [f.id, if (best != null) best.id];
+    return {
+      f.id,
+      if (named != null) named.id,
+      if (pictured != null) pictured.id,
+    }.toList();
   }
 
   final Map<String, String> _nickMemo = {};

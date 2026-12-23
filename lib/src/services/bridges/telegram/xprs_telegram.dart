@@ -199,6 +199,11 @@ class XprsTelegram {
   /// account and never to a bot, so the gateway hears of the topics it was
   /// not there to see from us ([_offerTopics]).
   final Map<String, int> _offered = {};
+
+  /// Per group, how Telegram draws each topic: `<colour>,<custom emoji id>`
+  /// (0 for none), as `cmd:ztopic` says it in `zicon:`.
+  final Map<String, Map<int, String>> _topicIcons = {};
+  static String _kIconSaid(String call) => 'iconsaid.$call';
   StreamSubscription<String>? _groupSub;
   int _perfOffered = 0;
 
@@ -452,6 +457,7 @@ class XprsTelegram {
     _historyAt.clear();
     _topics.clear();
     _offered.clear();
+    _topicIcons.clear();
     _peers.clear();
     _selfId = null;
     _cacheLoading = null;
@@ -1120,6 +1126,9 @@ class XprsTelegram {
     _nameTopics(key, t);
     unawaited(_topicPictures(l, key, full));
     _topics[key] = t;
+    _topicIcons[key] = {
+      for (final x in full) x.id: '${x.color},${x.emojiId ?? 0}',
+    };
     _offerTopics(key);
     return t;
   }
@@ -1135,9 +1144,10 @@ class XprsTelegram {
   }
 
   /// The topics of group [key] that have no folder yet, or whose folder is
-  /// named otherwise than the topic, said to the bot
+  /// named otherwise than the topic or lacks its icon, said to the bot
   /// that is the gateway of the X5 stating the group (its admin, an X2):
-  /// `cmd:ztopic arg:<topic address> m:<title>`, one each, through the
+  /// `cmd:ztopic arg:<topic address> zicon:<colour>,<emoji> m:<title>`, one
+  /// each, through the
   /// command courier. The gateway checks with Telegram that our linked
   /// account is in the group and makes the folder (10.2); the folder's
   /// news comes back as [XprsGroups.changes]. An X5 whose admin is a
@@ -1159,15 +1169,25 @@ class XprsTelegram {
       final call = telegramCallOf(key, topic: e.key);
       if (call == null) continue;
       final title = e.value.replaceAll(RegExp(r'\s+'), ' ').trim();
+      final icon = _topicIcons[key]?[e.key];
       // A folder already there is offered again only when its name is not
       // the topic's: the gateway renames it (a folder made before its title
       // was known is called "Topic <n>").
       final folder = groups.statingGroup(XprsIdType.telegram, call);
       if (folder != null) {
         final nick = groups.nickOf(folder);
-        if (nick.isEmpty || title.isEmpty || nick == xprsGroupName(title)) {
-          continue;
+        final named =
+            nick.isEmpty || title.isEmpty || nick == xprsGroupName(title);
+        // Its icon was said, or somebody else in the group said it before
+        // this app ever did.
+        var iconed = icon == null || _get(_kIconSaid(call)) == icon;
+        if (!iconed &&
+            _get(_kIconSaid(call)) == null &&
+            XprsProfiles.instance.pictureFor(folder) != null) {
+          _put(_kIconSaid(call), icon);
+          iconed = true;
         }
+        if (named && iconed) continue;
       }
       final at = _offered[call];
       if (at != null && now - at < offerAgainMs) continue;
@@ -1178,10 +1198,12 @@ class XprsTelegram {
         'ts': xprsNowTs(now),
         'cmd': 'ztopic',
         'arg': call,
+        'zicon': icon,
         'm': title,
       });
       if (!p.fits || !XprsCommandCourier.instance.send(p.encode())) continue;
       _offered[call] = now;
+      if (icon != null) _put(_kIconSaid(call), icon);
       sent++;
       _perfOffered++;
     }
