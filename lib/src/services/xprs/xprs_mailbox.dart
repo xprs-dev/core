@@ -239,7 +239,11 @@ class XprsMailbox {
     if (p.has('via')) return; // relayed traffic is not ours to deposit
     if (!worthKeeping(p)) return;
     final id = xprsIdentifier(p);
-    if (_armed.containsKey(id) || _deposited.contains(id)) return;
+    if (_armed.containsKey(id) ||
+        _deposited.contains(id) ||
+        _resulted.contains(id)) {
+      return;
+    }
     // What a person says to a person (2026-12-19): every archive of the
     // writer, and every archive the recipient declared, gets a copy now,
     // delivered or not, so each of them holds the whole conversation. On a
@@ -553,7 +557,31 @@ class XprsMailbox {
     return false;
   }
 
+  /// Asks of ours a `t:result` answered. Bounded, oldest out first.
+  final Set<String> _resulted = {};
+
+  /// A `t:result` to [p]`r:`. An ask is answered by that, whatever its code:
+  /// 404 is an answer, and it names who else to try (12.6). No receipt ever
+  /// comes for one, so every ask, answered within the second, was left with
+  /// other archives 30 s later all the same (measured 2026-12-23: 20 asks, 20
+  /// answers at once, 20 asks sent again).
+  void noteResult(XprsPacket p) {
+    final id = (p['r'] ?? '').trim();
+    final asked = _armed.remove(id);
+    if (asked != null) {
+      asked.cancel();
+      XprsMailboxCounters.depositSkipped++;
+    } else if (id.isEmpty ||
+        (p['d'] ?? '').trim().toUpperCase() !=
+            (selfCallsign?.call() ?? '').trim().toUpperCase()) {
+      return; // no ask of ours; one so quick it is not armed yet is kept
+    }
+    _resulted.add(id);
+    if (_resulted.length > _rememberMax) _resulted.remove(_resulted.first);
+  }
+
   bool _answered(String ident) {
+    if (_resulted.contains(ident)) return true;
     final state = outboxState?.call(ident);
     if (state != null) return state != 'sent';
     return receiptSeen?.call(ident) ?? false;
@@ -867,6 +895,7 @@ class XprsMailbox {
       t.cancel();
     }
     _armed.clear();
+    _resulted.clear();
     _deposited.clear();
     _waiting.clear();
     _again.clear();

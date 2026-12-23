@@ -931,6 +931,7 @@ class MeshService {
           XprsCatchup.instance.onResult(p);
           XprsFileFetch.instance.onResult(p);
           XprsCommandCourier.instance.onResult(p);
+          XprsMailbox.instance.noteResult(p);
           XprsFetch.instance.onResult(p);
           // A group's standing ask to its witness. StationHost.run chains
           // it too, but this assignment replaced that hook whenever the mesh

@@ -306,6 +306,11 @@ class RnsService {
   /// Every time an internet uplink comes up, for any number of listeners
   /// ([onUplinkUp] is the line lane's own slot).
   Stream<void> get uplinkUps => _uplinkUps.stream;
+
+  /// A hub connection dropped by itself, `host:port` (see HubRedial).
+  Stream<String> get uplinkDowns => _uplinkDowns.stream;
+  final StreamController<String> _uplinkDowns =
+      StreamController<String>.broadcast();
   final StreamController<void> _uplinkUps = StreamController<void>.broadcast();
 
   /// A callsign whose key this run heard for the first time: from now on
@@ -1411,6 +1416,7 @@ class RnsService {
     if (!_clients.contains(c)) return; // already removed
     LogService.instance.add('RNS: uplink ${c.host}:${c.port} down ($why)');
     _dropClient(c);
+    _uplinkDowns.add('${c.host}:${c.port}');
     // A node that lives on its local bearers (ble5 mode: a phone on battery,
     // whose hub was a session's) keeps running without one; the session
     // re-dials on its next request. It used to return before the drop in
@@ -1434,6 +1440,7 @@ class RnsService {
     _linkWatchdog = null;
     for (final c in List.of(_clients)) {
       _dropClient(c);
+      _uplinkDowns.add('${c.host}:${c.port}');
     }
     final cb = onLinkDown;
     if (cb != null) cb();

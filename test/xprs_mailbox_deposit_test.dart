@@ -6,7 +6,9 @@
 // the recipient's own mailbox first. Nobody gets the same message twice.
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/xprs/xprs_copy_ledger.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_mailbox.dart';
+import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
 void main() {
   const wire = 't:message f:X1ME d:X1YOU ts:2026-12-07_09:00:00 m:hello';
@@ -43,6 +45,48 @@ void main() {
         gave.add(c);
         return true;
       });
+  });
+
+  group('an ask', () {
+    const ask = 't:command f:X1ME d:X3HOME ts:2026-12-07_09:00:00 '
+        'cmd:history only:X5ROOM';
+    final id = xprsIdentifier(XprsPacket.parse(ask)!);
+    XprsPacket result(String r, {String d = 'X1ME'}) => XprsPacket.parse(
+        't:result f:X3HOME d:$d ts:2026-12-07_09:00:01 r:$r code:404 '
+        'm:try X3CAFE')!;
+    Future<void> window() =>
+        Future<void>.delayed(const Duration(milliseconds: 80));
+
+    setUp(() {
+      XprsMailbox.instance.depositAfter = const Duration(milliseconds: 20);
+      inReach = {'X3CAFE'};
+      nearby = ['X3CAFE'];
+      preferred = ['X3CAFE'];
+    });
+    tearDown(() => XprsMailbox.instance.depositAfter =
+        const Duration(seconds: 30));
+
+    test('answered with a result is not left with anybody', () async {
+      XprsMailbox.instance.armDeposit(ask);
+      XprsMailbox.instance.noteResult(result(id));
+      await window();
+      expect(gave, isEmpty);
+    });
+
+    test('answered before it was even armed neither', () async {
+      XprsMailbox.instance.noteResult(result(id));
+      XprsMailbox.instance.armDeposit(ask);
+      await window();
+      expect(gave, isEmpty);
+    });
+
+    test('with no answer, or an answer to another, it is', () async {
+      XprsMailbox.instance.armDeposit(ask);
+      XprsMailbox.instance.noteResult(result('abcdef'));
+      XprsMailbox.instance.noteResult(result('fedcba', d: 'X1YOU'));
+      await window();
+      expect(gave, ['X3CAFE']);
+    });
   });
 
   test('at home: the chosen archiver and one more in reach', () async {
