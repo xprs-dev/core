@@ -37,7 +37,11 @@ String? xprsSetKey(XprsPacket p) {
   final from = (p['f'] ?? '').trim().toUpperCase();
   final ts = (p['ts'] ?? '').trim();
   if (from.isEmpty || ts.isEmpty) return null;
-  return '$from|$ts';
+  // Another network's author can say two things in one second, dated by that
+  // network, not by a station that waits (Telegram's do): its own id of the
+  // message (9.11.5) tells their parts apart.
+  final z = p['zmid'] ?? '';
+  return z.isEmpty ? '$from|$ts' : '$from|$ts|$z';
 }
 
 /// A message rebuilt from its parts.

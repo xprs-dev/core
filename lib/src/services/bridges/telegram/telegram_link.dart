@@ -95,6 +95,8 @@ abstract class TelegramLink {
   Future<List<(TgPeer, TgMessage?)>> dialogs({int limit = 100});
   Future<List<TgMessage>> history(String chat, {int limit = 30, int? topic});
   Future<int?> send(String chat, String text, {int? replyTo, int? topic});
+  /// This account's reaction on message [msg]: [emoji], or none when empty.
+  Future<void> react(String chat, int msg, String emoji);
   Future<Uint8List?> photo(String key);
   Future<(Uint8List, String)?> emojiPicture(int emojiId);
   Future<List<TgTopic>> forumTopics(String chat);

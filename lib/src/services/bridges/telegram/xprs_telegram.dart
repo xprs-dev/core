@@ -411,6 +411,7 @@ class XprsTelegram {
     if (_started) return;
     _started = true;
     XprsSend.foreignSend['telegram'] = _send;
+    XprsSend.foreignReact['telegram'] = _react;
     XprsNames.foreign['telegram'] = find;
     XprsNames.folderOf['telegram'] = telegramGroupOf;
     XprsFetch.foreignHistory['telegram'] = _wantHistory;
@@ -875,7 +876,9 @@ class XprsTelegram {
     // The folders of each group shown in Chat, named and pictured.
     for (final p in _peers.values.toList()) {
       if (!identical(_link, l)) return;
-      if (p.isForum && _delivers(p.key)) await _topicsOf(p.key, refresh: true);
+      if (p.isForum && (_delivers(p.key) || _bridged(p.key) != null)) {
+        await _topicsOf(p.key, refresh: true);
+      }
     }
   }
 
@@ -1141,6 +1144,22 @@ class XprsTelegram {
         _offerTopics(key);
       }
     }
+    // A group of this account that has just been bridged, and whose topics
+    // were never read because nobody chose it for Chat: read now, once, so
+    // its folders come with nobody doing anything (2026-12-23).
+    for (final p in _peers.values.toList()) {
+      if (p.isForum && !_topics.containsKey(p.key) && _bridged(p.key) == group) {
+        unawaited(_topicsOf(p.key, refresh: true));
+      }
+    }
+  }
+
+  /// The X5 that states Telegram group [key] as its own, or null.
+  String? _bridged(String key) {
+    final call = telegramCallOf(key);
+    return call == null
+        ? null
+        : XprsGroups.instance.statingGroup(XprsIdType.telegram, call);
   }
 
   /// The topics of group [key] that have no folder yet, or whose folder is
@@ -1869,6 +1888,55 @@ class XprsTelegram {
       _bump();
     }());
     return true;
+  }
+
+  /// [XprsSend]'s hook: this person liked (or took back: [undo]) message
+  /// [parent] of [to], a chat of theirs here or the XPRS group of one. The
+  /// account reacts to the same message on Telegram, so the like there is
+  /// theirs and not a gateway's. False when it cannot.
+  bool _react(String to, String parent, bool undo) {
+    final l = _link;
+    if (l == null || !_linked) return false;
+    final at = _onTelegram(to, parent);
+    if (at == null || _peers[at.$1] == null) return false;
+    unawaited(l.react(at.$1, at.$2, undo ? '' : likeEmoji).catchError((Object e) {
+      LogService.instance.add('Telegram: a like in $to was not taken: $e');
+    }));
+    return true;
+  }
+
+  /// Tests: [_react], as [XprsSend] calls it.
+  bool debugReact(String to, String parent, bool undo) =>
+      _react(to, parent, undo);
+
+  /// What a like is on Telegram.
+  static const String likeEmoji = '\u2764';
+
+  /// The Telegram chat and message that message [id] of [to] is.
+  (String, int)? _onTelegram(String to, String id) {
+    final sent = _tgOf[id];
+    if (sent != null) return (sent.$1, sent.$2);
+    // Written there by the gateway, from XPRS.
+    for (final e in _gatewayIds.entries) {
+      if (e.value != id) continue;
+      final cut = e.key.indexOf('/');
+      final n = int.tryParse(e.key.substring(cut + 1));
+      return n == null ? null : (e.key.substring(0, cut), n);
+    }
+    if (telegramPeerOf(to) != null) return _archive?.messageOf(id);
+    // Carried from there into a group that states its Telegram one.
+    final stated = XprsPeople.instance
+        .valuesOf(to, XprsIdType.telegram)
+        .map(telegramPeerOf)
+        .nonNulls
+        .firstOrNull;
+    if (stated == null) return null;
+    final row = XprsArchive.instance.query(id: id, limit: 1).firstOrNull;
+    final mid = XprsPacket.parse('${row?['wire'] ?? ''}')?['zmid'] ?? '';
+    final n = int.tryParse(mid.substring(mid.indexOf('-') + 1));
+    return n == null || !stated.endsWith(mid.split('-').first)
+        ? null
+        : (stated, n);
   }
 
   /// Telegram messages a gateway bot wrote from XPRS (`chat/message`) to the

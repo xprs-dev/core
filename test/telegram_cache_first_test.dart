@@ -20,7 +20,15 @@ import 'package:xprs_core/src/services/events/wapp_event_broker.dart';
 import 'package:xprs_core/src/services/log_service.dart';
 import 'package:xprs_core/src/services/receive/wapp_delivery.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
+import 'package:xprs_core/src/services/xprs/xprs_command_courier.dart';
+import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart';
+import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/xprs/xprs_profiles.dart';
+import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
+import 'package:xprs_core/src/services/xprs/xprs_vocab.dart';
 
+import 'support/founded_group.dart';
 import 'support/main_budget.dart';
 
 /// A link that records what it was asked, and answers only what a test
@@ -62,6 +70,9 @@ class FakeLink implements TelegramLink {
   @override
   Future<List<TgTopic>> forumTopics(String chat) =>
       _maybe('topics $chat', () => const []);
+  @override
+  Future<void> react(String chat, int msg, String emoji) async =>
+      calls.add('react $chat $msg $emoji');
   @override
   Future<Uint8List?> photo(String key) => _maybe('photo $key', () => null);
   @override
@@ -381,4 +392,95 @@ void main() {
     expect(r.longestMs, lessThan(60), reason: '$r');
     await tg.debugClose();
   });
+
+  // Somebody makes a group on Telegram and adds Karma: its topics become
+  // folders though they never chose the group for Chat (2026-12-23).
+  test('a group just bridged has its topics read and said, shown or not', () async {
+    XprsGroups.instance.clear();
+    final said = <XprsPacket>[];
+    final was = XprsCommandCourier.instance.air;
+    XprsCommandCourier.instance.air = (w, {required slot, required spread}) {
+      said.add(XprsPacket.parse(w)!);
+      return w;
+    };
+    addTearDown(() {
+      XprsCommandCourier.instance.air = was;
+      XprsGroups.instance.clear();
+    });
+    final forum = TgPeer(PeerKind.channel, 6023590805, 2, 'XPRS test 2',
+        isGroup: true, isForum: true);
+    final link = _TopicsLink()..answers = true;
+    final tg = bridge(link)
+      ..debugSession('{"dc":2}',
+          peers: jsonEncode([forum.toJson(), mePeer.toJson()]));
+    final stop = tg.debugListenGroups();
+    addTearDown(stop);
+    await tg.debugResume();
+    await turns(20, () => tg.state()['status'] == 'online');
+    expect(link.calls.where((c) => c.startsWith('topics')), isEmpty,
+        reason: 'not chosen for Chat, not bridged');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final karma = TestPerson('X2KARM');
+    final g = TestGroup.found(karma, nowMs: now - 60000, ours: true);
+    XprsProfiles.instance.offer(
+        g.call,
+        XprsPacket.parse(XprsPublisher.composeIdentityStatement(
+          call: g.call,
+          idtype: 'telegram',
+          values: const ['TG6023590805H'],
+          ts: xprsNowTs(now - 1000),
+          signingKey: karma.d,
+          key: karma.npub,
+        )!)!);
+    await turns(20, () => said.any((p) => p['cmd'] == 'ztopic'));
+    final asks = [for (final p in said) if (p['cmd'] == 'ztopic') p];
+    expect(asks.single['arg'], 'TG6023590805H7');
+    expect(asks.single['m'], 'Notícias do bairro');
+    expect(asks.single['zicon'], '7322096,5434144690511290129');
+    await tg.debugClose();
+  });
+
+  // Liked in the XPRS group: the person's own account likes it on Telegram.
+  test('a like in a bridged group is the account own reaction there', () async {
+    XprsGroups.instance.clear();
+    addTearDown(XprsGroups.instance.clear);
+    XprsArchive.instance.init('${dir.path}/words.zx');
+    addTearDown(XprsArchive.instance.close);
+    final forum = TgPeer(PeerKind.channel, 6023590806, 2, 'XPRS test 2', isGroup: true);
+    final link = FakeLink()..answers = true;
+    final tg = bridge(link)
+      ..debugSession('{"dc":2}', peers: jsonEncode([forum.toJson(), mePeer.toJson()]));
+    await tg.debugResume();
+    await turns(20, () => tg.state()['status'] == 'online');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final karma = TestPerson('X2KARM');
+    final g = TestGroup.found(karma, nowMs: now - 60000, ours: true);
+    XprsProfiles.instance.offer(
+        g.call,
+        XprsPacket.parse(XprsPublisher.composeIdentityStatement(
+          call: g.call, idtype: 'telegram', values: const ['TG6023590806H'],
+          ts: xprsNowTs(now - 1000), signingKey: karma.d, key: karma.npub,
+        )!)!);
+    final words = XprsPacket.parse('t:message f:TG512345678 d:${g.call} '
+        'ts:${xprsNowTs(now)} zmid:6023590806-41 m:hello via:X2KARM')!;
+    XprsArchive.instance.admit(words, bearer: 'local', own: true);
+    XprsArchive.instance.flush();
+    expect(tg.debugReact(g.call, xprsIdentifier(words), false), isTrue);
+    expect(tg.debugReact(g.call, xprsIdentifier(words), true), isTrue);
+    expect(tg.debugReact(g.call, 'ffffff', false), isFalse, reason: 'nothing there');
+    await turns(5, () => false);
+    expect(link.calls.where((c) => c.startsWith('react')),
+        ['react ch6023590806 41 ${XprsTelegram.likeEmoji}', 'react ch6023590806 41 ']);
+    await tg.debugClose();
+  });
+}
+
+class _TopicsLink extends FakeLink {
+  @override
+  Future<List<TgTopic>> forumTopics(String chat) => _maybe(
+      'topics $chat',
+      () => const [
+            TgTopic(1, 'General', 7322096, null),
+            TgTopic(7, 'Notícias do bairro', 7322096, 5434144690511290129),
+          ]);
 }

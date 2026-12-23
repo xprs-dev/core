@@ -1130,6 +1130,14 @@ class XprsHistoryServer {
     final mine = mailAsk &&
         mailbox.split('@').first.toUpperCase() == from &&
         proven();
+    // A fresh look at a group (a new member, a phone started again) gets each
+    // message with its correction beside it. By their own dates the
+    // corrections of a month of links, all made in one morning, were the
+    // first ten pages, before any message they correct (2026-12-23).
+    final beside = !ownOnly &&
+        onlyBase.startsWith('X5') &&
+        kinds.contains('message') &&
+        now - (sinceMs ?? 0) >= rosterFreshLook.inMilliseconds;
     final raw = [
       if (mailAsk && mine)
         ...archive.query(
@@ -1151,6 +1159,7 @@ class XprsHistoryServer {
           // twelve of everybody's sealed DMs, and the asker's own mail
           // competed with all of them for the slots (the C61, 2026-09-15).
           mailFor: from,
+          corrections: !beside,
           limit: size + 1)
     ];
     // The rooms this station keeps are served to whoever asks, public
@@ -1343,6 +1352,16 @@ class XprsHistoryServer {
         }
       }
       coHeldServed += covered.where((r) => ids.contains(r['id'])).length;
+    }
+    if (beside) {
+      final fixes = archive.correctionsIn(onlyBase);
+      if (fixes.isNotEmpty) {
+        for (var i = covered.length - 1; i >= 0; i--) {
+          // Right after what it corrects, and by the same author only.
+          final fix = fixes['${covered[i]['id']}|${covered[i]['from']}'];
+          if (fix != null) covered.insert(i + 1, fix);
+        }
+      }
     }
     // Who wrote what another network's gateway carried in (9.11.5): nobody
     // signs for them, so their name is an identity of its own that no ask

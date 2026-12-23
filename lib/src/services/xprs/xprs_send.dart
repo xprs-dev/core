@@ -675,6 +675,13 @@ class XprsSend {
           bool Function(String to, String text, String replyTo, String id)>
       foreignSend = {};
 
+  /// Told of each like this person gives or takes back ([undo]) on message
+  /// [parent] of [to], so a bridge shows it on the other network in their
+  /// own name (bridges/telegram). True when [to] is a chat of that network
+  /// alone: the like is then kept here and never aired.
+  static final Map<String,
+      bool Function(String to, String parent, bool undo)> foreignReact = {};
+
   XprsSendOutcome post({
     String to = '',
     String scope = '',
@@ -735,8 +742,29 @@ class XprsSend {
         refused++;
         return XprsSendOutcome.malformed;
       }
-      final out = _plain('reaction', dest, reach,
-          {undo ? 'remove' : 'add': what, 'r': parent}, '');
+      final extra = {undo ? 'remove' : 'add': what, 'r': parent};
+      if (what == 'like' && _as == null) {
+        final net = xprsNetworkOf(dest);
+        final there = net == null ? null : foreignReact[net];
+        if (there != null) {
+          final self = _selfFor(dest);
+          if (self.isEmpty || !there(dest, parent, undo)) {
+            refused++;
+            return XprsSendOutcome.malformed;
+          }
+          final p = xprsPlainHead('reaction', self, dest, reach, _now(), extra);
+          XprsIngest.own(p.encode(), bearer: net!);
+          sent++;
+          return XprsSendOutcome(
+              form: 'm', id: xprsIdentifier(p), parts: 1);
+        }
+      }
+      final out = _plain('reaction', dest, reach, extra, '');
+      if (out.ok && what == 'like' && _as == null && group) {
+        for (final f in foreignReact.values) {
+          f(dest, parent, undo);
+        }
+      }
       // A repost passes the original on unchanged (7.5.1): its own wire,
       // f:, ts: and sig: untouched, re-aired like a history replay. Only a
       // packet that fits as it is; parts are not re-cut under another sig.

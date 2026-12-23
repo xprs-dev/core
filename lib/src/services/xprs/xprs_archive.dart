@@ -613,6 +613,7 @@ class XprsArchive {
   int get dataCount => _counts.values.fold(0, (a, c) => a + c[0]);
 
   void close() {
+    _corrections = null;
     // What is still here is written here: a profile switch or an exit.
     flush();
     _gen++;
@@ -663,6 +664,7 @@ class XprsArchive {
     if (_db == null) return;
     if (kXprsNeverArchived.contains(p.type) || xprsIsSealedCommand(p)) return;
     if ((p['f'] ?? '').trim().isEmpty) return;
+    if (p.has('edit')) _corrections = null;
     // While the thread has a batch (the once-only index build is seconds),
     // more is held rather than dropped.
     if (_pending.length >= (_handing != null ? _pendingMax * 8 : _pendingMax)) {
@@ -3050,6 +3052,9 @@ class XprsArchive {
     /// message travelled (its wire, `via:`, bearer, signal, when it was heard
     /// and how many copies collapsed onto it).
     String? id,
+    /// Leave out corrections (7.8.1, `edit:`): for a caller that puts each
+    /// beside the message it corrects ([correctionsIn]).
+    bool corrections = true,
   }) {
     // A query that walks a long index range reads every row it passes
     // (filters such as [about] and [mailFor] are not in any index), so an
@@ -3072,7 +3077,8 @@ class XprsArchive {
         fromEmail: fromEmail,
         about: about,
         room: room,
-        id: id);
+        id: id,
+        corrections: corrections);
     final ms = sw.elapsedMilliseconds;
     if (ms >= 200) {
       LogService.instance.add('perf: archive query took ${ms}ms '
@@ -3102,6 +3108,7 @@ class XprsArchive {
     Set<String>? about,
     String? room,
     String? id,
+    bool corrections = true,
   }) {
     final db = _db;
     if (db == null) return const [];
@@ -3114,6 +3121,7 @@ class XprsArchive {
     // other standing question: one idx_pk_type range per type, below, once
     // the index exists.)
     if (id == null &&
+        corrections &&
         sinceMs == null &&
         untilMs == null &&
         !ownOnly &&
@@ -3292,6 +3300,7 @@ class XprsArchive {
       where.write(' AND type IN (${List.filled(types.length, '?').join(',')})');
       args.addAll(types);
     }
+    if (!corrections) where.write(" AND wire NOT LIKE '% edit:______ %'");
     if (sinceMs != null) {
       where.write(' AND pts >= ?');
       args.add(sinceMs);
@@ -3579,6 +3588,51 @@ class XprsArchive {
       row.dispose();
     }
     return out;
+  }
+
+  /// The newest correction (7.8.1) of each message to [group] that has one,
+  /// by `<identifier of the original>|<who says it>`: only the author of the
+  /// original corrects it, which the caller, who has it, checks. Kept for a few
+  /// seconds: every page of a history asks it, a page after the other.
+  Map<String, Map<String, dynamic>> correctionsIn(String group,
+      {int max = 1000}) {
+    final db = _db;
+    final g = _base(group);
+    if (db == null || g.isEmpty) return const {};
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final kept = _corrections;
+    if (kept != null && kept.group == g && now - kept.at < 5000) {
+      return kept.byRoot;
+    }
+    final out = <String, Map<String, dynamic>>{};
+    for (final r in db.select(
+        "SELECT * FROM packets WHERE toc = ? AND type = 'message' "
+        "AND wire LIKE '% edit:______ %' ORDER BY pts DESC LIMIT ?",
+        [g, max])) {
+      final root = XprsPacket.parse(r['wire'] as String)?['edit'];
+      if (root != null) out.putIfAbsent('$root|${r['fromc']}', () => _rowOf(r));
+    }
+    _corrections = (group: g, at: now, byRoot: out);
+    return out;
+  }
+
+  ({String group, int at, Map<String, Map<String, dynamic>> byRoot})?
+      _corrections;
+
+  /// The message a gateway carried into one of [groups] under the other
+  /// network's id [mid] (its `zmid:`, 9.11.5): the newest such row, or null.
+  /// One indexed range per group, compared in the store.
+  Map<String, dynamic>? carriedAs(List<String> groups, String mid) {
+    final db = _db;
+    if (db == null || !RegExp(r'^\d+-\d+$').hasMatch(mid)) return null;
+    for (final g in groups) {
+      final r = db.select(
+          "SELECT * FROM packets WHERE toc = ? AND type = 'message' "
+          'AND wire LIKE ? ORDER BY pts DESC LIMIT 1',
+          [_base(g), '% zmid:$mid %']);
+      if (r.isNotEmpty) return _rowOf(r.first);
+    }
+    return null;
   }
 
   static Map<String, dynamic> _rowOf(Map<String, Object?> r) => {

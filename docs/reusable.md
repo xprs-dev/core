@@ -2206,3 +2206,18 @@ an address off the people whose name the device there no longer announces.
 - `xprsPartsOf(packet)`: the parts of a whole packet somebody else wrote,
   cut as its author cut it. `publishWire(verbatim: true)` uses it.
 
+## Likes across a gateway (2026-12-23)
+
+- In a script (apps sdk/bot.h): `watch_likes(fn)` hears every like in the
+  owner's groups (`like_t`: group, from, id, on), `carry_like(group, from,
+  id, on)` carries one in from another network, unsigned as its words are,
+  and `group_find(group, id, mid, where, out)` says which group or folder
+  holds a message, by its identifier or the other network's id of it
+  (`hal_bot_group` op `find`, `XprsArchive.carriedAs`). Karma's
+  `bridge_reacted`, `bridge_like` and `hers_settle` (bots/karma/bridge.h)
+  are the worked example: one like per person, never counted twice.
+- `XprsSend.foreignReact[<network>]`: a bridge with the person's own account
+  there hears of their likes and reacts in their name
+  (`XprsTelegram._react`, `TgAccount.react` in mtproto-dart).
+- `XprsArchive.correctionsIn(group)`: the newest correction of each message,
+  to serve it beside what it corrects (`XprsHistoryServer._page`).

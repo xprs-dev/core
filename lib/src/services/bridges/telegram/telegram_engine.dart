@@ -174,6 +174,8 @@ class TelegramEngine {
       _peersAfter(_acct.history(chat, limit: limit, topic: topic));
   Future<int?> send(String chat, String text, int? replyTo, int? topic) =>
       _acct.send(chat, text, replyTo: replyTo, topic: topic);
+  Future<void> react(String chat, int msg, String emoji) =>
+      _acct.react(chat, msg, emoji);
   Future<Uint8List?> photo(String key) => _acct.photo(key);
   Future<(Uint8List, String)?> emojiPicture(int id) => _acct.emojiPicture(id);
   Future<List<TgTopic>> forumTopics(String chat) => _acct.forumTopics(chat);

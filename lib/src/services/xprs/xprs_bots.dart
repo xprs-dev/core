@@ -803,6 +803,8 @@ class XprsBots {
     final r = p['r'] ?? '';
     if (RegExp(r'^\d+-\d+$').hasMatch(r)) {
       final id = xprsCarriedIdOf(to, r);
+      // A like of a message nobody here holds is a like of nothing.
+      if (id == null && p.type == 'reaction') return;
       p = id == null ? p.without(const {'r'}) : p.with_('r', id);
     }
     p = p.with_('via', gw);

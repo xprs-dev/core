@@ -157,6 +157,9 @@ class _WorkerLink implements TelegramLink {
   Future<int?> send(String chat, String text, {int? replyTo, int? topic}) =>
       _call('send', [chat, text, replyTo, topic]);
   @override
+  Future<void> react(String chat, int msg, String emoji) =>
+      _call('react', [chat, msg, emoji]);
+  @override
   Future<Uint8List?> photo(String key) => _call('photo', [key]);
   @override
   Future<(Uint8List, String)?> emojiPicture(int emojiId) =>
@@ -233,6 +236,9 @@ void _entry(List<Object?> args) {
       case 'send':
         return engine.send(
             a[0] as String, a[1] as String, a[2] as int?, a[3] as int?);
+      case 'react':
+        await engine.react(a[0] as String, a[1] as int, a[2] as String);
+        return null;
       case 'photo':
         return engine.photo(a[0] as String);
       case 'emojiPicture':

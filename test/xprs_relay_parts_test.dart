@@ -79,4 +79,21 @@ void main() {
     expect(xprsPartsOf(XprsPacket.parse('t:message f:TG1 d:X5QD48 ts:2026-12-22_17:08:16 m:${'a' * 400}')!), isEmpty);
     expect(xprsPartsOf(XprsPacket.parse('t:message f:TG1 d:X5QD48 ts:2026-12-22_17:08:16 m:short')!), isEmpty);
   });
+
+  test('two long messages of one Telegram second are not mixed', () {
+    XprsPacket m(int n, String w) => XprsPacket.parse('t:message f:TG1732480042 d:X5QD48 '
+        'ts:2026-12-22_17:08:16 zmid:2392110483-$n m:${List.generate(40, (i) => '$w$i').join(' ')} via:X2KARMA')!;
+    final a = xprsPartsOf(m(1, 'red')), b = xprsPartsOf(m(2, 'blue'));
+    final table = XprsPartTable();
+    final got = <String>[];
+    for (var i = 0; i < a.length || i < b.length; i++) {
+      for (final l in [a, b]) {
+        if (i >= l.length) continue;
+        final p = XprsPacket.parse(l[i])!;
+        final whole = table.offer(p, clear: p['m']);
+        if (whole != null) got.add(whole.text);
+      }
+    }
+    expect(got.toSet(), {m(1, 'red')['m'], m(2, 'blue')['m']});
+  });
 }

@@ -16,6 +16,8 @@
  *                                    neither: the picture is taken back
  *   {"op":"cards","group":"X5.."}                    -> {"links":n}
  *                                    the links it carried in bare get cards
+ *   {"op":"find","group":"X5..","mid":"<chat>-<n>" or "id":".."}
+ *                              -> {"group":"X5..","id":".."} (the group or a folder)
  *   {"op":"mine"}                                      -> {"groups":["X5.."]}
  *
  * `stating` is how a bot keeps one group per identity everywhere: it asks
@@ -55,6 +57,27 @@ String xprsBotGroup(String bot, String request) {
     out = j is Map ? _op(XprsGroupOps.signer(d, bot), j, bot) : fail('not JSON');
   }
   return jsonEncode(out);
+}
+
+/// The group among [places] holding message [id], or the one carried in as
+/// [mid], and its identifier.
+(String, String)? _find(List<String> places,
+    {required String id, required String mid}) {
+  // Said in the last seconds, it may not be written yet.
+  for (final p in XprsArchive.instance.unwritten) {
+    final to = (p['d'] ?? '').toUpperCase();
+    if (p.type != 'message' || !places.contains(to)) continue;
+    if (mid.isNotEmpty ? p['zmid'] == mid : xprsIdentifier(p) == id) {
+      return (to, xprsIdentifier(p));
+    }
+  }
+  final row = mid.isNotEmpty
+      ? XprsArchive.instance.carriedAs(places, mid)
+      : id.isEmpty
+          ? null
+          : XprsArchive.instance.query(id: id, limit: 1).firstOrNull;
+  final to = '${row?['to'] ?? ''}'.toUpperCase();
+  return places.contains(to) ? (to, '${row!['id']}') : null;
 }
 
 Map<String, dynamic> _op(XprsGroupSigner as, Map j, String bot) {
@@ -123,6 +146,18 @@ Map<String, dynamic> _op(XprsGroupSigner as, Map j, String bot) {
         for (final e in p.fields)
           if (e.key != 'ok' && e.key != 'sig') e.key: e.value,
       };
+    case 'find':
+      // Where a message of the group or one of its folders is, by its
+      // identifier or by the other network's id of it: a like on another
+      // network names the message and never the folder.
+      if (!XprsGroupOps.signerAdministers(group, as)) {
+        return {'ok': false, 'error': 'only the admin of $group can read that'};
+      }
+      final at = _find([group, ...XprsGroups.instance.foldersUnder([group])],
+          id: s('id'), mid: s('mid'));
+      return at == null
+          ? {'ok': false, 'error': 'no such message here'}
+          : {'ok': true, 'group': at.$1, 'id': at.$2};
     case 'state':
       final data = s('data');
       return result(XprsGroupOps.stateIdentity(group, s('idtype'),
