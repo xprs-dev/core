@@ -145,6 +145,8 @@ class XprsHome implements TermTree, TermFiles {
       ..extra = w?.commands ?? const {}
       ..extraHelp = w?.help ?? const {}
       ..options = w?.options;
+    sh.talk = null;
     await w?.entered(sh.cwd.sublist(1));
+    sh.talk = w?.talk;
   }
 }

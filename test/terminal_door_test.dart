@@ -15,6 +15,7 @@ import 'package:xprs_core/src/services/people/xprs_new_identity.dart';
 import 'package:xprs_core/src/services/terminal/terminal_door.dart';
 import 'package:xprs_core/src/services/terminal/terminal_doors_io.dart';
 import 'package:xprs_core/src/services/terminal/terminal_keys.dart';
+import 'package:xprs_core/src/services/wapps/text/text_wapp.dart';
 import 'package:xprs_core/src/services/xprs/xprs_callsign_free.dart';
 
 Future<int> freePort() async {
@@ -160,6 +161,18 @@ void main() {
     // And back with it.
     final r = await ssh(call.toLowerCase(), nsec, 'whoami');
     expect('${r.stdout}'.trim().toUpperCase(), call);
+  }, skip: !hasSsh);
+
+  test('wapps named after the door opened are there at the next login', () async {
+    final port = await freePort();
+    await t.act({'action': 'terminal.ssh', 'on': true, 'port': port});
+    await t.configure(ssh: port);
+    XprsTerminal.wapps = (_) => [
+          TextWappOffer('talk', 'words', () async => throw StateError('not opened here'))
+        ];
+    addTearDown(() => XprsTerminal.wapps = (_) => const []);
+    final r = await ssh(me.callsign, me.nsec, 'ls');
+    expect('${r.stdout}', contains('talk/'));
   }, skip: !hasSsh);
 
   test('a program that runs a command gets no identity', () async {

@@ -297,6 +297,19 @@ class TermLine {
     write('\r$lead$shown\x1b[K${back > 0 ? '\x1b[${back}D' : ''}');
   }
 
+  /// Take the line just entered off the screen: what was said is shown the way
+  /// everybody sees it, not a second time as it was typed.
+  void unwrite() {
+    final n = prompt().runes.length + _entered.runes.length;
+    final rows = n <= 0 ? 1 : (n - 1) ~/ (width() < 1 ? 80 : width()) + 1;
+    write('\x1b[${rows}A\r\x1b[J');
+  }
+
+  /// Put [text] on the next line to be typed: words that could not go yet.
+  void keep(String text) => _kept = text;
+
+  String _entered = '', _kept = '';
+
   /// Print [text] (whole lines) while somebody may be typing: above the
   /// line they are on, which is drawn again as it was.
   void interject(String text) {
@@ -329,6 +342,7 @@ class TermLine {
     final text = line;
     write('\r\n');
     if (_ask != null) return _answer(text);
+    _entered = text;
     _line = [];
     _cur = 0;
     if (text.trim().isNotEmpty &&
@@ -344,6 +358,11 @@ class TermLine {
       write('error: $e\r\n');
     } finally {
       _busy = false;
+    }
+    if (_kept.isNotEmpty) {
+      _line = _kept.runes.toList();
+      _cur = _line.length;
+      _kept = '';
     }
     _draw();
     _catchUp();

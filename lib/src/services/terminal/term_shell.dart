@@ -45,6 +45,38 @@ abstract class TermFiles {
   Future<List<String>> choices(List<String> path);
 }
 
+/// A place to talk in (a chat room). What is written goes to the others; a line
+/// is a command when it begins with `/`, or when it is one of [bare] in the
+/// form that word has as a command (`cd ..`, `like 13:23:59`), so that
+/// "like that idea" is said and not obeyed.
+class TermTalk {
+  const TermTalk(
+      {required this.prompt,
+      required this.bare,
+      required this.say,
+      required this.list,
+      this.complete});
+  final String prompt;
+
+  /// Commands that need no `/`, each with the form of what follows it.
+  final Map<String, RegExp> bare;
+  final Future<void> Function(String words) say;
+
+  /// `ls` without a folder: what was said here. False: not this `ls`.
+  final Future<bool> Function(List<String> args) list;
+
+  /// Tab inside words.
+  final Future<TermCompletion?> Function(String words)? complete;
+
+  /// Words alone, or with nothing but switches, are what the shell does.
+  static final RegExp alone = RegExp(r'^$');
+  static final Map<String, RegExp> shell = {
+    'ls': RegExp(r'''^(-\S+(\s+|$))*(\S*|'[^']*'\S*|"[^"]*"\S*)$'''),
+    'cd': RegExp(r'''^(\S*|'[^']*'\S*|"[^"]*"\S*)$'''),
+    for (final w in const ['clear', 'exit', 'help', 'logout']) w: alone,
+  };
+}
+
 /// A command the host adds (`read`, `say`, ...): run with its words, in the
 /// folder the person is in.
 typedef TermCommand = Future<void> Function(TermShell sh, List<String> args);
@@ -57,6 +89,10 @@ class TermShell {
   final void Function() exit;
   /// The commands of where the person is, beside the shell's own.
   Map<String, TermCommand> extra;
+
+  /// A place where people talk: a line is words for the others, not a command,
+  /// unless it has the shape of one. Null anywhere else.
+  TermTalk? talk;
 
   /// Told after `cd` into a folder: a chat room shows what was said in it.
   Future<void> Function(TermShell sh)? entered;
@@ -140,7 +176,7 @@ class TermShell {
 
   String get path => '/${cwd.join('/')}';
 
-  String prompt() => '${user.toLowerCase()}@${host.toLowerCase()}:$path\$ ';
+  String prompt() => talk != null ? '${talk!.prompt}> ' : '${user.toLowerCase()}@${host.toLowerCase()}:$path\$ ';
 
   void say(String s) => out(s.replaceAll('\n', '\r\n'));
 
@@ -267,7 +303,28 @@ class TermShell {
 
   // ---- running ----
 
+  bool _isCommand(String word) => builtins.contains(word) || extra.containsKey(word);
+
   Future<void> run(String text) async {
+    final t = talk;
+    if (t != null && text.trim().isNotEmpty) {
+      var l = text.trim();
+      final word = l.split(RegExp(r'\s')).first;
+      if (l.startsWith('/') && !l.startsWith('//')) {
+        // Never said by mistake: a command nobody knows is told, not posted.
+        if (!_isCommand(word.substring(1))) {
+          return say('$word: no such command (/help lists them, // writes a line that begins with /)\n');
+        }
+        l = l.substring(1);
+      } else {
+        final after = l.substring(word.length).trim();
+        final form = t.bare[word] ?? TermTalk.shell[word];
+        if (form == null || !form.hasMatch(after)) {
+          return t.say(l.startsWith('//') ? l.substring(1) : l);
+        }
+      }
+      text = l;
+    }
     final w = words(text.trim());
     if (w.isEmpty) return;
     final sp = text.trim().indexOf(RegExp(r'\s'));
@@ -311,7 +368,10 @@ class TermShell {
       if (of.isEmpty) return;
       say('${paint(bold, title)}\n');
       for (final e in of.entries) {
-        say('  ${e.key.padRight(9)}${wrap(e.value, 11)}\n');
+        final slash = talk != null &&
+            !talk!.bare.containsKey(e.key) &&
+            !TermTalk.shell.containsKey(e.key);
+        say('  ${'${slash ? '/' : ''}${e.key}'.padRight(9)}${wrap(e.value, 11)}\n');
       }
     }
 
@@ -319,10 +379,16 @@ class TermShell {
       'ls': 'what is here; ls -l says more, ls *radio* only some',
       'cd': 'cd chat goes in, cd .. back, cd / to the top, cd - to the last one',
     });
-    part('Here', extraHelp);
+    if (talk != null) {
+      say('${paint(bold, 'This is a room')}\n'
+          '  ${wrap('What you write is said here when you press Enter. New messages appear by themselves.', 2)}\n'
+          '  ${wrap('ls shows the last ones, ls -100 a hundred, ls *radio* those with that word. cd .. leaves.', 2)}\n'
+          '  ${wrap('Other commands begin with a slash: /help. ${talk!.bare.keys.join(', ')} work without it when a time follows.', 2)}\n');
+    }
+    part(talk == null ? 'Here' : 'Commands here', extraHelp);
     part('Settings', const {
-      'cat': 'cat name: what it says',
-      'set': 'set name Anna: change it',
+      'cat': 'cat /settings/name: what it says',
+      'set': 'set /settings/name Anna: change it',
     });
     part('And', const {
       'clear': 'an empty screen',
@@ -410,6 +476,7 @@ class TermShell {
   }
 
   Future<void> _ls(List<String> args) async {
+    if (await talk?.list(args) ?? false) return;
     var long = false, all = false;
     final names = <String>[];
     for (final a in args) {
@@ -531,11 +598,38 @@ class TermShell {
     }
     final typed = words(before.substring(start)).join();
     final first = words(before.substring(0, start)).isEmpty;
+    final t = talk;
+    if (t != null) {
+      final word = before.trimLeft().split(RegExp(r'\s')).first;
+      final slash = word.startsWith('/');
+      if (first) {
+        final of = slash
+            ? [for (final c in {...builtins, ...extra.keys}) '/$c']
+            : [...t.bare.keys, ...TermTalk.shell.keys];
+        if (typed.isEmpty) return null;
+        final hits = [for (final c in of) if (c.startsWith(typed)) c]..sort();
+        return hits.isEmpty ? t.complete?.call(before) : TermCompletion(start, hits);
+      }
+      if (!slash && !t.bare.containsKey(word) && word != 'cd' && word != 'ls') {
+        return t.complete?.call(before);
+      }
+      if (slash) {
+        final c = await completeCommand(before.replaceFirst('/', ''), start - 1);
+        return c == null ? null : TermCompletion(c.start + 1, c.options, labels: c.labels);
+      }
+    }
     if (first) {
       final all = [...builtins, ...extra.keys]..sort();
       return TermCompletion(
           start, [for (final c in all) if (c.startsWith(typed)) c]);
     }
+    return completeCommand(before, start);
+  }
+
+  /// Tab after a command: [before] the line so far, whose last word begins at
+  /// [start].
+  Future<TermCompletion?> completeCommand(String before, int start) async {
+    final typed = words(before.substring(start)).join();
     final had = words(before.substring(0, start));
     if (extra.containsKey(had.first)) {
       final at = before.indexOf(' ', before.indexOf(had.first));

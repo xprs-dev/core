@@ -113,7 +113,9 @@ class XprsTerminal {
         allow: mayEnter,
         command: (call) => sshCommand(call, _publicHost(),
             _publicSsh > 0 ? _publicSsh : doors.sshPort),
-        wapps: wapps,
+        // Asked at each login: the door opens from the saved settings before
+        // the host has said what it runs.
+        wapps: (who) => XprsTerminal.wapps(who),
         // Where only some are let in, nobody new is.
         newcomers: () => _forAll && allowed.isEmpty
             ? newcomers ?? XprsNewIdentity.instance

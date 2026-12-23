@@ -2,7 +2,8 @@
  * WappText -- the screens of a wapp as text (apps/wapps.md 6, the CLI
  * column): the same wapp, the same commands, no second program.
  *
- *   conversations    folders; going in opens one and shows what was said
+ *   conversations    folders; going in opens one: what is written there is
+ *                    said there, what others say appears, `ls` lists it
  *   command          a command of the wapp: declared by it, run by it, and it
  *                    answers Tab (apps/sdk/wapp_cli.h)
  *   screen           a folder; its fields are files (`cat`, `set`)
@@ -85,9 +86,6 @@ class WappText {
   final Set<String> _fresh = {};
   final Queue<Map<String, dynamic>> _prompts = Queue();
 
-  /// Asked for by a command: so much of a conversation.
-  (_Room, int)? _show_;
-
   /// The wapp's answer to a Tab.
   List<Map> _tab = const [];
 
@@ -131,14 +129,9 @@ class WappText {
         final r = _room(f('id'));
         if (f('title').isNotEmpty) r.name = f('title');
         r.last = f('subtitle');
-        final before = r.unread;
         r.unread = (m['unread'] as num?)?.toInt() ?? r.unread;
         r.noPost = m['nopost'] == true;
         if (m['select'] == true) _select = r.id;
-        // Somebody wrote to the person, who is elsewhere.
-        if (!_working && r.unread > before && !r.id.startsWith('#') && r.id != _open) {
-          _line('* ${_who(r.id)} wrote to you: cd /${wapp.name}/${TermShell.quote(_nameIn(r))}');
-        }
       case 'ui.convo.msg':
         final r = _room(f('id'));
         final known = r.msgs[f('mid')];
@@ -198,10 +191,13 @@ class WappText {
         _prompts.add(m);
         if (!_working) _line('* ${_safeWords(f('title'))}: type answer');
       case 'notify':
-        _line('* ${_safeWords(f('body'))}');
-      case 'ui.convo.show':
-        final r = _byId[f('id')];
-        if (r != null) _show_ = (r, (m['last'] as num?)?.toInt() ?? 15);
+        final from = f('from'), body = _short(_safeWords(f('body')), 160);
+        // Somebody wrote to the person, or named them, somewhere else.
+        _line(from.isEmpty
+            ? '* $body'
+            : f('title') == from
+                ? '* ${_named(from)} wrote to you: $body  ${sh.paint(TermShell.dim, '(cd /${wapp.name}/${TermShell.quote(_nameIn(_room(from)))})')}'
+                : '* ${_safeWords(f('title'))}: $body');
       case 'cli.print':
         _line(TermShell.safe(f('text')));
       case 'cli.tab':
@@ -371,9 +367,9 @@ class WappText {
               ].join('  '))
       ];
 
-  static String _short(String s) => s.runes.length <= 50
+  static String _short(String s, [int max = 50]) => s.runes.length <= max
       ? s
-      : '${String.fromCharCodes(s.runes.take(49))}\u2026';
+      : '${String.fromCharCodes(s.runes.take(max - 1))}\u2026';
 
   String _show(GeoUiBlock f) {
     final v = _values[f.name];
@@ -391,7 +387,7 @@ class WappText {
     if (r == null) return;
     await _work(() {
       _command('${_rooms}_open', {'${_rooms}_convo': r.id}, quiet: true);
-      _read(r, 15);
+      _read(r, 20);
       if (r.noPost) sh.say('* Only its moderators write here.\n');
     });
   }
@@ -423,10 +419,10 @@ class WappText {
     return day == _moment(DateTime.now().millisecondsSinceEpoch ~/ 1000).$1 ? time : '$day $time';
   }
 
-  String _shown(_Room r, _Msg m) {
+  String _shown(_Room r, _Msg m, {int indent = 0}) {
     final to = m.parent.isEmpty ? null : r.msgs[m.parent];
     final head = '${_moment(m.ts).$2}  ';
-    if (m.sys) return sh.paint(TermShell.dim, '$head${sh.wrap(TermShell.safe(m.text), head.length)}');
+    if (m.sys) return sh.paint(TermShell.dim, '$head${sh.wrap(TermShell.safe(m.text), head.length + indent)}');
     final reply = to == null ? '' : ' to ${_who(to.from)} ${_when(r, to)}';
     // The first line begins after the name; the next ones under the name.
     final lead = '${_who(m.from)}$reply: ';
@@ -434,17 +430,26 @@ class WappText {
         '$lead${TermShell.safe(m.text)}'
         '${m.edited ? ' (edited)' : ''}'
         '${m.likes.isEmpty ? '' : ' +${m.likes.length}'}',
-        head.length);
+        head.length + indent);
     return '${sh.paint(TermShell.dim, head)}'
         '${whole.startsWith(lead) ? '${_named(m.from)}${sh.paint(TermShell.dim, '$reply:')} ${whole.substring(lead.length)}' : whole}';
   }
 
-  void _read(_Room r, int n) {
-    final all = r.msgs.values.toList()..sort((a, b) => a.ts.compareTo(b.ts));
-    if (all.isEmpty) return sh.say('Nothing said here yet.\n');
+  void _read(_Room r, int n, {RegExp? only, bool long = false}) {
+    final all = [
+      for (final m in r.msgs.values)
+        if (only == null || only.hasMatch('${_who(m.from)} ${m.text}')) m
+    ]..sort((a, b) => a.ts.compareTo(b.ts));
+    if (all.isEmpty) {
+      return sh.say(only == null ? 'Nothing said here yet.\n' : 'No message like that.\n');
+    }
     var day = '';
     for (final m in all.sublist(all.length > n ? all.length - n : 0)) {
       final d = _moment(m.ts).$1;
+      if (long) {
+        sh.say('${sh.paint(TermShell.dim, d)} ${_shown(r, m, indent: 11)}\n');
+        continue;
+      }
       if (d != day) sh.say(sh.paint(TermShell.dim, '-- ${day = d}\n'));
       sh.say('${_shown(r, m)}\n');
     }
@@ -479,7 +484,8 @@ class WappText {
       };
 
   Map<String, String> get help => {
-        for (final c in wapp.commands) c.name ?? '': _w(c.getString('tip')),
+        for (final c in wapp.commands)
+          if (c.getBool('words') != true) c.name ?? '': _w(c.getString('tip')),
         if (_actions().isNotEmpty) ...{'menu': _own['menu']!, 'do': _own['do']!},
         'answer': _own['answer']!,
       };
@@ -492,45 +498,76 @@ class WappText {
   Future<void> _runs(String name, String args) async {
     _fresh.clear();
     _select = null;
-    _show_ = null;
     _cli('cli.run', name, args);
     for (final f in _fresh.toList()) {
       _list(f);
     }
-    if (_show_ case (final r, final n)) {
-      if (n > r.msgs.length && r.msgs.isNotEmpty) {
-        final first = r.msgs.values.reduce((x, y) => x.ts <= y.ts ? x : y);
-        _command('${_rooms}_older', {'${_rooms}_convo': r.id, '${_rooms}_older': first.mid},
-            quiet: true);
-      }
-      _read(r, n);
-    }
     if (_select != null) await _goTo(_select!);
   }
 
-  /// Writing line after line, without a command before each: what others say
-  /// goes on appearing above. An empty line ends it.
-  Future<void> _write(GeoUiBlock c) async {
-    sh.say(sh.paint(TermShell.dim, 'Each line is sent. An empty line ends writing.\n'));
-    var keep = '';
-    final at = _open;
-    // Somebody writing is told of news like somebody at the prompt.
-    _working = false;
-    while (_open == at) {
-      final t = (await sh.line.askLine('${c.name}: ', initial: keep) ?? '').trim();
-      if (t.isEmpty) return;
-      final s = c.getBool('says') == true ? pace?.call() ?? 0 : 0;
-      if (s > 0) {
-        sh.say(sh.paint(TermShell.dim, '* One message a minute: $s s to go. Your words stay on the line.\n'));
-        keep = t;
-        continue;
-      }
-      keep = '';
-      await _runs(c.name!, t);
-      while (_prompts.isNotEmpty) {
-        await _answer(_prompts.removeFirst());
+  static final RegExp _moment0 =
+      RegExp(r'^$|^(\d{4}-\d\d-\d\d\s+)?\d\d:\d\d(:\d\d)?(\s|$)');
+
+  /// The room the person is in, as a place to talk; null when they are in none
+  /// or the wapp takes no words.
+  TermTalk? get talk {
+    final r = _byId[_open];
+    final say = wapp.commands.where((c) => c.getBool('words') == true).firstOrNull;
+    if (r == null || say == null) return null;
+    return TermTalk(
+      prompt: _nameIn(r),
+      // The wapp says which of its commands name a moment (`"at": true`).
+      bare: {
+        for (final c in wapp.commands)
+          if (c.getBool('at') == true) c.name!: _moment0
+      },
+      say: (t) => _work(() => _speak(r, say, t)),
+      list: (args) => _listed(r, args),
+      complete: (t) => options(say.name!, t),
+    );
+  }
+
+  Future<void> _speak(_Room r, GeoUiBlock c, String words) async {
+    if (r.noPost) return sh.say('* Only its moderators write here.\n');
+    final s = pace?.call() ?? 0;
+    if (s > 0) {
+      sh.line.keep(words);
+      return sh.say(sh.paint(TermShell.dim, '* One message a minute: $s s to go. Your words stay on the line.\n'));
+    }
+    sh.line.unwrite();
+    await _runs(c.name!, words);
+  }
+
+  /// `ls`, `ls -100`, `ls -l` (with the day on each line), `ls *radio*`.
+  Future<bool> _listed(_Room r, List<String> args) async {
+    var n = 20;
+    var long = false;
+    RegExp? only;
+    for (final a in args) {
+      final k = int.tryParse(a.startsWith('-') ? a.substring(1) : a);
+      if (k != null) {
+        n = k.clamp(1, 500);
+      } else if (a == '-l') {
+        long = true;
+      } else if (!a.startsWith('-') && !a.contains('/') && TermShell.hasPattern(a)) {
+        only = RegExp(TermShell.pattern(a).pattern, caseSensitive: false, dotAll: true);
+        if (args.length == 1) n = 500;
+      } else {
+        return false;
       }
     }
+    final kids = _folders(r.id);
+    if (kids.isNotEmpty && only == null) {
+      sh.say('${[for (final k in kids) sh.paint(TermShell.blue, '${TermShell.quote(k.name)}/')].join('  ')}\n');
+    }
+    // The wapp hands older ones over a page at a time.
+    for (var had = -1; r.msgs.length < n && r.msgs.length != had && r.msgs.isNotEmpty;) {
+      had = r.msgs.length;
+      final first = r.msgs.values.reduce((x, y) => x.ts <= y.ts ? x : y);
+      _command('${_rooms}_older', {'${_rooms}_convo': r.id, '${_rooms}_older': first.mid}, quiet: true);
+    }
+    _read(r, n, only: only, long: long);
+    return true;
   }
 
   /// Tab after one of [commands]: the wapp says how the arguments may go on.
@@ -570,7 +607,6 @@ class WappText {
     final c = _declared(cmd);
     if (c != null) {
       if (c.getBool('room') == true && _here() == null) return;
-      if (rest.isEmpty && c.getBool('line') == true) return _write(c);
       if (c.getBool('says') == true && rest.isNotEmpty && _paced()) return;
       if (c.getBool('confirm') == true &&
           rest.isNotEmpty &&
