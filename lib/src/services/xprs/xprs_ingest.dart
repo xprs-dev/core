@@ -1282,6 +1282,9 @@ class XprsIngest {
             : MediaRef.findAll(p['m'] ?? '').first);
     if (ref == null) return;
     final from = (p['f'] ?? '').trim().toUpperCase();
+    // An e-mail: its writer is an address, which holds no files here, and
+    // whether it is fetched unasked is the mail reader's (XprsEmailReader).
+    if (xprsIsEmailDest(p['f'] ?? '')) return;
     unawaited(MediaFetch.instance
         .want(ref, from: from.isEmpty ? null : from)
         .catchError((_) => false));

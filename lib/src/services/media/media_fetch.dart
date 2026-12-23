@@ -116,6 +116,10 @@ class MediaFetch {
   Future<bool> Function(String sha, String ext, {String? from})? internetResolve;
 
   final Map<String, Completer<bool>> _inflight = {};
+
+  /// Who a file in flight was asked of ([want]'s `from`), for as long as it
+  /// is in flight.
+  final Expando<Set<String>> _askedOf = Expando();
   final Map<String, MediaState> _state = {};
 
   final _events = StreamController<MediaEvent>.broadcast();
@@ -244,6 +248,8 @@ class MediaFetch {
   Future<bool> want(MediaRef ref, {String? from, int? size, bool userTapped = false}) {
     final a = archive?.call();
     if (a == null) return Future.value(false);
+    // Somebody of another network has no device here to ask.
+    if (from != null && from.contains('@')) from = null;
     final sha = ref.sha256;
     if (a.has(sha)) {
       _state[sha] = MediaState.ready;
@@ -258,7 +264,22 @@ class MediaFetch {
       // holder may have become reachable, or the file may have been advertised,
       // since the first attempt. Without this the first tap owned the hash for
       // half an hour and every later tap was silently dropped on the floor.
-      if (userTapped) _runLanes(ref, from, size, userTapped: true);
+      //
+      // And a holder not named before is one more source, whoever asks: the
+      // first ask may have named one that cannot answer, and everybody who
+      // came after waited for it (a mail asked of its writer's address, so
+      // that its gateway was never asked, 2026-12-23).
+      final named = (from ?? '').trim().toUpperCase();
+      final another =
+          named.isNotEmpty && (_askedOf[existing] ??= {}).add(named);
+      if (userTapped) {
+        _runLanes(ref, from, size, userTapped: true);
+      } else if (another) {
+        final lane = _laneFor(from, size, userTapped: false);
+        if (lane != MediaLane.wait) {
+          _runLanes(ref, from, size, userTapped: false, lane: lane);
+        }
+      }
       return existing.future;
     }
 
@@ -275,19 +296,8 @@ class MediaFetch {
 
     final station = _stationOf[sha];
     if (station != null) from = station;
-    final link = station != null ||
-        (from != null && from.isNotEmpty &&
-            RnsService.instance.filesReachable(from)) ||
-        XprsLan.instance.peerCount > 0 ||
-        _archiverReachable(from);
-    final lanes = (from == null || from.isEmpty)
-        ? const <String>{}
-        : XprsPublisher.instance.reachableLanes(from);
-    final bleOnly = lanes.contains('ble5') && !lanes.contains('reticulum') &&
-        XprsLan.instance.peerCount == 0;
-    final maxMb = PreferencesService.instanceSync?.mediaAutoMaxMb ?? 10;
-    final lane = decide(
-        size: size, link: link, bleOnly: bleOnly, maxMb: maxMb, userTapped: userTapped);
+    final lane = _laneFor(from, size,
+        userTapped: userTapped, visited: station != null);
 
     if (lane == MediaLane.wait) {
       _state[sha] = MediaState.absent;
@@ -296,6 +306,7 @@ class MediaFetch {
 
     final done = Completer<bool>();
     _inflight[sha] = done;
+    _askedOf[done] = {(from ?? '').trim().toUpperCase()};
     _state[sha] = MediaState.seeking;
     _emit(sha, MediaState.seeking);
 
@@ -314,6 +325,27 @@ class MediaFetch {
       }
     });
     return done.future;
+  }
+
+  /// [decide] for what reaches [from] now.
+  MediaLane _laneFor(String? from, int? size,
+      {required bool userTapped, bool visited = false}) {
+    final link = visited ||
+        (from != null && from.isNotEmpty &&
+            RnsService.instance.filesReachable(from)) ||
+        XprsLan.instance.peerCount > 0 ||
+        _archiverReachable(from);
+    final lanes = (from == null || from.isEmpty)
+        ? const <String>{}
+        : XprsPublisher.instance.reachableLanes(from);
+    final bleOnly = lanes.contains('ble5') && !lanes.contains('reticulum') &&
+        XprsLan.instance.peerCount == 0;
+    return decide(
+        size: size,
+        link: link,
+        bleOnly: bleOnly,
+        maxMb: PreferencesService.instanceSync?.mediaAutoMaxMb ?? 10,
+        userTapped: userTapped);
   }
 
   /// Set every lane [decide] chose going. Separate from [want] because a

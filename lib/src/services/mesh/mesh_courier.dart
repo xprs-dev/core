@@ -817,16 +817,18 @@ class MeshCourier {
     if (!xprsRendersToPerson(p)) return false;
 
     // Mail from an e-mail address (XPRS.md 3.2, 9.11.5) was sealed by the
-    // gateway that received it, the first station in its `via:`: it opens
-    // with that key, and only while this person takes e-mail.
+    // gateway that received it: it opens with that key, and only while this
+    // person takes e-mail.
     final fromEmail = xprsIsEmailDest(f.from);
     if (fromEmail && !XprsEmailBridge.instance.mayReceive) {
       LogService.instance.add('Courier: mail from an e-mail address, '
           'receiving e-mail is off');
       return false;
     }
+    final mailGateway =
+        fromEmail ? XprsEmailBridge.instance.gatewayFor(p) : '';
     final senderNpub = fromEmail
-        ? _npubOfHex(XprsEmailBridge.instance.keyOf(xprsVia(p).firstOrNull ?? ''))
+        ? _npubOfHex(XprsEmailBridge.instance.keyOf(mailGateway))
         : _npubForCallsign(f.from);
 
     // A carried packet passed through hands we do not control. When we hold the
@@ -1134,7 +1136,7 @@ class MeshCourier {
         // sender may correct that one (it holds the original, we do not).
         edit: (p['edit'] ?? '').trim().toLowerCase(),
         r: p['r'] ?? '',
-        gateway: fromEmail ? (xprsVia(p).firstOrNull ?? '') : '',
+        gateway: mailGateway,
         ts: xprsParseTs(p['ts']));
 
     // DELIVERY IS NOT A SEND (2026-09-16). This door is the one moment the

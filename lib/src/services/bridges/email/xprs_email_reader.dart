@@ -35,6 +35,8 @@ import '../../receive/core_state.dart';
 import '../../station/email/email_gateway.dart'
     show emailAttachmentKey, emailCbcOpen, emailFileRef, emailHex;
 import '../../station/email/email_read.dart';
+import '../../xprs/xprs_file_acl.dart';
+import '../../xprs/xprs_self.dart';
 import '../../xprs/xprs_sig.dart' show xprsProfileScalar;
 import 'xprs_email_bridge.dart';
 
@@ -115,32 +117,33 @@ class XprsEmailReader {
   Future<void> _open(
       String file, String gateway, int? size, bool auto) async {
     final ref = emailFileRef(file);
-    final shared = _shared(gateway);
-    if (ref == null || shared == null) {
-      _set(_mails, file, {'state': 'failed', 'why': shared == null ? 'no key' : 'not a file'});
+    if (ref == null || _keysOf(gateway).isEmpty) {
+      _failed(_mails, file, ref == null ? 'not a file' : 'no key');
       return;
     }
     _set(_mails, file, {'state': 'fetching'});
     final enc = await _fetchToFile(ref, gateway, size, 'mail', tapped: !auto);
     if (enc == null) {
-      _set(_mails, file, {'state': 'failed', 'why': 'not found'});
+      _failed(_mails, file, 'not found');
       return;
     }
     _set(_mails, file, {'state': 'opening'});
     try {
-      final m = await offThread(_openMail, (enc, shared), debugLabel: 'email-open');
+      final m = await offThread(_openMail, (enc, _keysOf(gateway)),
+          debugLabel: 'email-open');
       // The HTML is not kept: the client shows the text, and the state is
       // read (as JSON) at every change.
       final html = m?.remove('html');
-      _set(_mails, file, m == null
-          ? {'state': 'failed', 'why': 'does not open'}
-          : {
-              'state': 'ready',
-              'mail': {...m, 'has_html': '${html ?? ''}'.isNotEmpty}
-            });
+      if (m == null) {
+        _failed(_mails, file, 'does not open');
+      } else {
+        _set(_mails, file, {
+          'state': 'ready',
+          'mail': {...m, 'has_html': '${html ?? ''}'.isNotEmpty}
+        });
+      }
     } catch (e) {
-      LogService.instance.add('email: could not open a mail: $e');
-      _set(_mails, file, {'state': 'failed', 'why': 'does not open'});
+      _failed(_mails, file, 'does not open: ${e.runtimeType}');
     } finally {
       await _delete(enc);
     }
@@ -195,15 +198,14 @@ class XprsEmailReader {
   Future<void> _attachment(String file, String sha256, String name,
       String gateway, int? size, bool view) async {
     final ref = emailFileRef(file);
-    final shared = _shared(gateway);
-    if (ref == null || shared == null || sha256.length != 64) {
-      _set(_files, file, {'state': 'failed'});
+    if (ref == null || _keysOf(gateway).isEmpty || sha256.length != 64) {
+      _failed(_files, file, ref == null ? 'not a file' : 'no key');
       return;
     }
     _set(_files, file, {'state': 'fetching'});
     final enc = await _fetchToFile(ref, gateway, size, 'att', tapped: view);
     if (enc == null) {
-      _set(_files, file, {'state': 'failed', 'why': 'not found'});
+      _failed(_files, file, 'not found');
       return;
     }
     await (_swept ??= _sweep());
@@ -212,16 +214,16 @@ class XprsEmailReader {
     _set(_files, file, {'state': 'opening'});
     try {
       final ok = await offThread(
-          _openAttachment, (enc, out, shared, sha256), debugLabel: 'email-att');
+          _openAttachment, (enc, out, _keysOf(gateway), sha256),
+          debugLabel: 'email-att');
       if (!ok) {
-        _set(_files, file, {'state': 'failed', 'why': 'does not open'});
+        _failed(_files, file, 'does not open');
         return;
       }
       _set(_files, file, {'state': 'ready', 'path': out});
       if (_toView.contains(file)) await CoreHost.openFile(out);
     } catch (e) {
-      LogService.instance.add('email: could not open an attachment: $e');
-      _set(_files, file, {'state': 'failed', 'why': 'does not open'});
+      _failed(_files, file, 'does not open: ${e.runtimeType}');
     } finally {
       await _delete(enc);
     }
@@ -239,12 +241,30 @@ class XprsEmailReader {
     } catch (_) {/* in use by a viewer: the next run takes it */}
   }
 
-  Uint8List? _shared(String gateway) {
-    final key = XprsEmailBridge.instance.keyOf(gateway);
+  /// [file] could not be had, and the log says why: a page can only say that
+  /// it did not work.
+  void _failed(Map<String, Map<String, Object?>> m, String file, String why) {
+    LogService.instance.add('email: ${identical(m, _mails) ? 'a mail' : 'an '
+        'attachment'} could not be opened ($why)');
+    _set(m, file, {'state': 'failed', 'why': why});
+  }
+
+  /// The keys a mail of [gateway] may be sealed with: that gateway's, and the
+  /// one of this person's domain. A mail kept before [XprsEmailBridge
+  /// .gatewayFor] may name a station that only carried it.
+  List<Uint8List> _keysOf(String gateway) {
+    final b = XprsEmailBridge.instance;
     final d = xprsProfileScalar();
-    if (key == null || d == null) return null;
+    if (d == null) return const [];
+    return [
+      for (final key in <String>{?b.keyOf(gateway), ?b.gatewayKey})
+        ?_ecdh(d, key)
+    ];
+  }
+
+  static Uint8List? _ecdh(BigInt d, String keyHex) {
     try {
-      return XprsCrypto.ecdhShared(d, Uint8List.fromList(HEX.decode(key)));
+      return XprsCrypto.ecdhShared(d, Uint8List.fromList(HEX.decode(keyHex)));
     } catch (_) {
       return null;
     }
@@ -255,6 +275,12 @@ class XprsEmailReader {
   Future<String?> _fetchToFile(
       MediaRef ref, String gateway, int? size, String kind,
       {required bool tapped}) async {
+    // Between the gateway and this person, and nowhere else: taken for a
+    // public file, the archives of the gateway were asked first and the
+    // gateway 45 seconds later (a photo in a mail, 2026-12-23).
+    XprsFileAcl.instance.bind(ref.sha256Hex,
+        scope: XprsFileScope.pair,
+        members: [gateway, XprsSelf.instance.forPeer(gateway)]);
     final dir = await _dir('work');
     final path = '$dir/$kind-${ref.sha256.substring(0, 16)}';
     final ok = await fetchToFile(ref, path,
@@ -322,20 +348,35 @@ class XprsEmailReader {
   }
 }
 
-/// On a worker: the sealed mail at [job.$1] (IV, then AES-256-CBC under
-/// the shared key) opened and read.
-Future<Map<String, Object?>?> _openMail((String, Uint8List) job) async {
-  final (path, shared) = job;
-  final out = BytesBuilder(copy: false);
-  final ok = await emailCbcOpen(fs.file(path).openRead(), shared, null, out.add);
-  if (!ok) return null;
-  return emailRead(out.takeBytes()).toJson();
+/// On a worker: the sealed mail at [job.$1] (IV, then AES-256-CBC under one
+/// of the shared keys) opened and read.
+Future<Map<String, Object?>?> _openMail((String, List<Uint8List>) job) async {
+  final (path, keys) = job;
+  for (final shared in keys) {
+    final out = BytesBuilder(copy: false);
+    if (!await emailCbcOpen(fs.file(path).openRead(), shared, null, out.add)) {
+      continue;
+    }
+    final m = emailRead(out.takeBytes());
+    // A wrong key passes for a right one once in 256: a mail has a writer.
+    if (m.from.isNotEmpty) return m.toJson();
+  }
+  return null;
 }
 
 /// On a worker: the attachment at [job.$1] opened to [job.$2], checked
 /// against its content hash.
-Future<bool> _openAttachment((String, String, Uint8List, String) job) async {
-  final (path, out, shared, shaHex) = job;
+Future<bool> _openAttachment(
+    (String, String, List<Uint8List>, String) job) async {
+  final (path, out, keys, shaHex) = job;
+  for (final shared in keys) {
+    if (await _openWith(path, out, shared, shaHex)) return true;
+  }
+  return false;
+}
+
+Future<bool> _openWith(
+    String path, String out, Uint8List shared, String shaHex) async {
   final (key, iv) = emailAttachmentKey(shared, HEX.decode(shaHex));
   final sink = fs.file(out).openWrite();
   final sha = DigestSink();

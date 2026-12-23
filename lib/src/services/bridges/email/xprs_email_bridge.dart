@@ -22,7 +22,8 @@
  * The rest is the core's ordinary mail path: a message to an address is
  * sealed to [gatewayKey] with `relay:` naming the gateway (XprsSend), the
  * gateway is the address's mailbox (XprsMailbox.holdersOf), and a mail from
- * an address opens with the key of the gateway in its `via:` (MeshCourier).
+ * an address opens with the key of the gateway that sealed it
+ * ([XprsEmailBridge.gatewayFor], MeshCourier).
  */
 
 import 'dart:async';
@@ -35,6 +36,9 @@ import '../../../platform/key_value_store.dart';
 import '../../../util/observable.dart';
 import '../../preferences_service.dart';
 import '../../reticulum/rns_service.dart';
+import '../../xprs/xprs_body.dart';
+import '../../xprs/xprs_packet.dart';
+import '../../xprs/xprs_vocab.dart' show xprsVia;
 import '../../xprs/xprs_self.dart';
 import 'xprs_email_sender.dart';
 
@@ -245,6 +249,34 @@ class XprsEmailBridge {
     } catch (_) {
       return null;
     }
+  }
+
+  /// The gateway that sealed the mail [p], by the one thing it cannot be
+  /// wrong about: its key opens it.
+  ///
+  /// It was taken to be the first station of `via:`. But `via:` is outside
+  /// the signature and every station on the way writes in it, and an archive
+  /// that kept a mail hands it on under its own name alone: a mail that had
+  /// waited at X3K9Y4 was tried with the key of X3K9Y4, stayed sealed, and
+  /// neither it nor the good copy beside it could be opened (TANK2,
+  /// 2026-12-23). So the gateway of this person's domain is tried first,
+  /// then the stations of `via:`. When none opens it, what `via:` says.
+  String gatewayFor(XprsPacket p, {BigInt? ownKey}) {
+    final via = xprsVia(p);
+    final known = <String>{
+      if (gateway.isNotEmpty) gateway.toUpperCase(),
+      ...via.take(4),
+    };
+    if (p.has('x')) {
+      for (final c in known) {
+        final key = keyOf(c);
+        if (key != null &&
+            xprsReadBody(p, ownKey: ownKey, senderKeyHex: key).readable) {
+          return c;
+        }
+      }
+    }
+    return via.firstOrNull ?? '';
   }
 
   Map<String, Object?> state() => {

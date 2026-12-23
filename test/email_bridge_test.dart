@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart';
@@ -70,6 +71,22 @@ void main() {
           selfCallsign: () => 'X1ME',
           store: MemoryKeyValueStore(),
         );
+
+    test('the gateway of a mail is the one whose key opens it', () {
+      final b = bridge(null)
+        ..gateway = gwCall
+        ..status = EmailDomainStatus(gateway: gwCall, gatewayKey: gwPub);
+      XprsPacket mail(String via, {String by = ''}) => XprsPacket.parse(
+          't:message f:a@example.org d:X1ME ts:2026-12-22_17:53:00 '
+          'x:${base64Url.encode(XprsCrypto.encryptFor(by.isEmpty ? gwD : _big(by), Uint8List.fromList(HEX.decode(mePub)), utf8.encode('Hi'))!).replaceAll('=', '')} '
+          'via:$via')!;
+      // Carried by an archive, which wrote its own name and not the gateway.
+      expect(b.gatewayFor(mail('X3KEPT'), ownKey: meD), gwCall);
+      expect(b.gatewayFor(mail('X3KEPT,$gwCall'), ownKey: meD), gwCall);
+      expect(b.gatewayFor(mail(gwCall), ownKey: meD), gwCall);
+      // Sealed by somebody else: not taken for ours.
+      expect(b.gatewayFor(mail('X3OTHER', by: youPriv), ownKey: meD), 'X3OTHER');
+    });
 
     test('defaults: on, xprs.chat, the address from the callsign', () {
       final b = bridge(null);
