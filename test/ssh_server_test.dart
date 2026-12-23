@@ -165,7 +165,8 @@ void main() {
       '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
       '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes',
       ...key('ed25519'), 'X1TEST@127.0.0.1'
-    ]);
+      // A CI machine has no terminal type of its own to send.
+    ], environment: {'TERM': 'xterm'});
     final out = StringBuffer();
     p.stdout.listen((b) => out.write(String.fromCharCodes(b)));
     p.stdin.add('abc'.codeUnits);
