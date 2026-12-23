@@ -18,7 +18,9 @@
  * mail while it is out of reach (XprsMailbox), and kept here, across
  * restarts, until the gateway says the mail is out: its signed `s:ack`
  * naming the packet (XPRS.md 9.7). Until then it is handed to the gateway
- * again when the app starts and when an uplink comes up (events, no clock).
+ * again when the app starts, when an uplink comes up, and after growing
+ * pauses ([againAfter], armed only while a mail waits): the first copy can
+ * go out on a lane that ends short of the gateway, and nothing says so.
  * A gateway handed a copy that it then lost (restarting at that second,
  * seen 2026-12-22) is the case this is for: for a mail to an address the
  * gateway's copy is the only way out.
@@ -87,7 +89,33 @@ class XprsEmailSender {
   KeyValueStore? Function() kv = () => PreferencesService.instanceSync?.store;
   Future<bool> Function(String gateway, String wire) handAgain =
       XprsMailbox.instance.handAgain;
+  bool Function(String gateway) reaches = XprsPublisher.instance.canHandTo;
   int Function() nowMs = () => DateTime.now().millisecondsSinceEpoch;
+
+  /// The pauses before the unconfirmed mails are handed over again; the
+  /// last one repeats while any waits. The gateway takes a mail once, so a
+  /// copy too many costs one packet.
+  List<Duration> againAfter = const [
+    Duration(minutes: 1),
+    Duration(minutes: 3),
+    Duration(minutes: 10),
+    Duration(minutes: 30),
+    Duration(hours: 1),
+  ];
+  Timer? _againTimer;
+  int _againStep = 0;
+
+  void _armAgain({bool fresh = false}) {
+    if (fresh) _againStep = 0;
+    _againTimer?.cancel();
+    final step =
+        _againStep < againAfter.length ? _againStep : againAfter.length - 1;
+    _againTimer = Timer(againAfter[step], () {
+      _againTimer = null;
+      _againStep++;
+      unawaited(resend());
+    });
+  }
 
   List<Map<String, Object?>> _readWaiting() => _read(_waitingKey);
 
@@ -135,6 +163,7 @@ class XprsEmailSender {
       _unsent('${w.removeAt(0)['as']}', 'too many messages were waiting');
     }
     await _writeWaiting(w);
+    _armAgain(fresh: true);
   }
 
   /// A verified receipt [state] for [id] from [by]: the mail is out when it
@@ -145,7 +174,12 @@ class XprsEmailSender {
     final from = by.trim().toUpperCase();
     final n = w.length;
     w.removeWhere((e) => e['id'] == id && e['gw'] == from);
-    if (w.length != n) unawaited(_writeWaiting(w));
+    if (w.length == n) return;
+    unawaited(_writeWaiting(w));
+    if (w.isEmpty) {
+      _againTimer?.cancel();
+      _againTimer = null;
+    }
   }
 
   // ── mails being written, and mails that did not go ────────────────────
@@ -209,6 +243,7 @@ class XprsEmailSender {
       keep.add(e);
     }
     await _writeWaiting(keep);
+    if (keep.isNotEmpty) _armAgain();
     for (final e in keep) {
       final p = XprsPacket.parse('${e['wire']}');
       if (p != null) XprsFileAcl.instance.bindFromMessage(p);
@@ -311,7 +346,12 @@ class XprsEmailSender {
         }
       }
       await keepWaiting(made.wire, b.gateway, as: id);
+      // Asked first: airing it may itself bring a route up.
+      final near = reaches(b.gateway);
       unawaited(XprsPublisher.instance.publishWire(made.wire));
+      // No route to the gateway yet (the app has just started): the copy
+      // that waits for one goes the moment its line or an uplink is up.
+      if (!near) unawaited(handAgain(b.gateway, made.wire));
       sent++;
       LogService.instance.add('perf: email out ${made.files.length} file(s) '
           '${atts.length} attachment(s)');

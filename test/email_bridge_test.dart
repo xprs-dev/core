@@ -19,6 +19,7 @@ import 'package:xprs_core/src/services/station/email/email_writer.dart';
 import 'package:xprs_core/src/services/station/email/email_limits.dart';
 import 'package:xprs_core/src/services/xprs/xprs_file_acl.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
+import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
 BigInt _big(String hex) {
@@ -556,6 +557,45 @@ void main() {
     s.clearUnsent();
     await pumpEventQueue();
     expect(s.unsent, isEmpty);
+  });
+
+  test('an unconfirmed mail is handed over again after a pause, then not',
+      () async {
+    final store = MemoryKeyValueStore();
+    final again = <String>[];
+    final s = XprsEmailSender.instance
+      ..kv = (() => store)
+      ..nowMs = (() => DateTime.now().millisecondsSinceEpoch)
+      ..againAfter = const [Duration(milliseconds: 30)]
+      ..handAgain = (gw, w) async {
+        again.add(w);
+        return true;
+      };
+    final wire = 't:message f:X1ME d:c@example.org ts:2026-12-23_03:00:00 '
+        'relay:$gwCall m:hi';
+    await s.keepWaiting(wire, gwCall);
+    expect(again, isEmpty);
+    await Future<void>.delayed(const Duration(milliseconds: 130));
+    expect(again.length, greaterThan(1), reason: 'while it waits');
+    s.confirm(xprsIdentifier(XprsPacket.parse(wire)!), gwCall);
+    await pumpEventQueue();
+    final n = again.length;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(again.length, n, reason: 'nothing waits, nothing is armed');
+  });
+
+  test('a notice heard over the LAN reaches the gateway, as over a hub', () {
+    final taken = <String>[];
+    XprsIngest.onGatewayOut = (p) {
+      taken.add(p['d'] ?? '');
+      return true;
+    };
+    addTearDown(() => XprsIngest.onGatewayOut = null);
+    XprsPacket to(String d) => XprsPacket.parse('t:message f:X1ME d:$d '
+        'ts:2026-12-23_03:00:00 relay:$gwCall m:hi')!;
+    XprsIngest.heard(to('c@example.org'), bearer: 'lan', selfCallsign: gwCall);
+    XprsIngest.heard(to('X1YOU'), bearer: 'lan', selfCallsign: gwCall);
+    expect(taken, ['c@example.org']);
   });
 
   group('the gateway test API', () {

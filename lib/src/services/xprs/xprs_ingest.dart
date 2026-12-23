@@ -139,9 +139,10 @@ class XprsIngest {
   /// Set by MeshService to the custody park + forwarder.
   static void Function(String wire, String target)? onCarry;
 
-  /// A message for another network arrived over the internet: the gateway
+  /// A message for another network arrived, on whatever lane: the gateway
   /// that writes it out takes it when its `relay:` names this station, and
-  /// returns true (XPRS.md 9.11.5). Set by a host that runs one.
+  /// returns true (XPRS.md 9.11.5). It checks the signature itself, and
+  /// takes a mail once however many copies come. Set by a host that runs one.
   static bool Function(XprsPacket p)? onGatewayOut;
 
   /// A verified `t:receipt … s:ack` heard on any bearer. Set by MeshService to
@@ -546,6 +547,20 @@ class XprsIngest {
     // it ends here, in the assembler, and is not filed.
     XprsInlineAsm.instance.feed(p);
     if (xprsIsInlineChunk(p)) return;
+
+    // Mail for another network that names this station as its gateway. This
+    // was asked on the internet lane only: a phone in the same building,
+    // heard over the LAN before its route to us was up, waited for its next
+    // start with a mail this station had in hand (2026-12-23).
+    if (onGatewayOut != null &&
+        p.type == 'message' &&
+        xprsKindOf(p['d'] ?? '') == XprsKind.foreign) {
+      try {
+        onGatewayOut!(p);
+      } catch (e) {
+        LogService.instance.add('XPRS: gateway out failed: $e');
+      }
+    }
 
     // A mailbox declaration heard on the street counts exactly like one that
     // arrived over a hub: the author is saying where their mail may rest.
