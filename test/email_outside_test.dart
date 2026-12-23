@@ -699,6 +699,7 @@ void main() {
         ..gatewayScalar = (() => BigInt.from(7))
         ..store = ((f, _) async => f.token)
         ..vouched = ((_, _, _, _) async => null)
+        ..kept = (() async => true)
         ..hand = ((_, w) => handed.add(w));
       await gw.start();
     });

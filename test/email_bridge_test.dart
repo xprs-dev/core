@@ -211,6 +211,7 @@ void main() {
         ..gatewayName = (() => gwCall)
         ..gatewayScalar = (() => gwD)
         ..store = ((f, _) async => f.token)
+        ..kept = (() async => true)
         ..hand = ((from, w) => handed.add(w))
         ..air = aired.add
         // The writer's archive serving the files by hash.
@@ -640,6 +641,7 @@ void main() {
         ..gatewayName = (() => gwCall)
         ..gatewayScalar = (() => gwD)
         ..store = ((f, _) async => f.token)
+        ..kept = (() async => true)
         ..hand = ((from, w) => handed.add(w));
       await gw.start();
       http = await HttpServer.bind('127.0.0.1', 0);

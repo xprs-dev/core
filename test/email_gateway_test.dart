@@ -365,7 +365,9 @@ void main() {
         return t;
       })
       ..vouched = ((_, _, _, _) async => null)
-      ..hand = ((from, w) => handed.add(w));
+      ..hand = ((from, w) => handed.add(w))
+      // The first mail could not be written to disk, the second is.
+      ..kept = (() async => handed.length > 1);
     await gw.start();
     final sock = await Socket.connect('127.0.0.1', gw.boundPort!);
     final lines = StreamController<String>();
@@ -391,18 +393,28 @@ void main() {
     expect(await reply(), startsWith('250'));
     sock.write('RCPT TO:<x1abcd@xprs.chat>\r\n');
     expect(await reply(), startsWith('250'));
+    const mail = 'From: alice@example.org\r\nSubject: Hello\r\n'
+        'Content-Type: text/html\r\n\r\n<b>hi</b>\r\n.\r\n';
     sock.write('DATA\r\n');
     expect(await reply(), startsWith('354'));
-    sock.write('From: alice@example.org\r\nSubject: Hello\r\n'
-        'Content-Type: text/html\r\n\r\n<b>hi</b>\r\n.\r\n');
+    sock.write(mail);
+    expect(await reply(), startsWith('451'),
+        reason: 'not on disk: its sender keeps it and tries again');
+    sock.write('MAIL FROM:<alice@example.org>\r\n');
+    expect(await reply(), startsWith('250'));
+    sock.write('RCPT TO:<x1abcd@xprs.chat>\r\n');
+    expect(await reply(), startsWith('250'));
+    sock.write('DATA\r\n');
+    expect(await reply(), startsWith('354'));
+    sock.write(mail);
     expect(await reply(), '250 2.0.0 OK');
     sock.write('QUIT\r\n');
     expect(await reply(), startsWith('221'));
     await sock.close();
     await gw.stop();
 
-    expect(handed.length, 1);
-    final p = XprsPacket.parse(handed.single)!;
+    expect(handed.length, 2);
+    final p = XprsPacket.parse(handed.last)!;
     expect(p['f'], 'alice@example.org');
     expect(stored.keys, contains('file:${p['file']}'));
     expect(gw.received, 1);

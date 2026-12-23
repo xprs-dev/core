@@ -153,6 +153,15 @@ class XprsEmailGateway {
           from, Uint8List.fromList(utf8.encode(wire)),
           bearer: 'email');
 
+  /// The notices handed on are on disk. The archive writes behind, 2 to 20 s
+  /// later, and nobody else has a notice (e-mail is asked for): a mail said
+  /// to be taken, then lost to a power cut, is lost for good, since its
+  /// sender forgets it at the 250.
+  Future<bool> Function() kept = () async {
+    await XprsArchive.instance.flushNow();
+    return XprsArchive.instance.ready;
+  };
+
   RawServerSocket? _server;
   final Set<_Conn> _conns = {};
   SecurityContext? _tls;
@@ -937,7 +946,7 @@ class XprsEmailGateway {
           }
         }
       }
-      return _handOn(r, name, size, sw);
+      return await _handOn(r, name, size, sw);
     } finally {
       await Directory(work)
           .delete(recursive: true)
@@ -945,12 +954,14 @@ class XprsEmailGateway {
     }
   }
 
-  String _handOn(EmailPrepared r, String name, int size, Stopwatch sw) {
+  Future<String> _handOn(
+      EmailPrepared r, String name, int size, Stopwatch sw) async {
     for (final out in r.out) {
       for (final w in out.wires) {
         hand(name, w);
       }
     }
+    if (!await kept()) return '451 4.3.0 could not keep the mail';
     received++;
     bytesIn += size;
     final files = r.out.fold<int>(0, (n, o) => n + o.files.length);

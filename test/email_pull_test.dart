@@ -7,7 +7,9 @@ import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
+import 'package:xprs_core/src/services/station/email/email_listener_io.dart';
 import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/xprs/xprs_mailbox.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
@@ -70,6 +72,17 @@ void main() {
     a.flush();
     expect(carried, isEmpty);
     expect(ask('only:x1me@xprs.chat'), [notice]);
+  });
+
+  test('said to be taken only when it is on disk', () async {
+    XprsIngest.reticulum('X3GW', Uint8List.fromList(notice.codeUnits),
+        bearer: 'email');
+    expect(await XprsEmailGateway(domains: {'xprs.chat'}, spoolDir: tmp.path)
+        .kept(), isTrue);
+    // Read from the store as another process would, nothing flushed for it.
+    final id = xprsIdentifier(_p(notice));
+    expect(a.pendingWire(id), isNull);
+    expect(a.query(id: id), hasLength(1));
   });
 
   group('asked for by address', () {
