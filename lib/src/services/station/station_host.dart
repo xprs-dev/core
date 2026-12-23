@@ -333,6 +333,7 @@ class StationHost {
         host: a.addresses?.call().urls.map((u) => Uri.tryParse(u)?.host ?? '')
                 .where((h) => h.isNotEmpty).firstOrNull ?? '');
     unawaited(XprsTerminal.instance.apply());
+    XprsTerminal.instance.listen();
     final mirror = XprsGroupMirror.instance;
     mirror.store = a.store;
     mirror.selfCallsign = selfCall;

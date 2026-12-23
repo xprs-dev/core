@@ -45,6 +45,7 @@
  * Pure over its callbacks (no sockets, no singletons) so every rule is tested
  * without a phone; ShareAppService is the socket half.
  */
+import 'terminal/terminal_relay.dart' show TerminalFar;
 import 'xprs/xprs_presence.dart' show xprsKindOf;
 import 'dart:async';
 import 'dart:convert';
@@ -724,16 +725,19 @@ class WebChatApi {
       if (method == 'POST') return _prove(_wireOf(body), peer);
     }
     if (method == 'POST' && path == '/api/terminal' && terminal != null) {
-      if (!_allowed(peer)) {
-        return const WebChatReply(429, {'ok': false, 'error': 'slow down'});
-      }
-      Map<String, dynamic> b;
+      Map<String, dynamic>? b;
       try {
         b = (jsonDecode(body) as Map).cast<String, dynamic>();
-      } catch (_) {
+      } catch (_) {}
+      final call = sessionCall('${b?['session'] ?? ''}');
+      // A terminal session already open says something at every key typed.
+      if (!(call != null && TerminalFar.ofSession.contains(b?['action'])) &&
+          !_allowed(peer)) {
+        return const WebChatReply(429, {'ok': false, 'error': 'slow down'});
+      }
+      if (b == null) {
         return const WebChatReply(400, {'ok': false, 'error': 'malformed'});
       }
-      final call = sessionCall('${b['session'] ?? ''}');
       if (call == null) {
         return const WebChatReply(403, {'ok': false, 'error': 'prove your key first'});
       }

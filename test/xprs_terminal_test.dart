@@ -15,7 +15,9 @@ import 'package:xprs_core/src/platform/key_value_store.dart';
 import 'package:xprs_core/src/services/bridges/terminal/xprs_terminal.dart';
 import 'package:xprs_core/src/services/station/station_api.dart';
 import 'package:xprs_core/src/services/terminal/terminal_doors_io.dart';
+import 'package:xprs_core/src/services/terminal/terminal_door.dart';
 import 'package:xprs_core/src/services/terminal/terminal_keys.dart';
+import 'package:xprs_core/src/services/terminal/terminal_relay.dart';
 
 Future<Uint8List> fastDerive(String pin, Uint8List salt) async =>
     Uint8List.fromList(List.generate(
@@ -35,8 +37,18 @@ Person newPerson() {
   );
 }
 
+class MemoryVault implements TerminalVault {
+  final Map<String, Map<String, dynamic>> kept = {};
+  @override
+  Future<Map<String, dynamic>?> read(String call) async => kept[call];
+  @override
+  Future<void> write(String call, Map<String, dynamic> m) async =>
+      kept[call] = (jsonDecode(jsonEncode(m)) as Map).cast<String, dynamic>();
+}
+
 class Machine {
-  Machine(this.dir, this.call, {this.person, this.visit}) {
+  Machine(this.dir, this.call,
+      {this.person, this.visit, this.named = const [], this.holders}) {
     keys = TerminalKeys.forTest()..derive = fastDerive;
     t = XprsTerminal(
       doors: TerminalDoors.forTest(dir, keys),
@@ -44,6 +56,9 @@ class Machine {
       person: () => person,
       device: () => call,
       visit: visit,
+      vault: vault,
+      named: () => named,
+      holders: holders ?? (_) => const [],
       admits: (_) => true,
       owners: () => [if (person != null) person!.call],
       seal: (nsec, pin) =>
@@ -52,10 +67,58 @@ class Machine {
   }
   final String dir, call;
   Person? person;
+  List<String> named;
+  final List<String> Function(String)? holders;
+  final vault = MemoryVault();
   final Future<StationVisit?> Function(String)? visit;
   final store = MemoryKeyValueStore();
   late final TerminalKeys keys;
   late final XprsTerminal t;
+}
+
+/// A visit from [from] (a callsign and its key) to whichever of [stations]
+/// is asked for: `serve` on the other machine, as the API calls it.
+Future<StationVisit?> Function(String) visits(
+    String from, String? npub, List<Machine> Function() stations,
+    {List<String>? seen, bool Function(String call)? away}) {
+  return (call) async {
+    final to = stations().where((m) => m.call == call).firstOrNull;
+    if (to == null || (away?.call(call) ?? false)) return null;
+    return StationVisit(call, (method, path, query, body,
+        {headers = const {}}) async {
+      if (path == '/api/session') {
+        return StationReply(200,
+            json: method == 'GET'
+                ? {'ok': true, 'nonce': 'abcdefgh'}
+                : {'ok': true, 'session': 's1'});
+      }
+      final text = utf8.decode(body!);
+      seen?.add('$call $text');
+      final (s, m) = await to.t.serve(
+          from, (jsonDecode(text) as Map).cast<String, dynamic>(),
+          peer: 'rns:00',
+          keyOf: (_) => npub == null
+              ? null
+              : Uint8List.fromList(HEX.decode(NostrCrypto.decodeNpub(npub))));
+      return StationReply(s,
+          json: (jsonDecode(jsonEncode(m)) as Map).cast<String, dynamic>());
+    },
+        visitor: StationVisitor(
+            call: from, identityWire: () => null, sign: (w) => w));
+  };
+}
+
+/// Acts, then waits until the archives are in step.
+Doing acting(Machine m) => Doing(m);
+
+class Doing {
+  Doing(this.m);
+  final Machine m;
+  Future<String?> act(Map<String, dynamic> b) async {
+    final why = await m.t.act(b);
+    await m.t.settled;
+    return why;
+  }
 }
 
 Future<int> freePort() async {
@@ -121,7 +184,8 @@ void main() {
   test('the owner list: refused text, who enters, the owner always', () async {
     final me = newPerson();
     final m = Machine('${dir.path}/t', 'X3PHONE', person: me);
-    expect(m.t.mayEnter('X1OTHER'), isTrue);
+    expect(m.t.mayEnter('X1OTHER'), isFalse,
+        reason: 'a phone is only for its owner until they list others');
     expect(await m.t.act({'action': 'terminal.allow', 'callsigns': 'X1!!, x'}),
         'not a callsign');
     expect(
@@ -134,31 +198,18 @@ void main() {
     expect(m.t.mayEnter(me.call), isTrue);
   });
 
-  test('enrol on this device, then log in over Telnet', () async {
+  Map me(Machine m) => m.t.state()['me'] as Map;
+
+  test('on with a password, then log in to this device over Telnet', () async {
     final me = newPerson();
     final m = Machine('${dir.path}/t', 'X3PHONE', person: me);
     final port = await freePort();
     await m.t.act({'action': 'terminal.telnet', 'on': true, 'port': port});
-    expect(await m.t.act({'action': 'terminal.enrol', 'password': '1234'}),
-        startsWith('the password is 8 to 64'));
     expect(
-        await m.t.act({
-          'action': 'terminal.enrol',
-          'password': '24681357',
-          'ssh_keys': 'not a key',
-        }),
-        'not an SSH key we take');
-    expect(
-        await m.t.act({
-          'action': 'terminal.enrol',
-          'password': '24681357',
-          'ssh_keys': sshLine,
-          'telnet': true,
-        }),
+        await acting(m)
+            .act({'action': 'terminal.me', 'on': true, 'password': '24681357'}),
         isNull);
-    expect((m.t.state()['access'] as List).single['archive'], 'X3PHONE');
-    expect(m.keys.sshKeyKnown(me.call, sshLine), isTrue);
-    expect(jsonEncode(m.store.getString('door.mine')), isNot(contains('246')));
+    expect(jsonEncode(m.vault.kept), isNot(contains('24681357')));
 
     final s = await Socket.connect('127.0.0.1', port);
     final out = BytesBuilder();
@@ -189,7 +240,9 @@ void main() {
     final m = Machine('${dir.path}/t', 'X3PHONE', person: me);
     final port = await freePort();
     await m.t.act({'action': 'terminal.telnet', 'on': true, 'port': port});
-    await m.t.act({'action': 'terminal.enrol', 'password': '24681357'});
+    m.keys.enrol(me.call, me.npub,
+        await TerminalKeys.sealWithPassword(me.nsec, '24681357',
+            derive: fastDerive));
     final s = await Socket.connect('127.0.0.1', port);
     final out = BytesBuilder();
     final done = Completer<void>();
@@ -204,77 +257,270 @@ void main() {
     await m.t.doors.close();
   });
 
-  test('enrol at another archive over a visit, and end it there', () async {
-    final me = newPerson();
-    final server = Machine('${dir.path}/s', 'X3SERVER');
-    final port = await freePort();
-    await server.t.act({'action': 'terminal.ssh', 'on': true, 'port': port});
+  test('access is on with a password alone, for the archives they named',
+      () async {
+    final p = newPerson();
+    final a = Machine('${dir.path}/a', 'X3AAAA');
+    final hub = Machine('${dir.path}/h', 'X3N5K5');
+    for (final m in [a, hub]) {
+      await m.t.configure(ssh: await freePort(), telnet: 0);
+    }
     final seen = <String>[];
-    var dead = 0; // answers lost, as on a link a restart left behind
-    final phone = Machine('${dir.path}/p', 'X3PHONE', person: me,
-        visit: (call) async {
-      expect(call, 'X3SERVER');
-      return StationVisit(
-        call,
-        (method, path, query, body, {headers = const {}}) async {
-          StationReply json(int s, Map m) =>
-              StationReply(s, json: m.cast<String, dynamic>());
-          if (dead > 0) {
-            dead--;
-            return null;
-          }
-          if (path == '/api/session') {
-            return json(200, method == 'GET'
-                ? {'ok': true, 'nonce': 'abcdefgh'}
-                : {'ok': true, 'session': 's1'});
-          }
-          final text = utf8.decode(body!);
-          seen.add(text);
-          final (s, m) = await server.t.serve(
-              me.call, (jsonDecode(text) as Map).cast<String, dynamic>(),
-              peer: 'rns:00',
-              keyOf: (_) => Uint8List.fromList(
-                  HEX.decode(NostrCrypto.decodeNpub(me.npub))),
-              host: 'xprs.chat');
-          return json(s, m);
-        },
-        visitor: StationVisitor(
-            call: me.call, identityWire: () => null, sign: (w) => w),
-      );
-    });
+    var away = false;
+    late final Machine phone;
+    phone = Machine('${dir.path}/p', 'X3PHNE',
+        person: p,
+        named: ['X3AAAA'],
+        visit: visits(p.call, p.npub, () => [a, hub],
+            seen: seen, away: (_) => away));
     expect(
-        await phone.t.act({
-          'action': 'terminal.enrol',
-          'archive': 'x3server',
-          'password': '24681357',
-          'ssh_keys': sshLine,
-        }),
+        await acting(phone)
+            .act({'action': 'terminal.me', 'on': true, 'password': 'short'}),
+        startsWith('the password is 8 to 64'));
+    expect(me(phone)['on'], isFalse);
+
+    // Set while the archive is away: waited for, and handed over later.
+    away = true;
+    expect(
+        await acting(phone).act(
+            {'action': 'terminal.me', 'on': true, 'password': 'long enough 1'}),
         isNull);
-    expect(seen.single, isNot(contains(me.nsec)));
-    expect(seen.single, isNot(contains('24681357')));
-    final row = (phone.t.state()['access'] as List).single as Map;
-    expect(row['archive'], 'X3SERVER');
-    expect(row['ssh_port'], port);
-    expect(row['host'], 'xprs.chat');
-    expect(row['fingerprint'], server.t.doors.sshFingerprint);
+    expect(me(phone)['on'], isTrue);
+    expect(me(phone)['ready'], isFalse);
+    expect(me(phone)['waiting'], ['X3AAAA']);
+    expect(hub.keys.enrolled(p.call), isFalse,
+        reason: 'an archive that is only away is not replaced');
+    away = false;
+    await phone.t.sync();
+    expect(me(phone)['ready'], isTrue);
+    expect(a.keys.enrolled(p.call), isTrue);
+    expect(hub.keys.enrolled(p.call), isFalse);
+    expect(hub.keys.elsewhere(p.call).keys, ['X3AAAA'],
+        reason: 'xprs.chat knows where, and has no key');
+    expect(hub.keys.entry(p.call), isNull);
+    expect(seen.join(), isNot(contains(p.nsec)));
+    expect(seen.join(), isNot(contains('long enough 1')));
+    expect(jsonEncode(phone.vault.kept), isNot(contains(p.nsec)));
+
+    // Another archive named: it gets it, the old one gives it up.
+    final b = Machine('${dir.path}/b', 'X3BBBB');
+    await b.t.configure(ssh: await freePort(), telnet: 0);
+    phone.named = ['X3BBBB'];
+    // b is not in reach of the first visits: nothing changes yet.
+    await phone.t.sync();
+    expect(a.keys.enrolled(p.call), isFalse);
+    expect(me(phone)['archives'], isEmpty);
+    expect(me(phone)['ready'], isFalse);
+
+    // Off: gone everywhere, and nothing kept to hand out.
+    phone.named = ['X3AAAA'];
+    await phone.t.sync();
+    expect(a.keys.enrolled(p.call), isTrue);
+    away = true;
+    await acting(phone).act({'action': 'terminal.me', 'on': false});
+    expect(phone.vault.kept[p.call]!.containsKey('sealed'), isFalse);
+    expect(me(phone)['on'], isFalse);
+    expect(me(phone)['archives'], ['X3AAAA'],
+        reason: 'listed while it may still hold the key');
+    away = false;
+    await phone.t.sync();
+    expect(a.keys.enrolled(p.call), isFalse);
+    expect(me(phone)['archives'], isEmpty);
+    expect(hub.keys.elsewhere(p.call), isEmpty);
+    for (final m in [a, b, hub]) {
+      await m.t.doors.close();
+    }
+  });
+
+  test('nobody named, or none that takes it: the archive behind xprs.chat',
+      () async {
+    final p = newPerson();
+    final hub = Machine('${dir.path}/h', 'X3N5K5');
+    await hub.t.configure(ssh: await freePort(), telnet: 0);
+    final closed = Machine('${dir.path}/c', 'X3CCCC'); // no doors there
+    final phone = Machine('${dir.path}/p', 'X3PHNE',
+        person: p,
+        named: ['X3CCCC'],
+        visit: visits(p.call, p.npub, () => [closed, hub]));
+    await acting(phone)
+        .act({'action': 'terminal.me', 'on': true, 'password': 'long enough 1'});
+    expect(me(phone)['archives'], ['X3N5K5']);
+    expect(me(phone)['ready'], isTrue);
+
+    // The same person on another device: it says on, and can turn it off.
+    final second = Machine('${dir.path}/q', 'X3QQQQ',
+        person: p, visit: visits(p.call, p.npub, () => [hub]));
+    await second.t.sync();
+    expect(me(second)['on'], isTrue);
+    await acting(second).act({'action': 'terminal.me', 'on': false});
+    expect(hub.keys.enrolled(p.call), isFalse);
+    await hub.t.doors.close();
+  });
+
+  test('this device takes the same password while its own door is open',
+      () async {
+    final p = newPerson();
+    final m = Machine('${dir.path}/t', 'X3PHNE', person: p);
+    final port = await freePort();
+    await m.t.act({'action': 'terminal.ssh', 'on': true, 'port': port});
+    await acting(m)
+        .act({'action': 'terminal.me', 'on': true, 'password': 'long enough 1'});
     expect(
-        (await server.keys.unlock(me.call, '24681357', door: 'ssh')).outcome,
+        (await m.keys.unlock(p.call, 'long enough 1', door: 'ssh')).outcome,
         TerminalUnlock.opened);
-    dead = 5;
     expect(
-        await phone.t
-            .act({'action': 'terminal.forget', 'archive': 'X3SERVER'}),
-        isNotNull);
-    expect(phone.t.state()['access'], hasLength(1),
-        reason: 'kept while the archive may still hold the key');
-    dead = 1;
-    expect(
-        await phone.t
-            .act({'action': 'terminal.forget', 'archive': 'X3SERVER'}),
-        isNull);
-    expect(server.keys.enrolled(me.call), isFalse);
-    expect(phone.t.state()['access'], isEmpty);
-    await server.t.doors.close();
+        (await m.keys.unlock(p.call, 'long enough 1', door: 'telnet')).outcome,
+        TerminalUnlock.doorClosed);
+    await m.t.act({'action': 'terminal.ssh', 'on': false});
+    await m.t.sync();
+    expect(m.keys.enrolled(p.call), isFalse);
+    await m.t.doors.close();
+  });
+
+  group('a login carried to the archive of the person', () {
+    late Person p;
+    late Machine home, hub, volunteer;
+    final asked = <String>[];
+
+    setUp(() async {
+      p = newPerson();
+      asked.clear();
+      home = Machine('${dir.path}/home', 'X3HOME');
+      volunteer = Machine('${dir.path}/vol', 'X3VOLU');
+      for (final m in [home, volunteer]) {
+        await m.t.configure(ssh: await freePort(), telnet: 0);
+      }
+      hub = Machine('${dir.path}/hub', 'X3N5K5',
+          holders: (_) => ['X3VOLU', 'X3HOME'],
+          visit: visits('X3N5K5', null, () => [home, volunteer], seen: asked));
+      // As on a real server: the door opens from the saved settings first, and
+      // the config that says it is for everybody comes after.
+      final port = await freePort();
+      hub.store
+        ..setBool('door.ssh.on', true)
+        ..setInt('door.ssh.port', port);
+      await hub.t.apply();
+      await hub.t.configure(ssh: port, telnet: 0);
+      final phone = Machine('${dir.path}/p', 'X3PHNE',
+          person: p,
+          named: ['X3HOME'],
+          visit: visits(p.call, p.npub, () => [home]));
+      // The note for xprs.chat does not get through here: it has to find out.
+      await acting(phone).act(
+          {'action': 'terminal.me', 'on': true, 'password': 'long enough 1'});
+      expect(home.keys.enrolled(p.call), isTrue);
+    });
+    tearDown(() async {
+      for (final m in [home, hub, volunteer]) {
+        await m.t.doors.close();
+      }
+    });
+
+    Future<ProcessResult> ssh(String password, String command) async {
+      final ask = File('${dir.path}/ask.sh')
+        ..writeAsStringSync('#!/bin/sh\necho "$password"\n');
+      await Process.run('chmod', ['700', ask.path]);
+      return Process.run(
+          'ssh',
+          [
+            '-p', '${hub.t.doors.sshPort}',
+            '-o', 'StrictHostKeyChecking=no',
+            '-o', 'UserKnownHostsFile=/dev/null',
+            '-o', 'PreferredAuthentications=password',
+            '-o', 'NumberOfPasswordPrompts=1',
+            '-F', '/dev/null',
+            '${p.call.toLowerCase()}@127.0.0.1', command,
+          ],
+          environment: {
+            'SSH_ASKPASS': ask.path,
+            'SSH_ASKPASS_REQUIRE': 'force',
+            'DISPLAY': ':none'
+          });
+    }
+
+    test('runs there; the station in the middle has no key', () async {
+      final r = await ssh('long enough 1', 'whoami');
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect('${r.stdout}'.toLowerCase(), contains(p.call.toLowerCase()));
+      expect(hub.keys.isOpen(p.call), isFalse);
+      expect(hub.keys.enrolled(p.call), isFalse);
+      expect(home.keys.isOpen(p.call), isFalse, reason: 'closed after it');
+      expect(asked.where((a) => a.startsWith('X3VOLU')).join(),
+          isNot(contains('long enough')),
+          reason: 'a volunteer the person never named sees no password');
+    });
+
+    test('the note the person left is enough; one they did not sign is not',
+        () async {
+      final grant = home.keys.entry(p.call)!.grant!;
+      Uint8List? key(String _) =>
+          Uint8List.fromList(HEX.decode(NostrCrypto.decodeNpub(p.npub)));
+      Future<int> note(String by, Map at) async => (await hub.t
+              .serve(by, {'action': 'at', 'at': at}, peer: 'rns:1', keyOf: key))
+          .$1;
+      expect(await note(p.call, {'X3VOLU': grant}), 400);
+      expect(await note(p.call, {'X3HOME': {...grant, 'ts': 5}}), 400);
+      expect(await note(p.call, {'X3HOME': grant}), 200);
+      asked.clear();
+      expect((await ssh('long enough 1', 'whoami')).exitCode, 0);
+      expect(asked.join(), isNot(contains('"has"')), reason: 'nobody asked');
+      expect(asked.join(), isNot(contains('X3VOLU')));
+      // Another station asking this one is told the same.
+      final (s, m) = await hub.t.serve(
+          'X3OTHR', {'action': 'has', 'callsign': p.call},
+          peer: 'rns:1', keyOf: (_) => null);
+      expect(s, 200);
+      expect((m['at'] as Map).keys, ['X3HOME']);
+    });
+
+    test('a wrong password is counted at the archive', () async {
+      final r = await ssh('long enough 2', 'whoami');
+      expect(r.exitCode, 255);
+      expect('${r.stderr}', contains('Permission denied'));
+      expect(home.keys.entry(p.call)!.gate.fails, 1);
+    });
+
+    test('a grant for one archive is no grant for another', () async {
+      volunteer.keys.enrol(
+          p.call, p.npub, await TerminalKeys.sealWithPassword(p.nsec, 'x' * 9,
+              derive: fastDerive),
+          grant: home.keys.entry(p.call)!.grant);
+      asked.clear();
+      expect((await ssh('long enough 1', 'whoami')).exitCode, 0);
+      expect(asked.where((a) => a.startsWith('X3VOLU')).join(),
+          isNot(contains('login')));
+    });
+
+    test('a session is only for the station that opened it', () async {
+      final far = TerminalFar(() => TerminalDoor(
+          keys: home.keys, host: () => 'X3HOME', allow: (_) => true));
+      final (s, m) = await far.serve('X3N5K5',
+          {'action': 'login', 'callsign': p.call, 'password': 'long enough 1'});
+      expect(s, 200);
+      expect(home.keys.isOpen(p.call), isTrue);
+      final id = m['id'];
+      expect((await far.serve('X3EVIL', {'action': 'shell', 'id': id})).$1, 404);
+      expect((await far.serve('X3N5K5', {'action': 'shell', 'id': id})).$1, 200);
+      final first = await far.serve('X3N5K5', {'action': 'read', 'id': id, 'at': 0});
+      final again = await far.serve('X3N5K5', {'action': 'read', 'id': id, 'at': 0});
+      expect(utf8.decode(base64Decode(first.$2['data'])), contains('Signed in'));
+      expect(utf8.decode(base64Decode(again.$2['data'])), contains('Signed in'),
+          reason: 'an answer that got lost is given again');
+      await far.serve('X3N5K5', {'action': 'end', 'id': id});
+      expect(home.keys.isOpen(p.call), isFalse);
+      expect(far.length, 0);
+    });
+
+    test('a person is not a station: no login carried for them', () async {
+      final (s, _) = await home.t.serve('X1ANNA',
+          {'action': 'login', 'callsign': p.call, 'password': 'long enough 1'},
+          peer: 'rns:1', keyOf: (_) => null);
+      expect(s, 403);
+      final (h, _) = await home.t.serve(
+          'X1ANNA', {'action': 'has', 'callsign': p.call},
+          peer: 'rns:1', keyOf: (_) => null);
+      expect(h, 403);
+    });
   });
 
   test('the archive refuses what it should', () async {
@@ -296,6 +542,7 @@ void main() {
     expect(await ask(good), 404, reason: 'both doors are closed');
     await m.t.act(
         {'action': 'terminal.ssh', 'on': true, 'port': await freePort()});
+    await m.t.configure(ssh: m.t.sshPort, telnet: 0);
     expect(await ask(good, peer: '192.168.1.5'), 403, reason: 'plain HTTP');
     expect(await ask({'action': 'dance'}), 400);
     expect(await ask({...good, 'sealed': 'x'}), 400);
@@ -309,7 +556,12 @@ void main() {
     await m.t.act({'action': 'terminal.allow', 'callsigns': 'X1ANNA'});
     expect(await ask(good), 403);
     await m.t.act({'action': 'terminal.allow', 'callsigns': ''});
-    expect(await ask(good), 200);
+    expect(await ask(good), 200, reason: 'a server is for everybody');
+    // A new password says nothing of SSH keys: the ones enrolled stay.
+    expect(await ask({...good, 'ssh_keys': [sshLine], 'telnet': true}), 200);
+    expect(await ask({...good}..remove('ssh_keys')), 200);
+    expect(m.keys.sshKeyKnown(me.call, sshLine), isTrue);
+    expect(m.keys.entry(me.call)!.telnet, isTrue);
     await m.t.doors.close();
   });
 }

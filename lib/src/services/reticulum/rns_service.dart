@@ -6428,6 +6428,11 @@ class RnsService {
 
   final Map<String, RnsRequestClient> _apiClients = {};
 
+  /// The identity of station [call] at its `xprs/wapp` destination, asking
+  /// the network when only its address is known.
+  Future<RnsIdentity?> reachStation(String call) =>
+      reachIdentity(call, aspects: _aspectsWapp);
+
   /// A request link to station [call]'s xprs/wapp destination (opened on its
   /// first request), or null while Reticulum is down or the station has not
   /// announced that destination. One per station, kept until

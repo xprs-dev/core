@@ -96,6 +96,14 @@ class StationVisits {
     final rns = RnsService.instance;
     var link = rns.stationRequests(c);
     if (link == null) {
+      // Its address may be known without its key: said in a signed statement
+      // (6.3.3), while its next announce is many minutes off. The path to it
+      // is asked for, and the answer brings the key (seen 2026-12-23: after a
+      // restart a server could visit nobody until they announced again).
+      await rns.reachStation(c);
+      link = rns.stationRequests(c);
+    }
+    if (link == null) {
       _fault[c] = 'unknown';
       return (null, false);
     }

@@ -16,6 +16,7 @@ import 'door_connection.dart';
 import 'term_line.dart';
 import 'term_shell.dart';
 import 'term_tree.dart';
+import 'terminal_relay.dart';
 import 'terminal_keys.dart';
 
 class TerminalDoor {
@@ -30,13 +31,21 @@ class TerminalDoor {
   /// The folders for [user]; the core tree by default.
   final TermTree Function(String user) treeFor;
 
+  /// For people whose key is with an archive of theirs, not here; null: only
+  /// those enrolled here. Asked at each login: a door opens from the saved
+  /// settings before the config of a server is read.
+  final TerminalRelay? Function() relay;
+
   TerminalDoor({
     TerminalKeys? keys,
     required this.host,
     required this.allow,
+    this.relay = _none,
     TermTree Function(String user)? treeFor,
   })  : keys = keys ?? TerminalKeys.instance,
         treeFor = treeFor ?? ((u) => XprsTermTree(u));
+
+  static TerminalRelay? _none() => null;
 
   /// Password tries on one Telnet connection.
   static const int telnetTries = 3;
@@ -70,15 +79,22 @@ class TerminalDoor {
     }
   }
 
+  /// [password] for [user], as [_try] checks it, without the pause.
+  Future<TerminalUnlockResult> tryPassword(
+          String user, String password, String door) async =>
+      allowed(user)
+          ? await keys.unlock(user, password, door: door)
+          : const TerminalUnlockResult(TerminalUnlock.wrong);
+
   /// Somebody not enrolled or not allowed is told what a wrong password is
   /// told. A refusal is held back for as long as [GuessGate] refuses the next
   /// try, as sshd and login do: somebody who mistyped and types again at
   /// once is then never refused with the right password.
   Future<TerminalUnlockResult> _try(
-      String user, String password, String door) async {
-    final r = allowed(user)
-        ? await keys.unlock(user, password, door: door)
-        : const TerminalUnlockResult(TerminalUnlock.wrong);
+          String user, String password, String door) async =>
+      _held(await tryPassword(user, password, door));
+
+  Future<TerminalUnlockResult> _held(TerminalUnlockResult r) async {
     switch (r.outcome) {
       case TerminalUnlock.wrong:
       case TerminalUnlock.unknown:
@@ -101,17 +117,42 @@ class TerminalDoor {
         // Nothing said before the login and nothing to a wrong password: the
         // client has its own words for both, the ones people know.
         password: (user, password) async {
+          final u = TerminalKeys.norm(user);
+          final far = relay();
+          if (far != null && allow(u) && !keys.enrolled(u)) {
+            final (r, session) = await far.login(u, password);
+            await _held(r);
+            return SshPasswordVerdict(r.ok, why(r, wrong: ''), session);
+          }
           final r = await _try(user, password, 'ssh');
           return SshPasswordVerdict(r.ok, why(r, wrong: ''));
         },
         // The key a password opened lives as long as the connection, whatever
         // the client did with it.
-        ended: (user, by) {
-          if (by == 'password') keys.close(user);
+        ended: (user, by, opened) {
+          if (opened is TerminalCarried) {
+            opened.end();
+          } else if (by == 'password') {
+            keys.close(user);
+          }
         },
-        session: (s) => _shell(s, TerminalKeys.norm(s.user),
-            unlocked: s.loggedInBy == 'password', door: 'ssh', command: s.command),
+        session: (s) {
+          final far = s.opened;
+          if (far is TerminalCarried) {
+            unawaited(far.run(s, command: s.command));
+            return;
+          }
+          _shell(s, TerminalKeys.norm(s.user),
+              unlocked: s.loggedInBy == 'password',
+              door: 'ssh',
+              command: s.command);
+        },
       );
+
+  /// A session another station carries here (TerminalFar), its password
+  /// already checked.
+  void carried(TextSession s, String user, {String? command}) =>
+      _shell(s, user, unlocked: true, door: 'ssh', command: command);
 
   // ---- Telnet ----
 

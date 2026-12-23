@@ -51,7 +51,11 @@ class SshPasswordVerdict {
   /// Said to the person beside the refusal the client prints itself; only
   /// for what that does not tell ("Try again in 6 h").
   final String message;
-  const SshPasswordVerdict(this.ok, [this.message = '']);
+
+  /// What the host opened for this login, handed back with each session
+  /// ([SshSession.opened]) and when the connection ends.
+  final Object? opened;
+  const SshPasswordVerdict(this.ok, [this.message = '', this.opened]);
 }
 
 /// The decisions a connection asks of its host.
@@ -70,7 +74,7 @@ class SshDoor {
 
   /// The connection of somebody who had logged in (by `key` or `password`) is
   /// over: told once for each login, whether or not a session was opened.
-  final void Function(String user, String by)? ended;
+  final void Function(String user, String by, Object? opened)? ended;
 
   /// Said before login, once (SSH_MSG_USERAUTH_BANNER). Empty: nothing.
   final String banner;
@@ -92,6 +96,9 @@ class SshSession implements TextSession {
   /// Who logged in, and how: `key` or `password`.
   final String user;
   final String loggedInBy;
+
+  /// [SshPasswordVerdict.opened] of the login.
+  Object? get opened => _c._opened;
 
   /// The command of an `exec`, null for a shell.
   final String? command;
@@ -427,7 +434,7 @@ class SshConnection implements DoorConnection {
       ch.session?._gone();
     }
     _channels.clear();
-    if (_authed) door.ended?.call(_user, _loggedInBy);
+    if (_authed) door.ended?.call(_user, _loggedInBy, _opened);
     hangUp();
   }
 
@@ -696,6 +703,7 @@ class SshConnection implements DoorConnection {
   }
 
   String _loggedInBy = '';
+  Object? _opened;
 
   Future<void> _onAuth(Uint8List p) async {
     if (_authed) return;
@@ -745,9 +753,10 @@ class SshConnection implements DoorConnection {
       if (v.ok) {
         // Gone while it was being checked: what it opened is closed.
         if (_closed) {
-          door.ended?.call(user, 'password');
+          door.ended?.call(user, 'password', v.opened);
           return;
         }
+        _opened = v.opened;
         return _success(user, 'password');
       }
       if (_closed) return;

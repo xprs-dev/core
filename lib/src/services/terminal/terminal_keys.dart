@@ -108,7 +108,7 @@ enum TerminalUnlock {
   /// The person did not allow a password over this door (Telnet).
   doorClosed,
 
-  /// Not eight digits: never counted, it cannot be right.
+  /// Not shaped like a password: never counted, it cannot be right.
   malformed,
 }
 
@@ -130,6 +130,9 @@ class TerminalEntry {
   final bool telnet;
   final GuessGate gate;
 
+  /// The person said this archive is where they log in (TerminalGrant).
+  final Map<String, dynamic>? grant;
+
   const TerminalEntry({
     required this.callsign,
     required this.npub,
@@ -137,6 +140,7 @@ class TerminalEntry {
     this.sshKeys = const [],
     this.telnet = false,
     this.gate = const GuessGate(),
+    this.grant,
   });
 
   TerminalEntry withGate(GuessGate g) => TerminalEntry(
@@ -145,7 +149,8 @@ class TerminalEntry {
       outer: outer,
       sshKeys: sshKeys,
       telnet: telnet,
-      gate: g);
+      gate: g,
+      grant: grant);
 
   Map<String, dynamic> toJson() => {
         'npub': npub,
@@ -153,6 +158,7 @@ class TerminalEntry {
         'ssh': sshKeys,
         'telnet': telnet,
         'gate': gate.toJson(),
+        if (grant != null) 'grant': grant,
       };
 
   static TerminalEntry? fromJson(String callsign, Map<String, dynamic>? j) {
@@ -165,6 +171,7 @@ class TerminalEntry {
         sshKeys: [for (final k in (j['ssh'] as List? ?? const [])) '$k'],
         telnet: j['telnet'] == true,
         gate: GuessGate.fromJson((j['gate'] as Map?)?.cast<String, dynamic>()),
+        grant: (j['grant'] as Map?)?.cast<String, dynamic>(),
       );
     } catch (_) {
       return null;
@@ -254,6 +261,23 @@ class TerminalKeys {
 
   bool enrolled(String callsign) => entry(callsign) != null;
 
+  // A person whose key is elsewhere, under a name no callsign has.
+  static String _noteOf(String callsign) => '>${norm(callsign)}';
+
+  /// Where [callsign] logs in when not here: archive -> the grant the person
+  /// signed for it. No key, locked or not.
+  Map<String, dynamic> elsewhere(String callsign) =>
+      (read(_noteOf(callsign))?['at'] as Map?)?.cast<String, dynamic>() ??
+      const {};
+
+  /// Keep that note, or drop it when [at] is empty. False: no room.
+  bool noteElsewhere(String callsign, Map<String, dynamic> at) {
+    final k = _noteOf(callsign);
+    if (at.isNotEmpty && read(k) == null && count() >= maxEntries) return false;
+    write(k, at.isEmpty ? null : {'at': at});
+    return true;
+  }
+
   /// How many people one archive keeps, and how many SSH keys for each.
   static const int maxEntries = 2000;
   static const int maxSshKeys = 8;
@@ -276,6 +300,7 @@ class TerminalKeys {
     } catch (_) {
       return 'bad sealed key';
     }
+    if (sshKeys == null) return null;
     if (sshKeys is! List) return 'bad SSH keys';
     if (sshKeys.length > maxSshKeys) return 'at most $maxSshKeys SSH keys';
     for (final k in sshKeys) {
@@ -303,11 +328,12 @@ class TerminalKeys {
   }
 
   /// The archive half of enrolment: [sealed] as [sealWithPassword] made it, for
-  /// the person whose key is [npub]. Replaces an earlier entry (a new password,
-  /// other SSH keys) and keeps nothing of it but the guess count, so a new
-  /// password is no way round a lock. False when the host has no pepper.
+  /// the person whose key is [npub]. Replaces an earlier entry and keeps the
+  /// guess count, so a new password is no way round a lock, and the SSH keys
+  /// and the Telnet switch when the call does not say them. False when the
+  /// host has no pepper.
   bool enrol(String callsign, String npub, Map<String, dynamic> sealed,
-      {List<String> sshKeys = const [], bool telnet = false}) {
+      {List<String>? sshKeys, bool? telnet, Map<String, dynamic>? grant}) {
     final c = norm(callsign);
     final k = _pepperKey(c);
     if (k == null || c.isEmpty || npub.isEmpty) return false;
@@ -320,8 +346,9 @@ class TerminalKeys {
                 callsign: c,
                 npub: npub,
                 outer: outer,
-                sshKeys: sshKeys,
-                telnet: telnet,
+                sshKeys: sshKeys ?? before?.sshKeys ?? const [],
+                telnet: telnet ?? before?.telnet ?? false,
+                grant: grant,
                 gate: before?.gate ?? const GuessGate())
             .toJson());
     return true;
