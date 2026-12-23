@@ -46,6 +46,12 @@ class ProfileService {
   static const String _purgeKey = 'purge';
   List<String> _purge = const [];
 
+  /// Keys (npub) of profiles deleted for good: the identity backup keeps
+  /// every other identity it holds, on this device or not. Kept on disk,
+  /// because the backup may be out of reach when the profile is deleted.
+  static const String _forgottenKey = 'forgotten';
+  Set<String> _forgotten = const {};
+
   /// All profiles currently known to the launcher, ordered by
   /// creation time (oldest first). Cached after the first [load].
   List<IwiProfile> _profiles = const [];
@@ -157,6 +163,8 @@ class ProfileService {
       }
       final purge = existing[_purgeKey];
       if (purge is List) _purge = purge.whereType<String>().toList();
+      final forgotten = existing[_forgottenKey];
+      if (forgotten is List) _forgotten = forgotten.whereType<String>().toSet();
     }
     // Folders of profiles deleted while in use: nothing has opened them yet
     // in this run, so they can go now.
@@ -181,9 +189,7 @@ class ProfileService {
     // boot too (not only when a profile changes), so users who installed before
     // this feature — or who never edit their profile — still get the safety net.
     if (_profiles.isNotEmpty) {
-      final pass =
-          PreferencesService.instanceSync?.identityBackupPassphrase ?? '';
-      unawaited(IdentityBackup.instance.backupAll(_profiles, passphrase: pass));
+      unawaited(backUpIdentities());
     }
   }
 
@@ -264,6 +270,7 @@ class ProfileService {
     final isNew = _profiles.every((p) => p.id != profile.id);
     final without = _profiles.where((p) => p.id != profile.id).toList();
     without.add(profile);
+    _forgotten = _forgotten.difference({profile.npub}); // back again
     without.sort((a, b) => a.createdAt.compareTo(b.createdAt));
     _profiles = without;
 
@@ -355,7 +362,7 @@ class ProfileService {
 
   /// Delete profile [id] from this device for good: its entry, its keys in
   /// the keychain, its folder (chats, messages, files) and its line in the
-  /// backup that survives a reinstall (rewritten from those that remain).
+  /// backup that survives a reinstall.
   ///
   /// Never the last profile: the caller creates the one that replaces it
   /// first. The one in use is switched away from, and since the services
@@ -370,6 +377,11 @@ class ProfileService {
     }
     final inUse = _activeId == id;
     if (inUse) _purge = [..._purge, id];
+    _forgotten = {
+      ..._forgotten,
+      for (final p in _profiles)
+        if (p.id == id && p.npub.isNotEmpty) p.npub,
+    };
     await delete(id); // falls back to the oldest remaining, persists
     ProfileKeyring.instance.lock(id);
     try {
@@ -395,6 +407,7 @@ class ProfileService {
         'profiles': _profiles.map((p) => p.toJson()).toList(),
         _activeKey: _activeId,
         if (_purge.isNotEmpty) _purgeKey: _purge,
+        if (_forgotten.isNotEmpty) _forgottenKey: _forgotten.toList(),
       };
 
   Future<void> _persist() async {
@@ -403,10 +416,28 @@ class ProfileService {
     // Mirror the identity (nsec) to survives-uninstall storage so a reinstall /
     // data wipe can restore it. Best-effort and fire-and-forget — a missing
     // storage permission must never break a profile save.
-    final pass =
-        PreferencesService.instanceSync?.identityBackupPassphrase ?? '';
-    unawaited(
-        IdentityBackup.instance.backupAll(_profiles, passphrase: pass));
+    unawaited(backUpIdentities());
+  }
+
+  /// Write the identity backup now, under the passphrase in the settings.
+  /// What the backup already holds stays in it, except what was deleted here.
+  ///
+  /// The settings are waited for: the profiles load before them at start-up,
+  /// and a passphrase not read yet looked like none, so on a desktop every
+  /// start replaced the encrypted backup with a plaintext one (2026-12-23).
+  Future<void> backUpIdentities() async {
+    final PreferencesService prefs;
+    try {
+      prefs = await PreferencesService.instance();
+    } catch (e) {
+      LogService.instance.add('profile: no identity backup, no settings: $e');
+      return;
+    }
+    await IdentityBackup.instance.backupAll(
+      _profiles,
+      passphrase: prefs.identityBackupPassphrase,
+      forget: _forgotten,
+    );
   }
 
   /// Absolute path to the active profile's per-profile storage root

@@ -26,6 +26,15 @@
  * must remember it (the device keystore can't help: it is wiped on uninstall
  * too). The key derivation runs on a worker isolate, never the UI isolate.
  *
+ * The file only ever gains identities. A write starts from what the file
+ * holds: an identity that is not on this device (the ones not restored yet
+ * after a reinstall) stays in it, and only one the person deleted for good is
+ * taken out. A file this passphrase does not open is copied to
+ * identity-backup-old-<hash>.json before a new one takes its place, and
+ * [readBackup] looks in those copies too. Before 2026-12-23 a write held the
+ * profiles on the device and nothing else, so restoring one of several
+ * erased the keys of the others.
+ *
  * Writes are best-effort and atomic (tmp + rename); failures are logged, never
  * thrown into the caller, so a missing permission never breaks profile saves.
  */
@@ -34,7 +43,9 @@ import 'dart:convert';
 import 'package:file/file.dart';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart' as crypto show sha256;
 import 'package:cryptography/cryptography.dart';
+import 'package:meta/meta.dart';
 
 import 'package:xprs_core/src/platform/os.dart' as platform;
 import '../services/log_service.dart';
@@ -79,6 +90,29 @@ class RestorableIdentity {
   /// The longer label the profile moved to (IwiProfile.label), or empty.
   final String label;
 
+  /// The entry as the backup file holds it.
+  Map<String, dynamic> toJson() => {
+        'callsign': callsign,
+        if (licenceCallsign.isNotEmpty) 'licenceCallsign': licenceCallsign,
+        if (licenceCallsigns.isNotEmpty) 'licenceCallsigns': licenceCallsigns,
+        if (label.isNotEmpty) 'label': label,
+        'npub': npub,
+        'nsec': nsec,
+        'nickname': nickname,
+        'createdAt': createdAt,
+      };
+
+  factory RestorableIdentity.ofProfile(IwiProfile p) => RestorableIdentity(
+        callsign: p.callsign,
+        licenceCallsign: p.licenceCallsign,
+        licenceCallsigns: p.heldLicences,
+        label: p.label,
+        npub: p.npub,
+        nsec: p.nsec,
+        nickname: p.nickname,
+        createdAt: p.createdAt,
+      );
+
   factory RestorableIdentity.fromJson(Map<String, dynamic> j) => RestorableIdentity(
         callsign: (j['callsign'] as String?) ?? '',
         licenceCallsign: (j['licenceCallsign'] as String?) ?? '',
@@ -109,17 +143,32 @@ class IdentityBackup {
   static final IdentityBackup instance = IdentityBackup._();
 
   static const String _fileName = 'identity-backup.json';
+  static const String _oldPrefix = 'identity-backup-old-';
   static const int _kdfIters = 120000;
+
+  /// Tests: the directory to use, and whether it counts as shared storage.
+  @visibleForTesting
+  String? debugDir;
+  @visibleForTesting
+  bool? debugShared;
+
+  /// What the file held when it was last read or written in this run, so a
+  /// profile save derives no second key, and a change of passphrase still
+  /// knows what the old one protected. Only a write uses it: reading always
+  /// asks the file, so a wrong passphrase is always refused.
+  String? _knownRaw;
+  List<RestorableIdentity> _known = const [];
 
   bool get _isAndroid => platform.platformName() == 'android';
 
   /// True where the backup lives in storage other apps can read (Android
   /// shared storage): there it is written only when a passphrase is set.
-  bool get requiresPassphrase => _isAndroid;
+  bool get requiresPassphrase => debugShared ?? _isAndroid;
 
   /// Directory for the backup, or null when it isn't reachable (e.g. Android
   /// all-files-access not granted yet). Creates it when [create] is true.
   Future<String?> backupDir({bool create = false}) async {
+    if (debugDir != null) return debugDir;
     if (_isAndroid) {
       if (!await CoreHost.hasAllFilesAccess()) {
         return null;
@@ -179,99 +228,104 @@ class IdentityBackup {
     }
   }
 
-  /// Mirror the identity subset of [profiles] to the survives-uninstall file.
+  /// Mirror the identity subset of [profiles] to the survives-uninstall file,
+  /// beside the identities already in it. [forget] names (by npub) the ones
+  /// deleted for good, the only entries ever taken out.
   /// Best-effort: never throws. A missing permission / unreachable path is a
   /// silent no-op so profile saves are never blocked.
+  ///
+  /// Called through ProfileService.backUpIdentities, which knows what was
+  /// deleted.
   Future<void> backupAll(List<IwiProfile> profiles,
-      {String passphrase = ''}) {
+      {String passphrase = '', Set<String> forget = const {}}) {
     // One write at a time: two at start-up shared the .tmp, and the second
     // rename found it gone (server 1.2.0 on the Pi, 2026-12-10).
-    final run = _writing.then((_) => _backupAll(profiles, passphrase));
+    final run =
+        _writing.then((_) => _backupAll(profiles, passphrase, forget));
     _writing = run;
     return run;
   }
 
   Future<void> _writing = Future<void>.value();
 
-  Future<void> _backupAll(List<IwiProfile> profiles, String passphrase) async {
+  Future<void> _backupAll(List<IwiProfile> profiles, String passphrase,
+      Set<String> forget) async {
     try {
-      // Locked encrypted profiles carry an empty in-memory nsec; never let
-      // them overwrite a good backup entry with an empty key — keep the
-      // previous backup entry for those instead.
-      final withKey = profiles.where((p) => p.nsec.isNotEmpty).toList();
-      final lockedNpubs = profiles
-          .where((p) => p.nsec.isEmpty)
-          .map((p) => p.npub)
-          .toSet();
-      if (withKey.isEmpty && lockedNpubs.isEmpty) return;
+      if (profiles.isEmpty) return;
       if (requiresPassphrase && passphrase.isEmpty) {
-        await _removePlaintext();
+        await _removePlaintext({for (final p in profiles) p.npub, ...forget});
         return;
       }
       final f = await _file(create: true);
       if (f == null) return;
 
-      final identities = withKey
-          .map((p) => {
-                'callsign': p.callsign,
-                if (p.licenceCallsign.isNotEmpty)
-                  'licenceCallsign': p.licenceCallsign,
-                if (p.heldLicences.isNotEmpty)
-                  'licenceCallsigns': p.heldLicences,
-                if (p.label.isNotEmpty) 'label': p.label,
-                'npub': p.npub,
-                'nsec': p.nsec,
-                'nickname': p.nickname,
-                'createdAt': p.createdAt,
-              })
-          .toList();
-      if (lockedNpubs.isNotEmpty) {
+      // A locked encrypted profile carries no key in memory: its entry in the
+      // file stays as it is, like that of an identity not on this device.
+      final identities = [
+        for (final p in profiles)
+          if (p.nsec.isNotEmpty) RestorableIdentity.ofProfile(p),
+      ];
+      final have = {for (final i in identities) i.npub};
+
+      String? before;
+      var opened = true;
+      if (await f.exists()) {
+        // A file that is there and cannot be read ends this write: nothing
+        // is replaced unseen.
+        before = await f.readAsString();
         try {
-          final existing = await readBackup(passphrase: passphrase);
-          final have = identities.map((m) => m['npub']).toSet();
-          for (final r in existing) {
-            if (lockedNpubs.contains(r.npub) && !have.contains(r.npub)) {
-              identities.add({
-                'callsign': r.callsign,
-                if (r.licenceCallsign.isNotEmpty)
-                  'licenceCallsign': r.licenceCallsign,
-                if (r.licenceCallsigns.isNotEmpty)
-                  'licenceCallsigns': r.licenceCallsigns,
-                if (r.label.isNotEmpty) 'label': r.label,
-                'npub': r.npub,
-                'nsec': r.nsec,
-                'nickname': r.nickname,
-                'createdAt': r.createdAt,
-              });
+          final held = before == _knownRaw
+              ? _known
+              : await _identitiesIn(before, passphrase);
+          for (final e in held) {
+            if (!have.contains(e.npub) && !forget.contains(e.npub)) {
+              identities.add(e);
             }
           }
-        } catch (_) {
-          // unreadable old backup (different passphrase) — keep what we have
+        } on BadPassphrase {
+          opened = false;
         }
       }
       if (identities.isEmpty) return;
-      Map<String, dynamic> payload;
-      if (passphrase.isNotEmpty) {
-        payload = await _encrypt(jsonEncode({'profiles': identities}), passphrase);
-      } else {
-        payload = {'encrypted': false, 'profiles': identities};
-      }
+      final list = [for (final i in identities) i.toJson()];
+      final Map<String, dynamic> payload = passphrase.isNotEmpty
+          ? await _encrypt(jsonEncode({'profiles': list}), passphrase)
+          : {'encrypted': false, 'profiles': list};
       payload['version'] = 1;
       payload['savedAt'] = DateTime.now().toUtc().toIso8601String();
+      final raw = jsonEncode(payload);
+      if (before != null && !opened) await _keepOld(f, before);
       final tmp = fs.file('${f.path}.tmp');
-      await tmp.writeAsString(jsonEncode(payload), flush: true);
+      await tmp.writeAsString(raw, flush: true);
       await tmp.rename(f.path);
+      _knownRaw = raw;
+      _known = identities;
     } catch (e) {
       LogService.instance.add('IdentityBackup: backup failed: $e');
     }
   }
 
-  /// Delete a plaintext backup an older build left in shared storage. An
-  /// encrypted one is kept: it exposes nothing and may be the user's only copy.
-  Future<void> _removePlaintext() async {
+  /// Copy a backup this passphrase does not open beside the new one: it may
+  /// hold the only copy of somebody's keys. Named by its content, so the same
+  /// file is kept once.
+  Future<void> _keepOld(File f, String raw) async {
+    final id = crypto.sha256.convert(utf8.encode(raw)).toString();
+    final old = fs.file('${f.parent.path}/$_oldPrefix${id.substring(0, 12)}.json');
+    await old.writeAsString(raw, flush: true);
+    LogService.instance.add('IdentityBackup: kept the earlier backup as ${old.path}');
+  }
+
+  /// Delete a plaintext backup an older build left in shared storage, once
+  /// every identity in it is in [accounted] (on this device, or deleted by
+  /// the person). One that still holds another identity stays until it is
+  /// restored or a passphrase is set, which writes them all encrypted. An
+  /// encrypted file is kept: it exposes nothing and may be the only copy.
+  Future<void> _removePlaintext(Set<String> accounted) async {
     final f = await _file();
     if (f == null || !await f.exists() || await isEncrypted()) return;
     try {
+      final held = await _identitiesIn(await f.readAsString(), '');
+      if (held.any((e) => !accounted.contains(e.npub))) return;
       await f.delete();
       LogService.instance.add('IdentityBackup: removed plaintext backup ${f.path}');
     } catch (e) {
@@ -279,35 +333,64 @@ class IdentityBackup {
     }
   }
 
-  /// Read the backed-up identities. Returns [] when there is no backup. Throws
-  /// [BadPassphrase] when the file is encrypted and [passphrase] is wrong/missing.
+  /// Read the backed-up identities, those of earlier backups kept beside the
+  /// file included. Returns [] when there is no backup. Throws
+  /// [BadPassphrase] when [passphrase] (wrong or missing) opens none of them.
   Future<List<RestorableIdentity>> readBackup({String passphrase = ''}) async {
     final f = await _file();
     if (f == null || !await f.exists()) return const [];
-    final Object? decoded;
+    final found = <String, RestorableIdentity>{};
+    BadPassphrase? refused;
+    var opened = false;
+    final files = <File>[f];
+    await for (final e in f.parent.list()) {
+      if (e is File && e.basename.startsWith(_oldPrefix)) files.add(e);
+    }
+    for (final file in files) {
+      try {
+        final text = await file.readAsString();
+        final held = await _identitiesIn(text, passphrase);
+        for (final i in held) {
+          found.putIfAbsent(i.npub, () => i);
+        }
+        if (file.path == f.path) {
+          _knownRaw = text;
+          _known = held;
+        }
+        opened = true;
+      } on BadPassphrase catch (e) {
+        refused ??= e;
+      }
+    }
+    if (!opened && refused != null) throw refused;
+    return found.values.toList();
+  }
+
+  /// The identities in the text of one backup file. Throws [BadPassphrase]
+  /// when it is corrupt or [passphrase] does not open it.
+  Future<List<RestorableIdentity>> _identitiesIn(
+      String text, String passphrase) async {
+    final List<dynamic> entries;
     try {
-      decoded = jsonDecode(await f.readAsString());
+      final raw = (jsonDecode(text) as Map).cast<String, dynamic>();
+      if (raw['encrypted'] == true) {
+        if (passphrase.isEmpty) {
+          throw BadPassphrase(tr('profile.backup.restore.protected'));
+        }
+        final inner = jsonDecode(await _decrypt(raw, passphrase)) as Map;
+        entries = inner['profiles'] as List;
+      } else {
+        entries = raw['profiles'] as List;
+      }
+    } on BadPassphrase {
+      rethrow;
     } catch (_) {
       throw BadPassphrase(tr('profile.backup.restore.corrupt'));
     }
-    if (decoded is! Map) return const [];
-    final raw = decoded.cast<String, dynamic>();
-    List<dynamic> identities;
-    if (raw['encrypted'] == true) {
-      if (passphrase.isEmpty) {
-        throw BadPassphrase(tr('profile.backup.restore.protected'));
-      }
-      final inner = await _decrypt(raw, passphrase);
-      final innerMap = jsonDecode(inner);
-      identities = (innerMap is Map ? innerMap['profiles'] : null) as List? ??
-          const [];
-    } else {
-      identities = (raw['profiles'] as List?) ?? const [];
-    }
-    return identities
-        .whereType<Map>()
-        .map((m) => RestorableIdentity.fromJson(m.cast<String, dynamic>()))
-        .toList();
+    return [
+      for (final m in entries.whereType<Map>())
+        RestorableIdentity.fromJson(m.cast<String, dynamic>()),
+    ];
   }
 
   // ── crypto: AES-256-GCM with a PBKDF2-HMAC-SHA256 key ────────────────────
