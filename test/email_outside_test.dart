@@ -550,7 +550,7 @@ void main() {
     expect(
         emailTextOfHtml('<head><title>x</title></head><p>Ol&#225; &amp;lt; you</p>'
             '<script>a<b</script>\n\n\n<ul><li>one<li>two</ul>&#99999999;&#0;'),
-        'Olá &lt; you\n\n- one- two&#99999999;');
+        'Olá &lt; you\n\n- one\n- two\n\n&#99999999;');
     final sw = Stopwatch()..start();
     for (final t in ['<head>', '<script ', '<', '&', ' \t', '<style></x>']) {
       emailTextOfHtml(t * 200000);

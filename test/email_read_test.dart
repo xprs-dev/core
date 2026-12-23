@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/station/email/email_writer.dart';
+import 'package:xprs_core/src/services/station/email/email_outmail.dart';
 import 'package:xprs_core/src/services/station/email/email_read.dart';
 
 Uint8List _b(String s) => Uint8List.fromList(utf8.encode(s.replaceAll('\n', '\r\n')));
@@ -69,7 +71,66 @@ Content-Type: text/html; charset=utf-8
     expect(m.text, isNot(contains('color')));
   });
 
+  test('HTML as text: paragraphs, columns, links and source line breaks', () {
+    expect(
+        emailTextOfHtml('<h2>Order</h2>\n<p>Dear Max,<br>it left\n   today.</p>'
+            '<table><tr><td>Antenna</td><td>24.90 EUR</td></tr>'
+            '<tr><td>Shipping</td><td>4.50 EUR</td></tr></table>'
+            '<p>Track it at <a class="x" href="https://e.org/t?a=1&amp;b=2">our page</a>, '
+            'or <a href="https://e.org">https://e.org</a>.'
+            '<a href="https://t.org/x"><img src="p.png"></a></p>'),
+        'Order\n\nDear Max,\nit left today.\n\nAntenna  24.90 EUR\n'
+        'Shipping  4.50 EUR\n\nTrack it at our page (https://e.org/t?a=1&b=2), '
+        'or https://e.org.');
+    // Where a link really leads is said beside what it claims.
+    expect(emailTextOfHtml('<a href="https://evil.org">https://bank.org</a>'),
+        'https://bank.org (https://evil.org)');
+    final sw = Stopwatch()..start();
+    emailTextOfHtml('<a href="https://e.org/x">word</a> ' * 25000);
+    expect(sw.elapsedMilliseconds, lessThan(3000));
+  });
+
   test('garbage does not throw', () {
     expect(emailRead(Uint8List.fromList([0xff, 0x00, 0x41])).subject, '');
+  });
+
+  test('the name a writer goes by, and where answers are wanted', () {
+    expect(emailNameFromHeader('Maria Lopes <maria@example.org>'), 'Maria Lopes');
+    expect(emailNameFromHeader('"Lopes, \\"M\\" Maria" <m@example.org>'),
+        'Lopes, "M" Maria');
+    expect(emailNameFromHeader('=?utf-8?B?Sm/Do28=?= <j@example.org>'), 'João');
+    expect(emailNameFromHeader('j@example.org (Joe)'), 'Joe');
+    expect(emailNameFromHeader('j@example.org'), '');
+    // A name that reads as an address, or turns the text around, is no name.
+    expect(emailNameFromHeader('"boss@bank.org" <x@evil.org>'), '');
+    expect(emailNameFromHeader('Ann\u202egnp <x@example.org>'), 'Ann gnp');
+
+    EmailRead read(String head) => emailRead(Uint8List.fromList(
+        latin1.encode('$head\r\nSubject: Hi\r\n\r\nHello\r\n')));
+    final m = read('From: Ann <a@example.org>\r\nReply-To: list@example.org');
+    expect((m.from, m.fromName, m.replyTo),
+        ('a@example.org', 'Ann', 'list@example.org'));
+    expect(read('From: a@example.org\r\nReply-To: Ann <a@example.org>').replyTo,
+        isEmpty);
+  });
+
+  test('an answer names the mail it answers, and nothing else gets in', () {
+    String mail(String re) => emailComposeFrames(
+        from: 'x1me@xprs.chat',
+        to: 'a@example.org',
+        subject: 'Re: Hi',
+        text: 'Yes',
+        inReplyTo: re).join();
+    final head = mail('<CAF=abc+1@mail.Example.org>').split('\r\n\r\n').first;
+    expect(head, contains('In-Reply-To: <CAF=abc+1@mail.Example.org>\r\n'));
+    expect(head, contains('References: <CAF=abc+1@mail.Example.org>\r\n'));
+    // The gateway writes the headers again and lets these two through.
+    final sent = emailOutHead(head,
+        from: 'x1me@x3n5k5.xprs.dev', to: 'a@example.org', id: 'q', domain: 'd');
+    expect(sent, contains('In-Reply-To: <CAF=abc+1@mail.Example.org>\r\n'));
+    for (final bad in ['', 'abc', '<a>\r\nBcc: x@y.org', '<a b>', '<a><b>']) {
+      expect(mail(bad), isNot(contains('In-Reply-To')), reason: bad);
+      expect(mail(bad), isNot(contains('Bcc')), reason: bad);
+    }
   });
 }

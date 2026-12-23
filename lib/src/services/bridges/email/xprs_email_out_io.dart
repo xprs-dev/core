@@ -29,6 +29,7 @@ Future<EmailOutMade?> _prepare(EmailOutJob j) async {
     attachments: [for (final a in j.attachments) (a.$1, a.$2)],
     domain: j.domain,
     nowMs: j.nowMs,
+    inReplyTo: j.inReplyTo,
   );
   final sink = File(eml).openWrite();
   try {

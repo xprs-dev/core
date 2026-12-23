@@ -212,7 +212,10 @@ class XprsSend {
     // as EA/CT1ABC after the operator has made CT1ABC active again.
     final self = XprsSelf.instance.forPeer(dest);
     final original = editOf.trim().toLowerCase();
-    final parent = replyTo.trim().toLowerCase();
+    // An answer to an e-mail names the mail it answers, by the name mail has
+    // for it (`Message-ID`), which goes into the mail and never on the air.
+    final mail = xprsIsEmailDest(dest);
+    final parent = mail ? '' : replyTo.trim().toLowerCase();
     if (self.isEmpty ||
         dest.isEmpty ||
         text.isEmpty ||
@@ -244,7 +247,7 @@ class XprsSend {
       if (!email.maySendTo(dest) ||
           out == null ||
           original.isNotEmpty ||
-          !out(dest, text, parent, id)) {
+          !out(dest, text, replyTo.trim(), id)) {
         refused++;
         LogService.instance.add('XPRS send to an e-mail address refused: '
             '${!email.enabled || !email.send ? 'sending is off' : !email.maySend ? 'no gateway key' : 'the gateway does not send out'}');
@@ -689,7 +692,7 @@ class XprsSend {
     return message(dest, text,
         private: private,
         editOf: original,
-        replyTo: parent,
+        replyTo: xprsIsEmailDest(dest) ? replyTo : parent,
         holdForKey: holdForKey,
         joinRequest: joinRequest);
   }

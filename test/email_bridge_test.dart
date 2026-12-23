@@ -228,6 +228,7 @@ void main() {
       final made = await emailPrepareOut((
         workDir: work,
         self: 'X1ME',
+        inReplyTo: '<M1@Example.org>',
         writer: meD,
         from: from,
         to: to,

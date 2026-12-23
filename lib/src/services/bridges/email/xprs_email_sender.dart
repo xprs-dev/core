@@ -193,7 +193,7 @@ class XprsEmailSender {
     final jobs = _read(_jobsKey);
     for (final j in jobs) {
       final to = '${j['to']}', id = '${j['id']}';
-      if (!_send(to, '${j['text']}', '', id, kept: true)) {
+      if (!_send(to, '${j['text']}', '${j['re'] ?? ''}', id, kept: true)) {
         await _drop(id);
         _unsent(id, 'sending is off or the server is not known');
       }
@@ -252,6 +252,7 @@ class XprsEmailSender {
     return keep.length;
   }
 
+  /// [replyTo] is the `Message-ID` of the mail this one answers, or ''.
   bool _send(String to, String text, String replyTo, String id,
       {bool kept = false}) {
     final b = XprsEmailBridge.instance;
@@ -271,17 +272,24 @@ class XprsEmailSender {
     // On disk before the writer is told it is on its way.
     if (!kept) {
       unawaited(_write(
-          _jobsKey, _read(_jobsKey)..add({'id': id, 'to': to, 'text': text})));
+          _jobsKey,
+          _read(_jobsKey)
+            ..add({
+              'id': id,
+              'to': to,
+              'text': text,
+              if (replyTo.isNotEmpty) 're': replyTo,
+            })));
     }
-    unawaited(_out(to, text, id, self, d, key, b).whenComplete(() async {
+    unawaited(_out(to, text, replyTo, id, self, d, key, b).whenComplete(() async {
       _busy--;
       await _drop(id);
     }));
     return true;
   }
 
-  Future<void> _out(String to, String text, String id, String self, BigInt d,
-      String key, XprsEmailBridge b) async {
+  Future<void> _out(String to, String text, String replyTo, String id,
+      String self, BigInt d, String key, XprsEmailBridge b) async {
     final media = MeshService.instance.media!;
     final base = await CoreHost.appSupportDir() ?? '.';
     final work = '$base/email/out/${id.length > 16 ? id.substring(0, 16) : id}';
@@ -331,6 +339,7 @@ class XprsEmailSender {
         domain: b.domain,
         gateway: b.gateway,
         gatewayPubHex: key,
+        inReplyTo: replyTo,
         nowMs: DateTime.now().millisecondsSinceEpoch,
       ));
       if (made == null) {

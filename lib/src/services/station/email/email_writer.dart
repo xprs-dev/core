@@ -295,6 +295,7 @@ List<String> emailComposeFrames({
   List<(String, String)> attachments = const [],
   String domain = 'example.org',
   int? nowMs,
+  String inReplyTo = '',
 }) {
   final now = DateTime.fromMillisecondsSinceEpoch(
       nowMs ?? DateTime.now().millisecondsSinceEpoch,
@@ -312,8 +313,15 @@ List<String> emailComposeFrames({
     ..write('To: $to\r\n')
     ..write('Subject: ${EmailWriter._encodeWord(subject)}\r\n')
     ..write('Date: ${EmailWriter._rfc2822(now)}\r\n')
-    ..write('Message-ID: <$id@$domain>\r\n')
-    ..write('MIME-Version: 1.0\r\n');
+    ..write('Message-ID: <$id@$domain>\r\n');
+  // What makes an answer join its conversation at the other end.
+  final parent = emailMessageId(inReplyTo);
+  if (parent.isNotEmpty) {
+    head
+      ..write('In-Reply-To: $parent\r\n')
+      ..write('References: $parent\r\n');
+  }
+  head.write('MIME-Version: 1.0\r\n');
   final body = html == null
       ? textPart('text/plain', text)
       : 'Content-Type: multipart/alternative; boundary="alt-$id"\r\n\r\n'

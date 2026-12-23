@@ -85,14 +85,35 @@ class XprsEmailReader {
     CoreState.instance.changed(topic);
   }
 
+  /// A mail up to this large may be opened as it arrives, with nobody asking
+  /// (the owner, 2026-12-23): its attachments are files of their own, so
+  /// nearly every mail is far below it.
+  static const int autoMail = 1024 * 1024;
+
   /// Open the mail [file] the gateway [gateway] kept. Idempotent.
-  void open(String file, {required String gateway, int? size}) {
+  ///
+  /// [auto]: nobody asked for it. Then only up to [autoMail], and never where
+  /// a shared radio is the only way to it (MediaFetch.decide); what cannot be
+  /// had that way is `failed`, and a person opening the mail asks again.
+  void open(String file,
+      {required String gateway, int? size, bool auto = false}) {
     final st = _mails[file]?['state'];
-    if (st == 'ready' || st == 'fetching' || st == 'opening') return;
-    unawaited(_open(file, gateway, size));
+    if (st == 'ready' || st == 'opening') return;
+    if (auto && (size == null || size <= 0 || size > autoMail)) return;
+    if (st == 'fetching') {
+      // Fetched unasked so far, and now a person waits for it: every lane.
+      final ref = auto ? null : emailFileRef(file);
+      if (ref != null) {
+        unawaited(MediaFetch.instance
+            .want(ref, from: gateway, size: size, userTapped: true));
+      }
+      return;
+    }
+    unawaited(_open(file, gateway, size, auto));
   }
 
-  Future<void> _open(String file, String gateway, int? size) async {
+  Future<void> _open(
+      String file, String gateway, int? size, bool auto) async {
     final ref = emailFileRef(file);
     final shared = _shared(gateway);
     if (ref == null || shared == null) {
@@ -100,7 +121,7 @@ class XprsEmailReader {
       return;
     }
     _set(_mails, file, {'state': 'fetching'});
-    final enc = await _fetchToFile(ref, gateway, size, 'mail');
+    final enc = await _fetchToFile(ref, gateway, size, 'mail', tapped: !auto);
     if (enc == null) {
       _set(_mails, file, {'state': 'failed', 'why': 'not found'});
       return;
@@ -125,25 +146,54 @@ class XprsEmailReader {
     }
   }
 
-  /// Open the attachment [file] (content hash [sha256], hex) and hand it to
-  /// the system viewer. Idempotent.
+  /// Attachments a person asked to see, shown as soon as they are open.
+  final Set<String> _toView = {};
+
+  /// Open the attachment [file] (content hash [sha256], hex) and, with
+  /// [view], hand it to the system viewer. Without it the file is only made
+  /// readable ([attachment] has its `path`): a picture shown inside its mail,
+  /// fetched like a mail nobody asked for. [type] is what the mail says it
+  /// is, for a name without an ending. Idempotent.
   void openAttachment(
       {required String file,
       required String sha256,
       required String name,
       required String gateway,
-      int? size}) {
+      int? size,
+      String type = '',
+      bool view = true}) {
     final st = _files[file];
     if (st?['state'] == 'ready') {
-      unawaited(CoreHost.openFile('${st!['path']}'));
+      if (view) unawaited(CoreHost.openFile('${st!['path']}'));
       return;
     }
-    if (st?['state'] == 'fetching' || st?['state'] == 'opening') return;
-    unawaited(_attachment(file, sha256, name, gateway, size));
+    if (view) _toView.add(file);
+    if (st?['state'] == 'opening') return;
+    if (st?['state'] == 'fetching') {
+      final ref = view ? emailFileRef(file) : null;
+      if (ref != null) {
+        unawaited(MediaFetch.instance
+            .want(ref, from: gateway, size: size, userTapped: true));
+      }
+      return;
+    }
+    unawaited(_attachment(
+            file, sha256, _named(name, type), gateway, size, view)
+        .whenComplete(() => _toView.remove(file)));
+  }
+
+  /// [name] with the ending of its [type] when it has none.
+  static String _named(String name, String type) {
+    if (RegExp(r'\.[A-Za-z0-9]{1,8}$').hasMatch(name)) return name;
+    final ext = const {
+      'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', //
+      'image/webp': 'webp', 'application/pdf': 'pdf',
+    }[type.toLowerCase()];
+    return ext == null ? name : '$name.$ext';
   }
 
   Future<void> _attachment(String file, String sha256, String name,
-      String gateway, int? size) async {
+      String gateway, int? size, bool view) async {
     final ref = emailFileRef(file);
     final shared = _shared(gateway);
     if (ref == null || shared == null || sha256.length != 64) {
@@ -151,11 +201,12 @@ class XprsEmailReader {
       return;
     }
     _set(_files, file, {'state': 'fetching'});
-    final enc = await _fetchToFile(ref, gateway, size, 'att');
+    final enc = await _fetchToFile(ref, gateway, size, 'att', tapped: view);
     if (enc == null) {
       _set(_files, file, {'state': 'failed', 'why': 'not found'});
       return;
     }
+    await (_swept ??= _sweep());
     final dir = await _dir('open/${sha256.substring(0, 16)}');
     final out = '$dir/${_safeName(name)}';
     _set(_files, file, {'state': 'opening'});
@@ -167,13 +218,25 @@ class XprsEmailReader {
         return;
       }
       _set(_files, file, {'state': 'ready', 'path': out});
-      await CoreHost.openFile(out);
+      if (_toView.contains(file)) await CoreHost.openFile(out);
     } catch (e) {
       LogService.instance.add('email: could not open an attachment: $e');
       _set(_files, file, {'state': 'failed', 'why': 'does not open'});
     } finally {
       await _delete(enc);
     }
+  }
+
+  /// Attachments are opened to plain files, for a viewer to read. Those of an
+  /// earlier run go before the first of this one is written: the sealed file
+  /// is kept, and opens again in a moment.
+  Future<void>? _swept;
+  Future<void> _sweep() async {
+    try {
+      final base = await CoreHost.appSupportDir() ?? '.';
+      final d = fs.directory('$base/email/open');
+      if (await d.exists()) await d.delete(recursive: true);
+    } catch (_) {/* in use by a viewer: the next run takes it */}
   }
 
   Uint8List? _shared(String gateway) {
@@ -190,14 +253,15 @@ class XprsEmailReader {
   /// The sealed bytes of [ref], fetched if need be and copied out of the
   /// media store in pieces to a work file; its path, or null.
   Future<String?> _fetchToFile(
-      MediaRef ref, String gateway, int? size, String kind) async {
+      MediaRef ref, String gateway, int? size, String kind,
+      {required bool tapped}) async {
     final dir = await _dir('work');
     final path = '$dir/$kind-${ref.sha256.substring(0, 16)}';
     final ok = await fetchToFile(ref, path,
         from: gateway,
         size: size,
         max: kind == 'mail' ? maxMail : maxAttachment,
-        userTapped: true);
+        userTapped: tapped);
     return ok ? path : null;
   }
 

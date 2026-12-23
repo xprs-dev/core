@@ -405,6 +405,7 @@ typedef EmailOutJob = ({
   String gateway,
   String gatewayPubHex,
   int nowMs,
+  String inReplyTo,
 });
 
 /// What the worker made: the one packet to send, and the sealed files to
