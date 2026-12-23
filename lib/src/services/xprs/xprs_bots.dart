@@ -815,6 +815,10 @@ class XprsBots {
 
   final Set<String> _carding = {};
 
+  /// One group after the other: the maker takes four pages at a time and
+  /// refuses the rest, and what is said now needs it too.
+  Future<void> _cardTurn = Future.value();
+
   /// Say again, with its link's card, every message bot [gw] carried into
   /// group [to] without one: a correction (7.8.1) by the same author through
   /// the same gateway, so a reader changes the message where it stands.
@@ -843,7 +847,11 @@ class XprsBots {
     }
     // Each once, though it may be on both lists.
     todo.retainWhere((p) => done.add(xprsIdentifier(p)));
-    unawaited(() async {
+    if (todo.isEmpty) {
+      _carding.remove(group);
+      return 0;
+    }
+    _cardTurn = _cardTurn.then((_) async {
       var said = 0;
       try {
         for (final p in todo) {
@@ -867,7 +875,9 @@ class XprsBots {
         LogService.instance.add('bots: cards for $group: $said of '
             '${todo.length} links carried before');
       }
-    }());
+    }).catchError((Object e) {
+      LogService.instance.add('bots: cards for $group stopped: $e');
+    });
     return todo.length;
   }
 
