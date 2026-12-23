@@ -1692,7 +1692,9 @@ class WebChatApi {
     log.removeWhere((x) => t - x > 60000);
     if (log.length >= perMinute) return false;
     final lastSecond = log.where((x) => t - x < 1000).length;
-    if (lastSecond >= burst) return false;
+    // A sealed message from the terminal comes as up to nine packets at once,
+    // each judged alone; that door lets one message a minute through.
+    if (lastSecond >= burst && !peer.startsWith(terminalPeer)) return false;
     log.add(t);
     return true;
   }

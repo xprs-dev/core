@@ -22,8 +22,23 @@ class TermEntry {
 
   /// Something new is in it.
   final bool news;
+
+  /// What kind of thing it is, in one word (`room`, `text`, `on/off`).
+  final String type;
+
+  /// It does something: its name is a command.
+  final bool runs;
+
+  /// It is a file that `set` changes.
+  final bool editable;
   const TermEntry(this.name,
-      {this.dir = false, this.info = '', this.time, this.news = false});
+      {this.dir = false,
+      this.info = '',
+      this.time,
+      this.news = false,
+      this.type = '',
+      this.runs = false,
+      this.editable = false});
 }
 
 /// What the folders hold. A path is its names from the root; the root is
@@ -113,23 +128,71 @@ class TermShell {
   /// are whole arguments, not words.
   Future<TermCompletion?> Function(String command, String args)? options;
 
-  static const blue = '1;34', bold = '1', dim = '2', yellow = '1;33';
+  static const blue = '1;34', bold = '1', dim = '2', yellow = '1;33',
+      green = '1;32', cyan = '1;36', magenta = '1;35', red = '1;31';
 
   String paint(String style, String s) =>
       color && s.isNotEmpty ? '\x1b[${style}m$s\x1b[0m' : s;
 
+  static final RegExp _marks = RegExp(r'(https?://[^\s]+)'
+      r'|((?:\d{4}-\d\d-\d\d )?\b\d\d:\d\d(?::\d\d)?\b|\b\d{4}-\d\d-\d\d\b)'
+      r'|((?<![\w#&])#[A-Za-z0-9][A-Za-z0-9_-]+)'
+      r'|((?<!\w)@[A-Za-z0-9][A-Za-z0-9-]+)'
+      r'|(\bX[1-6][A-Z0-9]{2,5}\b)');
+
+  /// [text] with what one looks for in it standing out: links, times, groups,
+  /// people. For words that have no color yet.
+  String rich(String text) => !color
+      ? text
+      : text.replaceAllMapped(
+          _marks,
+          (m) => paint(
+              m[1] != null
+                  ? '4;36'
+                  : m[2] != null
+                      ? '33'
+                      : m[3] != null
+                          ? blue
+                          : m[4] != null
+                              ? yellow
+                              : '36',
+              m[0]!));
+
+  /// An answer that something went wrong, one that it went well, and one that
+  /// only tells.
+  void bad(String s) => say('${paint(red, wrap(s, 0))}\n');
+  void good(String s) => say('${paint(green, wrap(s, 0))}\n');
+  void tell(String s) => say('${rich(wrap(s, 0))}\n');
+
+  /// What Tab lists, in the colors of `ls`.
+  String _option(String o) => o.endsWith('/')
+      ? paint(blue, o)
+      : RegExp(r'^\d').hasMatch(o)
+          ? paint('33', o)
+          : o.startsWith('#')
+              ? paint(blue, o)
+              : _isCommand(o.startsWith('/') ? o.substring(1) : o)
+                  ? paint(green, o)
+                  : paint(bold, o);
+
   /// [text] after [used] columns, broken at spaces to fit the terminal, its
   /// next lines under its first.
-  String wrap(String text, int used) {
+  String wrap(String text, int used) => wrapTo(text, used, width);
+
+  /// The same for a terminal of [width]; [first] is where the first line begins
+  /// when that is further on.
+  static String wrapTo(String text, int used, int width, {int? first}) {
     final room = width - used;
     if (room < 20) return text;
     final out = <String>[];
+    var gone = (first ?? used) - used;
     for (final line in text.split('\n')) {
       var at = StringBuffer();
       var n = 0;
       for (final w in line.split(' ')) {
         final l = w.runes.length;
-        if (n > 0 && n + 1 + l > room) {
+        if (n > 0 && n + 1 + l > room - gone) {
+          gone = 0;
           out.add('$at');
           at = StringBuffer();
           n = 0;
@@ -167,7 +230,7 @@ class TermShell {
       prompt: prompt,
       complete: completeAt,
       width: () => width,
-    );
+    )..paint = _option;
   }
 
   static const builtins = [
@@ -176,7 +239,10 @@ class TermShell {
 
   String get path => '/${cwd.join('/')}';
 
-  String prompt() => talk != null ? '${talk!.prompt}> ' : '${user.toLowerCase()}@${host.toLowerCase()}:$path\$ ';
+  String prompt() => talk != null
+      ? '${paint(yellow, talk!.prompt)}${paint(cyan, '>')} '
+      : '${paint(green, user.toLowerCase())}${paint(dim, '@${host.toLowerCase()}')}:'
+          '${paint(blue, path)}${paint(bold, '\$')} ';
 
   void say(String s) => out(s.replaceAll('\n', '\r\n'));
 
@@ -313,7 +379,7 @@ class TermShell {
       if (l.startsWith('/') && !l.startsWith('//')) {
         // Never said by mistake: a command nobody knows is told, not posted.
         if (!_isCommand(word.substring(1))) {
-          return say('$word: no such command (/help lists them, // writes a line that begins with /)\n');
+          return bad('$word: no such command. /help lists them; // writes a line that begins with /');
         }
         l = l.substring(1);
       } else {
@@ -349,7 +415,7 @@ class TermShell {
       case 'history':
         final h = line.history;
         for (var i = 0; i < h.length; i++) {
-          say('${'${i + 1}'.padLeft(5)}  ${h[i]}\n');
+          say('${paint(dim, '${i + 1}'.padLeft(5))}  ${rich(h[i])}\n');
         }
         return;
       case 'help':
@@ -360,30 +426,45 @@ class TermShell {
     }
     final x = extra[cmd];
     if (x != null) return x(this, args);
-    say('$cmd: command not found (try help)\n');
+    bad('$cmd: command not found (try help)');
   }
+
+  /// The examples in a line of help: `like 13:23:59` in green and yellow.
+  String _example(String command, String text) => !color
+      ? text
+      : rich(text).replaceAllMapped(
+          RegExp('(^|[ ;,(])(/?${RegExp.escape(command)})(?=[ .,;:)\n]|\$)'),
+          (m) => '${m[1]}${paint(green, m[2]!)}');
 
   void _help() {
     void part(String title, Map<String, String> of) {
       if (of.isEmpty) return;
-      say('${paint(bold, title)}\n');
+      say('${paint(cyan, title)}\n');
       for (final e in of.entries) {
         final slash = talk != null &&
             !talk!.bare.containsKey(e.key) &&
             !TermTalk.shell.containsKey(e.key);
-        say('  ${'${slash ? '/' : ''}${e.key}'.padRight(9)}${wrap(e.value, 11)}\n');
+        say('  ${paint(green, '${slash ? '/' : ''}${e.key}'.padRight(11))}${_example(e.key, wrap(e.value, 13))}\n');
       }
     }
 
     part('Moving around: every feature is a folder', const {
-      'ls': 'what is here; ls -l says more, ls *radio* only some',
+      'ls': 'what is here; ls *radio* only some',
       'cd': 'cd chat goes in, cd .. back, cd / to the top, cd - to the last one',
     });
     if (talk != null) {
-      say('${paint(bold, 'This is a room')}\n'
-          '  ${wrap('What you write is said here when you press Enter. New messages appear by themselves.', 2)}\n'
-          '  ${wrap('ls shows the last ones, ls -100 a hundred, ls *radio* those with that word. cd .. leaves.', 2)}\n'
-          '  ${wrap('Other commands begin with a slash: /help. ${talk!.bare.keys.join(', ')} work without it when a time follows.', 2)}\n');
+      say('${paint(cyan, 'This is a room')}\n');
+      for (final t in [
+        'What you write is said here when you press Enter. New messages appear by themselves.',
+        'ls shows the last ones, ls -100 a hundred, ls *radio* those with that word. cd .. leaves.',
+        'Other commands begin with a slash: /help. ${talk!.bare.keys.join(', ')} work without it when a time follows.',
+      ]) {
+        var l = wrap(t, 2);
+        for (final c in ['ls', 'cd', '/help', ...talk!.bare.keys]) {
+          l = _example(c, l);
+        }
+        say('  $l\n');
+      }
     }
     part(talk == null ? 'Here' : 'Commands here', extraHelp);
     part('Settings', const {
@@ -396,7 +477,8 @@ class TermShell {
       'whoami': 'your callsign; pwd says where you are',
       'exit': 'leave (or Ctrl-D)',
     });
-    say('Tab completes names, options and commands; the up key brings back what you typed.\n');
+    say('${paint(yellow, 'Tab')} ${wrap('completes names, options and commands.', 4)}\n'
+        '${paint(yellow, 'Up')} ${wrap('brings back what you typed.', 3)}\n');
   }
 
   Future<void> _cd(List<String> args) async {
@@ -408,7 +490,7 @@ class TermShell {
     if (args.isNotEmpty && hasPattern(args.first)) {
       final m = await expand(args.first);
       if (m.length != 1) {
-        return say('cd: ${args.first}: ${m.isEmpty ? 'No such folder' : 'too many matches'}\n');
+        return bad('cd: ${args.first}: ${m.isEmpty ? 'No such folder' : 'too many matches'}');
       }
       return _go(m.first, args.first);
     }
@@ -421,7 +503,7 @@ class TermShell {
   Future<void> _go(List<String> target, String asTyped) async {
     target = await _asNamed(target);
     if (await tree.list(target) == null) {
-      return say('cd: $asTyped: No such folder\n');
+      return bad('cd: $asTyped: No such folder');
     }
     _previous = cwd;
     cwd = target;
@@ -451,28 +533,28 @@ class TermShell {
 
   Future<void> _cat(List<String> args) async {
     final t = tree;
-    if (args.isEmpty) return say('cat: which file?\n');
+    if (args.isEmpty) return bad('cat: which file?');
     for (final a in args) {
       final v = t is TermFiles ? await (t as TermFiles).readFile(await _asNamed(resolve(a))) : null;
-      say(v == null ? 'cat: $a: No such file\n' : '$v\n');
+      v == null ? bad('cat: $a: No such file') : say('${v.isEmpty ? paint(dim, '(empty)') : v}\n');
     }
   }
 
   /// `set name Max Mustermann`; without a value it is asked for.
   Future<void> _set(List<String> args) async {
     final t = tree;
-    if (args.isEmpty) return say('set: which file? For example: set name Max\n');
+    if (args.isEmpty) return bad('set: which file? For example: set name Max');
     final path = await _asNamed(resolve(args.first));
     final was = t is TermFiles ? await (t as TermFiles).readFile(path) : null;
-    if (was == null) return say('set: ${args.first}: No such file\n');
+    if (was == null) return bad('set: ${args.first}: No such file');
     var v = args.length > 1 ? args.sublist(1).join(' ') : null;
     if (v == null) {
-      if (was.isNotEmpty) say('Now: $was\n');
-      v = await line.askLine('${path.last}: ');
-      if (v == null) return say('Not changed.\n');
+      if (was.isNotEmpty) say('${paint(dim, 'Now:')} $was\n');
+      v = await line.askLine(paint(yellow, '${path.last}: '));
+      if (v == null) return tell('Not changed.');
     }
     final why = await (t as TermFiles).writeFile(path, v.trim());
-    say(why == null ? 'Saved.\n' : 'Not saved: $why\n');
+    why == null ? good('Saved.') : bad('Not saved: $why');
   }
 
   Future<void> _ls(List<String> args) async {
@@ -487,7 +569,7 @@ class TermShell {
           } else if (f == 'a') {
             all = true;
           } else {
-            return say("ls: invalid option -- '$f'\n");
+            return bad("ls: invalid option -- '$f'");
           }
         }
       } else {
@@ -500,7 +582,7 @@ class TermShell {
     for (final n in names) {
       final hits = await expand(n);
       if (hits.isEmpty) {
-        say("ls: cannot access '$n': No such file or folder\n");
+        bad("ls: cannot access '$n': No such file or folder");
         continue;
       }
       for (final p in hits) {
@@ -513,7 +595,7 @@ class TermShell {
         }
         final e = await _entryAt(p);
         if (e == null) {
-          say("ls: cannot access '$n': No such file or folder\n");
+          bad("ls: cannot access '$n': No such file or folder");
         } else {
           files.add(e);
         }
@@ -521,7 +603,7 @@ class TermShell {
     }
     if (files.isNotEmpty) _show(files, long);
     for (final (name, inside) in dirs) {
-      if (dirs.length + (files.isEmpty ? 0 : 1) > 1) say('\n$name:\n');
+      if (dirs.length + (files.isEmpty ? 0 : 1) > 1) say('\n${paint(blue, '$name:')}\n');
       _show([
         for (final e in inside)
           if (all || !e.name.startsWith('.')) e
@@ -538,37 +620,51 @@ class TermShell {
     return null;
   }
 
+  /// One thing a line, in the order of the folder: its name in the color of
+  /// what it is, its type, and what it says. Cut to the width; `ls -l` shows
+  /// it whole, and the dates.
   void _show(List<TermEntry> entries, bool long) {
-    final sorted = List.of(entries)
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    if (long) {
-      // Columns that line up, and no date column where nothing has a date.
-      final dated = sorted.any((e) => e.time != null);
-      String name(TermEntry e) => '${quote(e.name)}${e.dir ? '/' : ''}';
-      final w = sorted.fold(0, (m, e) {
-        final n = name(e).runes.length;
-        return n > m ? n : m;
-      });
-      for (final e in sorted) {
-        final t = !dated
-            ? ''
-            : '${e.time == null ? ''.padRight(16) : _when(e.time!)}  ';
-        final pad = e.info.isEmpty
-            ? ''
-            : '${' ' * (w - name(e).runes.length)}  ${e.info}';
-        say('${e.dir ? 'd' : '-'} $t${_painted(e, name(e))}$pad\n');
-      }
-      return;
+    if (entries.isEmpty) return say(paint(dim, 'Nothing here.\n'));
+    String name(TermEntry e) => '${quote(e.name)}${e.dir ? '/' : ''}';
+    int widest(Iterable<String> of) =>
+        of.fold(0, (m, s) => s.runes.length > m ? s.runes.length : m);
+    final w = widest(entries.map(name)), t = widest(entries.map((e) => e.type));
+    final dated = long && entries.any((e) => e.time != null);
+    for (final e in entries) {
+      final n = name(e);
+      final lead = '${n.padRight(w)}${t == 0 ? '' : '  ${e.type.padRight(t)}'}'
+          '${dated ? '  ${e.time == null ? ' ' * 16 : _when(e.time!)}' : ''}';
+      final info = e.info.isEmpty && !e.dir && !e.runs && e.type.isNotEmpty ? '(empty)' : e.info;
+      final room = width - lead.length - 2;
+      final shown = long
+          ? wrap(info, lead.length + 2)
+          : info.runes.length <= room
+              ? info
+              : room < 4
+                  ? ''
+                  : '${String.fromCharCodes(info.runes.take(room - 1))}…';
+      say('${paint(_style(e), n)}${paint('36', lead.substring(n.length))}'
+          '${shown.isEmpty ? '' : '  ${info == '(empty)' ? paint(dim, shown) : info.startsWith('on  ') ? '${paint(green, 'on')}${shown.substring(2)}' : info.startsWith('off  ') ? '${paint(red, 'off')}${shown.substring(3)}' : rich(shown)}'}\n');
     }
-    final by = {
-      for (final e in sorted) '${quote(e.name)}${e.dir ? '/' : ''}': e
-    };
-    out(TermLine.columns(by.keys.toList(), width,
-        paint: (n) => _painted(by[n]!, n)));
+    final files = entries.where((e) => e.editable);
+    if (files.isNotEmpty) {
+      final f = files.first;
+      final value = switch (f.type) { 'on/off' => 'on', 'number' => '5', _ => '<${f.type}>' };
+      say('${paint(dim, 'To change one:')} ${paint(green, 'set')} ${paint(bold, quote(f.name))} ${paint(yellow, value)}\n');
+    }
   }
 
-  String _painted(TermEntry e, String name) =>
-      paint(e.news ? yellow : e.dir ? blue : '0', name);
+  /// Blue goes in, green does something, white can be changed, dim cannot;
+  /// yellow has news.
+  static String _style(TermEntry e) => e.news
+      ? yellow
+      : e.dir
+          ? blue
+          : e.runs
+              ? green
+              : e.editable || e.type.isEmpty
+                  ? bold
+                  : dim;
 
   static String _when(DateTime t) {
     String two(int v) => v.toString().padLeft(2, '0');

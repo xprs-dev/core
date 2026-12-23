@@ -23,7 +23,7 @@ import 'term_shell.dart';
 class XprsHome implements TermTree, TermFiles {
   XprsHome(this.me, List<TextWappOffer> Function(XprsPerson who) wapps)
       : _offers = {for (final o in wapps(me)) o.name: o} {
-    me.onNotice = (why) => sh.line.interject('* ${TermShell.safe(why)}\n');
+    me.onNotice = (why) => sh.line.interject('${sh.paint(TermShell.red, '* ${sh.wrap(TermShell.safe(why), 2)}')}\n');
   }
 
   /// They are in: [sh] is set, what is said to them reaches them from now on.
@@ -39,10 +39,8 @@ class XprsHome implements TermTree, TermFiles {
   late final TermShell sh;
   bool _closed = false;
 
-  String get welcome => _offers.isEmpty
-      ? 'Type help for the commands, Tab to complete.\n'
-      : 'ls shows what is here, cd ${_offers.keys.first} goes in, cd settings sets your name.\n'
-          'help lists the commands, Tab completes names.\n';
+  /// The first place to go: the first wapp there is.
+  String get first => _offers.keys.firstOrNull ?? '';
 
   /// The wapp [name], started the first time somebody goes in.
   Future<WappText?> _wapp(String name) async {
@@ -74,25 +72,28 @@ class XprsHome implements TermTree, TermFiles {
 
   // ---- folders ----
 
-  static const _settings = {
-    'name': 'how others see you',
-    'about': 'a line about you',
-    'callsign': 'yours, it does not change',
-    'key': 'your public key, for anybody',
-  };
+  static const _settings = {'name': true, 'about': true, 'callsign': false, 'key': false};
 
   @override
   Future<List<TermEntry>?> list(List<String> path) async {
     if (path.isEmpty) {
       return [
-        for (final o in _offers.values) TermEntry(o.name, dir: true, info: o.info),
-        const TermEntry('settings', dir: true, info: 'your name and account'),
+        for (final o in _offers.values)
+          TermEntry(o.name, dir: true, type: 'app', info: o.info),
+        const TermEntry('settings',
+            dir: true, type: 'folder', info: 'your name and account'),
       ];
     }
     if (path.first == 'settings') {
       return path.length > 1
           ? null
-          : [for (final e in _settings.entries) TermEntry(e.key, info: '${_value(e.key)}  (${e.value})')];
+          : [
+              for (final e in _settings.entries)
+                TermEntry(e.key,
+                    type: e.value ? 'text' : 'fixed',
+                    editable: e.value,
+                    info: _value(e.key))
+            ];
     }
     return (await _wapp(path.first))?.list(path.sublist(1));
   }

@@ -116,7 +116,7 @@ void main() {
   test('ls of one folder shows its inside, ls -l shows the line', () async {
     expect(await run('ls chat/radio-club'), 'Repeaters/\n');
     final l = await run('ls -l /chat');
-    expect(l, contains('d '));
+    expect(l.split('\n').first, startsWith('radio-club/'));
     expect(l, contains('radio-club/  X5NPUE 12 members'));
     expect(await run('ls -x'), contains('invalid option'));
   });
@@ -265,6 +265,86 @@ void main() {
     expect('$o', allOf(contains("'Global chat'/"), contains('"Anna\'s room"/')));
     await t.run("cd 'Regional chat'/'Two words'/");
     expect(t.path, '/Regional chat/Two words');
+  });
+
+  test('a line longer than a phone is wide is drawn once, and edited in place',
+      () async {
+    // A small terminal: what is on it after everything the editor wrote.
+    const w = 20;
+    final rows = <List<String>>[List.filled(w, ' ')];
+    var y = 0, x = 0;
+    void put(String s) {
+      for (final m in RegExp(r'\x1b\[(\d*)([A-Z])|([\s\S])').allMatches(s)) {
+        final n = int.tryParse(m[1] ?? '') ?? 1;
+        void line() {
+          y++;
+          if (y == rows.length) rows.add(List.filled(w, ' '));
+        }
+
+        switch (m[2]) {
+          case 'A':
+            y -= n;
+          case 'B':
+            y += n;
+          case 'C':
+            x += n;
+          case 'D':
+            x -= n;
+          case 'K':
+            for (var i = x; i < w; i++) {
+              rows[y][i] = ' ';
+            }
+          case 'J':
+            for (var i = x; i < w; i++) {
+              rows[y][i] = ' ';
+            }
+            rows.removeRange(y + 1, rows.length);
+          case null:
+            if (m[3] == '\r') {
+              x = 0;
+            } else if (m[3] == '\n') {
+              line();
+            } else {
+              if (x == w) {
+                x = 0;
+                line();
+              }
+              rows[y][x++] = m[3]!;
+            }
+        }
+      }
+    }
+
+    String screen() => rows.map((r) => r.join().trimRight()).join('\n').trimRight();
+    final said = <String>[];
+    late final TermLine l;
+    l = TermLine(
+        write: put,
+        prompt: () => 'room> ',
+        onEnd: () {},
+        width: () => w,
+        onLine: (t) async {
+          said.add(t);
+          l.unwrite();
+          put('ok\r\n');
+        });
+    l.start();
+    void keys(String s) => l.feed(Uint8List.fromList(utf8.encode(s)));
+    keys('abcdefghijklmn'); // fills the first row exactly
+    expect(screen(), 'room> abcdefghijklmn');
+    keys('opqrstuvwxyz0123456789');
+    expect(screen(), 'room> abcdefghijklmn\nopqrstuvwxyz01234567\n89');
+    l.interject('news\n');
+    expect(screen(), 'news\nroom> abcdefghijklmn\nopqrstuvwxyz01234567\n89');
+    keys('\x01'); // to the start, and one more there
+    keys('X');
+    expect(screen(), 'news\nroom> Xabcdefghijklm\nnopqrstuvwxyz0123456\n789');
+    keys('\x7f\x05\x7f\x7f\x7f'); // take it out again, and three at the end
+    expect(screen(), 'news\nroom> abcdefghijklmn\nopqrstuvwxyz0123456');
+    keys('\r');
+    await Future<void>.delayed(Duration.zero);
+    expect(said, ['abcdefghijklmnopqrstuvwxyz0123456']);
+    expect(screen(), 'news\nok\nroom>');
   });
 
   test('columns lay out across the width', () {

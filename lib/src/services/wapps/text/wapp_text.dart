@@ -8,7 +8,7 @@
  *                    answers Tab (apps/sdk/wapp_cli.h)
  *   screen           a folder; its fields are files (`cat`, `set`)
  *   list of people   rows
- *   action           `do <name>`; `menu` lists them
+ *   action           green in `ls`, run by its name
  *   prompt           asked on the line, `[y/N]` when it is a yes or no
  *   notify           a line
  *
@@ -171,13 +171,13 @@ class WappText {
       case 'ui.convo.remove':
         final r = _byId[f('id')];
         final x = r?.msgs.remove(f('mid').isNotEmpty ? f('mid') : f('key'));
-        if (x != null && r!.id == _open && !_quiet) _line('* What ${_who(x.from)} said at ${_when(r, x)} was taken back');
+        if (x != null && r!.id == _open && !_quiet) _line('${sh.paint(TermShell.red, '*')} What ${_named(x.from)} said at ${sh.paint('33', _when(r, x))} was taken back');
       case 'ui.convo.react':
         final x = _byId[f('id')]?.msgs[f('mid')];
         if (x == null) return;
         m['remove'] == true ? x.likes.remove(f('from')) : x.likes.add(f('from'));
         if (f('id') == _open && !_quiet && m['remove'] != true) {
-          _line('* ${_who(f('from'))} likes ${_who(x.from)} ${_when(_byId[_open]!, x)}');
+          _line('${sh.paint(TermShell.red, '+')} ${_named(f('from'))} likes ${sh.paint(TermShell.bold, _brief(x.from))} ${sh.paint('33', _when(_byId[_open]!, x))}');
         }
       case 'ui.convo.clear':
         _byId[f('id')]?.msgs.clear();
@@ -203,7 +203,7 @@ class WappText {
         _line(from.isEmpty
             ? '* $body'
             : f('title') == from
-                ? '* ${_named(from)} wrote to you: $body  ${sh.paint(TermShell.dim, '(cd /${wapp.name}/${TermShell.quote(_nameIn(_room(from)))})')}'
+                ? '${sh.paint(TermShell.magenta, '*')} ${_named(from)} wrote to you: ${sh.rich(body)}  ${sh.paint(TermShell.green, '(cd /${wapp.name}/${TermShell.quote(_nameIn(_room(from)))})')}'
                 : '* ${_safeWords(f('title'))}: $body');
       case 'cli.print':
         _line(TermShell.safe(f('text')));
@@ -218,7 +218,16 @@ class WappText {
 
   _Room _room(String id) => _byId.putIfAbsent(id, () => _Room(id)..name = id);
 
-  void _line(String s) => sh.line.interject('$s\n');
+  /// A line of news: broken at spaces and in colors, unless it has some (then
+  /// it was laid out already).
+  void _line(String s) => sh.line.interject('${s.contains('\x1b') || s.contains('\n')
+      ? s
+      : s.startsWith('* ')
+          ? '${sh.paint(TermShell.magenta, '*')} ${sh.rich(sh.wrap(s.substring(2), 2))}'
+          : sh.rich(sh.wrap(s, 0))}\n');
+
+  void _note(String s) =>
+      sh.say('${sh.paint(TermShell.yellow, '*')} ${sh.paint('33', sh.wrap(s, 2))}\n');
 
   void _send(Map<String, dynamic> m, {bool quiet = false}) {
     final was = _quiet;
@@ -254,31 +263,31 @@ class WappText {
     final chips = (p['chips'] as List? ?? const []).whereType<Map>().toList();
     final input = p['input'] is Map ? p['input'] as Map : null;
     final toggle = p['toggle'] is Map ? p['toggle'] as Map : null;
-    sh.say('${_safeWords('${p['title'] ?? ''}')}\n');
-    if ('${p['body'] ?? ''}'.isNotEmpty) sh.say('${TermShell.safe('${p['body']}')}\n');
+    sh.say('${sh.paint(TermShell.cyan, _safeWords('${p['title'] ?? ''}'))}\n');
+    if ('${p['body'] ?? ''}'.isNotEmpty) sh.tell(TermShell.safe('${p['body']}'));
     var value = '', typed = '';
     bool? on;
     if (chips.isNotEmpty) {
       for (var i = 0; i < chips.length; i++) {
-        sh.say('  ${i + 1}  ${_safeWords('${chips[i]['label'] ?? chips[i]['value']}')}\n');
+        sh.say('  ${sh.paint(TermShell.yellow, '${i + 1}')}  ${_safeWords('${chips[i]['label'] ?? chips[i]['value']}')}\n');
       }
-      final a = await sh.line.askLine('Number (Enter to cancel): ');
+      final a = await sh.line.askLine(sh.paint(TermShell.yellow, 'Number (Enter to cancel): '));
       final n = int.tryParse((a ?? '').trim()) ?? 0;
-      if (n < 1 || n > chips.length) return sh.say('Cancelled.\n');
+      if (n < 1 || n > chips.length) return sh.tell('Cancelled.');
       value = '${chips[n - 1]['value'] ?? ''}';
     }
     if (input != null) {
       final max = (input['max'] as num?)?.toInt() ?? 200;
       final hint = _safeWords('${input['hint'] ?? ''}');
-      final a = await sh.line.askLine('${hint.isEmpty ? 'Text' : hint}: ');
-      if (a == null || (a.trim().isEmpty && chips.isEmpty)) return sh.say('Cancelled.\n');
+      final a = await sh.line.askLine(sh.paint(TermShell.yellow, '${hint.isEmpty ? 'Text' : hint}: '));
+      if (a == null || (a.trim().isEmpty && chips.isEmpty)) return sh.tell('Cancelled.');
       typed = a.runes.length > max ? String.fromCharCodes(a.runes.take(max)) : a;
     }
     if (toggle != null) {
       on = await _yes('${_safeWords('${toggle['label'] ?? ''}')}?');
     }
     if (chips.isEmpty && input == null) {
-      if (!await _yes('${_safeWords('${p['confirm'] ?? 'OK'}')}?')) return sh.say('Cancelled.\n');
+      if (!await _yes('${_safeWords('${p['confirm'] ?? 'OK'}')}?')) return sh.tell('Cancelled.');
       value = 'yes';
     }
     _send({
@@ -291,7 +300,7 @@ class WappText {
   }
 
   Future<bool> _yes(String q) async {
-    final a = (await sh.line.askLine('$q [y/N] ') ?? '').trim().toLowerCase();
+    final a = (await sh.line.askLine('$q ${sh.paint(TermShell.yellow, '[y/N]')} ') ?? '').trim().toLowerCase();
     return a == 'y' || a == 'yes';
   }
 
@@ -352,14 +361,28 @@ class WappText {
 
   List<TermEntry>? list(List<String> path) {
     if (path.isEmpty) {
-      return [..._folders(''), for (final f in _forms.keys) TermEntry(f, dir: true, info: 'options')];
+      return [
+        ..._folders(''),
+        for (final f in _forms.keys) TermEntry(f, dir: true, type: 'folder', info: 'options'),
+        for (final e in _actions().entries)
+          TermEntry(e.key, runs: true, type: 'action', info: _w(e.value.getString('label'))),
+      ];
     }
     final r = _roomAt(path);
     if (r != null) return _folders(r.id);
     final form = path.length == 1 ? _forms[path.first] : null;
     if (form == null) return null;
     return [
-      for (final f in _fields(form)) TermEntry(f.name!, info: '${_show(f)}  ${_w(f.getString('label'))}')
+      for (final f in _fields(form))
+        TermEntry(f.name!,
+            type: switch (f.type) {
+              'bool' => 'on/off',
+              'int' || 'float' => 'number',
+              'enum' => 'choice',
+              _ => 'text',
+            },
+            editable: !_fixed(f),
+            info: '${_show(f)}${f.type == 'bool' ? '  ${_w(f.getString('label'))}' : ''}')
     ];
   }
 
@@ -368,11 +391,22 @@ class WappText {
           TermEntry(e.key,
               dir: true,
               news: e.value.unread > 0,
+              type: e.value.id.startsWith('#') ? 'room' : 'person',
               info: [
                 if (e.value.unread > 0) '${e.value.unread} new',
-                if (e.value.last.isNotEmpty) _short(_safeWords(e.value.last)),
+                if (_lastOf(e.value) case final l when l.isNotEmpty) l,
               ].join('  '))
       ];
+
+  String _lastOf(_Room r) {
+    if (r.last.isNotEmpty) return _safeWords(r.last);
+    if (r.msgs.isEmpty) return '';
+    final m = r.msgs.values.reduce((x, y) => x.ts >= y.ts ? x : y);
+    return '${_who(m.from)}: ${_said(m.text).replaceAll('\n', ' ')}';
+  }
+
+  bool _fixed(GeoUiBlock f) =>
+      _values['${f.name}__readonly'] == true || f.getBool('readonly') == true;
 
   static String _short(String s, [int max = 50]) => s.runes.length <= max
       ? s
@@ -395,7 +429,7 @@ class WappText {
     await _work(() {
       _command('${_rooms}_open', {'${_rooms}_convo': r.id}, quiet: true);
       _read(r, 20);
-      if (r.noPost) sh.say('* Only its moderators write here.\n');
+      if (r.noPost) _note('Only its moderators write here.');
     });
   }
 
@@ -404,6 +438,23 @@ class WappText {
     final n = _safeWords(_nameOf(call));
     return n.isEmpty || n == c ? c : '$n ($c)';
   }
+
+  /// The name alone, where the callsign was shown a moment ago.
+  String _brief(String call) {
+    final n = _safeWords(_nameOf(call));
+    return n.isEmpty ? TermShell.safe(call) : n;
+  }
+
+  /// The words of a message: links, times, groups and people stand out, what a
+  /// link card quotes is set apart, and a picture is named in its place.
+  String _lit(String s) => [
+        for (final l in s.split('\n'))
+          l.contains('\u2502 ')
+              ? l.replaceFirstMapped(RegExp('\u2502 (.*)'),
+                  (m) => '${sh.paint(TermShell.cyan, '\u2502')} ${sh.paint('36', m[1]!)}')
+              : sh.rich(l).replaceAllMapped(
+                  RegExp(r'\[(picture|file \.\w+)\]'), (m) => sh.paint(TermShell.magenta, m[0]!))
+      ].join('\n');
 
   /// Everybody keeps one color.
   static const _colors = ['36', '32', '35', '33', '34'];
@@ -430,7 +481,7 @@ class WappText {
     final to = m.parent.isEmpty ? null : r.msgs[m.parent];
     final head = '${_moment(m.ts).$2}  ';
     if (m.sys) return sh.paint(TermShell.dim, '$head${sh.wrap(_said(m.text), head.length + indent)}');
-    final reply = to == null ? '' : ' to ${_who(to.from)} ${_when(r, to)}';
+    final reply = to == null ? '' : ' to ${_brief(to.from)} ${_when(r, to)}';
     // The first line begins after the name; the next ones under the name.
     final lead = '${_who(m.from)}$reply: ';
     final whole = sh.wrap(
@@ -438,8 +489,8 @@ class WappText {
         '${m.edited ? ' (edited)' : ''}'
         '${m.likes.isEmpty ? '' : ' +${m.likes.length}'}',
         head.length + indent);
-    return '${sh.paint(TermShell.dim, head)}'
-        '${whole.startsWith(lead) ? '${_named(m.from)}${sh.paint(TermShell.dim, '$reply:')} ${whole.substring(lead.length)}' : whole}';
+    return '${sh.paint('33', head)}'
+        '${whole.startsWith(lead) ? '${_named(m.from)}${sh.paint(TermShell.dim, '$reply:')} ${_lit(whole.substring(lead.length))}' : whole.startsWith(_who(m.from)) ? '${_named(m.from)}${_lit(whole.substring(_who(m.from).length))}' : whole}';
   }
 
   void _read(_Room r, int n, {RegExp? only, bool long = false}) {
@@ -448,16 +499,16 @@ class WappText {
         if (only == null || only.hasMatch('${_who(m.from)} ${m.text}')) m
     ]..sort((a, b) => a.ts.compareTo(b.ts));
     if (all.isEmpty) {
-      return sh.say(only == null ? 'Nothing said here yet.\n' : 'No message like that.\n');
+      return sh.tell(only == null ? 'Nothing said here yet. Be the first!' : 'No message like that.');
     }
     var day = '';
     for (final m in all.sublist(all.length > n ? all.length - n : 0)) {
       final d = _moment(m.ts).$1;
       if (long) {
-        sh.say('${sh.paint(TermShell.dim, d)} ${_shown(r, m, indent: 11)}\n');
+        sh.say('${sh.paint('36', d)} ${_shown(r, m, indent: 11)}\n');
         continue;
       }
-      if (d != day) sh.say(sh.paint(TermShell.dim, '-- ${day = d}\n'));
+      if (d != day) sh.say('${sh.paint(TermShell.cyan, '-- ${day = d} ${'-' * (sh.width - 15).clamp(3, 40)}')}\n');
       sh.say('${_shown(r, m)}\n');
     }
   }
@@ -466,26 +517,22 @@ class WappText {
 
   _Room? _here() {
     final r = _byId[_open];
-    if (r == null) sh.say('Go into a room first, for example: cd /${wapp.name}/${TermShell.quote(_in('').keys.firstOrNull ?? 'room')}\n');
+    if (r == null) sh.bad('Go into a room first, for example: cd /${wapp.name}/${TermShell.quote(_in('').keys.firstOrNull ?? 'room')}');
     return r;
   }
 
   bool _paced() {
     final s = pace?.call() ?? 0;
-    if (s > 0) sh.say('One message a minute: $s s to go. The up key brings your words back.\n');
+    if (s > 0) _note('One message a minute: $s s to go. The up key brings your words back.');
     return s > 0;
   }
 
-  static const _own = {
-    'menu': 'what else there is here',
-    'do': 'do newchat: something from the menu',
-    'answer': 'answer a question that is waiting',
-  };
+  static const _own = {'answer': 'answer a question that is waiting'};
 
   GeoUiBlock? _declared(String name) =>
       wapp.commands.where((c) => c.name == name).firstOrNull;
 
-  /// The commands of the wapp, and the three every wapp has.
+  /// The commands of the wapp, its actions, and the one every wapp has.
   Map<String, TermCommand> get commands => {
         for (final c in help.keys) c: (sh, args) => _work(() => _run(c, args, sh.rest))
       };
@@ -493,8 +540,10 @@ class WappText {
   Map<String, String> get help => {
         for (final c in wapp.commands)
           if (c.getBool('words') != true) c.name ?? '': _w(c.getString('tip')),
-        if (_actions().isNotEmpty) ...{'menu': _own['menu']!, 'do': _own['do']!},
-        'answer': _own['answer']!,
+        // What `ls` shows in green: an action is run by its name.
+        for (final e in _actions().entries)
+          if (_declared(e.key) == null) e.key: _w(e.value.getString('label')),
+        ..._own,
       };
 
   void _cli(String what, String name, String args, {bool quiet = false}) => _send({
@@ -535,11 +584,11 @@ class WappText {
   }
 
   Future<void> _speak(_Room r, GeoUiBlock c, String words) async {
-    if (r.noPost) return sh.say('* Only its moderators write here.\n');
+    if (r.noPost) return _note('Only its moderators write here.');
     final s = pace?.call() ?? 0;
     if (s > 0) {
       sh.line.keep(words);
-      return sh.say(sh.paint(TermShell.dim, '* One message a minute: $s s to go. Your words stay on the line.\n'));
+      return _note('One message a minute: $s s to go. Your words stay on the line.');
     }
     sh.line.unwrite();
     await _runs(c.name!, await _composed(words));
@@ -549,7 +598,7 @@ class WappText {
     final f = compose;
     if (f == null) return words;
     if (xprsFirstUrl(words) != null) {
-      sh.say(sh.paint(TermShell.dim, '* Reading the page behind the link\n'));
+      _note('Reading the page behind the link');
     }
     return f(words);
   }
@@ -608,12 +657,6 @@ class WappText {
 
   /// Tab after one of [commands]: the wapp says how the arguments may go on.
   Future<TermCompletion?> options(String command, String args) async {
-    if (command == 'do') {
-      return TermCompletion(0, [
-        for (final a in _actions().keys)
-          if (a.startsWith(args.toLowerCase())) a
-      ]..sort());
-    }
     if (_declared(command) == null) return null;
     _tab = const [];
     _cli('cli.tab', command, args, quiet: true);
@@ -624,7 +667,12 @@ class WappText {
       final who = '${x['who'] ?? ''}', label = _safeWords('${x['label'] ?? ''}');
       if (v.isEmpty) continue;
       o.add(v);
-      final beside = [if (who.isNotEmpty) _named(who), if (label.isNotEmpty) _short(label)].join(': ');
+      // On one row of the terminal, whatever its width.
+      final room = sh.width - v.length - (who.isEmpty ? 0 : _who(who).length + 2) - 3;
+      final beside = [
+        if (who.isNotEmpty) _named(who),
+        if (label.isNotEmpty && room > 5) _short(label, room.clamp(6, 60)),
+      ].join(': ');
       if (beside.isNotEmpty) labels[v] = beside;
     }
     return TermCompletion(0, o, labels: labels);
@@ -651,28 +699,22 @@ class WappText {
       }
       return _runs(cmd, c.getBool('says') == true ? await _composed(rest) : rest);
     }
-    switch (cmd) {
-      case 'menu':
-        for (final x in _actions().entries) {
-          sh.say('  ${x.key.padRight(18)}${_w(x.value.getString('label'))}\n');
-        }
-      case 'do':
-        final act = _actions()[a.firstOrNull ?? ''];
-        if (act == null) return sh.say('Do what? menu lists it.\n');
-        if (act.getBool('confirm') == true &&
-            !await _yes('${_w(act.getString('confirm-label') ?? act.getString('label'))}?')) {
-          return;
-        }
-        _select = null;
-        _fresh.clear();
-        _command(act.name!, const {});
-        for (final f in _fresh.toList()) {
-          _list(f);
-        }
-        if (_select != null) await _goTo(_select!);
-      case 'answer':
-        if (_prompts.isEmpty) sh.say('No question is waiting.\n');
+    if (cmd == 'answer') {
+      return _prompts.isEmpty ? sh.tell('No question is waiting.') : null;
     }
+    final act = _actions()[cmd];
+    if (act == null) return;
+    if (act.getBool('confirm') == true &&
+        !await _yes('${_w(act.getString('confirm-label') ?? act.getString('label'))}?')) {
+      return;
+    }
+    _select = null;
+    _fresh.clear();
+    _command(act.name!, const {});
+    for (final f in _fresh.toList()) {
+      _list(f);
+    }
+    if (_select != null) await _goTo(_select!);
   }
 
   Map<String, GeoUiBlock> _actions() {
@@ -692,12 +734,12 @@ class WappText {
 
   void _list(String field) {
     final rows = _people[field] ?? const [];
-    if (rows.isEmpty) return sh.say('Nobody.\n');
+    if (rows.isEmpty) return sh.tell('Nobody.');
     for (final r in rows.take(40)) {
       final sub = _safeWords('${r['subtitle'] ?? ''}');
-      sh.say('  ${_safeWords('${r['title'] ?? r['id']}')}${sub.isEmpty ? '' : '  ($sub)'}\n');
+      sh.say('  ${sh.paint(TermShell.green, _safeWords('${r['title'] ?? r['id']}'))}${sub.isEmpty ? '' : '  ${sh.paint(TermShell.dim, sub)}'}\n');
     }
-    if (rows.length > 40) sh.say('  and ${rows.length - 40} more\n');
+    if (rows.length > 40) sh.tell('  and ${rows.length - 40} more');
   }
 
   Future<void> _goTo(String id) async {
@@ -706,7 +748,7 @@ class WappText {
       final r = _byId[at];
       if (r == null) break;
       final name = _in(r.parent).entries.where((e) => e.value.id == at).firstOrNull?.key;
-      if (name == null) return sh.say('It is not in the list of rooms yet.\n');
+      if (name == null) return sh.bad('It is not in the list of rooms yet.');
       path.insert(0, name);
     }
     await sh.go([wapp.name, ...path]);
@@ -728,7 +770,7 @@ class WappText {
   Future<String?> write(List<String> path, String value) async {
     final f = _fileAt(path);
     if (f == null) return 'No such file';
-    if (_values['${f.name}__readonly'] == true || f.getBool('readonly') == true) return 'It cannot be changed';
+    if (_fixed(f)) return 'It cannot be changed';
     final Object v;
     switch (f.type) {
       case 'bool':

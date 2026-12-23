@@ -124,15 +124,20 @@ void main() {
         environment: env('never asked'));
     final out = StringBuffer();
     p.stdout.listen((b) => out.write(utf8.decode(b, allowMalformed: true)));
+    String words() => out.toString().replaceAll(RegExp(r'\x1b\[[0-9;]*m'), '');
     Future<void> until(String s) async {
-      for (var i = 0; i < 200 && !out.toString().contains(s); i++) {
+      for (var i = 0; i < 200 && !words().contains(s); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
-      expect(out.toString(), contains(s));
+      expect(words(), contains(s));
     }
 
+    await until('Press Enter to come in.');
+    expect(out.toString(), contains('Hello, and welcome!'));
+    expect(out.toString(), isNot(contains('nsec1')), reason: 'nothing before they ask');
+    p.stdin.add([13]);
     await until('Press Enter once you have saved the key.');
-    final first = out.toString();
+    final first = words();
     final nsec = RegExp(r'nsec1[a-z0-9]{58}').firstMatch(first)![0]!;
     final call = RegExp(r'X1[A-Z0-9]{4}').firstMatch(first)![0]!;
     expect(NostrKeyGenerator.deriveCallsign(
@@ -144,7 +149,7 @@ void main() {
 
     out.clear();
     p.stdin.add([13]);
-    await until('Signed in as ${call.toLowerCase()}.');
+    await until('You are in, $call.');
     expect(out.toString(), contains('\x1b[3J'), reason: 'off the scrollback');
     expect(out.toString(), isNot(contains(nsec)));
     expect(entered.single, contains('f:$call'));

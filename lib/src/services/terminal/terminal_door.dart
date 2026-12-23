@@ -21,6 +21,7 @@ import '../station/ssh/ssh_connection.dart';
 import 'door_connection.dart';
 import 'term_line.dart';
 import 'term_shell.dart';
+import 'term_welcome.dart';
 import 'xprs_home.dart';
 import 'terminal_keys.dart';
 
@@ -38,6 +39,9 @@ class TerminalDoor {
   /// server is read.
   final XprsNewIdentity? Function() newcomers;
 
+  /// The name of this place, for the welcome.
+  final String Function() place;
+
   /// What a person types to come back as [call].
   final String Function(String call) command;
 
@@ -49,6 +53,7 @@ class TerminalDoor {
     required this.host,
     required this.allow,
     required this.command,
+    this.place = _noPlace,
     this.newcomers = _none,
     this.wapps = _noWapps,
   }) : keys = keys ?? TerminalKeys.instance;
@@ -56,6 +61,7 @@ class TerminalDoor {
   static List<TextWappOffer> _noWapps(XprsPerson _) => const [];
 
   static XprsNewIdentity? _none() => null;
+  static String _noPlace() => '';
 
   /// How long a wrong key is held back, as sshd does.
   static const Duration refusal = Duration(seconds: 2);
@@ -121,34 +127,48 @@ class TerminalDoor {
       say('To use XPRS open a terminal here, without a command.\n');
       return s.close(1);
     }
-    if (!_mayMake(s.peer, DateTime.now().millisecondsSinceEpoch)) {
-      say('Too many new identities from here. Try again in an hour.\n');
-      return s.close(1);
-    }
-    final me = await maker.make();
-    final call = me.callsign.toLowerCase();
+    final look = _look(s);
+    XprsIdentityKeys? me;
     String? opened;
     late final TermLine wait;
     late final StreamSubscription<Uint8List> sub;
-    var entered = false;
+    var busy = false;
     wait = TermLine(
       write: s.writeText,
-      prompt: () => 'Press Enter once you have saved the key. ',
+      prompt: () => look.press(me == null
+          ? 'to come in. '
+          : 'once you have saved the key. '),
       onEnd: s.close,
+      onGiveUp: s.close,
       onLine: (_) async {
-        if (entered) return;
-        entered = true;
-        opened = keys.open(me.nsec, me.callsign);
-        if (opened == null) {
-          say('\nThis callsign was just taken. Please connect again.\n');
-          return s.close(1);
+        if (busy) return;
+        busy = true;
+        try {
+          final k = me;
+          if (k == null) {
+            // Only now, for somebody who asked for it.
+            if (!_mayMake(s.peer, DateTime.now().millisecondsSinceEpoch)) {
+              say('\n Too many new identities from here. Try again in an hour.\n');
+              return s.close(1);
+            }
+            me = await maker.make();
+            return say(look.identity(
+                me!.callsign, me!.nsec, command(me!.callsign.toLowerCase())));
+          }
+          opened = keys.open(k.nsec, k.callsign);
+          if (opened == null) {
+            say('\n This callsign was just taken. Please connect again.\n');
+            return s.close(1);
+          }
+          await maker.claim(k);
+          wait.stop();
+          // Off the screen, and off what can be scrolled back to.
+          s.writeText('\x1b[2J\x1b[3J\x1b[H');
+          final sh = _shell(s, opened!, input: false);
+          sub.onData(sh.line.feed);
+        } finally {
+          busy = false;
         }
-        await maker.claim(me);
-        wait.stop();
-        // Off the screen, and off what can be scrolled back to.
-        s.writeText('\x1b[2J\x1b[3J\x1b[H');
-        final sh = _shell(s, opened!, input: false);
-        sub.onData(sh.line.feed);
       },
     );
     sub = s.input.listen(wait.feed, onDone: () {
@@ -156,17 +176,16 @@ class TerminalDoor {
       if (c != null) keys.close(c);
       s.close();
     });
-    say('\nWelcome to XPRS. This is your new identity:\n\n'
-        '  Callsign  ${me.callsign}\n'
-        '  Key       ${me.nsec}\n\n'
-        'SAVE THE KEY NOW. It is shown only this once and is not kept here.\n'
-        'Whoever has it is you, and nobody can give it back to you.\n\n'
-        'To come back later, type\n\n'
-        '  ${command(call)}\n\n'
-        'and paste the key when it asks for the password. The same key works in\n'
-        'the XPRS app (Import nsec).\n\n');
+    say(look.newcomer(
+        here: {for (final p in XprsPersons.instance.here) p.call}.length));
     wait.start();
   }
+
+  TermWelcome _look(TextSession s) => TermWelcome(
+      width: s.cols,
+      color: s.term.isNotEmpty && s.term != 'dumb',
+      many: s.term.contains('256'),
+      station: place());
 
   TermShell _shell(TextSession s, String user,
       {String? command, bool input = true}) {
@@ -201,7 +220,10 @@ class TerminalDoor {
       return sh;
     }
     if (input) s.input.listen(sh.line.feed, onDone: end);
-    sh.say('Signed in as ${user.toLowerCase()}.\n${home.welcome}');
+    sh.say(_look(s).inside(
+        name: home.me.nick.isEmpty ? user : home.me.nick,
+        back: input,
+        first: home.first));
     sh.line.start();
     return sh;
   }

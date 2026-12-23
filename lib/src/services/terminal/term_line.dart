@@ -36,6 +36,9 @@ class TermLine {
   /// Ctrl-D on an empty line.
   final void Function() onEnd;
 
+  /// Ctrl-C, where there is nothing to go back to; null: it drops the line.
+  final void Function()? onGiveUp;
+
   /// The options for Tab, given the line and the cursor.
   final Future<TermCompletion?> Function(String line, int cursor)? complete;
 
@@ -52,6 +55,7 @@ class TermLine {
     required this.onLine,
     required this.onEnd,
     required this.prompt,
+    this.onGiveUp,
     this.complete,
     int Function()? width,
   }) : width = width ?? (() => 80);
@@ -180,9 +184,10 @@ class TermLine {
       case 6:
         _move(1);
       case 3:
-        write('^C\r\n');
+        _leave('^C');
         _gaveUp = true;
         if (_ask != null) return _answer('');
+        if (onGiveUp != null) return onGiveUp!();
         _line = [];
         _cur = 0;
         _hist = history.length;
@@ -219,6 +224,7 @@ class TermLine {
         _draw();
       case 12:
         write('\x1b[H\x1b[2J');
+        _row = _endRow = 0;
         _draw();
       default:
         if (r >= 32) {
@@ -289,19 +295,59 @@ class TermLine {
     _draw();
   }
 
+  /// How far down the cursor and the end are from where the line begins: a
+  /// line longer than the terminal is wide takes several rows (a phone has 40
+  /// columns).
+  int _row = 0, _endRow = 0;
+
+  int get _cols => width() < 1 ? 100000 : width();
+
+  /// How many columns [s] takes: colors take none.
+  static int seen(String s) => s.replaceAll(RegExp(r'\x1b\[[0-9;]*m'), '').runes.length;
+
+  /// The color of an option Tab lists; set by the shell.
+  String Function(String option)? paint;
+
+  /// To the first row of the line, with everything from there on cleared.
+  String _home() => '${_row > 0 ? '\x1b[${_row}A' : ''}\r${_endRow > 0 ? '\x1b[J' : ''}';
+
+  /// Past the last row, for what comes below the line.
+  void _leave([String mark = '']) {
+    final down = _endRow - _row;
+    write('${down > 0 ? '\x1b[${down}B' : ''}$mark\r\n');
+    _row = _endRow = 0;
+  }
+
   void _draw() {
     if (_stopped) return;
     final shown = _hidden ? '' : line;
-    final back = _hidden ? 0 : _line.length - _cur;
     final lead = _ask == null ? prompt() : _askLabel;
-    write('\r$lead$shown\x1b[K${back > 0 ? '\x1b[${back}D' : ''}');
+    final w = _cols;
+    final total = seen(lead) + shown.runes.length;
+    final at = seen(lead) + (_hidden ? 0 : _cur);
+    final from = _home();
+    _endRow = total ~/ w;
+    _row = at ~/ w;
+    final b = StringBuffer('$from$lead$shown\x1b[K');
+    // A full row leaves the cursor beside it: one more character makes the
+    // terminal begin the next.
+    if (total > 0 && total % w == 0) b.write(' \x1b[D');
+    if (at < total) {
+      if (_endRow == 0) {
+        b.write('\x1b[${total - at}D');
+      } else {
+        if (_endRow > _row) b.write('\x1b[${_endRow - _row}A');
+        b.write('\r');
+        if (at % w > 0) b.write('\x1b[${at % w}C');
+      }
+    }
+    write('$b');
   }
 
   /// Take the line just entered off the screen: what was said is shown the way
   /// everybody sees it, not a second time as it was typed.
   void unwrite() {
-    final n = prompt().runes.length + _entered.runes.length;
-    final rows = n <= 0 ? 1 : (n - 1) ~/ (width() < 1 ? 80 : width()) + 1;
+    final rows = (seen(prompt()) + _entered.runes.length) ~/ _cols + 1;
     write('\x1b[${rows}A\r\x1b[J');
   }
 
@@ -316,7 +362,8 @@ class TermLine {
     if (_stopped) return;
     final t = text.replaceAll('\n', '\r\n');
     if (_busy) return write(t);
-    write('\r\x1b[K$t');
+    write('${_home()}\x1b[K$t');
+    _row = _endRow = 0;
     _draw();
   }
 
@@ -340,7 +387,7 @@ class TermLine {
 
   Future<void> _enter() async {
     final text = line;
-    write('\r\n');
+    _leave();
     if (_ask != null) return _answer(text);
     _entered = text;
     _line = [];
@@ -406,12 +453,13 @@ class TermLine {
       return;
     }
     if (done.labels.isEmpty) {
-      write('\r\n${columns(opts, width())}');
+      _leave();
+      write(columns(opts, width(), paint: paint));
     } else {
       final w = opts.fold(0, (m, o) => o.runes.length > m ? o.runes.length : m);
-      write('\r\n');
+      _leave();
       for (final o in opts) {
-        write('${o.padRight(w)}  ${done.labels[o] ?? ''}\r\n');
+        write('${paint?.call(o) ?? o}${' ' * (w - o.runes.length)}  ${done.labels[o] ?? ''}\r\n');
       }
     }
     _draw();

@@ -110,6 +110,7 @@ class XprsTerminal {
       () => TerminalDoor(
         keys: keys,
         host: deviceCall,
+        place: () => _forAll ? _publicHost() : deviceCall(),
         allow: mayEnter,
         command: (call) => sshCommand(call, _publicHost(),
             _publicSsh > 0 ? _publicSsh : doors.sshPort),
