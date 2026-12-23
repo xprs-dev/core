@@ -39,7 +39,7 @@ abstract class TextWapp {
 
 /// A wapp a host offers in its terminal, opened when somebody goes in.
 class TextWappOffer {
-  const TextWappOffer(this.name, this.info, this.open, {this.commands = const {}});
+  const TextWappOffer(this.name, this.info, this.open, {this.commands = const {}, this.enter = '', this.start = const {}, this.forms = const {}});
   final String name;
   final String info;
   final Future<TextWapp> Function() open;
@@ -47,4 +47,14 @@ class TextWappOffer {
   /// Its commands that need no room, with a line of help each: they work from
   /// anywhere in the terminal.
   final Map<String, String> commands;
+
+  /// What going in is for, and its commands for somebody new: how each is
+  /// typed, and what it does.
+  final String enter;
+
+  /// The commands of it that are commands wherever people write, with the form
+  /// that makes a line one (`"form"`): `msg` typed in another wapp's room must
+  /// never be said there.
+  final Map<String, RegExp> forms;
+  final Map<String, String> start;
 }

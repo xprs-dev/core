@@ -1524,6 +1524,21 @@ class XprsPublisher {
     return (wires: built.wires, id: built.id);
   }
 
+  /// [composeStatus] for somebody else, [call], who signs with [key]: a person
+  /// logged in on this station. A picture stays the token it is (the station
+  /// holds the file); nothing is handed on here.
+  ({List<String> wires, String id}) composeStatusAs(String call, BigInt key, String text,
+      {String replyTo = '', String editOf = '', String withdraw = ''}) {
+    final body = withdraw.isEmpty ? text.trim() : '';
+    if (body.isEmpty && withdraw.isEmpty) return (wires: const [], id: '');
+    final b = _statusFor(call.toUpperCase(), xprsNowTs(), body,
+        replyTo: withdraw.isEmpty ? replyTo : withdraw,
+        editOf: editOf,
+        withdraw: withdraw.isNotEmpty,
+        signingKey: key);
+    return (wires: b.wires, id: b.id);
+  }
+
   /// The wires of one status, built and signed, and the file it carries.
   ///
   /// A picture is a field beside the words, never caption text (XPRS.md

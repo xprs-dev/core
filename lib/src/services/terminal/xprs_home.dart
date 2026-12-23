@@ -38,7 +38,7 @@ class XprsHome implements TermTree, TermFiles {
     };
     sh
       ..extra = _anywhere()
-      ..extraHelp = {for (final o in _offers.values) ...o.commands}
+      ..extraHelp = {for (final o in _offers.values.toList().reversed) ...o.commands}
       ..options = _completeAnywhere;
     unawaited(me.announce());
   }
@@ -50,8 +50,11 @@ class XprsHome implements TermTree, TermFiles {
   late final TermShell sh;
   bool _closed = false;
 
-  /// The first place to go: the first wapp there is.
-  String get first => _offers.keys.firstOrNull ?? '';
+  /// What somebody new can type: into each wapp, and what it does from here.
+  Map<String, String> get firstSteps => {
+        for (final o in _offers.values) 'cd ${o.name}': o.enter,
+        for (final o in _offers.values) ...o.start,
+      };
 
   /// The wapp [name], started the first time somebody goes in.
   Future<WappText?> _wapp(String name) async {
@@ -184,7 +187,8 @@ class XprsHome implements TermTree, TermFiles {
   /// The wapps' commands in a folder that is no wapp's, `groups` or `msg anna
   /// hello` as the first thing typed: the wapp is started for it when need be.
   Map<String, TermCommand> _anywhere() => {
-        for (final o in _offers.values)
+        // Two may have the same word (`find`): the first keeps it here.
+        for (final o in _offers.values.toList().reversed)
           for (final c in o.commands.keys)
             c: (sh, args) async => (await _wapp(o.name))?.commands[c]?.call(sh, args)
       };
@@ -206,11 +210,16 @@ class XprsHome implements TermTree, TermFiles {
     final w = _ready[at];
     // What can be done here is the wapp's to say.
     sh
-      ..extra = w?.commands ?? _anywhere()
-      ..extraHelp = w?.help ?? {for (final o in _offers.values) ...o.commands}
-      ..options = w?.options ?? _completeAnywhere;
-    sh.talk = null;
+      ..extra = {..._anywhere(), ...?w?.commands}
+      ..extraHelp = w?.help ?? {for (final o in _offers.values.toList().reversed) ...o.commands}
+      ..options = w == null
+          ? _completeAnywhere
+          : (c, a) => w.commands.containsKey(c) ? w.options(c, a) : _completeAnywhere(c, a);
+    sh
+      ..talk = null
+      ..posts = null;
     await w?.entered(sh.cwd.sublist(1));
-    sh.talk = w?.talk;
+    sh.posts = w?.posts;
+    sh.talk = w?.talk?.also({for (final o in _offers.values) ...o.forms});
   }
 }

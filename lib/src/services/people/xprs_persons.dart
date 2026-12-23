@@ -43,7 +43,7 @@ import '../xprs/xprs_wapp_answers.dart';
 
 class XprsPerson {
   XprsPerson(this.call, this.key,
-      {this.api, this.onEvent, this.onNotice, int Function()? nowMs})
+      {this.api, this.onNotice, int Function()? nowMs})
       : pubHex = NostrCrypto.derivePublicKey(key.toRadixString(16).padLeft(64, '0')),
         _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
@@ -55,10 +55,26 @@ class XprsPerson {
   final WebChatApi? api;
   WebChatApi? get _api => api ?? StationHost.instance.api;
 
-  /// A row for a wapp of theirs, on [topic] (`xprs.message`, `xprs.reaction`).
-  void Function(String topic, Map<String, dynamic> row)? onEvent;
+  /// What the wapps they have open hear: each the topics it asked for
+  /// (`xprs.message`, `xprs.reaction`, `xprs.status`).
+  final Map<Object, (Set<String>, void Function(String topic, Map<String, dynamic> row))>
+      _ears = {};
 
-  /// Somebody wrote to them while nothing here shows it ([onEvent] is null).
+  /// [who] hears what is said on [topics], a set that may still grow.
+  void listen(Object who, Set<String> topics,
+          void Function(String topic, Map<String, dynamic> row) fn) =>
+      _ears[who] = (topics, fn);
+  void unlisten(Object who) => _ears.remove(who);
+
+  bool _heard(String topic) => _ears.values.any((e) => e.$1.contains(topic));
+
+  void _tell(String topic, Map<String, dynamic> row) {
+    for (final (topics, fn) in _ears.values.toList()) {
+      if (topics.contains(topic)) fn(topic, row);
+    }
+  }
+
+  /// Somebody wrote to them while no wapp here shows it.
   void Function(String from)? onMail;
   final Set<String> _told = {};
 
@@ -230,6 +246,8 @@ class XprsPerson {
 
   List<Map<String, dynamic>> history(String ask) {
     final q = XprsHistoryAsk.parse(ask);
+    // What was heard in the last seconds goes to be written.
+    XprsArchive.instance.flushBeforeRead();
     // A group they open is read as a visitor of the page reads it: one this
     // station never kept is fetched from who holds it.
     for (final g in q.to ?? const <String>[]) {
@@ -270,7 +288,7 @@ class XprsPerson {
 
   /// [p], heard now or ([replay]) read back: handed on when it is theirs.
   void hear(XprsPacket p, {required String bearer, bool replay = false}) {
-    if ((p.type != 'message' && p.type != 'reaction') || !mayRead(p)) return;
+    if (!_shown.contains(p.type) || !mayRead(p)) return;
     final from = NostrCrypto.bareCallsign(p['f'] ?? '').toUpperCase();
     final to = NostrCrypto.bareCallsign(p['d'] ?? '').toUpperCase();
     final mine = from == call;
@@ -305,7 +323,7 @@ class XprsPerson {
     if (sig == XprsSigState.forged.name) return;
     if (!mail) {
       if (mine && !replay && whole.type == 'message') return;
-      onEvent?.call(
+      _tell(
           'xprs.${whole.type}',
           WappDelivery.packetRow(whole, sig: sig, bearer: bearer, forUs: false)
             // The station decided that this person may read the room.
@@ -313,12 +331,12 @@ class XprsPerson {
       return;
     }
     if (mine && !replay) return; // their wapp drew it as it was said
-    if (onEvent == null && !mine && !replay && !p.has('edit') && !p.has('remove')) {
+    if (!_heard('xprs.message') && !mine && !replay && !p.has('edit') && !p.has('remove')) {
       // Heard once more, over another lane: told once.
       if (_told.length > 200) _told.clear();
       if (_told.add(xprsIdentifier(whole))) onMail?.call(from);
     }
-    onEvent?.call('xprs.message', {
+    _tell('xprs.message', {
       'id': xprsIdentifier(whole),
       'type': 'message',
       'from': mine ? to : from,
@@ -343,6 +361,9 @@ class XprsPerson {
       if (mine) 'own': true,
     });
   }
+
+  /// The packets a wapp in a terminal shows as they are heard.
+  static const Set<String> _shown = {'message', 'reaction', 'status'};
 
   /// How much of their mail is read back at login.
   static const int mailRows = 60;
@@ -388,7 +409,7 @@ class XprsPersons {
   /// crypto worker first, once for everybody; handed over in a turn of its
   /// own, because the caller may be inside a wapp's host call.
   void offer(XprsPacket p, {required String bearer}) {
-    if (_here.isEmpty || (p.type != 'message' && p.type != 'reaction')) return;
+    if (_here.isEmpty || !XprsPerson._shown.contains(p.type)) return;
     final key = p.has('sig')
         ? XprsArchive.instance.keyResolver
             ?.call(NostrCrypto.bareCallsign(p['f'] ?? ''))

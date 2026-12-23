@@ -223,7 +223,7 @@ class TerminalDoor {
     sh.say(_look(s).inside(
         name: home.me.nick.isEmpty ? user : home.me.nick,
         back: input,
-        first: home.first));
+        start: home.firstSteps));
     sh.line.start();
     return sh;
   }

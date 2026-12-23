@@ -87,6 +87,11 @@ class TermTalk {
   /// Tab inside words.
   final Future<TermCompletion?> Function(String words)? complete;
 
+  /// This place, where [more] are commands too.
+  TermTalk also(Map<String, RegExp> more) => TermTalk(
+      prompt: prompt, say: say, list: list, timed: timed, complete: complete,
+      bare: {...more, ...bare});
+
   /// Words alone, or with nothing but switches, are what the shell does.
   static final RegExp alone = RegExp(r'^$');
   static final Map<String, RegExp> shell = {
@@ -112,6 +117,10 @@ class TermShell {
   /// A place where people talk: a line is words for the others, not a command,
   /// unless it has the shape of one. Null anywhere else.
   TermTalk? talk;
+
+  /// Where `ls` lists what was said, but nothing is said by just writing: a page
+  /// of posts, published with a command. Otherwise a folder like any other.
+  Future<bool> Function(List<String> args)? posts;
 
   /// Told after `cd` into a folder: a chat room shows what was said in it.
   Future<void> Function(TermShell sh)? entered;
@@ -563,7 +572,7 @@ class TermShell {
   }
 
   Future<void> _ls(List<String> args) async {
-    if (await talk?.list(args) ?? false) return;
+    if (await (talk?.list ?? posts)?.call(args) ?? false) return;
     var long = false, all = false;
     final names = <String>[];
     for (final a in args) {

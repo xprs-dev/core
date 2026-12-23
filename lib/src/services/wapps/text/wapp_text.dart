@@ -50,13 +50,16 @@ class _Room {
 class WappText {
   WappText(this.wapp, this.sh, {String Function(String call)? nameOf, this.pace, this.compose})
       : _nameOf = nameOf ?? ((_) => '') {
-    wapp.onMessage = _take;
     for (final s in wapp.screens) {
       void walk(GeoUiBlock b, GeoUiBlock screen) {
         if (b.keyword == 'field' && b.name != null) {
           _fieldAt[b.name!] = screen;
           final d = b.decls['default'];
           if (d != null) _values[b.name!] = _plain(d);
+        }
+        // A page of posts (Status): the wapp is one conversation itself.
+        if (b.keyword == 'field' && b.type == 'chat' && b.getString('reactions') != null) {
+          _feed ??= b.name;
         }
         // The conversations of the wapp: `<field>_open`, `<field>_send`.
         if (b.keyword == 'group' && b.type == 'rooms') _rooms = b.name ?? 'rooms';
@@ -67,6 +70,9 @@ class WappText {
 
       walk(s, s);
     }
+    if (_home case final h?) _room(h).name = wapp.name;
+    // Last: what it said so far is taken now, and its screens say what it is.
+    wapp.onMessage = _take;
   }
 
   final TextWapp wapp;
@@ -82,7 +88,14 @@ class WappText {
   /// [to] is the one person they are for, null in a room.
   final Future<String> Function(String words, {String? to})? compose;
 
-  String? _rooms;
+  String? _rooms, _feed;
+
+  /// The feed a wapp without conversations opens on: its own folder is the
+  /// place to talk.
+  String? get _home => _rooms == null ? _feed : null;
+
+  /// Posts sent to another field (a search), printed by the command that asked.
+  final Map<String, List<_Msg>> _found = {};
   final Map<String, GeoUiBlock> _fieldAt = {};
   final Map<String, Object?> _values = {};
   final Map<String, _Room> _byId = {};
@@ -170,16 +183,67 @@ class WappText {
       case 'ui.convo.remove':
         final r = _byId[f('id')];
         final x = r?.msgs.remove(f('mid').isNotEmpty ? f('mid') : f('key'));
-        if (x != null && r!.id == _open && !quiet) _line('${sh.paint(TermShell.red, '*')} What ${_named(x.from)} said at ${sh.paint('33', _when(r, x))} was removed');
+        if (x != null && r!.id == _open && !quiet) _gone(r, x);
       case 'ui.convo.react':
         final x = _byId[f('id')]?.msgs[f('mid')];
         if (x == null) return;
         m['remove'] == true ? x.likes.remove(f('from')) : x.likes.add(f('from'));
-        if (f('id') == _open && !quiet && m['remove'] != true) {
-          _line('${sh.paint(TermShell.red, '+')} ${_named(f('from'))} likes ${sh.paint(TermShell.bold, _brief(x.from))} ${sh.paint('33', _when(_byId[_open]!, x))}');
-        }
+        if (f('id') == _open && !quiet && m['remove'] != true) _liked(_byId[_open]!, x, f('from'));
       case 'ui.convo.clear':
         _byId[f('id')]?.msgs.clear();
+      case 'ui.chat.append':
+        final j = m['message'];
+        if (j is! Map) return;
+        final field = f('field'), home = field == _home, r = _room(home ? field : '');
+        final mid = '${j['mid'] ?? ''}', had = home ? r.msgs[mid] : null;
+        if (j['deleted'] == true) {
+          if (had == null) return;
+          r.msgs.remove(mid);
+          if (_open == field && !quiet) _gone(r, had);
+          return;
+        }
+        final x = had ?? _Msg(mid);
+        final was = x.text;
+        x
+          ..from = '${j['from'] ?? ''}'
+          ..text = '${j['text'] ?? ''}'
+          ..parent = '${j['parent'] ?? ''}'
+          ..out = j['dir'] == 'out'
+          ..edited = j['edited'] == true
+          ..ts = ((j['t'] as num?)?.toInt() ?? 0) ~/ 1000;
+        if (!home) {
+          _fresh.add(field);
+          (_found[field] ??= []).add(x);
+          return;
+        }
+        r.msgs[mid] = x;
+        while (r.msgs.length > 500) {
+          r.msgs.remove(r.msgs.keys.first);
+        }
+        if (_open == field && !quiet && (had == null || x.text != was)) _line(_shown(r, x));
+      case 'ui.chat.clear':
+        if (f('field') == _home) {
+          _byId[_home]?.msgs.clear();
+        } else {
+          _found[f('field')] = [];
+          _fresh.add(f('field'));
+        }
+      case 'ui.activity.react':
+        final r = _byId[_home], x = r?.msgs[f('mid')];
+        if (r == null || x == null) return;
+        final on = m['like'] == true;
+        final changed = on ? x.likes.add(f('from')) : x.likes.remove(f('from'));
+        if (on && changed && _open == r.id && !quiet) _liked(r, x, f('from'));
+      case 'cli.show':
+        final r = _byId[_open];
+        if (r == null) return;
+        final l = [
+          for (final id in (m['mids'] as List? ?? const []))
+            if (r.msgs['$id'] case final x?) x
+        ]..sort((a, b) => a.ts.compareTo(b.ts));
+        for (final x in l) {
+          _line(_shown(r, x));
+        }
       case 'ui.people.set':
         _fresh.add(f('field'));
         _people[f('field')] = [
@@ -201,6 +265,7 @@ class WappText {
         // Somebody wrote to the person, or named them, somewhere else: what is
         // said in the room they are in is on the screen already.
         if (from.isNotEmpty && f('title') == from && from == _open) return;
+        if (_home != null && _open == _home && f('view').startsWith('post:')) return;
         _line(from.isEmpty
             ? '* $body'
             : f('title') == from
@@ -214,6 +279,12 @@ class WappText {
         _line(_safeWords(f('text').isEmpty ? f('message') : f('text')));
     }
   }
+
+  void _gone(_Room r, _Msg x) => _line(
+      '${sh.paint(TermShell.red, '*')} What ${_named(x.from)} said at ${sh.paint('33', _when(r, x))} was removed');
+
+  void _liked(_Room r, _Msg x, String from) => _line(
+      '${sh.paint(TermShell.red, '+')} ${_named(from)} likes ${sh.paint(TermShell.bold, _brief(x.from))} ${sh.paint('33', _when(r, x))}');
 
   String _safeWords(String s) => TermShell.safe(s).replaceAll('\n', ' ');
 
@@ -324,6 +395,7 @@ class WappText {
   }
 
   _Room? _roomAt(List<String> path) {
+    if (path.isEmpty && _home != null) return _byId[_home];
     _Room? at;
     for (final n in path) {
       at = _in(at?.id ?? '')[n];
@@ -335,7 +407,7 @@ class WappText {
   /// Screens with something to set, by folder name.
   Map<String, GeoUiBlock> get _forms => {
         for (final s in wapp.screens)
-          if (_fields(s).isNotEmpty) _slug(_w(s.name)).toLowerCase(): s
+          if (s.getBool('terminal') != false && _fields(s).isNotEmpty) _slug(_w(s.name)).toLowerCase(): s
       };
 
   static const _settable = {
@@ -441,13 +513,13 @@ class WappText {
     }
     final r = path == null ? null : _roomAt(path);
     if (r?.id == _open) return;
-    if (_open.isNotEmpty) {
+    if (_open.isNotEmpty && _rooms != null) {
       await _command('${_rooms}_left', {'${_rooms}_convo': _open}, quiet: true);
     }
     _open = r?.id ?? '';
     if (r == null) return;
     await _work(() async {
-      await _command('${_rooms}_open', {'${_rooms}_convo': r.id}, quiet: true);
+      if (_rooms != null) await _command('${_rooms}_open', {'${_rooms}_convo': r.id}, quiet: true);
       _read(r, 20);
       if (r.noPost) _note('Only moderators can write here.');
     });
@@ -610,6 +682,12 @@ class WappText {
     );
   }
 
+  /// `ls` on a page of posts, which are published with a command of the wapp.
+  Future<bool> Function(List<String> args)? get posts {
+    final r = _home != null && _open == _home ? _byId[_home] : null;
+    return r == null ? null : (args) => _listed(r, args);
+  }
+
   Future<void> _speak(_Room r, GeoUiBlock c, String words) async {
     if (r.noPost) return _note('Only moderators can write here.');
     final s = pace?.call() ?? 0;
@@ -673,7 +751,7 @@ class WappText {
       sh.say('${[for (final k in kids) sh.paint(TermShell.blue, '${TermShell.quote(k.name)}/')].join('  ')}\n');
     }
     // The wapp hands older ones over a page at a time.
-    for (var had = -1; r.msgs.length < n && r.msgs.length != had && r.msgs.isNotEmpty;) {
+    for (var had = _rooms == null ? r.msgs.length : -1; r.msgs.length < n && r.msgs.length != had && r.msgs.isNotEmpty;) {
       had = r.msgs.length;
       final first = r.msgs.values.reduce((x, y) => x.ts <= y.ts ? x : y);
       await _command('${_rooms}_older', {'${_rooms}_convo': r.id, '${_rooms}_older': first.mid}, quiet: true);
@@ -763,6 +841,15 @@ class WappText {
   }
 
   void _list(String field) {
+    final posts = _found.remove(field);
+    if (posts != null) {
+      if (posts.isEmpty) return sh.tell('Nothing was found.');
+      final r = _byId[_home] ?? _room('');
+      for (final x in (posts..sort((a, b) => a.ts.compareTo(b.ts))).skip(posts.length > 30 ? posts.length - 30 : 0)) {
+        sh.say('${sh.paint('36', _moment(x.ts).$1)} ${_shown(r, x, indent: 11)}\n');
+      }
+      return;
+    }
     final rows = _people[field] ?? const [];
     if (rows.isEmpty) return sh.tell('Nobody.');
     for (final r in rows.take(40)) {

@@ -720,11 +720,6 @@ class XprsSend {
     required bool joinRequest,
     required String kind,
   }) {
-    if (kind == 'status' && _as != null) {
-      // The feed is composed by the publisher, as the owner.
-      refused++;
-      return XprsSendOutcome.malformed;
-    }
     if (kind == 'status' && react.isEmpty) {
       return _status(text, replyTo, editOf, withdraw);
     }
@@ -833,6 +828,19 @@ class XprsSend {
         (gone.isNotEmpty && !_isId(gone))) {
       refused++;
       return XprsSendOutcome.malformed;
+    }
+    final as = _as;
+    if (as != null) {
+      // Somebody logged in here: composed the same way, in their name and with
+      // their key, and handed to the station as a visitor's is.
+      final said = XprsPublisher.instance.composeStatusAs(as.call, as.key, text,
+          replyTo: parent, editOf: original, withdraw: gone);
+      if (said.wires.isEmpty) {
+        refused++;
+        return XprsSendOutcome.malformed;
+      }
+      as.air(said.wires);
+      return XprsSendOutcome(form: 'm', id: said.id, parts: said.wires.length);
     }
     final built = XprsPublisher.instance.composeStatus(text,
         replyTo: parent.isEmpty ? null : parent,
