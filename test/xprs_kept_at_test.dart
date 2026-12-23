@@ -53,6 +53,16 @@ void main() {
     expect(o.keptAt('ffffff'), isEmpty);
   });
 
+  test('notes about messages no longer here go; those of ours stay', () {
+    o.noteSent('000001', 'X1OTHR'); // the lowest id there is
+    o.noteKept('000001', 'X3STAT', XprsOutbox.keptHeld);
+    for (var i = 0; i < XprsOutbox.keepRows + 400; i++) {
+      o.noteKept((i + 0x100000).toRadixString(16), 'X3STAT', XprsOutbox.keptHanded);
+    }
+    expect(o.keptAt('000001'), {'X3STAT': 'held'});
+    expect(o.keptAt('100000'), isEmpty);
+  });
+
   test('it survives a restart', () {
     o.noteKept('abc123', 'X3STAT', XprsOutbox.keptHeld);
     o.close();

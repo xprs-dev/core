@@ -92,7 +92,10 @@ class EncryptedProfileStorage extends ProfileStorage {
     if (ProfileKeyring.instance.keysFor(profileId) == null) {
       throw ProfileLockedException(profileId, _basePath);
     }
-    final db = openStoreDb('$_basePath/$profileArchiveName');
+    // Not compacted by itself: it holds whole files in pieces, this handle is
+    // the main isolate's, and a rewrite would run right here, inside a commit
+    // (performance.md 8.36, 8.46).
+    final db = openStoreDb('$_basePath/$profileArchiveName', autoCompact: false);
     _stores[profileId] = db;
     return db;
   }

@@ -150,12 +150,15 @@ class XprsOutbox {
       have[st] = how;
       kv.putString(id, jsonEncode(have));
       keptNotes++;
-      // Bound the file with the rows it annotates.
+      // Bound the file with the rows it annotates: a note goes when the
+      // message it is about is no longer here. (It was the lowest ids that
+      // went, and an id is a hash: notes of today were dropped and written
+      // again, without end.) Not this one: its row may follow it.
       if (keptNotes % 200 == 0) {
-        final ids = [for (final (k, _) in kv.entries()) k]..sort();
+        final ids = [for (final (k, _) in kv.entries()) k];
         if (ids.length > keepRows) {
-          for (final k in ids.take(ids.length - keepRows)) {
-            kv.deleteString(k);
+          for (final k in ids) {
+            if (k != id && _kv?.getString(k) == null) kv.deleteString(k);
           }
         }
       }

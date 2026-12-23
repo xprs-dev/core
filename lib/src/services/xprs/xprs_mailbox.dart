@@ -119,8 +119,17 @@ class XprsMailbox {
   /// (xprsMailboxSince), null when they never did.
   String? Function()? since;
 
-  /// A copy of packet [id] was handed to [archiver]: told to whoever keeps
-  /// track of where a sent message is (the outbox).
+  /// What nobody opens the Info page of: the talk between stations, and the
+  /// acts on somebody's message. Noting where each copy of these went was
+  /// 4,215 of the 4,289 notes a server held, a commit every few seconds
+  /// (performance.md 8.46).
+  static const Set<String> _machinery = {
+    'command', 'result', 'request', 'mailbox', 'receipt', 'reaction',
+    'observation', 'moderate', 'identity', 'service',
+  };
+
+  /// A copy of message [id] was handed to [archiver]: told to whoever keeps
+  /// track of where a sent message is (the outbox). Not for [_machinery].
   void Function(String id, String archiver)? onDeposited;
 
   /// This station's own callsign, bare.
@@ -485,7 +494,7 @@ class XprsMailbox {
     if (ok) {
       XprsCopyLedger.instance.note(ident, a);
       // Where this message now is, for whoever wrote it (the Info page).
-      onDeposited?.call(ident, a);
+      if (!_machinery.contains(type)) onDeposited?.call(ident, a);
     } else {
       // Counted, never silent: "no archiver" and "the archiver did not take
       // it" otherwise look identical on the bench — nothing happened.
