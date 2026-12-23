@@ -308,6 +308,65 @@ void main() {
         'understood');
   });
 
+  test('words longer than one packet reach it as one message (6.6)',
+      () async {
+    final b = await running();
+    final words = List.filled(9, 'a sentence the way a person talks').join(' ');
+    final sealed = xprsBuildDirect(
+      head: XprsPacket.parse('t:message f:${friend.call} d:${b.callsign} '
+          'ts:${xprsNowTs(now)}')!,
+      text: words,
+      private: true,
+      recipientKeyHex: NostrKeyGenerator.getPublicKeyHex(b.npub),
+      signingKey: friend.key,
+    );
+    expect(sealed.packets.length, greaterThan(1));
+    aired.clear();
+    // Any order, and nothing until the set is whole.
+    for (final part in sealed.packets.reversed.skip(1)) {
+      bots.offer(part, bearer: 'rns');
+    }
+    expect(rows, isEmpty);
+    bots.offer(sealed.packets.last, bearer: 'rns');
+    expect(rows.single['text'], words);
+    expect(rows.single['sealed'], isTrue);
+    expect(rows.single['sig'], 'verified');
+    expect(rows.single['id'], xprsIdentifier(sealed.rejoined!));
+    expect(
+        (rows.single['fields'] as List)
+            .any((f) => f[0] == 'x' || f[0] == 'm' || f[0] == 'n'),
+        isFalse);
+    // One receipt, naming the message and never a part of it.
+    final receipts = [
+      for (final w in aired)
+        if (XprsPacket.parse(w)?.type == 'receipt') XprsPacket.parse(w)!,
+    ];
+    expect(receipts.single['r'], xprsIdentifier(sealed.rejoined!));
+    // The same parts again (a station replaying them) wake nobody.
+    for (final part in sealed.packets) {
+      bots.offer(part, bearer: 'rns');
+    }
+    expect(rows.length, 1);
+
+    // In the clear, signed once over the whole (9.1.1).
+    now += 60000;
+    final plain = xprsBuildDirect(
+      head: XprsPacket.parse('t:message f:${friend.call} d:${b.callsign} '
+          'ts:${xprsNowTs(now)}')!,
+      text: words,
+      private: false,
+      signingKey: friend.key,
+    );
+    expect(plain.packets.length, greaterThan(1));
+    for (final part in plain.packets) {
+      bots.offer(part, bearer: 'rns');
+    }
+    expect(rows.length, 2);
+    expect(rows.last['text'], words);
+    expect(rows.last['sealed'], isFalse);
+    expect(rows.last['sig'], 'verified');
+  });
+
   test('reach: a local bot takes the room and nothing from the internet',
       () async {
     final b = await running();

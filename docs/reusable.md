@@ -1272,6 +1272,20 @@ the Check-in wapp used to give belongs here, not in a wapp.
 
 ## Bots (XPRS.md 3.3)
 
+**Joining the parts of a message: `XprsPartTable.offer` (2026-12-23).** Any
+door that hands words to a reader (a person's wapp in `MeshCourier`, the
+terminal in `XprsPersons`, a bot in `XprsBots.offer`) opens each part, offers
+it with its clear text and acts only on the whole it gets back (identifier of
+the joined packet, one receipt for it). A door that returns on `n:` instead
+drops every message longer than one packet without a word, as the bots did.
+
+**One conversation per person across networks (2026-12-23).** Whose XPRS
+callsign a chat of another network is: `WappDelivery.personOf` /
+`XprsTelegram.statedCallOf`. The bridge says it in its `hal_xprs_station`
+answer as `person`, a statement that changes it raises `core.names`, and Chat
+folds the room (`room_fold`: messages move as history, the entry leaves the
+list). Never a second entry for somebody who states the account.
+
 - `XprsBots` (`lib/src/services/xprs/xprs_bots.dart`): the `X2` bots a
   profile runs. Holds their keys (`xprs/bots.json` in the profile's storage),
   signs what they say (the publisher asks `scalarFor(f:)`), and applies the

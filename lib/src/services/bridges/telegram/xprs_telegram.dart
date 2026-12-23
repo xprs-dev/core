@@ -948,6 +948,9 @@ class XprsTelegram {
       'kind': 'foreign:telegram',
       if (p != null) 'name': _nameOf(p),
       'carried': _delivers(key),
+      // A person or a bot whose account an XPRS callsign states (6.3.3):
+      // their chat here is that callsign's one conversation.
+      if (key.startsWith('u')) 'person': ?statedCallOf(call),
       if (topics != null && topics.isNotEmpty)
         'folders': [
           for (final e in topics.entries)

@@ -939,9 +939,9 @@ class XprsBots {
     if (type != 'command' && type != 'message' && type != 'request') {
       return true;
     }
-    // A part of a split message is not a message (6.6). A bot is written to
-    // in one packet for now.
-    if (p.has('n')) return true;
+    // A part of a split message is not a message (6.6): anything but words
+    // is written to a bot in one packet.
+    if (p.has('n') && type != 'message') return true;
     // Out of its reach (9.11): what came over a wider bearer than the bot
     // was given is not for it, and it says nothing back that way.
     if (!xprsReachAdmits(_reachOf(b), xprsBearerReach(bearer))) {
@@ -954,11 +954,45 @@ class XprsBots {
       return true;
     }
     final m = _meter.putIfAbsent(to, _Meter.new);
+    // Words longer than one packet (6.6): each part is opened and kept until
+    // the set is whole, and the bot is handed the message, never a part of
+    // one, as a person's wapp is. A part that cannot be opened yet is not
+    // taken, so the sender's next copy completes the set once their key is
+    // here. (Until 2026-12-23 every part was dropped: a bot answered a
+    // short line and said nothing at all to a sentence.)
+    String? joined;
+    var joinedSealed = false;
+    XprsSigState? joinedSig;
+    if (p.has('n')) {
+      final k = keyOf(from);
+      final part = xprsReadBody(p,
+          ownKey: _scalar[to], senderKeyHex: k == null ? null : HEX.encode(k));
+      if (p.has('x') && part.clear == null) {
+        unopened++;
+        if (k == null) askKey?.call(from);
+        return true;
+      }
+      final whole = m.parts.offer(p, clear: part.clear ?? '');
+      if (whole == null) return true;
+      joined = whole.text;
+      joinedSealed = whole.privacy == XprsPrivacy.sealed;
+      // Opening it is the proof of who wrote it (9.2); a plain set is signed
+      // once, over the packet the parts make (9.1.1).
+      joinedSig = joinedSealed
+          ? XprsSigState.verified
+          : whole.sig == null
+              ? XprsSigState.unsigned
+              : xprsVerify(whole.packet.with_('sig', whole.sig!), k);
+      if (joinedSig == XprsSigState.forged) {
+        refused++;
+        return true;
+      }
+      p = whole.packet;
+    }
     final id = xprsIdentifier(p);
 
-    final sig = p.has('sig')
-        ? xprsVerify(p, keyOf(from))
-        : XprsSigState.unsigned;
+    final sig = joinedSig ??
+        (p.has('sig') ? xprsVerify(p, keyOf(from)) : XprsSigState.unsigned);
 
     if (type == 'command') {
       // 11.4, in order. Unsigned or unverifiable is discarded, not answered:
@@ -1024,7 +1058,12 @@ class XprsBots {
 
     String? text;
     var sealed = false;
-    if (type == 'message') {
+    if (type == 'message' && joined != null) {
+      text = joined;
+      sealed = joinedSealed;
+      if (sealed) m.noteSealed(id);
+      _acknowledge(to, from, id, p);
+    } else if (type == 'message') {
       sealed = p.has('x');
       final k = keyOf(from);
       text = xprsReadBody(p,
@@ -1064,7 +1103,8 @@ class XprsBots {
       // the sealed blob left out: it is in `text` now.
       'fields': [
         for (final f in p.fields)
-          if (f.key != 'x' && f.key != 'sig') [f.key, f.value],
+          if (f.key != 'x' && f.key != 'sig' && !(sealed && f.key == 'm'))
+            [f.key, f.value],
       ],
     };
     delivered++;
@@ -1109,6 +1149,9 @@ class _Meter {
 
   /// Identifiers already handed on, so a copy heard twice wakes nobody.
   final List<String> seen = [];
+
+  /// The parts of messages longer than one packet, until each set is whole.
+  final XprsPartTable parts = XprsPartTable();
 
   /// Sender to (hour started, count).
   final Map<String, (int, int)> _taken = {};

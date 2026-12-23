@@ -22,6 +22,7 @@
 import 'package:hex/hex.dart';
 
 import '../people/xprs_people.dart';
+import '../receive/core_state.dart';
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -400,6 +401,9 @@ class XprsProfiles {
         identitiesStated++;
         // What a group is elsewhere is part of its record (statingGroup).
         if (holder.startsWith('X5')) XprsGroups.instance.noteStated(holder);
+        // Whose account a chat of another network is changed: the wapp that
+        // lists such chats asks again (one conversation per person).
+        CoreState.instance.changed(CoreState.names);
       }
     }
     final d = _deco.putIfAbsent(call, StationDecoration.new);
