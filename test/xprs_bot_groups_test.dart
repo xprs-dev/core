@@ -258,4 +258,70 @@ void main() {
     expect(ask(b.callsign, {'op': 'picture', 'group': f})['ok'], isTrue);
     expect(profiles.pictureFor(f), isNull);
   });
+
+  // Embaixada was a list of bare addresses (2026-12-23): a link carried in
+  // from another network gets the same card a person's own link gets.
+  test('a carried link goes out with its card, and an old one gets it', () async {
+    final tmp = Directory.systemTemp.createTempSync('cards');
+    XprsArchive.instance.init('${tmp.path}/archive.zx');
+    final asked = <String>[];
+    bots.linkCard = null;
+    addTearDown(() {
+      bots.linkCard = null;
+      XprsArchive.instance.close();
+      tmp.deleteSync(recursive: true);
+    });
+    final b = (await bots.create(nick: 'Bridge'))!;
+    await bots.update(b.callsign, on: true);
+    final g = ask(b.callsign, {'op': 'found', 'nick': 'Bridge test'})['group'] as String;
+    ask(b.callsign, {'op': 'state', 'group': g, 'idtype': 'telegram', 'data': 'TG5234567890H'});
+    Future<void> until(bool Function() ok) async {
+      for (var i = 0; i < 200 && !ok(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      expect(ok(), isTrue, reason: asIs.join('\n'));
+    }
+
+    XprsPacket said(int i) => XprsPacket.parse(asIs[i])!;
+    // Before there were cards: carried bare.
+    const old = 'https://insiderpaper.com/copper-mine-spill/';
+    expect(bots.say('t:message f:TG512345678 d:$g ts:2026-12-20_10:00:00 zmid:5234567890-7 m:$old',
+        gateway: b.callsign), 0);
+    expect(said(0)['m'], old);
+
+    const pic = 'nr1neT2pSk_kDUBXl5WZBZ6GxbKOb-gFUrSwYp7Uv3o.jpg';
+    bots.linkCard = (url) async {
+      asked.add(url);
+      return {'ok': true, 'line': '> Chile charges execs — Two of them.', 'file': 'file:$pic'};
+    };
+    // Now: the card with it, its picture as the file; the answer to it, said
+    // while the card was being made, comes after it and names it.
+    bots.say('t:message f:TG512345678 d:$g zmid:5234567890-8 m:look https://a.example/x', gateway: b.callsign);
+    bots.say('t:message f:TG512345679 d:$g r:5234567890-8 zmid:5234567890-9 m:indeed', gateway: b.callsign);
+    await until(() => asIs.length == 3);
+    expect(asked, ['https://a.example/x']);
+    expect(said(1)['m'], 'look https://a.example/x\u2028\u2028> Chile charges execs — Two of them.');
+    expect(said(1)['file'], pic);
+    expect(said(2)['r'], xprsIdentifier(said(1)));
+
+    // The old one: a correction of it, by the same author, same gateway.
+    expect(ask(b.callsign, {'op': 'cards', 'group': g})['links'], 1);
+    await until(() => asIs.length == 4);
+    final fix = said(3);
+    expect(fix['edit'], xprsIdentifier(said(0)));
+    expect(fix['f'], 'TG512345678');
+    expect(fix['via'], b.callsign);
+    expect(fix.has('zmid'), isFalse);
+    expect(fix['m'], startsWith('$old\u2028\u2028> Chile'));
+    expect('${fix['file']} ${fix['m']}', contains(pic));
+    // Once: it has its card.
+    await until(() => ask(b.callsign, {'op': 'cards', 'group': g})['links'] == 0);
+    expect(ask('X2NOPE', {'op': 'cards', 'group': g})['ok'], isFalse);
+
+    // A page that does not answer: the link goes as it is.
+    bots.linkCard = (url) async => {'ok': false, 'error': 'unreachable'};
+    bots.say('t:message f:TG512345678 d:$g zmid:5234567890-10 m:https://b.example/y', gateway: b.callsign);
+    await until(() => asIs.length == 5);
+    expect(said(4)['m'], 'https://b.example/y');
+  });
 }

@@ -164,7 +164,7 @@ class XprsPartTable {
     // Keep the lowest-numbered part as the envelope donor: 6.6 builds the
     // reassembled packet from "every field from the first part", and parts
     // arrive in any order.
-    if (i == 1) _sets[key] = _adopt(set, p, at);
+    if (i == 1) _sets[key] = set = _adopt(set, p, at);
     if (set.parts.length < total) return null;
 
     _sets.remove(key);
@@ -200,4 +200,54 @@ class XprsPartTable {
   }
 
   void clear() => _sets.clear();
+}
+
+/// The parts (7.6) of [whole], a packet somebody else composed that outgrew
+/// one packet when its parts were joined: what a station that keeps or
+/// carries it sends on a lane of single packets. Empty when it cannot be cut
+/// at its spaces into nine.
+///
+/// Every part carries the whole head, as the splitter of a message's author
+/// writes it (joiners before 2026-12-23 took the fields of whichever part
+/// came first when part 1 came last). A signed one keeps room for the
+/// signature in each part too, so it is cut exactly where its author cut it,
+/// and a part heard from the author and one from here are the same part; the
+/// signature goes on the last. An unsigned one (another network's words,
+/// 9.11.5) keeps room for its gateway, which it is judged by. The rest of
+/// `via:` is left out of the sums, or each relay would cut it differently.
+List<String> xprsPartsOf(XprsPacket whole) {
+  final body = whole['m'] ?? '';
+  if (body.isEmpty || whole.has('n')) return const [];
+  final sig = whole['sig'];
+  if (sig != null && sig.length > 60) return const [];
+  final via = whole['via'] ?? '';
+  final gateway = via.split(',').first;
+  final head = whole.without(const {'m', 'sig', 'via'});
+  var probe = head.with_('m', '').with_('n', '9/9');
+  if (sig != null) {
+    probe = probe.with_('sig', 'x' * 60);
+  } else if (gateway.isNotEmpty) {
+    probe = probe.with_('via', gateway);
+  }
+  final chunks =
+      xprsChunkAtSpaces(body, XprsPacket.maxBytes - probe.byteLength);
+  if (chunks.length < 2 || chunks.length > XprsPartTable.maxParts) {
+    return const [];
+  }
+  // A word cut in two would not join into the same packet.
+  if (chunks.join(' ') != body) return const [];
+  final out = <String>[];
+  for (var i = 0; i < chunks.length; i++) {
+    var part =
+        head.with_('m', chunks[i]).with_('n', '${i + 1}/${chunks.length}');
+    if (sig != null && i == chunks.length - 1) part = part.with_('sig', sig);
+    if (via.isNotEmpty) {
+      final all = part.with_('via', via);
+      final near = part.with_('via', gateway);
+      // A signed part full to the brim goes without: it is its author's.
+      part = all.fits ? all : (near.fits ? near : part);
+    }
+    out.add(part.encode());
+  }
+  return out;
 }

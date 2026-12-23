@@ -2192,3 +2192,17 @@ tries them in turn; `identityForCallsign` is the first alone. The address a
 beacon signs for is kept with the time it was written, so an archive's replay
 of an old beacon cannot move a station back. `XprsPeople.leftAddress` takes
 an address off the people whose name the device there no longer announces.
+
+## Link cards anywhere, and long messages relayed (2026-12-23)
+
+- `xprsFirstUrl(text)`, `xprsWithCard(text, line)` (`xprs_card_line.dart`):
+  the link of a message and the message with its card; the app's composer,
+  the web page and bots write a card through them and `XprsLinkCards`.
+- `XprsBots.linkCard`: links a bot carries in from another network
+  (`hal_bot_say`) get cards; `cardOld(group, bot)` (op `cards`, script
+  `group_cards`) corrects the ones carried before.
+- `xprsEmbedAddress` / `xprsEmbedRead`: a post on X by its public embed
+  answer (author and words; it names no picture).
+- `xprsPartsOf(packet)`: the parts of a whole packet somebody else wrote,
+  cut as its author cut it. `publishWire(verbatim: true)` uses it.
+

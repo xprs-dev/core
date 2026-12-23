@@ -30,6 +30,7 @@
  */
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -40,6 +41,7 @@ import 'package:reticulum/reticulum.dart'
 import '../../profile/device_identity.dart';
 import '../../profile/profile_service.dart';
 import '../events/wapp_event_broker.dart';
+import '../linkcards/xprs_card_line.dart';
 import '../log_service.dart';
 import '../receive/wapp_delivery.dart';
 import 'xprs_lxmf_bridge.dart';
@@ -49,6 +51,7 @@ import 'xprs_bot_archive.dart';
 import 'xprs_body.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
+import 'xprs_parts.dart';
 import 'xprs_presence.dart' show xprsNetworkOf;
 import 'xprs_publisher.dart';
 import 'xprs_sig.dart';
@@ -165,6 +168,12 @@ class XprsBots {
   /// Air a wire exactly as it is, unsigned: another network's words a bot
   /// carried in as a gateway (XPRS.md 9.11.5).
   Future<void> Function(String wire)? airAsIs;
+
+  /// The card of a link (`xprsLinkCardJson`, the one maker), for a message a
+  /// bot carries in from another network: a reader sees what a link is
+  /// before opening it, and only this station asked the site. Null: links
+  /// are carried bare.
+  Future<Map<String, dynamic>> Function(String url)? linkCard;
 
   /// The sender's public key (x-only), or null when it is not known.
   Uint8List? Function(String callsign) keyOf =
@@ -709,6 +718,82 @@ class XprsBots {
       if (words.isEmpty) return -1;
       p = p.with_('m', words);
     }
+    final from = _norm(p['f'] ?? '');
+    if (!WappDelivery.groupAuthorMayPost(to, from,
+        tsMs: xprsParseTs(p['ts']), gateway: gw)) {
+      return -5;
+    }
+    // One after the other in a group: an answer names the message it answers
+    // by the copy held, and that one may still be waiting for its card.
+    final url = _cardUrl(p);
+    final busy = _carrying[to];
+    if (url == null && busy == null) {
+      _carried(p, to, gw);
+      return 0;
+    }
+    final q = p;
+    late final Future<void> mine;
+    mine = (busy ?? Future<void>.value()).then((_) async {
+      _carried(url == null ? q : await _withCard(q, url), to, gw);
+    }).catchError((Object e) {
+      LogService.instance.add('bots: a carried message was not said: $e');
+    }).whenComplete(() {
+      if (identical(_carrying[to], mine)) _carrying.remove(to);
+    });
+    _carrying[to] = mine;
+    return 0;
+  }
+
+  /// Per group, the last carried message on its way out.
+  final Map<String, Future<void>> _carrying = {};
+
+  /// How long a message waits for its link's card before it goes without.
+  static const Duration cardWait = Duration(seconds: 15);
+
+  /// The link of [p] to make a card for: words of a message that has none
+  /// yet and no file of its own.
+  String? _cardUrl(XprsPacket p) {
+    if (linkCard == null || p.type != 'message' || p.has('file')) return null;
+    final m = p['m'] ?? '';
+    return m.contains('\u2028\u2028$kCardQuote') ? null : xprsFirstUrl(m);
+  }
+
+  /// [p] with the card of [url] after its words and its picture as the
+  /// message's file; [p] itself when there is no card, or no room for it.
+  Future<XprsPacket> _withCard(XprsPacket p, String url) async {
+    Map<String, dynamic> card;
+    try {
+      card = await linkCard!(url).timeout(cardWait);
+    } catch (_) {
+      return p;
+    }
+    if (card['ok'] != true) return p;
+    final words = xprsWithCard(p['m'] ?? '', '${card['line'] ?? ''}');
+    if (words == p['m']) return p;
+    final worded = p.with_('m', words);
+    final token = '${card['file'] ?? ''}';
+    bool goes(XprsPacket q) {
+      // As it leaves: with the gateway named.
+      final r = q.has('via') ? q : q.with_('via', 'X' * 7);
+      return r.fits || xprsPartsOf(r).isNotEmpty;
+    }
+
+    if (token.startsWith('file:')) {
+      // The picture as a field when all is one packet. In parts it would
+      // take its room in every one of them, and an address must fit a part
+      // whole: there it is a word of the message, which readers draw the
+      // same (7.7.7).
+      final field = worded.with_('file', token.substring(5));
+      if ((field.has('via') ? field : field.with_('via', 'X' * 7)).fits) {
+        return field;
+      }
+      final word = p.with_('m', '$words $token');
+      if (goes(word)) return word;
+    }
+    return goes(worded) ? worded : p;
+  }
+
+  void _carried(XprsPacket p, String to, String gw) {
     // A reply names the message it answers by that network's id of it
     // ("<chat>-<message>"), or by its identifier when that message came
     // from XPRS. The first becomes the identifier of the copy this station
@@ -718,16 +803,70 @@ class XprsBots {
       final id = xprsCarriedIdOf(to, r);
       p = id == null ? p.without(const {'r'}) : p.with_('r', id);
     }
-    final from = _norm(p['f'] ?? '');
-    if (!WappDelivery.groupAuthorMayPost(to, from,
-        tsMs: xprsParseTs(p['ts']), gateway: gw)) {
-      return -5;
-    }
     p = p.with_('via', gw);
     // Ours to keep and serve, as everything this station says (12).
     XprsArchive.instance.admit(p, bearer: 'local', own: true);
     airAsIs?.call(p.encode());
-    return 0;
+  }
+
+  // ── Cards for links carried before there were any ──────────────────────
+
+  final Set<String> _carding = {};
+
+  /// Say again, with its link's card, every message bot [gw] carried into
+  /// group [to] without one: a correction (7.8.1) by the same author through
+  /// the same gateway, so a reader changes the message where it stands.
+  /// Newest first, one at a time; a message corrected already is left. The
+  /// number of messages to do, or -1 when it is running.
+  int cardOld(String to, String gw, {int max = 1000}) {
+    final group = _norm(to);
+    if (linkCard == null || !runs(gw) || !_carding.add(group)) return -1;
+    final done = <String>{}, todo = <XprsPacket>[];
+    final held = [
+      // Said in the last seconds, and not written yet.
+      ...XprsArchive.instance.unwritten
+          .where((p) => p.type == 'message' && _norm(p['d'] ?? '') == group),
+      for (final row in XprsArchive.instance
+          .query(to: [group], types: const ['message'], limit: max * 2))
+        ?XprsPacket.parse('${row['wire']}'),
+    ];
+    for (final p in held) {
+      if (xprsVia(p).firstOrNull?.toUpperCase() != _norm(gw)) continue;
+      final e = p['edit'];
+      if (e != null) {
+        done.add(e);
+      } else if (!p.has('n') && _cardUrl(p) != null && todo.length < max) {
+        todo.add(p);
+      }
+    }
+    // Each once, though it may be on both lists.
+    todo.retainWhere((p) => done.add(xprsIdentifier(p)));
+    unawaited(() async {
+      var said = 0;
+      try {
+        for (final p in todo) {
+          final q = await _withCard(p, _cardUrl(p)!);
+          if (identical(q, p)) continue;
+          // Without the other network's id of it: a second packet of one
+          // `zmid:` is a second translation, and dropped as such.
+          final fix = q
+              .without(const {'zmid', 'r', 'via'})
+              .with_('edit', xprsIdentifier(p))
+              .with_('ts', xprsNowTs(nowMs()))
+              .with_('via', _norm(gw));
+          XprsArchive.instance.admit(fix, bearer: 'local', own: true);
+          await airAsIs?.call(fix.encode());
+          said++;
+          // Two in a second by one author would be one message's parts.
+          await Future<void>.delayed(const Duration(milliseconds: 1100));
+        }
+      } finally {
+        _carding.remove(group);
+        LogService.instance.add('bots: cards for $group: $said of '
+            '${todo.length} links carried before');
+      }
+    }());
+    return todo.length;
   }
 
   // ── hearing ───────────────────────────────────────────────────────────

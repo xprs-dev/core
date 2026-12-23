@@ -627,3 +627,52 @@ String? xprsImageExt(List<int> b) {
   if (at(0, 'RIFF'.codeUnits) && at(8, 'WEBP'.codeUnits)) return 'webp';
   return null;
 }
+
+// ── A post on X ────────────────────────────────────────────────────────────
+
+final RegExp _xPost = RegExp(
+    r'^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/[^/?#]+/status(?:es)?/\d+',
+    caseSensitive: false);
+
+/// Where a post on X is told by its public embed service (oEmbed), or null
+/// for any other address. The post's own page says only "X" to whoever is
+/// not signed in, and most links of a news group are such posts.
+String? xprsEmbedAddress(String url) {
+  final m = _xPost.firstMatch(url.trim());
+  return m == null
+      ? null
+      : 'https://publish.x.com/oembed?omit_script=1&dnt=true&url='
+          '${Uri.encodeQueryComponent(m[0]!)}';
+}
+
+/// What an embed answer says: who wrote the post, and its words. It names no
+/// picture. Null when it is not one.
+XprsPageMeta? xprsEmbedRead(Uint8List body) {
+  final Object? j;
+  try {
+    j = jsonDecode(utf8.decode(body, allowMalformed: true));
+  } catch (_) {
+    return null;
+  }
+  if (j is! Map) return null;
+  String clean(String s, int max) {
+    final b = Uint8List.fromList(utf8.encode(s));
+    return _clean(b, 0, b.length, max);
+  }
+
+  final author = '${j['author_name'] ?? ''}';
+  final p = RegExp(r'<p[^>]*>(.*?)</p>', dotAll: true)
+      .firstMatch('${j['html'] ?? ''}');
+  final words = (p?[1] ?? '')
+      .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), ' ')
+      .replaceAll(RegExp(r'<[^>]*>'), '')
+      // Where its picture is, which the card cannot show, and shortened
+      // links that say nothing.
+      .replaceAll(RegExp(r'(?:pic\.twitter\.com/|https?://t\.co/)\S+'), '');
+  final site = '${j['provider_name'] ?? 'X'}';
+  return XprsPageMeta(
+      title: author.trim().isEmpty ? '' : clean('$author on $site', kPageTitleMax),
+      summary: clean(words, kPageSummaryMax),
+      site: site,
+      image: '');
+}

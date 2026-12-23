@@ -14,6 +14,8 @@
  *   {"op":"picture","group":"X5..","color":0x6FB9F0,"name":"Economy"}
  *                                    a disc in that colour with its initial;
  *                                    neither: the picture is taken back
+ *   {"op":"cards","group":"X5.."}                    -> {"links":n}
+ *                                    the links it carried in bare get cards
  *   {"op":"mine"}                                      -> {"groups":["X5.."]}
  *
  * `stating` is how a bot keeps one group per identity everywhere: it asks
@@ -50,12 +52,12 @@ String xprsBotGroup(String bot, String request) {
     try {
       j = jsonDecode(request);
     } catch (_) {}
-    out = j is Map ? _op(XprsGroupOps.signer(d, bot), j) : fail('not JSON');
+    out = j is Map ? _op(XprsGroupOps.signer(d, bot), j, bot) : fail('not JSON');
   }
   return jsonEncode(out);
 }
 
-Map<String, dynamic> _op(XprsGroupSigner as, Map j) {
+Map<String, dynamic> _op(XprsGroupSigner as, Map j, String bot) {
   String s(String k) => '${j[k] ?? ''}'.trim();
   final group = s('group').replaceFirst('#', '').toUpperCase();
   Map<String, dynamic> result(XprsGroupOpResult r) =>
@@ -89,6 +91,14 @@ Map<String, dynamic> _op(XprsGroupSigner as, Map j) {
       return result(XprsGroupOps.rename(group, s('nick'), as: as));
     case 'picture':
       return _picture(as, group, j);
+    case 'cards':
+      if (!XprsGroupOps.signerAdministers(group, as)) {
+        return {'ok': false, 'error': 'only the admin of $group can do that'};
+      }
+      final n = XprsBots.instance.cardOld(group, bot);
+      return n < 0
+          ? {'ok': false, 'error': 'no cards here, or busy with them'}
+          : {'ok': true, 'links': n};
     case 'held':
       // One packet this station holds of a group the bot administers, by
       // its identifier: its fields, so a gateway can say on the other

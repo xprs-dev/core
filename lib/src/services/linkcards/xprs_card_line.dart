@@ -47,3 +47,33 @@ String xprsCardLine(String title, String summary) {
   }
   return line.length > max ? '' : '$kCardQuote$line';
 }
+
+/// The longest message that takes a card; past this the words go alone.
+const int kCardMessageMax = 880;
+
+final RegExp _url = RegExp(r"""https?://[^\s<>"'`]+""", caseSensitive: false);
+
+/// The first web address in [text], without the punctuation a sentence puts
+/// after it. Null when there is none.
+String? xprsFirstUrl(String text) {
+  final m = _url.firstMatch(text);
+  if (m == null) return null;
+  var u = m[0]!;
+  while (u.isNotEmpty && '.,;:!?)]}'.contains(u[u.length - 1])) {
+    // A closing bracket the address itself opened stays.
+    final last = u[u.length - 1];
+    if (last == ')' && '('.allMatches(u).length >= ')'.allMatches(u).length) {
+      break;
+    }
+    u = u.substring(0, u.length - 1);
+  }
+  return u.length > 10 ? u : null;
+}
+
+/// [text] with a card's [line] after it, one blank line between, written as
+/// line breaks travel (XPRS.md 4.11); [text] alone when it would not fit.
+String xprsWithCard(String text, String line) {
+  if (line.isEmpty || line.length > kCardLineMax) return text;
+  final out = '$text\u2028\u2028$line';
+  return out.length > kCardMessageMax ? text : out;
+}

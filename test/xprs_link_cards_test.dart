@@ -1,6 +1,9 @@
 // Making a link card (xprs_link_cards_io.dart) against a local server that
 // plays the web: the page is read, a redirect is followed, and nothing on a
 // private address is ever fetched, as written or after a redirect.
+import 'package:xprs_core/src/services/linkcards/xprs_page_meta.dart';
+import 'dart:typed_data';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
@@ -76,5 +79,22 @@ void main() {
         'ftp://example.com/', 'https://bank.example.com@evil.example.net/']) {
       expect(await why(u), 'refused', reason: u);
     }
+  });
+
+  test('a post on X is told by its embed answer', () {
+    expect(xprsEmbedAddress('https://x.com/ZachBitango/status/2135521268984336845?s=20'),
+        'https://publish.x.com/oembed?omit_script=1&dnt=true&url=https%3A%2F%2Fx.com%2FZachBitango%2Fstatus%2F2135521268984336845');
+    expect(xprsEmbedAddress('https://x.com/ZachBitango'), isNull);
+    expect(xprsEmbedAddress('https://example.com/a/status/1'), isNull);
+    final m = xprsEmbedRead(Uint8List.fromList(utf8.encode(jsonEncode({
+      'author_name': 'zach bitango',
+      'provider_name': 'X',
+      'html': '<blockquote class="twitter-tweet"><p lang="en" dir="ltr">JUST-IN: 3.8 &amp; rising<br><br>'
+          'Did you feel it? <a href="https://t.co/FjhYaKNRJ3">pic.twitter.com/FjhYaKNRJ3</a></p>'
+          '&mdash; zach bitango (@ZachBitango)</blockquote>',
+    }))))!;
+    expect(m.title, 'zach bitango on X');
+    expect(m.summary, 'JUST-IN: 3.8 & rising Did you feel it?');
+    expect(xprsEmbedRead(Uint8List.fromList(utf8.encode('<html>'))), isNull);
   });
 }

@@ -97,6 +97,19 @@ class XprsLinkCards {
     }
     _running++;
     try {
+      // X shows a post to a signed-in browser only and says nothing in the
+      // page; its public embed service says who wrote it and what.
+      final embed = xprsEmbedAddress(url);
+      if (embed != null) {
+        final said = await _get(embed, pageMax, 'application/json');
+        final meta = said == null ? null : xprsEmbedRead(said.body);
+        if (meta == null || !meta.usable) {
+          throw const XprsLinkCardRefusal(
+              'nothing: the site says nothing about this post');
+        }
+        return XprsLinkCard(
+            url: url, title: meta.title, summary: meta.summary, site: meta.site);
+      }
       final page = await _get(url, pageMax,
           'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5');
       if (page == null) {

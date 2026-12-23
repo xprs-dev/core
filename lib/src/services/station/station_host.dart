@@ -31,6 +31,7 @@ import '../people/xprs_people.dart';
 import '../web_chat_api.dart';
 import '../bridges/xprs_bridges.dart';
 import '../linkcards/xprs_link_cards_io.dart';
+import '../xprs/xprs_bots.dart';
 import '../web_chat_rns.dart';
 import '../xprs/xprs_group_index.dart';
 import '../xprs/xprs_group_rank_rows.dart';
@@ -95,6 +96,9 @@ WebChatApi stationWebChatApi({
   Map<String, bool> hostSwitches = const {},
   bool Function(String peer)? isLocalPeer,
 }) {
+  // What a bot here carries in from another network gets the same cards.
+  XprsBots.instance.linkCard = xprsLinkCardJson;
+
   // The owner's figures of who visits: kept beside the station's settings;
   // the owners' own visits are not counted.
   StationVisitors.instance

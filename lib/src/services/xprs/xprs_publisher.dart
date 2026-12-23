@@ -58,6 +58,7 @@ import 'xprs_same_station.dart';
 import 'xprs_mailbox.dart';
 import 'xprs_archiver_push.dart';
 import 'xprs_packet.dart';
+import 'xprs_parts.dart';
 import 'xprs_primary.dart';
 import 'xprs_qos.dart';
 import 'xprs_sealed_command.dart';
@@ -2395,6 +2396,27 @@ class XprsPublisher {
         !p.has('sig') &&
         XprsSelf.instance.isMine(author) &&
         xprsProfileScalar() != null;
+    // Somebody else's, joined here from its parts: it leaves in parts again,
+    // under its author's signature. Refused until 2026-12-23, so a long
+    // message was carried on no lane of single packets, and Telegram's long
+    // ones reached a group only when a member asked for its history.
+    if (verbatim && !datagram && !p.fits) {
+      final parts = xprsPartsOf(p);
+      var report = const <String, String>{};
+      for (var i = 0; i < parts.length; i++) {
+        final r = await publishWire(parts[i],
+            slot: '${slot ?? '${p.type}:${xprsIdentifier(p)}'}:${i + 1}',
+            ttl: ttl,
+            verbatim: true,
+            joinRequest: joinRequest,
+            onlyBearers: onlyBearers,
+            prefer: prefer,
+            spread: spread,
+            sessionTo: sessionTo);
+        if (i == 0 || !r.values.any((v) => v == 'sent')) report = r;
+      }
+      if (parts.isNotEmpty) return report;
+    }
     if (needsParts(p, willSign: selfSigned)) {
       final parts = _splitOversize(p, verbatim: verbatim);
       if (parts.isEmpty) {
