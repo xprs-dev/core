@@ -613,6 +613,8 @@ class XprsArchive {
   int get dataCount => _counts.values.fold(0, (a, c) => a + c[0]);
 
   void close() {
+    _handLater?.cancel();
+    _handLater = null;
     _corrections = null;
     // What is still here is written here: a profile switch or an exit.
     flush();
@@ -1196,8 +1198,10 @@ class XprsArchive {
     }
     _apply(reply);
     // More arrived while it wrote: on, without waiting for the timer.
-    if (_pending.length >= _flushEarlyAt || _ops.isNotEmpty) {
+    if (_pending.length >= _flushEarlyAt) {
       unawaited(Future<void>(() => flushInSlices()));
+    } else if (_ops.isNotEmpty) {
+      _handSoon();
     }
   }
 
@@ -1313,10 +1317,39 @@ class XprsArchive {
   /// was the C61's 1.9 s every twenty seconds through 1.14.0-beta.6.
   void flushBeforeRead({int? nowMs}) {
     if (_writer?.alive ?? false) {
-      if (_pending.isNotEmpty) unawaited(flushInSlices());
+      if (_pending.isNotEmpty) _handSoon();
       return;
     }
     flush(nowMs: nowMs);
+  }
+
+  /// The least time between two batches somebody's question sends off, in ms.
+  /// A batch is a commit or several, and each writes a page of every index it
+  /// touches again, about 270 KB for a handful of rows. A public archive is
+  /// asked more than once a second: one batch for each question was 500 MB an
+  /// hour for 5,000 new rows, and the whole file rewritten every two hours to
+  /// take that back (performance.md 8.46).
+  static int handGapMs = 5000;
+  int _handedAtMs = 0;
+  Timer? _handLater;
+
+  /// Send what waits to the writer thread: now, when the last time is long
+  /// enough ago, else once it is.
+  void _handSoon() {
+    if (_handLater != null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final wait = handGapMs - (now - _handedAtMs);
+    if (wait <= 0 || wait > handGapMs) {
+      _handedAtMs = now;
+      unawaited(flushInSlices());
+      return;
+    }
+    _handLater = Timer(Duration(milliseconds: wait), () {
+      _handLater = null;
+      if (_pending.isEmpty && _ops.isEmpty) return;
+      _handedAtMs = DateTime.now().millisecondsSinceEpoch;
+      unawaited(flushInSlices());
+    });
   }
 
   /// The wire of a packet admitted but not yet written (here, or with the
@@ -1340,7 +1373,7 @@ class XprsArchive {
   void _op(List<Object?> op) {
     _ops.add(op);
     if (_handing != null) return; // the batch out now sends it when back
-    unawaited(Future<void>(() => flushInSlices()));
+    unawaited(Future<void>(_handSoon));
   }
 
   /// One queued write, wherever it runs: on the writer thread, or here when

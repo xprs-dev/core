@@ -14,6 +14,7 @@ import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
+import 'package:xprs_core/src/storage/store_db.dart';
 
 BigInt _key(int seed) {
   final r = Random(seed);
@@ -56,6 +57,32 @@ void main() {
       ..onStored = null
       ..onVerdict = null;
     dir.deleteSync(recursive: true);
+  });
+
+  test('questions in a row do not each cost a commit; nothing waits for long',
+      () async {
+    final gap = XprsArchive.handGapMs;
+    XprsArchive.handGapMs = 400;
+    addTearDown(() => XprsArchive.handGapMs = gap);
+    await a.flushNow();
+    int commits() => openStoreDb('${dir.path}/archive.zx').stats().generations;
+    final before = commits();
+    // Forty questions in a second, a new row before each.
+    for (var i = 0; i < 40; i++) {
+      a
+        ..admit(XprsPacket.parse('t:message f:X1BOBB ts:2026-11-23_11:00:${i.toString().padLeft(2, '0')} m:row$i')!,
+            bearer: 'lan')
+        ..flushBeforeRead();
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    // The last ones come by themselves, without another question.
+    final until = DateTime.now().add(const Duration(seconds: 5));
+    while (a.query(types: ['message'], limit: 100).length < 40 &&
+        DateTime.now().isBefore(until)) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    expect(a.query(types: ['message'], limit: 100), hasLength(40));
+    expect(commits() - before, lessThan(16), reason: 'it was one or more for each');
   });
 
   test('rows are written by the thread, checked, and readable here', () async {

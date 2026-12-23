@@ -90,6 +90,16 @@ ZxSqlDb openStoreDb(String absPath,
 const int storePageCacheBytes = 4 << 20;
 const int storeBlockCacheBytes = 1 << 20;
 
+/// What one write may hold before it goes to the file. A page being changed
+/// takes about four times its size, so zx's own defaults (128 MiB, 32 MiB for
+/// each table and index, a worker for each core) are half a gigabyte when the
+/// packet archive is merged and rewritten: the server jumped from 300 to 1000
+/// MB every two hours, and a phone has no such room at all. With these the same
+/// work takes as long and stays under 250 MB, most of it buffers about to be
+/// collected (docs/performance.md 8.46 in the app).
+const int storeTxnMemoryBytes = 8 << 20;
+const int storeRunMemoryBytes = 4 << 20;
+
 /// True in the dart2js build of the web page (a browser without WebAssembly
 /// GC gets it as Flutter's fallback): numbers are JavaScript doubles there,
 /// and zxdb needs 64-bit integers. False natively and under dart2wasm.
@@ -108,14 +118,21 @@ ZxSqlDb openStoreDbWithSecret(String absPath, String? secret,
         '(a browser with WebAssembly GC: Chrome 119, Firefox 120, Safari 18.2)');
   }
   return ZxSqlDb.open(absPath,
-        password: secret,
-        scryptLog2N: 1,
-        durable: durable,
+      password: secret,
       lockWaitMs: storeLockWaitMs,
-      pageSize: pageSize,
       autoCompact: autoCompact,
-      pageCacheBytes: pageCacheBytes,
-      blockCacheBytes: storeBlockCacheBytes);
+      options: ZxDbStoreOptions(
+          compression: 'fast',
+          scryptLog2N: 1,
+          durable: durable,
+          refreshMicros: 0,
+          pageSize: pageSize,
+          pageCacheBytes: pageCacheBytes,
+          blockCacheBytes: storeBlockCacheBytes,
+          txnMemoryBytes: storeTxnMemoryBytes,
+          lsmMemBytes: storeRunMemoryBytes,
+          threads: 1,
+          memoryLimit: 32 << 20));
 }
 
 /// A store in memory (tests; a store without a path).
