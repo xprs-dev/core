@@ -983,6 +983,9 @@ class XprsCatchup {
             .map((c) => XprsMonitor.instance.stations[c])
             .whereType<XprsStation>()
             .where((s) => _base(s.callsign) != selfBase)
+            // Somebody of another network, whose words a bridge aired here:
+            // no station, and an ask of it held the one slot for a grace.
+            .where((s) => xprsNetworkOf(s.callsign) == null)
             .where((s) => !DeviceIdentity.instance.isDevice(s.callsign))
             .toList(growable: false))
         : const <XprsStation>[];
@@ -2030,7 +2033,12 @@ class XprsCatchup {
       // Another device of the person is the same station, never metered
       // (architecture.md "The device and its people"): only the period
       // above spaces its asks.
+      // Nor does the floor hold e-mail back: it has its own pace, and every
+      // other ask of the same archive moves [last]. With a busy group being
+      // fetched from the gateway, whose pages go past the floor, the mail ask
+      // waited behind them after its time (TANK2, 2026-12-23).
       if (urgent.isEmpty &&
+          !mail &&
           last != 0 &&
           !siblings.contains(a) &&
           now - last < _floorMsFor(a, prefs)) {
