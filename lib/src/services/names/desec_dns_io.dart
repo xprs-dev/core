@@ -53,15 +53,24 @@ class DesecDns implements NamesDns {
       for (var i = 0; i < text.length; i += 255)
         '"${text.substring(i, i + 255 > text.length ? text.length : i + 255)}"'
     ].join(' ');
-    final have = await _get(Uri.parse('$api/domains/$zone/rrsets/$label/TXT/'));
+    await _setOne(label, 'TXT', parts);
+  }
+
+  /// Mail for [label] is taken by [host] (a whole name, no dot at its end).
+  Future<void> setMx(String label, String host) =>
+      _setOne(label, 'MX', '10 $host.');
+
+  Future<void> _setOne(String label, String type, String record) async {
+    final have =
+        await _get(Uri.parse('$api/domains/$zone/rrsets/$label/$type/'));
     final now = have?['records'];
-    if (now is List && now.length == 1 && now.single == parts) return;
+    if (now is List && now.length == 1 && now.single == record) return;
     await _put([
       {
         'subname': label,
-        'type': 'TXT',
-        'ttl': ttl,
-        'records': [parts],
+        'type': type,
+        'ttl': ttl < 3600 && type == 'MX' ? 3600 : ttl,
+        'records': [record],
       }
     ]);
   }

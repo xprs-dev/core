@@ -144,6 +144,13 @@ class XprsEmailGateway {
   String? Function(String callsign) keyFor =
       (c) => RnsService.instance.pubkeyForCallsign(c);
   String Function() gatewayName = () => XprsArchive.instance.archiverName;
+
+  /// Who answers for this server: mail to `postmaster@` and `abuse@` is
+  /// theirs. RFC 5321 (4.5.1) wants the first taken by every mail server, and
+  /// both are where the keepers of blocklists write.
+  List<String> Function() owners = () =>
+      DeviceIdentity.instance.ready ? DeviceIdentity.instance.owners() : const [];
+  static const Set<String> _roles = {'postmaster', 'abuse'};
   BigInt? Function() gatewayScalar = _scalar;
   /// Keep [f] (read from disk in pieces) for [forPubHex]; its token, or
   /// null when it could not be kept.
@@ -1233,6 +1240,13 @@ class _Conn implements SmtpHost {
 
   @override
   String? recipient(String local) {
+    if (XprsEmailGateway._roles.contains(local.toLowerCase())) {
+      for (final o in gw.owners()) {
+        final call = recipient(o);
+        if (call != null) return call;
+      }
+      return null;
+    }
     final call = local.toUpperCase();
     // A person: an X1, or a callsign an authority issued that a key holds.
     // Not a bot, a station, a machine or a group (X2 to X5).

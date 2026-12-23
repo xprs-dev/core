@@ -367,7 +367,8 @@ void main() {
       ..vouched = ((_, _, _, _) async => null)
       ..hand = ((from, w) => handed.add(w))
       // The first mail could not be written to disk, the second is.
-      ..kept = (() async => handed.length > 1);
+      ..kept = (() async => handed.length > 1)
+      ..owners = (() => ['X3N5K5', 'X1ABCD']);
     await gw.start();
     final sock = await Socket.connect('127.0.0.1', gw.boundPort!);
     final lines = StreamController<String>();
@@ -393,6 +394,11 @@ void main() {
     expect(await reply(), startsWith('250'));
     sock.write('RCPT TO:<x1abcd@xprs.chat>\r\n');
     expect(await reply(), startsWith('250'));
+    // The owner of the server is its postmaster, whatever the case.
+    sock.write('RCPT TO:<Postmaster@xprs.chat>\r\n');
+    expect(await reply(), startsWith('250'));
+    sock.write('RCPT TO:<webmaster@xprs.chat>\r\n');
+    expect(await reply(), startsWith('550'));
     const mail = 'From: alice@example.org\r\nSubject: Hello\r\n'
         'Content-Type: text/html\r\n\r\n<b>hi</b>\r\n.\r\n';
     sock.write('DATA\r\n');
