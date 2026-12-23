@@ -60,6 +60,7 @@ import 'xprs_archiver_push.dart';
 import 'xprs_packet.dart';
 import 'xprs_primary.dart';
 import 'xprs_qos.dart';
+import 'xprs_sealed_command.dart';
 import 'xprs_sig.dart';
 import 'xprs_catchup.dart';
 import 'xprs_fetch.dart';
@@ -2346,8 +2347,11 @@ class XprsPublisher {
       /// (2026-12-01). The receiver takes an undirected wire handed over a
       /// session as heard (MeshCustodyDelegate.msgReceived).
       String? sessionTo}) async {
-    if (!datagram) LogService.instance.add('XPRS: publishWire <- $wireIn');
     var p = XprsPacket.parse(wireIn.trim());
+    if (!datagram) {
+      LogService.instance.add('XPRS: publishWire <- '
+          '${p != null && xprsIsSealedCommand(p) ? 'a sealed command to ${p['d']}' : wireIn}');
+    }
     if (p == null) {
       LogService.instance.add('XPRS: publishWire rejected (parse)');
       return const {};

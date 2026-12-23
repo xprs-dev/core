@@ -19,7 +19,11 @@ class TermEntry {
   /// One short line for `ls -l` (who, how many, what it is).
   final String info;
   final DateTime? time;
-  const TermEntry(this.name, {this.dir = false, this.info = '', this.time});
+
+  /// Something new is in it.
+  final bool news;
+  const TermEntry(this.name,
+      {this.dir = false, this.info = '', this.time, this.news = false});
 }
 
 /// What the folders hold. A path is its names from the root; the root is
@@ -27,6 +31,18 @@ class TermEntry {
 abstract class TermTree {
   /// The entries of the folder at [path]; null when it is not a folder.
   Future<List<TermEntry>?> list(List<String> path);
+}
+
+/// Folders with files in them: settings, one value each.
+abstract class TermFiles {
+  /// What the file at [path] says; null when it is no file.
+  Future<String?> readFile(List<String> path);
+
+  /// Put [value] in it. Null when done, else why not.
+  Future<String?> writeFile(List<String> path, String value);
+
+  /// What it may say, when that is a choice; empty: anything.
+  Future<List<String>> choices(List<String> path);
 }
 
 /// A command the host adds (`read`, `say`, ...): run with its words, in the
@@ -39,11 +55,60 @@ class TermShell {
   final TermTree tree;
   final void Function(String text) out;
   final void Function() exit;
-  final Map<String, TermCommand> extra;
+  /// The commands of where the person is, beside the shell's own.
+  Map<String, TermCommand> extra;
+
+  /// Told after `cd` into a folder: a chat room shows what was said in it.
+  Future<void> Function(TermShell sh)? entered;
+
+  /// The line being run without its first word, exactly as typed: what
+  /// `say it is 5 o'clock` says.
+  String rest = '';
 
   /// One line of help for each of [extra].
-  final Map<String, String> extraHelp;
+  Map<String, String> extraHelp;
   int width = 80;
+
+  /// Colors, for a person at a terminal; a program reading the answer of one
+  /// command gets plain text.
+  bool color = false;
+
+  /// What [args], typed after one of [extra], may become, for Tab: its options
+  /// are whole arguments, not words.
+  Future<TermCompletion?> Function(String command, String args)? options;
+
+  static const blue = '1;34', bold = '1', dim = '2', yellow = '1;33';
+
+  String paint(String style, String s) =>
+      color && s.isNotEmpty ? '\x1b[${style}m$s\x1b[0m' : s;
+
+  /// [text] after [used] columns, broken at spaces to fit the terminal, its
+  /// next lines under its first.
+  String wrap(String text, int used) {
+    final room = width - used;
+    if (room < 20) return text;
+    final out = <String>[];
+    for (final line in text.split('\n')) {
+      var at = StringBuffer();
+      var n = 0;
+      for (final w in line.split(' ')) {
+        final l = w.runes.length;
+        if (n > 0 && n + 1 + l > room) {
+          out.add('$at');
+          at = StringBuffer();
+          n = 0;
+        }
+        if (n > 0) {
+          at.write(' ');
+          n++;
+        }
+        at.write(w);
+        n += l;
+      }
+      out.add('$at');
+    }
+    return out.join('\n${' ' * used}');
+  }
 
   List<String> cwd = [];
   List<String> _previous = [];
@@ -57,6 +122,7 @@ class TermShell {
     required this.exit,
     this.extra = const {},
     this.extraHelp = const {},
+    this.entered,
   }) {
     line = TermLine(
       write: out,
@@ -69,7 +135,7 @@ class TermShell {
   }
 
   static const builtins = [
-    'cd', 'clear', 'exit', 'help', 'history', 'logout', 'ls', 'pwd', 'whoami'
+    'cat', 'cd', 'clear', 'exit', 'help', 'history', 'logout', 'ls', 'pwd', 'set', 'whoami'
   ];
 
   String get path => '/${cwd.join('/')}';
@@ -77,6 +143,14 @@ class TermShell {
   String prompt() => '${user.toLowerCase()}@${host.toLowerCase()}:$path\$ ';
 
   void say(String s) => out(s.replaceAll('\n', '\r\n'));
+
+  /// Words somebody else wrote, made safe for a terminal: without control
+  /// characters nobody can move the cursor, set a title or fake a prompt, and
+  /// without direction marks nobody can turn a line around.
+  static String safe(String s) => s.replaceAll(
+      RegExp('[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u200e\\u200f'
+          '\\u202a-\\u202e\\u2066-\\u2069]'),
+      '');
 
   // ---- words ----
 
@@ -117,9 +191,14 @@ class TermShell {
     return out;
   }
 
-  /// [name] written so that [words] gives it back (spaces escaped).
-  static String escape(String name) =>
-      name.replaceAllMapped(RegExp(r'''([ \\'"*?\[\]])'''), (m) => '\\${m[1]}');
+  /// [name] written so that [words] gives it back, as `ls` and Tab write it
+  /// on Linux: as it is, or in quotes when it has spaces or signs in it.
+  static String quote(String name) =>
+      RegExp(r'''^[^\s'"\\*?\[\]]+$''').hasMatch(name)
+          ? name
+          : name.contains("'")
+              ? '"${name.replaceAllMapped(RegExp(r'["\\]'), (m) => '\\${m[0]}')}"'
+              : "'$name'";
 
   // ---- paths and patterns ----
 
@@ -191,6 +270,8 @@ class TermShell {
   Future<void> run(String text) async {
     final w = words(text.trim());
     if (w.isEmpty) return;
+    final sp = text.trim().indexOf(RegExp(r'\s'));
+    rest = sp < 0 ? '' : text.trim().substring(sp).trim();
     final cmd = w.first;
     final args = w.sublist(1);
     switch (cmd) {
@@ -198,6 +279,10 @@ class TermShell {
         return _cd(args);
       case 'ls':
         return _ls(args);
+      case 'cat':
+        return _cat(args);
+      case 'set':
+        return _set(args);
       case 'pwd':
         return say('$path\n');
       case 'whoami':
@@ -222,14 +307,30 @@ class TermShell {
   }
 
   void _help() {
-    say('Every feature is a folder. Commands:\n'
-        '  ls [-l] [-a] [pattern...]   list (patterns: * ? [abc])\n'
-        '  cd <folder>                 go in; cd .. back; cd / to the top; cd - before\n'
-        '  pwd, whoami, history, clear, exit\n');
-    for (final k in extra.keys.toList()..sort()) {
-      say('  ${k.padRight(28)}${extraHelp[k] ?? ''}\n');
+    void part(String title, Map<String, String> of) {
+      if (of.isEmpty) return;
+      say('${paint(bold, title)}\n');
+      for (final e in of.entries) {
+        say('  ${e.key.padRight(9)}${wrap(e.value, 11)}\n');
+      }
     }
-    say('Tab completes; up and down walk the history.\n');
+
+    part('Moving around: every feature is a folder', const {
+      'ls': 'what is here; ls -l says more, ls *radio* only some',
+      'cd': 'cd chat goes in, cd .. back, cd / to the top, cd - to the last one',
+    });
+    part('Here', extraHelp);
+    part('Settings', const {
+      'cat': 'cat name: what it says',
+      'set': 'set name Anna: change it',
+    });
+    part('And', const {
+      'clear': 'an empty screen',
+      'history': 'what you typed',
+      'whoami': 'your callsign; pwd says where you are',
+      'exit': 'leave (or Ctrl-D)',
+    });
+    say('Tab completes names, options and commands; the up key brings back what you typed.\n');
   }
 
   Future<void> _cd(List<String> args) async {
@@ -248,12 +349,64 @@ class TermShell {
     return _go(target, args.isEmpty ? '/' : args.first);
   }
 
+  /// Go to [path], as `cd` does: for a command that opens something.
+  Future<void> go(List<String> path) => _go(path, '/${path.join('/')}');
+
   Future<void> _go(List<String> target, String asTyped) async {
+    target = await _asNamed(target);
     if (await tree.list(target) == null) {
       return say('cd: $asTyped: No such folder\n');
     }
     _previous = cwd;
     cwd = target;
+    await entered?.call(this);
+  }
+
+  /// [path] with the names as the folders write them, in any case and as far
+  /// as they are typed: `cd global` is `Global_chat` when no other folder
+  /// begins like that.
+  Future<List<String>> _asNamed(List<String> path) async {
+    final out = <String>[];
+    for (final n in path) {
+      final names = [for (final e in await tree.list(out) ?? const <TermEntry>[]) e.name];
+      final low = n.toLowerCase();
+      final same = [for (final e in names) if (e.toLowerCase() == low) e];
+      final begins = [for (final e in names) if (e.toLowerCase().startsWith(low)) e];
+      out.add(names.contains(n)
+          ? n
+          : same.length == 1
+              ? same.single
+              : begins.length == 1 && low.length > 1
+                  ? begins.single
+                  : n);
+    }
+    return out;
+  }
+
+  Future<void> _cat(List<String> args) async {
+    final t = tree;
+    if (args.isEmpty) return say('cat: which file?\n');
+    for (final a in args) {
+      final v = t is TermFiles ? await (t as TermFiles).readFile(await _asNamed(resolve(a))) : null;
+      say(v == null ? 'cat: $a: No such file\n' : '$v\n');
+    }
+  }
+
+  /// `set name Max Mustermann`; without a value it is asked for.
+  Future<void> _set(List<String> args) async {
+    final t = tree;
+    if (args.isEmpty) return say('set: which file? For example: set name Max\n');
+    final path = await _asNamed(resolve(args.first));
+    final was = t is TermFiles ? await (t as TermFiles).readFile(path) : null;
+    if (was == null) return say('set: ${args.first}: No such file\n');
+    var v = args.length > 1 ? args.sublist(1).join(' ') : null;
+    if (v == null) {
+      if (was.isNotEmpty) say('Now: $was\n');
+      v = await line.askLine('${path.last}: ');
+      if (v == null) return say('Not changed.\n');
+    }
+    final why = await (t as TermFiles).writeFile(path, v.trim());
+    say(why == null ? 'Saved.\n' : 'Not saved: $why\n');
   }
 
   Future<void> _ls(List<String> args) async {
@@ -324,7 +477,7 @@ class TermShell {
     if (long) {
       // Columns that line up, and no date column where nothing has a date.
       final dated = sorted.any((e) => e.time != null);
-      String name(TermEntry e) => e.dir ? '${e.name}/' : e.name;
+      String name(TermEntry e) => '${quote(e.name)}${e.dir ? '/' : ''}';
       final w = sorted.fold(0, (m, e) {
         final n = name(e).runes.length;
         return n > m ? n : m;
@@ -336,13 +489,19 @@ class TermShell {
         final pad = e.info.isEmpty
             ? ''
             : '${' ' * (w - name(e).runes.length)}  ${e.info}';
-        say('${e.dir ? 'd' : '-'} $t${name(e)}$pad\n');
+        say('${e.dir ? 'd' : '-'} $t${_painted(e, name(e))}$pad\n');
       }
       return;
     }
-    out(TermLine.columns(
-        [for (final e in sorted) e.dir ? '${e.name}/' : e.name], width));
+    final by = {
+      for (final e in sorted) '${quote(e.name)}${e.dir ? '/' : ''}': e
+    };
+    out(TermLine.columns(by.keys.toList(), width,
+        paint: (n) => _painted(by[n]!, n)));
   }
+
+  String _painted(TermEntry e, String name) =>
+      paint(e.news ? yellow : e.dir ? blue : '0', name);
 
   static String _when(DateTime t) {
     String two(int v) => v.toString().padLeft(2, '0');
@@ -354,12 +513,19 @@ class TermShell {
 
   Future<TermCompletion?> completeAt(String text, int cursor) async {
     final before = text.substring(0, cursor);
-    // The word under the cursor starts after the last unescaped space.
+    // The word under the cursor starts after the last space that is neither
+    // escaped nor in quotes.
     var start = 0;
+    String? q;
     for (var i = 0; i < before.length; i++) {
-      if (before[i] == '\\') {
+      final c = before[i];
+      if (c == '\\' && q != "'") {
         i++;
-      } else if (before[i] == ' ') {
+      } else if (q != null) {
+        if (c == q) q = null;
+      } else if (c == "'" || c == '"') {
+        q = c;
+      } else if (c == ' ') {
         start = i + 1;
       }
     }
@@ -370,18 +536,50 @@ class TermShell {
       return TermCompletion(
           start, [for (final c in all) if (c.startsWith(typed)) c]);
     }
+    final had = words(before.substring(0, start));
+    if (extra.containsKey(had.first)) {
+      final at = before.indexOf(' ', before.indexOf(had.first));
+      final from = at + (before.length - at - before.substring(at).trimLeft().length);
+      final c = await options?.call(had.first, before.substring(from));
+      return c == null ? null : TermCompletion(from, c.options, labels: c.labels);
+    }
+    final given = had.first == 'set' && had.length == 2 && tree is TermFiles
+        ? await (tree as TermFiles).choices(await _asNamed(resolve(had[1])))
+        : null;
+    if (given != null) {
+      final low = typed.toLowerCase();
+      return TermCompletion(start, [
+        for (final o in given)
+          if (o.toLowerCase().startsWith(low)) quote(o)
+      ]..sort());
+    }
     final slash = typed.lastIndexOf('/');
     final folder = slash < 0 ? '' : typed.substring(0, slash + 1);
     final stem = slash < 0 ? typed : typed.substring(slash + 1);
-    final entries = await tree.list(resolve(folder.isEmpty ? '.' : folder));
+    final entries =
+        await tree.list(await _asNamed(resolve(folder.isEmpty ? '.' : folder)));
     if (entries == null) return null;
     final dirsOnly = words(before).firstOrNull == 'cd';
-    final opts = [
+    // Names are matched in any case, as `cd` takes them.
+    final low = stem.toLowerCase();
+    final hits = [
       for (final e in entries)
-        if (e.name.startsWith(stem) &&
+        if (e.name.toLowerCase().startsWith(low) &&
             (!dirsOnly || e.dir) &&
             (stem.startsWith('.') || !e.name.startsWith('.')))
-          '${escape(folder)}${escape(e.name)}${e.dir ? '/' : ''}'
+          e
+    ];
+    // The folders before it, each quoted for itself: 'Big room'/General/
+    final lead = [
+      for (final f in folder.split('/')) f.isEmpty ? '' : quote(f)
+    ].join('/');
+    // Names that share a beginning are quoted alike, so that what they share
+    // can be filled in: 'Global
+    final all = hits.any((e) => quote(e.name) != e.name) &&
+        !hits.any((e) => e.name.contains("'"));
+    final opts = [
+      for (final e in hits)
+        '$lead${all ? "'${e.name}'" : quote(e.name)}${e.dir ? '/' : ''}'
     ]..sort();
     return TermCompletion(start, opts);
   }

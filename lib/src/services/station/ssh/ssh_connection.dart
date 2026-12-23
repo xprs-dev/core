@@ -62,12 +62,17 @@ class SshPasswordVerdict {
 class SshDoor {
   /// May [user] log in with this key? [keyLine] is `alg base64`, as an
   /// authorized_keys line without its comment.
-  final Future<bool> Function(String user, String keyLine) keyAllowed;
+  /// Null: no login by key.
+  final Future<bool> Function(String user, String keyLine)? keyAllowed;
 
   /// The password [user] typed (the `password` method, so the client asks
   /// in its own words: "user@host's password:"). Null: keys only.
   final Future<SshPasswordVerdict> Function(String user, String password)?
       password;
+
+  /// Is [user] let in with nothing to prove? Their session says `guest`
+  /// ([SshSession.loggedInBy]); null: nobody.
+  final bool Function(String user)? guest;
 
   /// A session channel asked for a shell or a command.
   final void Function(SshSession s) session;
@@ -80,7 +85,8 @@ class SshDoor {
   final String banner;
 
   const SshDoor({
-    required this.keyAllowed,
+    this.keyAllowed,
+    this.guest,
     required this.session,
     this.password,
     this.ended,
@@ -93,7 +99,10 @@ class SshSession implements TextSession {
   final SshConnection _c;
   final _Channel _ch;
 
-  /// Who logged in, and how: `key` or `password`.
+  /// Where the client is, for counting ([DoorListener]); empty: not known.
+  String get peer => _c.peer;
+
+  /// Who logged in, and how: `key`, `password` or `guest`.
   final String user;
   final String loggedInBy;
 
@@ -102,6 +111,7 @@ class SshSession implements TextSession {
 
   /// The command of an `exec`, null for a shell.
   final String? command;
+  @override
   final String term;
   @override
   int cols;
@@ -219,8 +229,10 @@ class SshConnection implements DoorConnection {
   final SshDoor door;
   final void Function(Uint8List bytes) send;
   final void Function() hangUp;
+  final String peer;
 
   SshConnection({
+    this.peer = '',
     required this.hostKey,
     required this.hostPublic,
     required this.door,
@@ -677,9 +689,12 @@ class SshConnection implements DoorConnection {
 
   // ---- login ----
 
-  void _failure([String methods = 'publickey,password']) {
+  void _failure() {
     if (++_tries > maxAuthTries) return _disconnect(14, 'too many tries');
-    final m = door.password == null ? 'publickey' : methods;
+    final m = [
+      if (door.keyAllowed != null) 'publickey',
+      if (door.password != null) 'password',
+    ].join(',');
     _sendPacket((SshWriter()
           ..byte(SshMsg.userauthFailure)
           ..text(m)
@@ -716,14 +731,16 @@ class SshConnection implements DoorConnection {
       _bannerSent = true;
       _say(door.banner);
     }
-    if (method == 'publickey') {
+    // The first thing a client tries is `none`, so it asks a guest nothing.
+    if (door.guest?.call(user) ?? false) return _success(user, 'guest');
+    if (method == 'publickey' && door.keyAllowed != null) {
       final signed = r.boolean();
       final alg = r.text();
       final blob = r.string();
       final keyType = _keyTypeOf(blob);
       if (keyType == null || !_algFits(alg, keyType)) return _failure();
       final line = '$keyType ${base64.encode(blob)}';
-      if (!await door.keyAllowed(user, line)) return _failure();
+      if (!await door.keyAllowed!(user, line)) return _failure();
       if (!signed) {
         _sendPacket((SshWriter()
               ..byte(SshMsg.userauthPkOk)

@@ -1,0 +1,686 @@
+/*
+ * WappText -- the screens of a wapp as text (apps/wapps.md 6, the CLI
+ * column): the same wapp, the same commands, no second program.
+ *
+ *   conversations    folders; going in opens one and shows what was said
+ *   command          a command of the wapp: declared by it, run by it, and it
+ *                    answers Tab (apps/sdk/wapp_cli.h)
+ *   screen           a folder; its fields are files (`cat`, `set`)
+ *   list of people   rows
+ *   action           `do <name>`; `menu` lists them
+ *   prompt           asked on the line, `[y/N]` when it is a yes or no
+ *   notify           a line
+ *
+ * It knows the words of the screen language, no wapp by name and no command
+ * of one: what `like` does, and which message is meant, the wapp says. What a wapp
+ * shows comes from other people, so every word of it is made safe for a
+ * terminal before it is printed (TermShell.safe).
+ */
+import 'dart:async';
+import 'dart:collection';
+
+import '../../terminal/term_line.dart';
+import '../../terminal/term_shell.dart';
+import '../geoui/geoui_ast.dart';
+import 'text_wapp.dart';
+
+class _Msg {
+  _Msg(this.mid);
+  final String mid;
+  String from = '', text = '', time = '', date = '', parent = '', status = '';
+  bool out = false, sys = false, edited = false, sealed = false;
+  int ts = 0;
+  final Set<String> likes = {};
+}
+
+class _Room {
+  _Room(this.id);
+  final String id;
+  String name = '', parent = '', last = '';
+  int unread = 0;
+  bool noPost = false;
+
+  final LinkedHashMap<String, _Msg> msgs = LinkedHashMap();
+}
+
+class WappText {
+  WappText(this.wapp, this.sh, {String Function(String call)? nameOf, this.pace})
+      : _nameOf = nameOf ?? ((_) => '') {
+    wapp.onMessage = _take;
+    for (final s in wapp.screens) {
+      void walk(GeoUiBlock b, GeoUiBlock screen) {
+        if (b.keyword == 'field' && b.name != null) {
+          _fieldAt[b.name!] = screen;
+          final d = b.decls['default'];
+          if (d != null) _values[b.name!] = _plain(d);
+        }
+        // The conversations of the wapp: `<field>_open`, `<field>_send`.
+        if (b.keyword == 'group' && b.type == 'rooms') _rooms = b.name ?? 'rooms';
+        for (final c in b.children) {
+          walk(c, screen);
+        }
+      }
+
+      walk(s, s);
+    }
+  }
+
+  final TextWapp wapp;
+  final TermShell sh;
+  final String Function(String call) _nameOf;
+
+  /// Seconds until the person may say something again; asked before their
+  /// words are handed over, so they are not lost.
+  final int Function()? pace;
+
+  String? _rooms;
+  final Map<String, GeoUiBlock> _fieldAt = {};
+  final Map<String, Object?> _values = {};
+  final Map<String, _Room> _byId = {};
+  List<String> _order = [];
+
+  final Map<String, List<Map>> _people = {};
+
+  /// Lists the wapp filled during the command being run.
+  final Set<String> _fresh = {};
+  final Queue<Map<String, dynamic>> _prompts = Queue();
+
+  /// Asked for by a command: so much of a conversation.
+  (_Room, int)? _show_;
+
+  /// The wapp's answer to a Tab.
+  List<Map> _tab = const [];
+
+  String _open = '';
+  String? _select;
+
+  /// The person is inside a command: what the wapp says is part of its
+  /// answer, printed by the command.
+  bool _quiet = false;
+  bool _working = false;
+
+  static Object? _plain(GeoUiValue v) => switch (v) {
+        GeoUiString s => s.value,
+        GeoUiNumber n => n.value == n.value.roundToDouble() ? n.value.toInt() : n.value,
+        GeoUiBool b => b.value,
+        _ => null,
+      };
+
+  String _w(String? label) => TermShell.safe(wapp.words(label ?? ''));
+
+  static String _slug(String s) => TermShell.safe(s)
+      .trim()
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceAll('/', '-');
+
+  // ---- what the wapp says ----
+
+  void _take(Map<String, dynamic> m) {
+    String f(String k) => '${m[k] ?? ''}';
+    switch (f('type')) {
+      case 'ui.rooms.set':
+        final rows = (m['rooms'] as List? ?? const []).whereType<Map>();
+        _order = [];
+        for (final r in rows) {
+          final room = _room('${r['id']}');
+          room.name = '${r['name'] ?? ''}';
+          room.parent = '${r['parent'] ?? ''}';
+          _order.add(room.id);
+        }
+      case 'ui.convo.upsert':
+        final r = _room(f('id'));
+        if (f('title').isNotEmpty) r.name = f('title');
+        r.last = f('subtitle');
+        final before = r.unread;
+        r.unread = (m['unread'] as num?)?.toInt() ?? r.unread;
+        r.noPost = m['nopost'] == true;
+        if (m['select'] == true) _select = r.id;
+        // Somebody wrote to the person, who is elsewhere.
+        if (!_working && r.unread > before && !r.id.startsWith('#') && r.id != _open) {
+          _line('* ${_who(r.id)} wrote to you: cd /${wapp.name}/${TermShell.quote(_nameIn(r))}');
+        }
+      case 'ui.convo.msg':
+        final r = _room(f('id'));
+        final known = r.msgs[f('mid')];
+        final x = known ?? _Msg(f('mid'));
+        x
+          ..from = f('from')
+          ..text = f('text')
+          ..time = f('time')
+          ..date = f('date')
+          ..parent = f('parent')
+          ..status = f('status')
+          ..out = f('dir') == 'out'
+          ..sys = m['sys'] == true
+          ..edited = m['edited'] == true
+          ..sealed = m['enc'] == true
+          ..ts = (m['ts'] as num?)?.toInt() ?? 0;
+        r.msgs[x.mid] = x;
+        while (r.msgs.length > 500) {
+          r.msgs.remove(r.msgs.keys.first);
+        }
+        if (known == null && r.id == _open && !_quiet) _line(_shown(r, x));
+      case 'ui.convo.edit':
+        final x = _byId[f('id')]?.msgs[f('mid')];
+        if (x == null) return;
+        x
+          ..text = f('text')
+          ..edited = m['edited'] == true
+          ..status = f('status').isEmpty ? x.status : f('status');
+        if (f('id') == _open && !_quiet && x.edited) _line(_shown(_byId[_open]!, x));
+      case 'ui.convo.remove':
+        final r = _byId[f('id')];
+        final x = r?.msgs.remove(f('mid').isNotEmpty ? f('mid') : f('key'));
+        if (x != null && r!.id == _open && !_quiet) _line('* What ${_who(x.from)} said at ${_when(r, x)} was taken back');
+      case 'ui.convo.react':
+        final x = _byId[f('id')]?.msgs[f('mid')];
+        if (x == null) return;
+        m['remove'] == true ? x.likes.remove(f('from')) : x.likes.add(f('from'));
+        if (f('id') == _open && !_quiet && m['remove'] != true) {
+          _line('* ${_who(f('from'))} likes ${_who(x.from)} ${_when(_byId[_open]!, x)}');
+        }
+      case 'ui.convo.clear':
+        _byId[f('id')]?.msgs.clear();
+      case 'ui.people.set':
+        _fresh.add(f('field'));
+        _people[f('field')] = [
+          for (final s in (m['sections'] as List? ?? const []).whereType<Map>())
+            for (final i in ((s['items'] ?? s['rows']) as List? ?? const []).whereType<Map>()) i
+        ];
+      case 'ui.members.set':
+        final rows = (m['rows'] as List? ?? const []).whereType<Map>().toList();
+        final at = (m['offset'] as num?)?.toInt() ?? 0;
+        _fresh.add(f('field'));
+        _people[f('field')] = [...?(at == 0 ? null : _people[f('field')]), ...rows];
+      case 'ui.field.set':
+        _values[f('field')] = m['value'];
+      case 'ui.prompt':
+        _prompts.add(m);
+        if (!_working) _line('* ${_safeWords(f('title'))}: type answer');
+      case 'notify':
+        _line('* ${_safeWords(f('body'))}');
+      case 'ui.convo.show':
+        final r = _byId[f('id')];
+        if (r != null) _show_ = (r, (m['last'] as num?)?.toInt() ?? 15);
+      case 'cli.print':
+        _line(TermShell.safe(f('text')));
+      case 'cli.tab':
+        _tab = [for (final o in (m['options'] as List? ?? const []).whereType<Map>()) o];
+      case 'log' || 'ui.log':
+        _line(_safeWords(f('text').isEmpty ? f('message') : f('text')));
+    }
+  }
+
+  String _safeWords(String s) => TermShell.safe(s).replaceAll('\n', ' ');
+
+  _Room _room(String id) => _byId.putIfAbsent(id, () => _Room(id)..name = id);
+
+  void _line(String s) => sh.line.interject('$s\n');
+
+  void _send(Map<String, dynamic> m, {bool quiet = false}) {
+    final was = _quiet;
+    _quiet = quiet || was;
+    try {
+      wapp.send(m);
+    } finally {
+      _quiet = was;
+    }
+  }
+
+  /// A command as a screen sends it: every field value with it.
+  void _command(String name, Map<String, Object?> fields, {bool quiet = false}) =>
+      _send({
+        'command': name,
+        'fields': {..._values, ...fields},
+      }, quiet: quiet);
+
+  /// [what], then the questions it raised.
+  Future<void> _work(FutureOr<void> Function() what) async {
+    _working = true;
+    try {
+      await what();
+      while (_prompts.isNotEmpty) {
+        await _answer(_prompts.removeFirst());
+      }
+    } finally {
+      _working = false;
+    }
+  }
+
+  Future<void> _answer(Map<String, dynamic> p) async {
+    final chips = (p['chips'] as List? ?? const []).whereType<Map>().toList();
+    final input = p['input'] is Map ? p['input'] as Map : null;
+    final toggle = p['toggle'] is Map ? p['toggle'] as Map : null;
+    sh.say('${_safeWords('${p['title'] ?? ''}')}\n');
+    if ('${p['body'] ?? ''}'.isNotEmpty) sh.say('${TermShell.safe('${p['body']}')}\n');
+    var value = '', typed = '';
+    bool? on;
+    if (chips.isNotEmpty) {
+      for (var i = 0; i < chips.length; i++) {
+        sh.say('  ${i + 1}  ${_safeWords('${chips[i]['label'] ?? chips[i]['value']}')}\n');
+      }
+      final a = await sh.line.askLine('Number (Enter to cancel): ');
+      final n = int.tryParse((a ?? '').trim()) ?? 0;
+      if (n < 1 || n > chips.length) return sh.say('Cancelled.\n');
+      value = '${chips[n - 1]['value'] ?? ''}';
+    }
+    if (input != null) {
+      final max = (input['max'] as num?)?.toInt() ?? 200;
+      final hint = _safeWords('${input['hint'] ?? ''}');
+      final a = await sh.line.askLine('${hint.isEmpty ? 'Text' : hint}: ');
+      if (a == null || (a.trim().isEmpty && chips.isEmpty)) return sh.say('Cancelled.\n');
+      typed = a.runes.length > max ? String.fromCharCodes(a.runes.take(max)) : a;
+    }
+    if (toggle != null) {
+      on = await _yes('${_safeWords('${toggle['label'] ?? ''}')}?');
+    }
+    if (chips.isEmpty && input == null) {
+      if (!await _yes('${_safeWords('${p['confirm'] ?? 'OK'}')}?')) return sh.say('Cancelled.\n');
+      value = 'yes';
+    }
+    _send({
+      'command': 'prompt',
+      'prompt_id': '${p['id'] ?? ''}',
+      'prompt_value': value,
+      'prompt_input': typed,
+      'prompt_toggle': ?on,
+    });
+  }
+
+  Future<bool> _yes(String q) async {
+    final a = (await sh.line.askLine('$q [y/N] ') ?? '').trim().toLowerCase();
+    return a == 'y' || a == 'yes';
+  }
+
+  // ---- folders ----
+
+  /// The name of [r] in its folder: a folder of a group says only its own.
+  String _nameIn(_Room r) {
+    var n = r.name;
+    if (r.parent.isNotEmpty) n = n.split(' › ').last;
+    n = _slug(n);
+    return n.isEmpty ? _slug(r.id) : n;
+  }
+
+  Map<String, _Room> _in(String parent) {
+    final here = [
+      for (final id in _order)
+        if (_byId[id] case final r? when r.parent == parent) r
+    ];
+    final count = <String, int>{};
+    for (final r in here) {
+      count.update(_nameIn(r).toLowerCase(), (n) => n + 1, ifAbsent: () => 1);
+    }
+    return {
+      for (final r in here)
+        count[_nameIn(r).toLowerCase()]! > 1 ? _slug(r.id) : _nameIn(r): r
+    };
+  }
+
+  _Room? _roomAt(List<String> path) {
+    _Room? at;
+    for (final n in path) {
+      at = _in(at?.id ?? '')[n];
+      if (at == null) return null;
+    }
+    return at;
+  }
+
+  /// Screens with something to set, by folder name.
+  Map<String, GeoUiBlock> get _forms => {
+        for (final s in wapp.screens)
+          if (_fields(s).isNotEmpty) _slug(_w(s.name)).toLowerCase(): s
+      };
+
+  static const _settable = {
+    'string', 'text', 'bool', 'int', 'float', 'enum' //
+  };
+
+  Iterable<GeoUiBlock> _fields(GeoUiBlock b) sync* {
+    for (final c in b.children) {
+      if (c.keyword == 'field' &&
+          _settable.contains(c.type) &&
+          _values['${c.name}__hidden'] != true) {
+        yield c;
+      }
+      yield* _fields(c);
+    }
+  }
+
+  List<TermEntry>? list(List<String> path) {
+    if (path.isEmpty) {
+      return [..._folders(''), for (final f in _forms.keys) TermEntry(f, dir: true, info: 'options')];
+    }
+    final r = _roomAt(path);
+    if (r != null) return _folders(r.id);
+    final form = path.length == 1 ? _forms[path.first] : null;
+    if (form == null) return null;
+    return [
+      for (final f in _fields(form)) TermEntry(f.name!, info: '${_show(f)}  ${_w(f.getString('label'))}')
+    ];
+  }
+
+  List<TermEntry> _folders(String parent) => [
+        for (final e in _in(parent).entries)
+          TermEntry(e.key,
+              dir: true,
+              news: e.value.unread > 0,
+              info: [
+                if (e.value.unread > 0) '${e.value.unread} new',
+                if (e.value.last.isNotEmpty) _short(_safeWords(e.value.last)),
+              ].join('  '))
+      ];
+
+  static String _short(String s) => s.runes.length <= 50
+      ? s
+      : '${String.fromCharCodes(s.runes.take(49))}\u2026';
+
+  String _show(GeoUiBlock f) {
+    final v = _values[f.name];
+    return f.type == 'bool' ? (v == true ? 'on' : 'off') : _safeWords('${v ?? ''}');
+  }
+
+  /// The person went to [path] inside this wapp, or out of it (null).
+  Future<void> entered(List<String>? path) async {
+    final r = path == null ? null : _roomAt(path);
+    if (r?.id == _open) return;
+    if (_open.isNotEmpty) {
+      _command('${_rooms}_left', {'${_rooms}_convo': _open}, quiet: true);
+    }
+    _open = r?.id ?? '';
+    if (r == null) return;
+    await _work(() {
+      _command('${_rooms}_open', {'${_rooms}_convo': r.id}, quiet: true);
+      _read(r, 15);
+      if (r.noPost) sh.say('* Only its moderators write here.\n');
+    });
+  }
+
+  String _who(String call) {
+    final c = TermShell.safe(call);
+    final n = _safeWords(_nameOf(call));
+    return n.isEmpty || n == c ? c : '$n ($c)';
+  }
+
+  /// Everybody keeps one color.
+  static const _colors = ['36', '32', '35', '33', '34'];
+  String _named(String call) => sh.paint(
+      '1;${_colors[call.codeUnits.fold(0, (n, c) => (n * 31 + c) & 0xffff) % _colors.length]}',
+      _who(call));
+
+  /// Day and time to the second, as the wapp reckons them
+  /// (hal_time_utc_offset): the name a message is called by.
+  static (String, String) _moment(int ts) {
+    String two(int v) => '$v'.padLeft(2, '0');
+    final t = DateTime.fromMillisecondsSinceEpoch(ts * 1000, isUtc: true)
+        .add(DateTime.now().timeZoneOffset);
+    return ('${t.year}-${two(t.month)}-${two(t.day)}',
+        '${two(t.hour)}:${two(t.minute)}:${two(t.second)}');
+  }
+
+  static String _when(_Room r, _Msg m) {
+    final (day, time) = _moment(m.ts);
+    return day == _moment(DateTime.now().millisecondsSinceEpoch ~/ 1000).$1 ? time : '$day $time';
+  }
+
+  String _shown(_Room r, _Msg m) {
+    final to = m.parent.isEmpty ? null : r.msgs[m.parent];
+    final head = '${_moment(m.ts).$2}  ';
+    if (m.sys) return sh.paint(TermShell.dim, '$head${sh.wrap(TermShell.safe(m.text), head.length)}');
+    final reply = to == null ? '' : ' to ${_who(to.from)} ${_when(r, to)}';
+    // The first line begins after the name; the next ones under the name.
+    final lead = '${_who(m.from)}$reply: ';
+    final whole = sh.wrap(
+        '$lead${TermShell.safe(m.text)}'
+        '${m.edited ? ' (edited)' : ''}'
+        '${m.likes.isEmpty ? '' : ' +${m.likes.length}'}',
+        head.length);
+    return '${sh.paint(TermShell.dim, head)}'
+        '${whole.startsWith(lead) ? '${_named(m.from)}${sh.paint(TermShell.dim, '$reply:')} ${whole.substring(lead.length)}' : whole}';
+  }
+
+  void _read(_Room r, int n) {
+    final all = r.msgs.values.toList()..sort((a, b) => a.ts.compareTo(b.ts));
+    if (all.isEmpty) return sh.say('Nothing said here yet.\n');
+    var day = '';
+    for (final m in all.sublist(all.length > n ? all.length - n : 0)) {
+      final d = _moment(m.ts).$1;
+      if (d != day) sh.say(sh.paint(TermShell.dim, '-- ${day = d}\n'));
+      sh.say('${_shown(r, m)}\n');
+    }
+  }
+
+  // ---- commands ----
+
+  _Room? _here() {
+    final r = _byId[_open];
+    if (r == null) sh.say('Go into a room first, for example: cd /${wapp.name}/${TermShell.quote(_in('').keys.firstOrNull ?? 'room')}\n');
+    return r;
+  }
+
+  bool _paced() {
+    final s = pace?.call() ?? 0;
+    if (s > 0) sh.say('One message a minute: $s s to go. The up key brings your words back.\n');
+    return s > 0;
+  }
+
+  static const _own = {
+    'menu': 'what else there is here',
+    'do': 'do newchat: something from the menu',
+    'answer': 'answer a question that is waiting',
+  };
+
+  GeoUiBlock? _declared(String name) =>
+      wapp.commands.where((c) => c.name == name).firstOrNull;
+
+  /// The commands of the wapp, and the three every wapp has.
+  Map<String, TermCommand> get commands => {
+        for (final c in help.keys) c: (sh, args) => _work(() => _run(c, args, sh.rest))
+      };
+
+  Map<String, String> get help => {
+        for (final c in wapp.commands) c.name ?? '': _w(c.getString('tip')),
+        if (_actions().isNotEmpty) ...{'menu': _own['menu']!, 'do': _own['do']!},
+        'answer': _own['answer']!,
+      };
+
+  void _cli(String what, String name, String args, {bool quiet = false}) => _send({
+        'command': what, 'cli': name, 'args': args, 'room': _open //
+      }, quiet: quiet);
+
+  /// Run a command of the wapp, and show what it filled or asked to show.
+  Future<void> _runs(String name, String args) async {
+    _fresh.clear();
+    _select = null;
+    _show_ = null;
+    _cli('cli.run', name, args);
+    for (final f in _fresh.toList()) {
+      _list(f);
+    }
+    if (_show_ case (final r, final n)) {
+      if (n > r.msgs.length && r.msgs.isNotEmpty) {
+        final first = r.msgs.values.reduce((x, y) => x.ts <= y.ts ? x : y);
+        _command('${_rooms}_older', {'${_rooms}_convo': r.id, '${_rooms}_older': first.mid},
+            quiet: true);
+      }
+      _read(r, n);
+    }
+    if (_select != null) await _goTo(_select!);
+  }
+
+  /// Writing line after line, without a command before each: what others say
+  /// goes on appearing above. An empty line ends it.
+  Future<void> _write(GeoUiBlock c) async {
+    sh.say(sh.paint(TermShell.dim, 'Each line is sent. An empty line ends writing.\n'));
+    var keep = '';
+    final at = _open;
+    // Somebody writing is told of news like somebody at the prompt.
+    _working = false;
+    while (_open == at) {
+      final t = (await sh.line.askLine('${c.name}: ', initial: keep) ?? '').trim();
+      if (t.isEmpty) return;
+      final s = c.getBool('says') == true ? pace?.call() ?? 0 : 0;
+      if (s > 0) {
+        sh.say(sh.paint(TermShell.dim, '* One message a minute: $s s to go. Your words stay on the line.\n'));
+        keep = t;
+        continue;
+      }
+      keep = '';
+      await _runs(c.name!, t);
+      while (_prompts.isNotEmpty) {
+        await _answer(_prompts.removeFirst());
+      }
+    }
+  }
+
+  /// Tab after one of [commands]: the wapp says how the arguments may go on.
+  Future<TermCompletion?> options(String command, String args) async {
+    if (command == 'do') {
+      return TermCompletion(0, [
+        for (final a in _actions().keys)
+          if (a.startsWith(args.toLowerCase())) a
+      ]..sort());
+    }
+    if (_declared(command) == null) return null;
+    _tab = const [];
+    _cli('cli.tab', command, args, quiet: true);
+    final o = <String>[];
+    final labels = <String, String>{};
+    for (final x in _tab) {
+      final v = _safeWords('${x['value'] ?? ''}');
+      final who = '${x['who'] ?? ''}', label = _safeWords('${x['label'] ?? ''}');
+      if (v.isEmpty) continue;
+      o.add(v);
+      final beside = [if (who.isNotEmpty) _named(who), if (label.isNotEmpty) _short(label)].join(': ');
+      if (beside.isNotEmpty) labels[v] = beside;
+    }
+    return TermCompletion(0, o, labels: labels);
+  }
+
+  List<String> choices(List<String> path) {
+    final f = _fileAt(path);
+    return switch (f?.type) {
+      'bool' => const ['on', 'off'],
+      'enum' => [for (final o in f!.childrenOf('option')) o.name ?? ''],
+      _ => const [],
+    };
+  }
+
+  Future<void> _run(String cmd, List<String> a, String rest) async {
+    final c = _declared(cmd);
+    if (c != null) {
+      if (c.getBool('room') == true && _here() == null) return;
+      if (rest.isEmpty && c.getBool('line') == true) return _write(c);
+      if (c.getBool('says') == true && rest.isNotEmpty && _paced()) return;
+      if (c.getBool('confirm') == true &&
+          rest.isNotEmpty &&
+          !await _yes(_w(c.getString('confirm-label')))) {
+        return;
+      }
+      return _runs(cmd, rest);
+    }
+    switch (cmd) {
+      case 'menu':
+        for (final x in _actions().entries) {
+          sh.say('  ${x.key.padRight(18)}${_w(x.value.getString('label'))}\n');
+        }
+      case 'do':
+        final act = _actions()[a.firstOrNull ?? ''];
+        if (act == null) return sh.say('Do what? menu lists it.\n');
+        if (act.getBool('confirm') == true &&
+            !await _yes('${_w(act.getString('confirm-label') ?? act.getString('label'))}?')) {
+          return;
+        }
+        _select = null;
+        _fresh.clear();
+        _command(act.name!, const {});
+        for (final f in _fresh.toList()) {
+          _list(f);
+        }
+        if (_select != null) await _goTo(_select!);
+      case 'answer':
+        if (_prompts.isEmpty) sh.say('No question is waiting.\n');
+    }
+  }
+
+  Map<String, GeoUiBlock> _actions() {
+    final out = <String, GeoUiBlock>{};
+    void walk(GeoUiBlock b) {
+      if (b.keyword == 'action' && b.name != null && _values['${b.name}__hidden'] != true) {
+        // `rooms_newgroup` is `newgroup` to a person.
+        final n = b.name!;
+        out[_rooms != null && n.startsWith('${_rooms}_') ? n.substring(_rooms!.length + 1) : n] = b;
+      }
+      b.children.forEach(walk);
+    }
+
+    wapp.screens.forEach(walk);
+    return out;
+  }
+
+  void _list(String field) {
+    final rows = _people[field] ?? const [];
+    if (rows.isEmpty) return sh.say('Nobody.\n');
+    for (final r in rows.take(40)) {
+      final sub = _safeWords('${r['subtitle'] ?? ''}');
+      sh.say('  ${_safeWords('${r['title'] ?? r['id']}')}${sub.isEmpty ? '' : '  ($sub)'}\n');
+    }
+    if (rows.length > 40) sh.say('  and ${rows.length - 40} more\n');
+  }
+
+  Future<void> _goTo(String id) async {
+    final path = <String>[];
+    for (String? at = id; at != null && at.isNotEmpty; at = _byId[at]?.parent) {
+      final r = _byId[at];
+      if (r == null) break;
+      final name = _in(r.parent).entries.where((e) => e.value.id == at).firstOrNull?.key;
+      if (name == null) return sh.say('It is not in the list of rooms yet.\n');
+      path.insert(0, name);
+    }
+    await sh.go([wapp.name, ...path]);
+  }
+
+  // ---- files ----
+
+  GeoUiBlock? _fileAt(List<String> path) {
+    final form = path.length == 2 ? _forms[path.first] : null;
+    return form == null ? null : _fields(form).where((f) => f.name == path.last).firstOrNull;
+  }
+
+  String? read(List<String> path) {
+    final f = _fileAt(path);
+    return f == null ? null : _show(f);
+  }
+
+  /// Null when set, else why not.
+  Future<String?> write(List<String> path, String value) async {
+    final f = _fileAt(path);
+    if (f == null) return 'No such file';
+    if (_values['${f.name}__readonly'] == true || f.getBool('readonly') == true) return 'It cannot be changed';
+    final Object v;
+    switch (f.type) {
+      case 'bool':
+        final t = value.toLowerCase();
+        if (!const {'on', 'off', 'yes', 'no', 'true', 'false'}.contains(t)) return 'on or off';
+        v = t == 'on' || t == 'yes' || t == 'true';
+      case 'int' || 'float':
+        final n = num.tryParse(value);
+        if (n == null) return 'a number';
+        v = n;
+      case 'enum':
+        final names = [for (final o in f.childrenOf('option')) o.name];
+        if (!names.contains(value)) return 'one of: ${names.join(', ')}';
+        v = value;
+      default:
+        v = value;
+    }
+    _values[f.name!] = v;
+    // A field that applies itself says with what; the rest wait for the
+    // action of their screen (`do save`).
+    final apply = f.getString('apply');
+    if (apply != null) await _work(() => _command(apply, const {}));
+    return null;
+  }
+
+  void close() => wapp.close();
+}

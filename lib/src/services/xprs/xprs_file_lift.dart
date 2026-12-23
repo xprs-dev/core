@@ -184,12 +184,14 @@ XprsBodyResult xprsBuildWithFile({
   required bool private,
   required XprsFileLift lift,
   String? recipientKeyHex,
+  BigInt? signingKey,
 }) {
   final built = xprsBuildDirect(
       head: head,
       text: text,
       private: private,
-      recipientKeyHex: recipientKeyHex);
+      recipientKeyHex: recipientKeyHex,
+      signingKey: signingKey);
   if (built.ok ||
       built.refusal != XprsSealRefusal.tooLong ||
       !head.has('name')) {
@@ -199,5 +201,6 @@ XprsBodyResult xprsBuildWithFile({
       head: head.without(const {'name'}),
       text: text,
       private: private,
-      recipientKeyHex: recipientKeyHex);
+      recipientKeyHex: recipientKeyHex,
+      signingKey: signingKey);
 }

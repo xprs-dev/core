@@ -18,7 +18,11 @@ import 'dart:typed_data';
 class TermCompletion {
   final int start;
   final List<String> options;
-  const TermCompletion(this.start, this.options);
+
+  /// What stands beside an option when they are listed (who said it, and
+  /// what), one line each; empty: the options alone, in columns.
+  final Map<String, String> labels;
+  const TermCompletion(this.start, this.options, {this.labels = const {}});
 }
 
 class TermLine {
@@ -177,13 +181,18 @@ class TermLine {
         _move(1);
       case 3:
         write('^C\r\n');
+        _gaveUp = true;
         if (_ask != null) return _answer('');
         _line = [];
         _cur = 0;
         _hist = history.length;
         _draw();
       case 4:
-        if (_line.isEmpty) {
+        if (_line.isEmpty && _ask != null) {
+          _gaveUp = true;
+          write('\r\n');
+          _answer('');
+        } else if (_line.isEmpty) {
           write('\r\n');
           onEnd();
         } else if (_cur < _line.length) {
@@ -288,6 +297,34 @@ class TermLine {
     write('\r$lead$shown\x1b[K${back > 0 ? '\x1b[${back}D' : ''}');
   }
 
+  /// Print [text] (whole lines) while somebody may be typing: above the
+  /// line they are on, which is drawn again as it was.
+  void interject(String text) {
+    if (_stopped) return;
+    final t = text.replaceAll('\n', '\r\n');
+    if (_busy) return write(t);
+    write('\r\x1b[K$t');
+    _draw();
+  }
+
+  /// Ask for a line from inside a command, shown as it is typed and not kept
+  /// in the history. Null when the person gave up (Ctrl-C).
+  /// [initial] is on the line already, to be corrected or sent again.
+  Future<String?> askLine(String label, {String initial = ''}) async {
+    _gaveUp = false;
+    _line = initial.runes.toList();
+    _cur = _line.length;
+    final c = _ask = Completer<String>();
+    _askLabel = label;
+    _busy = false;
+    _draw();
+    scheduleMicrotask(_catchUp);
+    final a = await c.future;
+    return _gaveUp ? null : a;
+  }
+
+  bool _gaveUp = false;
+
   Future<void> _enter() async {
     final text = line;
     write('\r\n');
@@ -349,7 +386,15 @@ class TermLine {
       write('\x07');
       return;
     }
-    write('\r\n${columns(opts, width())}');
+    if (done.labels.isEmpty) {
+      write('\r\n${columns(opts, width())}');
+    } else {
+      final w = opts.fold(0, (m, o) => o.runes.length > m ? o.runes.length : m);
+      write('\r\n');
+      for (final o in opts) {
+        write('${o.padRight(w)}  ${done.labels[o] ?? ''}\r\n');
+      }
+    }
     _draw();
   }
 
@@ -373,8 +418,10 @@ class TermLine {
     return p;
   }
 
-  /// [names] laid out in columns across [width], as `ls` does.
-  static String columns(List<String> names, int width) {
+  /// [names] laid out in columns across [width], as `ls` does; [paint] gives
+  /// each its color without changing its place.
+  static String columns(List<String> names, int width,
+      {String Function(String name)? paint}) {
     if (names.isEmpty) return '';
     final w = names.map((n) => n.runes.length).reduce((a, b) => a > b ? a : b) + 2;
     final per = (width ~/ w).clamp(1, names.length);
@@ -386,7 +433,8 @@ class TermLine {
         if (i >= names.length) continue;
         final n = names[i];
         final last = c == per - 1 || (c + 1) * rows + r >= names.length;
-        out.write(last ? n : n.padRight(w - (n.runes.length - n.length)));
+        out.write(paint?.call(n) ?? n);
+        if (!last) out.write(' ' * (w - n.runes.length));
       }
       out.write('\r\n');
     }

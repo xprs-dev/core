@@ -1,7 +1,7 @@
 /*
  * DoorListener -- the TCP half every terminal door shares: a port, one
  * [DoorConnection] per client, how many at once, and a deadline for the
- * login. SSH and Telnet differ only in the connection they make.
+ * login.
  */
 import 'dart:async';
 import 'dart:io';
@@ -9,8 +9,10 @@ import 'dart:typed_data';
 
 import 'door_connection.dart';
 
-typedef DoorMake = DoorConnection Function(
-    void Function(Uint8List bytes) send, void Function() hangUp);
+/// [peer] is one household or machine for counting: an IPv4 address, or the /64
+/// of an IPv6 one, which is what one subscriber has.
+typedef DoorMake = DoorConnection Function(void Function(Uint8List bytes) send,
+    void Function() hangUp, String peer);
 
 class DoorListener {
   /// The login must be done within this. One deadline per connection.
@@ -31,6 +33,14 @@ class DoorListener {
   DoorListener(this.make, {this.idle = const Duration(minutes: 30)});
 
   int get port => _socket?.port ?? 0;
+
+  static String peerOf(InternetAddress a) {
+    final b = a.rawAddress;
+    if (b.length != 16) return a.address;
+    // An IPv4 client on a socket for both: ::ffff:a.b.c.d.
+    final v4 = b.take(10).every((x) => x == 0) && b[10] == 255 && b[11] == 255;
+    return v4 ? b.sublist(12).join('.') : b.take(8).join(':');
+  }
 
   Future<void> listen(int port, {InternetAddress? address}) async {
     if (address != null) {
@@ -81,7 +91,7 @@ class DoorListener {
 
     final c = make((b) {
       if (!gone) s.add(b);
-    }, end);
+    }, end, peerOf(s.remoteAddress));
     _open[s] = c;
     // One-shot: the login first, then what is left of the idle time.
     void idleDue() {

@@ -480,7 +480,19 @@ class WappDelivery {
       final who = NostrCrypto.bareCallsign(p['f'] ?? '');
       if (who.isNotEmpty) onUnknownSigner?.call(who);
     }
-    final row = <String, dynamic>{
+    return _publish(topic,
+        packetRow(p, sig: sig, bearer: bearer, forUs: forUs, rssi: rssi, request: request));
+  }
+
+  /// The row a wapp is handed for [p] (`xprs.<type>`), the same whoever it is
+  /// for: the wapps of this device, or a person logged in on its terminal.
+  static Map<String, dynamic> packetRow(XprsPacket p,
+      {required String sig,
+      required String bearer,
+      required bool forUs,
+      int rssi = 0,
+      bool request = false}) {
+    return <String, dynamic>{
       // Section 5: derived from the packet, never transmitted, so a copy
       // heard twice over two bearers is recognised once. A wapp needs it to
       // dedup and to name the packet in a reply or a receipt.
@@ -532,7 +544,6 @@ class WappDelivery {
       // `scope`), and a wapp reading the row's keys must meet those first.
       'packet': p.toJson(),
     };
-    return _publish(topic, row);
   }
 
   /// Publish a message that arrived already decoded rather than as a packet

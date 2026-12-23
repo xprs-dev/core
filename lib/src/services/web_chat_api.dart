@@ -45,7 +45,6 @@
  * Pure over its callbacks (no sockets, no singletons) so every rule is tested
  * without a phone; ShareAppService is the socket half.
  */
-import 'terminal/terminal_relay.dart' show TerminalFar;
 import 'xprs/xprs_presence.dart' show xprsKindOf;
 import 'dart:async';
 import 'dart:convert';
@@ -336,12 +335,6 @@ class WebChatApi {
   /// administrator (app/docs/plan-bridges.md): `GET /api/admin` carries its
   /// state, `POST` its `bridges.*` actions. Null: not offered on this host.
   XprsBridges? bridges;
-
-  /// Terminal access asked for by a visitor who proved their key
-  /// (`POST /api/terminal`): the callsign, the body, the peer. A status and
-  /// a body. Null: not offered.
-  Future<(int, Map<String, dynamic>)> Function(
-      String call, Map<String, dynamic> body, String peer)? terminal;
 
   /// This station's own signed `t:identity`, for a host whose archive does
   /// not hold one (the proof of `/xprs/prove`).
@@ -723,26 +716,6 @@ class WebChatApi {
     if (path == '/api/session') {
       if (method == 'GET') return _challenge(peer);
       if (method == 'POST') return _prove(_wireOf(body), peer);
-    }
-    if (method == 'POST' && path == '/api/terminal' && terminal != null) {
-      Map<String, dynamic>? b;
-      try {
-        b = (jsonDecode(body) as Map).cast<String, dynamic>();
-      } catch (_) {}
-      final call = sessionCall('${b?['session'] ?? ''}');
-      // A terminal session already open says something at every key typed.
-      if (!(call != null && TerminalFar.ofSession.contains(b?['action'])) &&
-          !_allowed(peer)) {
-        return const WebChatReply(429, {'ok': false, 'error': 'slow down'});
-      }
-      if (b == null) {
-        return const WebChatReply(400, {'ok': false, 'error': 'malformed'});
-      }
-      if (call == null) {
-        return const WebChatReply(403, {'ok': false, 'error': 'prove your key first'});
-      }
-      final (status, json) = await terminal!(call, b, peer);
-      return WebChatReply(status, json);
     }
     if (path == '/api/names' && names != null) {
       if (method == 'GET') {
@@ -3087,6 +3060,10 @@ class WebChatApi {
     return call != null && _isStaff(call);
   }
 
+  /// How a person logged in on this station's terminal is named as a peer
+  /// (XprsPerson); no network address looks like it.
+  static const String terminalPeer = 'term:';
+
   /// Why [call] may not write in [room] from [peer], or null when they may.
   String? _roomWriteRefusal(String room, String peer, String call,
       {required bool verified}) {
@@ -3102,6 +3079,10 @@ class WebChatApi {
         return isLocalPeer(peer) ? null : "only from this station's network";
       case 'asked':
         if (verified && _writersOf(room).contains(call)) return null;
+        // Logged in on this station's terminal, with their key: that door
+        // lets one message a minute through (XprsPerson.pace), which is what
+        // asking first is for.
+        if (verified && peer.startsWith(terminalPeer)) return null;
         return 'ask to write in $name first';
     }
     return '$name is read-only on this station';

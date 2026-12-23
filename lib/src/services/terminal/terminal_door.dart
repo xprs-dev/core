@@ -1,22 +1,27 @@
 /*
- * TerminalDoor -- who may come in through SSH or Telnet, and what they find:
- * the password or an enrolled key (TerminalKeys), the owner list of allowed
- * callsigns, and the shell (TermShell over XprsTermTree).
+ * TerminalDoor -- who may come in through SSH, and what they find
+ * (app/docs/plan-ssh.md).
  *
- * Pure: the sockets are DoorListener's. Every host (phone, desktop, server)
- * builds the same door; TerminalDoors (terminal_doors_io.dart) opens it on
- * the ports the owner chose.
+ *   ssh x1abcd@host   a callsign: the password is their nsec (TerminalKeys)
+ *   ssh host          anybody else, where newcomers are taken: a new identity
+ *                     is made (XprsNewIdentity), its nsec shown once, and they
+ *                     are in as that
+ *
+ * Then the shell (TermShell over XprsHome). Pure: the sockets are
+ * DoorListener's. Every host (phone, desktop, server) builds the same door;
+ * TerminalDoors (terminal_doors_io.dart) opens it on the port the owner chose.
  */
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../wapps/text/text_wapp.dart';
+import '../people/xprs_new_identity.dart';
+import '../people/xprs_persons.dart';
 import '../station/ssh/ssh_connection.dart';
-import '../station/telnet/telnet_connection.dart';
 import 'door_connection.dart';
 import 'term_line.dart';
 import 'term_shell.dart';
-import 'term_tree.dart';
-import 'terminal_relay.dart';
+import 'xprs_home.dart';
 import 'terminal_keys.dart';
 
 class TerminalDoor {
@@ -28,213 +33,163 @@ class TerminalDoor {
   /// The owner's say: may this callsign use the terminal here?
   final bool Function(String call) allow;
 
-  /// The folders for [user]; the core tree by default.
-  final TermTree Function(String user) treeFor;
+  /// Makes identities for newcomers; null: this door takes none. Asked at
+  /// each login: a door opens from the saved settings before the config of a
+  /// server is read.
+  final XprsNewIdentity? Function() newcomers;
 
-  /// For people whose key is with an archive of theirs, not here; null: only
-  /// those enrolled here. Asked at each login: a door opens from the saved
-  /// settings before the config of a server is read.
-  final TerminalRelay? Function() relay;
+  /// What a person types to come back as [call].
+  final String Function(String call) command;
+
+  /// The wapps this station runs in its terminal, for one person.
+  final List<TextWappOffer> Function(XprsPerson who) wapps;
 
   TerminalDoor({
     TerminalKeys? keys,
     required this.host,
     required this.allow,
-    this.relay = _none,
-    TermTree Function(String user)? treeFor,
-  })  : keys = keys ?? TerminalKeys.instance,
-        treeFor = treeFor ?? ((u) => XprsTermTree(u));
+    required this.command,
+    this.newcomers = _none,
+    this.wapps = _noWapps,
+  }) : keys = keys ?? TerminalKeys.instance;
 
-  static TerminalRelay? _none() => null;
+  static List<TextWappOffer> _noWapps(XprsPerson _) => const [];
 
-  /// Password tries on one Telnet connection.
-  static const int telnetTries = 3;
+  static XprsNewIdentity? _none() => null;
 
-  bool allowed(String user) {
-    final u = TerminalKeys.norm(user);
-    return u.isNotEmpty && allow(u) && keys.enrolled(u);
+  /// How long a wrong key is held back, as sshd does.
+  static const Duration refusal = Duration(seconds: 2);
+
+  /// New identities in an hour, from one address and from all: a person needs
+  /// one, a program scanning the internet would take any number.
+  static const int perPeer = 10, perHour = 200;
+  static const int _hourMs = 3600 * 1000;
+  static final Map<String, List<int>> _made = {};
+
+  static bool _mayMake(String peer, int now) {
+    _made.removeWhere((_, l) {
+      l.removeWhere((t) => now - t > _hourMs);
+      return l.isEmpty;
+    });
+    final all = _made.values.fold(0, (n, l) => n + l.length);
+    final mine = _made.putIfAbsent(peer, () => []);
+    if (all >= perHour || mine.length >= perPeer) return false;
+    mine.add(now);
+    return true;
   }
 
-  /// The words for a password that did not open the key; [wrong] is what
-  /// this door says to a wrong one. How a password is made up is told in the
-  /// app that sets it, never to somebody guessing at a door.
-  static String why(TerminalUnlockResult r, {required String wrong}) {
-    switch (r.outcome) {
-      case TerminalUnlock.opened:
-        return '';
-      case TerminalUnlock.wrong:
-      case TerminalUnlock.unknown:
-      case TerminalUnlock.malformed:
-        return wrong;
-      case TerminalUnlock.doorClosed:
-        return 'This account does not allow login over Telnet. Use SSH.';
-      case TerminalUnlock.wait:
-        final w = r.wait;
-        final say = w.inHours >= 1
-            ? '${w.inHours} h ${w.inMinutes % 60} min'
-            : w.inMinutes >= 1
-                ? '${w.inMinutes} min'
-                : '${w.inSeconds.clamp(1, 59)} s';
-        return 'Too many failed logins. Try again in $say.';
-    }
-  }
-
-  /// [password] for [user], as [_try] checks it, without the pause.
-  Future<TerminalUnlockResult> tryPassword(
-          String user, String password, String door) async =>
-      allowed(user)
-          ? await keys.unlock(user, password, door: door)
-          : const TerminalUnlockResult(TerminalUnlock.wrong);
-
-  /// Somebody not enrolled or not allowed is told what a wrong password is
-  /// told. A refusal is held back for as long as [GuessGate] refuses the next
-  /// try, as sshd and login do: somebody who mistyped and types again at
-  /// once is then never refused with the right password.
-  Future<TerminalUnlockResult> _try(
-          String user, String password, String door) async =>
-      _held(await tryPassword(user, password, door));
-
-  Future<TerminalUnlockResult> _held(TerminalUnlockResult r) async {
-    switch (r.outcome) {
-      case TerminalUnlock.wrong:
-      case TerminalUnlock.unknown:
-      case TerminalUnlock.malformed:
-        await Future<void>.delayed(
-            const Duration(milliseconds: GuessGate.fastSpacingMs));
-      case TerminalUnlock.opened:
-      case TerminalUnlock.doorClosed:
-      case TerminalUnlock.wait:
-        break;
-    }
-    return r;
-  }
-
-  // ---- SSH ----
+  /// For tests.
+  static void debugForgetMade() => _made.clear();
 
   SshDoor ssh() => SshDoor(
-        keyAllowed: (user, line) async =>
-            allowed(user) && keys.sshKeyKnown(user, line),
-        // Nothing said before the login and nothing to a wrong password: the
-        // client has its own words for both, the ones people know.
+        guest: (user) => newcomers() != null && !keys.isCallsign(user),
         password: (user, password) async {
-          final u = TerminalKeys.norm(user);
-          final far = relay();
-          if (far != null && allow(u) && !keys.enrolled(u)) {
-            final (r, session) = await far.login(u, password);
-            await _held(r);
-            return SshPasswordVerdict(r.ok, why(r, wrong: ''), session);
+          final call = keys.open(password, user);
+          if (call != null && allow(call)) {
+            return SshPasswordVerdict(true, '', call);
           }
-          final r = await _try(user, password, 'ssh');
-          return SshPasswordVerdict(r.ok, why(r, wrong: ''));
+          if (call != null) keys.close(call);
+          await Future<void>.delayed(refusal);
+          // Said after a refusal, never before the login: the prompt of the
+          // client says "password", and here that is the key.
+          return SshPasswordVerdict(
+              false,
+              password.trim().toLowerCase().startsWith('nsec1')
+                  ? ''
+                  : 'The password is your private key: nsec1...');
         },
-        // The key a password opened lives as long as the connection, whatever
-        // the client did with it.
+        // The key lives as long as the connection, whatever the client did
+        // with it.
         ended: (user, by, opened) {
-          if (opened is TerminalCarried) {
-            opened.end();
-          } else if (by == 'password') {
-            keys.close(user);
-          }
+          if (opened is String) keys.close(opened);
         },
         session: (s) {
-          final far = s.opened;
-          if (far is TerminalCarried) {
-            unawaited(far.run(s, command: s.command));
-            return;
+          final call = s.opened;
+          if (call is String) {
+            _shell(s, call, command: s.command);
+          } else {
+            unawaited(_newcomer(s));
           }
-          _shell(s, TerminalKeys.norm(s.user),
-              unlocked: s.loggedInBy == 'password',
-              door: 'ssh',
-              command: s.command);
         },
       );
 
-  /// A session another station carries here (TerminalFar), its password
-  /// already checked.
-  void carried(TextSession s, String user, {String? command}) =>
-      _shell(s, user, unlocked: true, door: 'ssh', command: command);
-
-  // ---- Telnet ----
-
-  /// Login and password over a Telnet line, then the same shell.
-  void telnet(TelnetConnection c) {
-    c.writeText('XPRS on ${host()}\r\n'
-        'Telnet is not encrypted: anybody on the way can read your password.\r\n'
-        'Use SSH for anything private.\r\n\r\n');
-    var tries = 0;
-    var gone = false;
+  Future<void> _newcomer(SshSession s) async {
+    void say(String t) => s.writeText(t.replaceAll('\n', '\r\n'));
+    final maker = newcomers();
+    // Without a terminal nobody would read the key, so none is made.
+    if (maker == null || s.command != null || s.term.isEmpty) {
+      say('To use XPRS open a terminal here, without a command.\n');
+      return s.close(1);
+    }
+    if (!_mayMake(s.peer, DateTime.now().millisecondsSinceEpoch)) {
+      say('Too many new identities from here. Try again in an hour.\n');
+      return s.close(1);
+    }
+    final me = await maker.make();
+    final call = me.callsign.toLowerCase();
     String? opened;
-    late final TermLine login;
+    late final TermLine wait;
     late final StreamSubscription<Uint8List> sub;
-    login = TermLine(
-      write: c.writeText,
-      prompt: () => 'login: ',
-      onEnd: c.close,
-      onLine: (name) async {
-        final user = TerminalKeys.norm(name);
-        if (user.isEmpty) return;
-        final password = await login.askSecret('Password: ');
-        final r = await _try(user, password, 'telnet');
-        if (!r.ok) {
-          c.writeText('${why(r, wrong: 'Login incorrect')}\r\n\r\n');
-          if (++tries >= telnetTries) c.close();
-          return;
+    var entered = false;
+    wait = TermLine(
+      write: s.writeText,
+      prompt: () => 'Press Enter once you have saved the key. ',
+      onEnd: s.close,
+      onLine: (_) async {
+        if (entered) return;
+        entered = true;
+        opened = keys.open(me.nsec, me.callsign);
+        if (opened == null) {
+          say('\nThis callsign was just taken. Please connect again.\n');
+          return s.close(1);
         }
-        if (gone) return keys.close(user); // left while it was checked
-        opened = user;
-        c.loggedIn = true;
-        final typed = login.stop();
-        final sh =
-            _shell(c, user, unlocked: true, door: 'telnet', input: false);
+        await maker.claim(me);
+        wait.stop();
+        // Off the screen, and off what can be scrolled back to.
+        s.writeText('\x1b[2J\x1b[3J\x1b[H');
+        final sh = _shell(s, opened!, input: false);
         sub.onData(sh.line.feed);
-        if (typed.isNotEmpty) sh.line.feed(typed);
       },
     );
-    sub = c.input.listen(login.feed, onDone: () {
-      gone = true;
-      final u = opened;
-      if (u != null) keys.close(u);
+    sub = s.input.listen(wait.feed, onDone: () {
+      final c = opened;
+      if (c != null) keys.close(c);
+      s.close();
     });
-    login.start();
+    say('\nWelcome to XPRS. This is your new identity:\n\n'
+        '  Callsign  ${me.callsign}\n'
+        '  Key       ${me.nsec}\n\n'
+        'SAVE THE KEY NOW. It is shown only this once and is not kept here.\n'
+        'Whoever has it is you, and nobody can give it back to you.\n\n'
+        'To come back later, type\n\n'
+        '  ${command(call)}\n\n'
+        'and paste the key when it asks for the password. The same key works in\n'
+        'the XPRS app (Import nsec).\n\n');
+    wait.start();
   }
 
-  // ---- the shell ----
-
   TermShell _shell(TextSession s, String user,
-      {required bool unlocked,
-      required String door,
-      String? command,
-      bool input = true}) {
-    // A key this shell opened itself (the `unlock` command) is its own to
-    // close; the one the login opened belongs to the connection.
-    var open = unlocked, mine = false, ended = false;
+      {String? command, bool input = true}) {
+    var ended = false;
+    final home = XprsHome(XprsPerson(user, keys.scalarFor(user)!), wapps);
     void end([int status = 0]) {
       if (ended) return;
       ended = true;
-      if (mine) keys.close(user);
+      home.close();
       s.close(status);
     }
 
-    final sh = TermShell(
+    final sh = home.sh = TermShell(
       user: user,
       host: host(),
-      tree: treeFor(user),
+      tree: home,
       out: s.writeText,
       exit: end,
-      extra: {
-        'unlock': (sh, _) async {
-          if (open) return sh.say('Your key is open for this session.\n');
-          final password = await sh.line.askSecret('Password: ');
-          if (password.isEmpty) return;
-          final r = await _try(user, password, door);
-          if (!r.ok) return sh.say('${why(r, wrong: 'Wrong password.')}\n');
-          if (ended) return keys.close(user);
-          open = mine = true;
-          sh.say('Your key is open for this session.\n');
-        },
-      },
-      extraHelp: const {'unlock': 'open your key with your password, to write'},
-    )..width = s.cols;
+      entered: home.entered,
+    )
+      ..width = s.cols
+      ..color = command == null && s.term.isNotEmpty && s.term != 'dumb';
+    home.start();
     s.resized.listen((_) => sh.width = s.cols);
     if (command != null) {
       // `ssh x1watt@host ls chat`: one command, then out.
@@ -246,10 +201,7 @@ class TerminalDoor {
       return sh;
     }
     if (input) s.input.listen(sh.line.feed, onDone: end);
-    sh.say('Signed in as ${user.toLowerCase()}.\n'
-        '${open ? '' : 'You came in with an SSH key: type unlock to open your '
-            'XPRS key with your password.\n'}'
-        'Type help for the commands, Tab to complete.\n');
+    sh.say('Signed in as ${user.toLowerCase()}.\n${home.welcome}');
     sh.line.start();
     return sh;
   }

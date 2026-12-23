@@ -20,6 +20,7 @@
  * whole mesh's chatter and fill its disk with strangers (section 12.3: a
  * station pushes to the archivers its operator CHOSE).
  */
+import '../people/xprs_persons.dart';
 import '../../profile/device_identity.dart';
 import 'xprs_self.dart';
 import 'dart:async';
@@ -697,6 +698,9 @@ class XprsIngest {
     // Addressed to a bot this install runs (XPRS.md 3.3): gated and handed
     // to it. One prefix test for anything else.
     final forBot = XprsBots.instance.offer(p, bearer: _archiveBearer(bearer));
+    // And to whoever is logged in on the terminal of this station, when it is
+    // theirs to read. Nothing at all while nobody is.
+    XprsPersons.instance.offer(p, bearer: _archiveBearer(bearer));
 
     if (p.type == 'moderate') {
       // One of the group's chosen archivers records only what extends its
@@ -1424,6 +1428,7 @@ class XprsIngest {
     // carrier for nothing), so it needs no declaration from anyone.
     _noteOwner(p, fromC, self);
     final forBot = XprsBots.instance.offer(p, bearer: 'rns');
+    XprsPersons.instance.offer(p, bearer: 'rns');
 
     if (p.type == 'moderate') {
       if (XprsGroups.instance.refusesAsWitness(p)) {

@@ -1,170 +1,225 @@
+/// The SSH door with the real client: a callsign with its key, a newcomer who
+/// is given one, and who gets nothing.
 @TestOn('linux')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
-import 'package:xprs_core/src/services/station/ssh/ssh_server_io.dart';
-import 'package:xprs_core/src/services/terminal/term_shell.dart';
+import 'package:xprs_core/src/platform/key_value_store.dart';
+import 'package:xprs_core/src/services/bridges/terminal/xprs_terminal.dart';
+import 'package:xprs_core/src/services/people/xprs_new_identity.dart';
 import 'package:xprs_core/src/services/terminal/terminal_door.dart';
+import 'package:xprs_core/src/services/terminal/terminal_doors_io.dart';
 import 'package:xprs_core/src/services/terminal/terminal_keys.dart';
+import 'package:xprs_core/src/services/xprs/xprs_callsign_free.dart';
 
-Future<Uint8List> fastDerive(String pin, Uint8List salt) async {
-  final out = Uint8List(32);
-  final b = utf8.encode(pin);
-  for (var i = 0; i < 32; i++) {
-    out[i] = (b[i % b.length] ^ salt[i % salt.length] ^ i) & 0xff;
-  }
-  return out;
+Future<int> freePort() async {
+  final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  final p = s.port;
+  await s.close();
+  return p;
 }
-
-class Rooms implements TermTree {
-  @override
-  Future<List<TermEntry>?> list(List<String> p) async => switch (p.join('/')) {
-        '' => const [TermEntry('chat', dir: true)],
-        'chat' => const [
-            TermEntry('radio-club', dir: true),
-            TermEntry('family', dir: true)
-          ],
-        'chat/radio-club' || 'chat/family' => const [],
-        _ => null,
-      };
-}
-
-Future<void> until(bool Function() ok) async {
-  for (var i = 0; i < 100 && !ok(); i++) {
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-  }
-  expect(ok(), isTrue);
-}
-
-/// SSH into the shell through the whole door: the password or an enrolled key,
-/// the owner list, the prompt and the folders.
-/// What a password may hold: spaces (one at the end), quotes, symbols.
-const secret = r"Two words, 1 'quote' & a $ ~ ";
 
 void main() {
   final hasSsh = File('/usr/bin/ssh').existsSync();
   late Directory dir;
-  late SshServer server;
+  late XprsTerminal t;
   late TerminalKeys keys;
-  late String call;
-  final store = <String, Map<String, dynamic>>{};
-  var allow = <String>{};
+  late List<String> entered;
+  late ({String callsign, String npub, String nsec}) me;
 
-  setUpAll(() async {
-    if (!hasSsh) return;
+  setUp(() async {
+    TerminalDoor.debugForgetMade();
     dir = await Directory.systemTemp.createTemp('xprs_door_');
-    await Process.run(
-        'ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', '${dir.path}/id']);
-    final pubLine = File('${dir.path}/id.pub').readAsStringSync().trim();
+    File('${dir.path}/ask.sh')
+        .writeAsStringSync('#!/bin/sh\nprintf "%s\\n" "\$XPRS_TEST_PW"\n');
+    await Process.run('chmod', ['700', '${dir.path}/ask.sh']);
     final k = NostrKeyGenerator.generateKeyPair(
         callsignLength: NostrCrypto.kDefaultCallsignLength);
-    call = NostrKeyGenerator.deriveMobileCallsign(k.npub,
-        length: NostrCrypto.kDefaultCallsignLength);
-    keys = TerminalKeys.forTest()
-      ..read = ((c) => store[c])
-      ..write = ((c, e) => e == null ? store.remove(c) : store[c] = e)
-      ..pepper = (() => Uint8List.fromList(List.generate(32, (i) => i * 3)))
-      ..derive = fastDerive;
-    keys.enrol(call, k.npub,
-        await TerminalKeys.sealWithPassword(k.nsec, secret, derive: fastDerive),
-        sshKeys: [pubLine]);
-    File('${dir.path}/askpass.sh')
-        .writeAsStringSync('#!/bin/sh\nprintf "%s\\n" "\$XPRS_TEST_PIN"\n');
-    await Process.run('chmod', ['700', '${dir.path}/askpass.sh']);
-    final door = TerminalDoor(
+    me = (callsign: k.callsign, npub: k.npub, nsec: k.nsec);
+    keys = TerminalKeys(holderOf: (_) => null);
+    entered = [];
+    t = XprsTerminal(
+        doors: TerminalDoors.forTest('${dir.path}/t'),
         keys: keys,
-        host: () => 'X3N5K5',
-        allow: (c) => allow.isEmpty || allow.contains(c),
-        treeFor: (_) => Rooms());
-    server = await SshServer.withKeyFile(door.ssh(), '${dir.path}/host');
-    await server.listen(0, address: InternetAddress.loopbackIPv4);
+        settings: MemoryKeyValueStore(),
+        person: () => 'X1WATT',
+        device: () => 'X3N5K5',
+        admits: (_) => true,
+        owners: () => ['X1WATT'],
+        newcomers: XprsNewIdentity(
+            check: (_, __) async => XprsCallsignVerdict.free,
+            enter: (w) async => entered.add(w)));
   });
-
-  tearDownAll(() async {
-    if (!hasSsh) return;
-    await server.close();
+  tearDown(() async {
+    await t.doors.close();
     await dir.delete(recursive: true);
   });
 
-  Future<ProcessResult> ssh(String cmd, {String? pin, String? user}) =>
-      Process.run('timeout', [
-        '30', 'ssh', '-p', '${server.port}', //
-        if (pin == null) ...['-i', '${dir.path}/id', '-o', 'BatchMode=yes'],
-        if (pin != null) ...[
-          '-o', 'PubkeyAuthentication=no',
-          '-o', 'PreferredAuthentications=password',
-          '-o', 'NumberOfPasswordPrompts=1',
-        ],
+  List<String> args(String user) => [
+        '-F', '/dev/null', '-p', '${t.doors.sshPort}', //
+        '-o', 'PreferredAuthentications=password',
+        '-o', 'NumberOfPasswordPrompts=1',
         '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
-        '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes',
-        '${(user ?? call).toLowerCase()}@127.0.0.1', cmd,
-      ], environment: {
+        // The hint after a refusal is a banner, which ERROR would hide.
+        '-o', 'LogLevel=INFO',
+        '$user@127.0.0.1',
+      ];
+  Map<String, String> env(String pw) => {
         ...Platform.environment,
-        if (pin != null) ...{
-          'SSH_ASKPASS': '${dir.path}/askpass.sh',
-          'SSH_ASKPASS_REQUIRE': 'force',
-          'DISPLAY': ':0',
-          'XPRS_TEST_PIN': pin,
-        }
-      });
+        'TERM': 'xterm',
+        'SSH_ASKPASS': '${dir.path}/ask.sh',
+        'SSH_ASKPASS_REQUIRE': 'force',
+        'DISPLAY': ':0',
+        'XPRS_TEST_PW': pw,
+      };
+  Future<ProcessResult> ssh(String user, String pw, String cmd) =>
+      Process.run('timeout', ['30', 'ssh', ...args(user), cmd],
+          environment: env(pw));
 
-  test('an enrolled key runs ls; the login name is the callsign, any case',
-      () async {
-    final r = await ssh('ls chat');
-    expect(r.exitCode, 0, reason: r.stderr.toString());
-    expect(r.stdout, contains('radio-club/'));
-    expect(r.stdout, contains('family/'));
-    expect(keys.isOpen(call), isFalse, reason: 'a key alone opens nothing');
+  /// Nothing under [dir] holds [secret], as it is typed or in hex.
+  void nowhere(String nsec) {
+    for (final f in dir.listSync(recursive: true)) {
+      if (f is! File) continue;
+      final b = latin1.decode(f.readAsBytesSync());
+      expect(b, isNot(contains(nsec)), reason: f.path);
+      expect(b, isNot(contains(NostrCrypto.decodeNsec(nsec))), reason: f.path);
+    }
+  }
+
+  test('a callsign logs in with its key; the key is gone with the line and '
+      'was never written', () async {
+    await t.configure(ssh: await freePort());
+    final r = await ssh(me.callsign.toLowerCase(), me.nsec, 'whoami');
+    expect(r.exitCode, 0, reason: '${r.stderr}');
+    expect('${r.stdout}'.trim().toUpperCase(), me.callsign);
+    for (var i = 0; i < 50 && keys.isOpen(me.callsign); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(keys.isOpen(me.callsign), isFalse);
+    nowhere(me.nsec);
+    expect(entered, isEmpty);
   }, skip: !hasSsh);
 
-  test('the password opens the key for the session and closes it after', () async {
-    final r = await ssh('pwd', pin: secret);
-    expect(r.exitCode, 0, reason: r.stderr.toString());
-    expect(r.stdout, contains('/'));
-    expect(keys.isOpen(call), isFalse);
-  }, skip: !hasSsh);
-
-  test('a login that never opens a shell closes the key with the connection',
-      () async {
-    // -N: no session at all, only the login.
-    final p = await Process.start('ssh', [
-      '-N', '-p', '${server.port}', //
-      '-o', 'PubkeyAuthentication=no',
-      '-o', 'PreferredAuthentications=password',
-      '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
-      '-o', 'LogLevel=ERROR', '$call@127.0.0.1',
-    ], environment: {
-      ...Platform.environment,
-      'SSH_ASKPASS': '${dir.path}/askpass.sh',
-      'SSH_ASKPASS_REQUIRE': 'force',
-      'DISPLAY': ':0',
-      'XPRS_TEST_PIN': secret,
-    });
-    await until(() => keys.isOpen(call));
-    p.kill();
-    await p.exitCode;
-    await until(() => !keys.isOpen(call));
-  }, skip: !hasSsh);
-
-  test('a wrong password reads as it does with any sshd, and the owner list keeps others out', () async {
-    // After the earlier success the count is clear; one wrong password.
-    final r = await ssh('pwd', pin: '00000000');
+  test('a password is refused, and what it should be is said', () async {
+    await t.configure(ssh: await freePort());
+    final r = await ssh(me.callsign.toLowerCase(), 'hunter2', 'whoami');
     expect(r.exitCode, 255);
-    // Nothing but the line ssh prints itself.
-    expect((r.stderr as String).trim(),
-        '${call.toLowerCase()}@127.0.0.1: '
-        'Permission denied (publickey,password).');
-    // The refusal took as long as the next try has to wait.
-    final again = await ssh('pwd', pin: secret);
-    expect(again.exitCode, 0, reason: again.stderr.toString());
-    allow = {'X1SOMEONE'};
-    final k = await ssh('pwd');
-    expect(k.exitCode, 255);
-    allow = {};
+    expect('${r.stderr}', contains('private key: nsec1'));
+    expect('${r.stderr}', contains('Permission denied (password).'));
   }, skip: !hasSsh);
+
+  test('a newcomer gets an identity, sees its key once, and is in', () async {
+    // As on a real server: the door opens from the saved settings first, and
+    // the config that says it is for everybody comes after.
+    final port = await freePort();
+    await t.act({'action': 'terminal.ssh', 'on': true, 'port': port});
+    await t.configure(ssh: port, publicSsh: 22);
+    final p = await Process.start('timeout', ['30', 'ssh', '-tt', ...args('brito')],
+        environment: env('never asked'));
+    final out = StringBuffer();
+    p.stdout.listen((b) => out.write(utf8.decode(b, allowMalformed: true)));
+    Future<void> until(String s) async {
+      for (var i = 0; i < 200 && !out.toString().contains(s); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(out.toString(), contains(s));
+    }
+
+    await until('Press Enter once you have saved the key.');
+    final first = out.toString();
+    final nsec = RegExp(r'nsec1[a-z0-9]{58}').firstMatch(first)![0]!;
+    final call = RegExp(r'X1[A-Z0-9]{4}').firstMatch(first)![0]!;
+    expect(NostrKeyGenerator.deriveCallsign(
+        NostrKeyGenerator.derivePublicKey(nsec)!), call);
+    expect(first, contains('shown only this once'));
+    expect(first, contains('ssh ${call.toLowerCase()}@xprs.chat'));
+    expect(entered, isEmpty, reason: 'not in the directory before they are in');
+    expect(keys.isOpen(call), isFalse);
+
+    out.clear();
+    p.stdin.add([13]);
+    await until('Signed in as ${call.toLowerCase()}.');
+    expect(out.toString(), contains('\x1b[3J'), reason: 'off the scrollback');
+    expect(out.toString(), isNot(contains(nsec)));
+    expect(entered.single, contains('f:$call'));
+    expect(entered.single, isNot(contains(nsec)));
+    expect(keys.isOpen(call), isTrue);
+    p.stdin.add('exit\r'.codeUnits);
+    expect(await p.exitCode, 0);
+    for (var i = 0; i < 50 && keys.isOpen(call); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(keys.isOpen(call), isFalse);
+    nowhere(nsec);
+
+    // And back with it.
+    final r = await ssh(call.toLowerCase(), nsec, 'whoami');
+    expect('${r.stdout}'.trim().toUpperCase(), call);
+  }, skip: !hasSsh);
+
+  test('a program that runs a command gets no identity', () async {
+    await t.configure(ssh: await freePort());
+    final r = await ssh('root', 'x', 'uname -a');
+    expect(r.exitCode, 1);
+    expect('${r.stdout}', contains('open a terminal'));
+    expect('${r.stdout}', isNot(contains('nsec1')));
+    expect(entered, isEmpty);
+  }, skip: !hasSsh);
+
+  test('on a phone: only its owner and who they list, and nobody new',
+      () async {
+    final port = await freePort();
+    await t.act({'action': 'terminal.ssh', 'on': true, 'port': port});
+    expect((await ssh('brito', 'x', 'ls')).exitCode, 255);
+    expect((await ssh(me.callsign, me.nsec, 'ls')).exitCode, 255);
+    await t.act({'action': 'terminal.allow', 'callsigns': me.callsign});
+    expect((await ssh(me.callsign, me.nsec, 'ls')).exitCode, 0);
+  }, skip: !hasSsh);
+
+  test('the owner opens SSH, moves the port, closes it', () async {
+    expect(t.state()['ssh'], {
+      'on': false, 'port': 2222, 'open': 0, 'error': '', 'fingerprint': '' //
+    });
+    final a = await freePort(), b = await freePort();
+    expect(await t.act({'action': 'terminal.ssh', 'port': 22}),
+        'a port from 1024 to 65535');
+    expect(await t.act({'action': 'terminal.ssh', 'on': true, 'port': '$a'}),
+        isNull);
+    expect(t.doors.sshPort, a);
+    final fp = t.doors.sshFingerprint;
+    await t.act({'action': 'terminal.ssh', 'port': b});
+    expect(t.doors.sshPort, b);
+    expect(t.doors.sshFingerprint, fp, reason: 'the host key stays');
+    expect(await t.act({'action': 'terminal.allow', 'callsigns': 'X1!!, x'}),
+        'not a callsign');
+    await t.act({'action': 'terminal.ssh', 'on': false});
+    expect(t.doors.sshPort, 0);
+  });
+
+  test('a port in use is said, and opens once it is free', () async {
+    final busy = await ServerSocket.bind(InternetAddress.anyIPv6, 0);
+    final port = busy.port;
+    final why =
+        await t.act({'action': 'terminal.ssh', 'on': true, 'port': port});
+    expect(why, isNotEmpty);
+    expect((t.state()['ssh'] as Map)['error'], why);
+    await busy.close();
+    await t.apply();
+    expect(t.doors.sshPort, port);
+    expect((t.state()['ssh'] as Map)['error'], '');
+  });
+
+  test('keys locked under a password, from before, are deleted', () async {
+    final d = Directory('${dir.path}/t')..createSync();
+    for (final n in ['keys.zx', 'pepper']) {
+      File('${d.path}/$n').writeAsStringSync('x');
+    }
+    await t.apply();
+    expect(d.listSync(), isEmpty);
+  });
 }

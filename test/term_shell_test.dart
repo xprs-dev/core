@@ -109,7 +109,7 @@ void main() {
     expect(await run('ls *.txt'), 'notes.txt\n');
     expect(await run('ls ?amily'), contains('family/'));
     expect(await run('ls [f]*'), contains('family/'));
-    expect(await run('ls [!fr]*'), contains('Big Room/'));
+    expect(await run('ls [!fr]*'), contains("'Big Room'/"));
     expect(await run('ls zz*'), contains("cannot access 'zz*'"));
   });
 
@@ -140,7 +140,7 @@ void main() {
     expect(c!.options, ['chat/radio-club/', 'chat/radio-net/']);
     await run('cd chat');
     c = await sh.completeAt('cd B', 4);
-    expect(c!.options, [r'Big\ Room/']);
+    expect(c!.options, ["'Big Room'/"]);
     // cd offers folders only, ls offers files too.
     c = await sh.completeAt('cd n', 4);
     expect(c!.options, isEmpty);
@@ -229,11 +229,56 @@ void main() {
   test('words: quotes and backslashes as in sh', () {
     expect(TermShell.words(r'''ls "a b" 'c d' e\ f g'''),
         ['ls', 'a b', 'c d', 'e f', 'g']);
-    expect(TermShell.escape('Big Room'), r'Big\ Room');
+    for (final n in ['plain', 'Big Room', "Anna's", 'a "b"', "it's \\ \"x\"", 'x*']) {
+      expect(TermShell.words(TermShell.quote(n)), [n], reason: TermShell.quote(n));
+    }
+    expect(TermShell.quote('Big Room'), "'Big Room'");
+    expect(TermShell.quote("Anna's room"), '"Anna\'s room"');
+  });
+
+  test('Tab writes a name with spaces in quotes, also half typed ones', () async {
+    final names = _Names({
+      '': ['Global chat', 'Global news', 'Regional chat', "Anna's room"],
+      'Regional chat': ['Two words'],
+    });
+    final o = StringBuffer();
+    final t = TermShell(user: 'X1AAAA', host: 'X3', tree: names, out: o.write, exit: () {});
+    t.line.start();
+    Future<String> tab(String typed) async {
+      t.line.feed(Uint8List.fromList('\x15$typed\t'.codeUnits));
+      for (var i = 0; i < 10; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      return t.line.line;
+    }
+
+    expect(await tab('cd reg'), "cd 'Regional chat'/");
+    expect(await tab("cd 'Reg"), "cd 'Regional chat'/");
+    expect(await tab('cd "Regional c'), "cd 'Regional chat'/");
+    expect(await tab(r'cd Regional\ c'), "cd 'Regional chat'/");
+    expect(await tab("cd 'Regional chat'/t"), "cd 'Regional chat'/'Two words'/");
+    expect(await tab('cd an'), 'cd "Anna\'s room"/');
+    expect(await tab('cd glo'), "cd 'Global ", reason: 'as far as they agree');
+    expect(await tab("cd 'Global n"), "cd 'Global news'/");
+    o.clear();
+    await t.run('ls');
+    expect('$o', allOf(contains("'Global chat'/"), contains('"Anna\'s room"/')));
+    await t.run("cd 'Regional chat'/'Two words'/");
+    expect(t.path, '/Regional chat/Two words');
   });
 
   test('columns lay out across the width', () {
     final s = TermLine.columns(['a', 'bb', 'ccc', 'dddd'], 40);
     expect(s.split('\r\n').where((l) => l.isNotEmpty).length, 1);
   });
+}
+
+class _Names implements TermTree {
+  _Names(this.of);
+  final Map<String, List<String>> of;
+  @override
+  Future<List<TermEntry>?> list(List<String> path) async {
+    if (path.isNotEmpty && !(of[path.sublist(0, path.length - 1).join('/')] ?? const []).contains(path.last)) return null;
+    return [for (final n in of[path.join('/')] ?? const <String>[]) TermEntry(n, dir: true)];
+  }
 }

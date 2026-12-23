@@ -41,6 +41,7 @@ import 'xprs_group_chain.dart' show xprsIsFounding;
 import 'xprs_packet.dart';
 import 'xprs_parts.dart';
 import 'xprs_presence.dart';
+import 'xprs_sealed_command.dart';
 import 'xprs_sig.dart';
 import 'xprs_vocab.dart';
 import '../../profile/device_identity.dart';
@@ -660,7 +661,7 @@ class XprsArchive {
   }) {
     debugOnAdmit?.call(p);
     if (_db == null) return;
-    if (kXprsNeverArchived.contains(p.type)) return;
+    if (kXprsNeverArchived.contains(p.type) || xprsIsSealedCommand(p)) return;
     if ((p['f'] ?? '').trim().isEmpty) return;
     // While the thread has a batch (the once-only index build is seconds),
     // more is held rather than dropped.

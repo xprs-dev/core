@@ -1,5 +1,5 @@
 /*
- * What a terminal door hands around: one client connection (SSH, Telnet)
+ * What a terminal door hands around: one client connection (SSH)
  * as the listener sees it, and one text session as the shell sees it.
  */
 import 'dart:async';
@@ -26,6 +26,8 @@ abstract interface class DoorConnection {
 
 /// One terminal, whatever carried it.
 abstract interface class TextSession {
+  /// The kind of terminal on the other end (`xterm`); empty: a program.
+  String get term;
   int get cols;
   Stream<Uint8List> get input;
   Stream<void> get resized;

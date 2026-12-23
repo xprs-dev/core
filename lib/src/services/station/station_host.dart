@@ -325,15 +325,8 @@ class StationHost {
     XprsGroups.instance.keyResolver = (c) => heard?.call(c) ?? stationKeyFor(c);
     applyMesh(a.settings);
     a.onSettings = applyMesh;
-    // The terminal doors (SSH and Telnet, app/docs/plan-ssh.md), as the
-    // owner set them.
-    a.terminal = (call, body, peer) => XprsTerminal.instance.serve(call, body,
-        peer: peer,
-        keyOf: stationKeyFor,
-        host: a.addresses?.call().urls.map((u) => Uri.tryParse(u)?.host ?? '')
-                .where((h) => h.isNotEmpty).firstOrNull ?? '');
+    // The SSH door (app/docs/plan-ssh.md), as the owner set it.
     unawaited(XprsTerminal.instance.apply());
-    XprsTerminal.instance.listen();
     final mirror = XprsGroupMirror.instance;
     mirror.store = a.store;
     mirror.selfCallsign = selfCall;

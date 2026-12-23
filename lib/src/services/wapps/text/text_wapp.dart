@@ -1,0 +1,40 @@
+/*
+ * A wapp running for a screen made of text. The engine is the host's (a
+ * server runs WebAssembly its own way, the app another); the text screen
+ * ([WappText]) only needs what passes between a wapp and any screen: its
+ * declared screens, the messages it sends to them, the commands it takes back
+ * (apps/wapps.md 5).
+ */
+import '../geoui/geoui_ast.dart';
+
+abstract class TextWapp {
+  /// The folder it is in: `chat`.
+  String get name;
+  String get title;
+
+  /// Every screen block it declares.
+  List<GeoUiBlock> get screens;
+
+  /// The commands it has in a terminal (`$: command`), which it runs itself
+  /// (apps/sdk/wapp_cli.h).
+  List<GeoUiBlock> get commands;
+
+  /// A label of its own (`@screen.chat`) in words.
+  String words(String label);
+
+  /// What it sends to its screen (`ui.*`, `notify`), as it sends it.
+  void Function(Map<String, dynamic> msg)? onMessage;
+
+  /// A command from the person; taken before this returns.
+  void send(Map<String, dynamic> command);
+
+  void close();
+}
+
+/// A wapp a host offers in its terminal, opened when somebody goes in.
+class TextWappOffer {
+  const TextWappOffer(this.name, this.info, this.open);
+  final String name;
+  final String info;
+  final Future<TextWapp> Function() open;
+}

@@ -17,7 +17,8 @@ class SshServer {
   final DoorListener _listener;
 
   SshServer._(SshDoor door, SimpleKeyPair hostKey, this.hostPublic)
-      : _listener = DoorListener((send, hangUp) => SshConnection(
+      : _listener = DoorListener((send, hangUp, peer) => SshConnection(
+            peer: peer,
             hostKey: hostKey,
             hostPublic: hostPublic,
             door: door,

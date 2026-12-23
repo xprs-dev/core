@@ -115,6 +115,18 @@ class XprsSendOutcome {
       XprsSendOutcome(form: '', id: '', parts: 0);
 }
 
+/// Somebody other than the owner of this device who says something here: a
+/// person logged in from a terminal (app/docs/plan-ssh.md). What they say is
+/// composed exactly as the owner's is, under their name and signed with their
+/// key, and handed to [air] instead of to the publisher: the owner's outbox,
+/// held messages, bridges and shared files are not theirs.
+class XprsAuthor {
+  const XprsAuthor({required this.call, required this.key, required this.air});
+  final String call;
+  final BigInt key;
+  final void Function(List<String> wires) air;
+}
+
 class XprsSend {
   XprsSend._();
   static final XprsSend instance = XprsSend._();
@@ -210,7 +222,7 @@ class XprsSend {
     // Not simply the active callsign: a conversation keeps the callsign it
     // began under (XprsSelf), so somebody who wrote to EA/CT1ABC is answered
     // as EA/CT1ABC after the operator has made CT1ABC active again.
-    final self = XprsSelf.instance.forPeer(dest);
+    final self = _selfFor(dest);
     final original = editOf.trim().toLowerCase();
     // An answer to an e-mail names the mail it answers, by the name mail has
     // for it (`Message-ID`), which goes into the mail and never on the air.
@@ -233,7 +245,14 @@ class XprsSend {
       refused++;
       return XprsSendOutcome.malformed;
     }
-    XprsSelf.instance.noteOutbound(dest, self);
+    if (_as == null) {
+      XprsSelf.instance.noteOutbound(dest, self);
+    } else if (xprsKindOf(dest) == XprsKind.foreign) {
+      // Another network is reached over the owner's own account there.
+      refused++;
+      return const XprsSendOutcome(
+          form: '', id: '', parts: 0, refusal: XprsSealRefusal.foreignNetwork);
+    }
 
     // An e-mail address (XPRS.md 3.2, 9.11.5; docs/plan-email.md "Send"):
     // the words become a mail this device keeps as files, and the gateway
@@ -282,17 +301,19 @@ class XprsSend {
         // read that way it refused every request to a group whose acts this
         // device had never fetched (Join test B, 2026-12-14).
         if (XprsGroups.instance.rosterOf(dest).verified &&
-            XprsPublisher.instance.mayAir(head)) {
+            _mayAir(head)) {
           refused++;
           return XprsSendOutcome.malformed; // already a member
         }
         final built = xprsBuildWithFile(
-            head: head, lift: lift, text: body, private: false);
+            head: head, lift: lift, text: body, private: false,
+            signingKey: _as?.key);
         if (!built.ok) {
           refused++;
           return XprsSendOutcome(
               form: '', id: '', parts: 0, refusal: built.refusal);
         }
+        if (_saidAs(built) case final said?) return said;
         final id = xprsIdentifier(built.rejoined ?? built.packets.first);
         for (final part in built.packets) {
           unawaited(XprsPublisher.instance
@@ -301,7 +322,7 @@ class XprsSend {
         sent++;
         return XprsSendOutcome(form: 'm', id: id, parts: built.packets.length);
       }
-      if (!XprsPublisher.instance.mayAir(head)) {
+      if (!_mayAir(head)) {
         refused++;
         return const XprsSendOutcome(
             form: '', id: '', parts: 0, refusal: XprsSealRefusal.notMember);
@@ -317,11 +338,13 @@ class XprsSend {
               text: body,
               private: true,
               recipientKeyHex: read ?? '',
+              signingKey: _as?.key,
             );
       if (gb != null && !gb.ok) {
         refused++;
         if (gb.refusal == XprsSealRefusal.noRecipientKey &&
             holdForKey &&
+            _as == null &&
             original.isEmpty) {
           refused--;
           final held = XprsKeyWait.instance.hold(dest, text, replyTo: parent);
@@ -330,11 +353,14 @@ class XprsSend {
         return XprsSendOutcome(form: '', id: '', parts: 0, refusal: gb.refusal);
       }
       final built = gb ??
-          xprsBuildWithFile(head: head, lift: lift, text: body, private: false);
+          xprsBuildWithFile(
+              head: head, lift: lift, text: body, private: false,
+              signingKey: _as?.key);
       if (!built.ok) {
         refused++;
         return XprsSendOutcome(form: '', id: '', parts: 0, refusal: built.refusal);
       }
+      if (_saidAs(built) case final said?) return said;
       final id = xprsIdentifier(built.rejoined ?? built.packets.first);
       for (final part in built.packets) {
         unawaited(XprsPublisher.instance.publishWire(part.encode()));
@@ -406,12 +432,13 @@ class XprsSend {
       recipientKeyHex: private
           ? (RnsService.instance.pubkeyForCallsign(dest) ?? '')
           : null,
+      signingKey: _as?.key,
     );
 
     if (!built.ok) {
       refused++;
       if (built.refusal == XprsSealRefusal.noRecipientKey) {
-        if (holdForKey && original.isEmpty) {
+        if (holdForKey && _as == null && original.isEmpty) {
           // Not a refusal after all: it waits, and the wait looks for the key
           // (the station's own q:identity and the archivers, XprsKeyWait).
           refused--;
@@ -428,6 +455,8 @@ class XprsSend {
       return XprsSendOutcome(
           form: '', id: '', parts: 0, refusal: built.refusal);
     }
+
+    if (_saidAs(built) case final said?) return said;
 
     // The identifier of the whole message. When the body was split, that is
     // the packet the parts reassemble into — the value the RECEIVER derives,
@@ -459,13 +488,13 @@ class XprsSend {
   XprsSendOutcome withdraw(String to, String id) {
     // A message still waiting for its key never left: taking it back is
     // dropping it from the outbox, and there is nothing to say on the air.
-    if (XprsKeyWait.instance.release(id)) {
+    if (_as == null && XprsKeyWait.instance.release(id)) {
       return XprsSendOutcome(form: 'm', id: id.trim().toLowerCase(), parts: 0);
     }
     final dest = xprsDestOf(to);
     // The same name the conversation uses, or a withdrawal would come from a
     // different callsign than the message it withdraws (XPRS.md 7.8).
-    final self = XprsSelf.instance.forPeer(dest);
+    final self = _selfFor(dest);
     final target = id.trim().toLowerCase();
     if (self.isEmpty || dest.isEmpty || !_isId(target)) {
       refused++;
@@ -479,17 +508,52 @@ class XprsSend {
       refused++;
       return XprsSendOutcome.malformed;
     }
-    final built = xprsBuildDirect(head: head, text: '', private: false);
+    final built = xprsBuildDirect(
+        head: head, text: '', private: false, signingKey: _as?.key);
     if (!built.ok) {
       refused++;
       return XprsSendOutcome(
           form: '', id: '', parts: 0, refusal: built.refusal);
     }
+    if (_saidAs(built) case final said?) return said;
     final wid = xprsIdentifier(built.packets.first);
     if (XprsLxmfBridge.isLx(dest)) return _toLxmf(dest, built, wid);
     unawaited(airDirect(built.packets, dest: dest, id: wid));
     sent++;
     return XprsSendOutcome(form: 'm', id: wid, parts: 1);
+  }
+
+  /// Who is speaking, while [post] composes (it is synchronous): null is the
+  /// owner of this device.
+  XprsAuthor? _as;
+
+  String _selfFor(String dest) =>
+      _as?.call ??
+      (dest.isNotEmpty
+          ? XprsSelf.instance.forPeer(dest)
+          : (ProfileService.instance.activeProfile?.wireCallsign ?? '')
+              .trim()
+              .toUpperCase());
+
+  bool _mayAir(XprsPacket head) {
+    final who = _as;
+    if (who == null) return XprsPublisher.instance.mayAir(head);
+    final g = (head['d'] ?? '').trim().toUpperCase();
+    return !g.startsWith('X5') ||
+        XprsGroups.instance.mayPostNow(g, who.call,
+            haveKey: XprsGroups.instance.keyResolver?.call(g) != null);
+  }
+
+  /// [built] said by [_as]: their door takes it, and nothing of the owner's.
+  XprsSendOutcome? _saidAs(XprsBodyResult built) {
+    final who = _as;
+    if (who == null) return null;
+    who.air([for (final p in built.packets) p.encode()]);
+    sent++;
+    return XprsSendOutcome(
+        form: built.privacy == XprsPrivacy.sealed ? 'x' : 'm',
+        id: xprsIdentifier(built.rejoined ?? built.packets.first),
+        parts: built.packets.length);
   }
 
   /// A §5 identifier: six lowercase hex characters.
@@ -523,9 +587,7 @@ class XprsSend {
   /// No custody copy and no outbox row; see [airBroadcast] for why.
   XprsSendOutcome broadcast(String text,
       {String scope = 'local', String replyTo = ''}) {
-    final self = (ProfileService.instance.activeProfile?.wireCallsign ?? '')
-        .trim()
-        .toUpperCase();
+    final self = _selfFor('');
     if (self.isEmpty || text.trim().isEmpty) {
       refused++;
       return XprsSendOutcome.malformed;
@@ -567,7 +629,8 @@ class XprsSend {
     // The same plain path a 1:1 gets — §9.1 signing, §6.6 splitting at spaces
     // with the signature over the reassembled packet (§9.1.1) — minus the seal
     // it cannot have.
-    final built = xprsBuildDirect(head: h, text: lift.text, private: false);
+    final built = xprsBuildDirect(
+        head: h, text: lift.text, private: false, signingKey: _as?.key);
     if (!built.ok) {
       refused++;
       LogService.instance
@@ -575,6 +638,8 @@ class XprsSend {
       return XprsSendOutcome(
           form: '', id: '', parts: 0, refusal: built.refusal);
     }
+
+    if (_saidAs(built) case final said?) return said;
 
     final id = xprsIdentifier(built.rejoined ?? built.packets.first);
     unawaited(airBroadcast(built.packets, id: id));
@@ -622,7 +687,37 @@ class XprsSend {
     bool holdForKey = false,
     bool joinRequest = false,
     String kind = '',
+    XprsAuthor? as,
   }) {
+    _as = as;
+    try {
+      return _post(
+          to: to, scope: scope, text: text, replyTo: replyTo, react: react,
+          editOf: editOf, withdraw: withdraw, private: private,
+          holdForKey: holdForKey, joinRequest: joinRequest, kind: kind);
+    } finally {
+      _as = null;
+    }
+  }
+
+  XprsSendOutcome _post({
+    required String to,
+    required String scope,
+    required String text,
+    required String replyTo,
+    required String react,
+    required String editOf,
+    required String withdraw,
+    required bool private,
+    required bool holdForKey,
+    required bool joinRequest,
+    required String kind,
+  }) {
+    if (kind == 'status' && _as != null) {
+      // The feed is composed by the publisher, as the owner.
+      refused++;
+      return XprsSendOutcome.malformed;
+    }
     if (kind == 'status' && react.isEmpty) {
       return _status(text, replyTo, editOf, withdraw);
     }
@@ -660,7 +755,7 @@ class XprsSend {
       // A group post still waiting for its key never left either: dropped
       // from the outbox, nothing aired. It aired a withdrawal of a message
       // nobody had (TANK2, 2026-12-14).
-      if (XprsKeyWait.instance.release(gone)) {
+      if (_as == null && XprsKeyWait.instance.release(gone)) {
         return XprsSendOutcome(form: 'm', id: gone, parts: 0);
       }
       if (!_isId(gone)) {
@@ -739,11 +834,7 @@ class XprsSend {
 
   XprsSendOutcome _plain(String type, String dest, String reach,
       Map<String, String?> extra, String text) {
-    final self = dest.isNotEmpty
-        ? XprsSelf.instance.forPeer(dest)
-        : (ProfileService.instance.activeProfile?.wireCallsign ?? '')
-            .trim()
-            .toUpperCase();
+    final self = _selfFor(dest);
     if (self.isEmpty || (dest.isEmpty && !scopeOk(reach))) {
       refused++;
       return XprsSendOutcome.malformed;
@@ -758,7 +849,7 @@ class XprsSend {
       refused++;
       return XprsSendOutcome.malformed;
     }
-    if (!XprsPublisher.instance.mayAir(head)) {
+    if (!_mayAir(head)) {
       refused++;
       return const XprsSendOutcome(
           form: '', id: '', parts: 0, refusal: XprsSealRefusal.notMember);
@@ -766,12 +857,14 @@ class XprsSend {
     final lift = xprsLiftFile(text);
     head = xprsLiftOntoHead(head, lift);
     final built = xprsBuildDirect(
-        head: head, text: lift.found ? lift.text : text, private: false);
+        head: head, text: lift.found ? lift.text : text, private: false,
+        signingKey: _as?.key);
     if (!built.ok) {
       refused++;
       return XprsSendOutcome(
           form: '', id: '', parts: 0, refusal: built.refusal);
     }
+    if (_saidAs(built) case final said?) return said;
     final id = xprsIdentifier(built.rejoined ?? built.packets.first);
     if (XprsLxmfBridge.isLx(dest)) return _toLxmf(dest, built, id);
     for (final part in built.packets) {
