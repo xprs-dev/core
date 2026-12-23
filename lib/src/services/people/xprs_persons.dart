@@ -87,7 +87,9 @@ class XprsPerson {
   /// from (the station's, as for its web page). Whoever reads them contacts
   /// nobody. The words alone when there is no link, or the page says nothing
   /// in time.
-  Future<String> compose(String words) async {
+  /// To one person ([to]) the words are sealed, and a picture that would leave
+  /// no room for the link whole stays out.
+  Future<String> compose(String words, {String? to}) async {
     final url = xprsFirstUrl(words);
     final card = _api?.linkCard;
     if (url == null || card == null || words.contains('file:')) return words;
@@ -96,7 +98,12 @@ class XprsPerson {
       if (c['ok'] != true) return words;
       final out = xprsWithCard(words, '${c['line'] ?? ''}');
       final pic = MediaRef.parse('${c['file'] ?? ''}');
-      if (pic == null) return out;
+      if (pic == null ||
+          (to != null &&
+              !xprsSealedKeepsWords(out,
+                  from: call, to: to, file: pic.token.substring(5)))) {
+        return out;
+      }
       // The station holds the picture: others find it there.
       _api?.fileKept?.call(pic.sha256Hex);
       return '$out ${pic.token}';

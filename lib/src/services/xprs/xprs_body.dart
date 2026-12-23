@@ -239,13 +239,7 @@ XprsBodyResult _sealed(
   // per part leaves room for one each, so the section 9.1 default -- "a station
   // signs by default" -- applies, and every part stays verifiable on its own by
   // any station that hears it.
-  final probe = head
-      .with_('n', '9/9')
-      .with_('sig', 'x' * 60)
-      .with_('x', 'x' * _b64Len(_sealOverhead));
-  final room = XprsPacket.maxBytes - probe.byteLength;
-  // Undo base64's 4/3 expansion to get the plaintext each part may carry.
-  final capacity = (room * 3) ~/ 4;
+  final capacity = _sealedCapacity(head);
   if (capacity <= 0) {
     return const XprsBodyResult.refused(XprsSealRefusal.tooLong);
   }
@@ -279,6 +273,44 @@ XprsBodyResult _sealed(
   return XprsBodyResult.ok(out, XprsPrivacy.sealed, rejoined: joined);
 }
 
+/// The plaintext one sealed part under [head] may carry, in bytes.
+int _sealedCapacity(XprsPacket head) {
+  final probe = head
+      .with_('n', '9/9')
+      .with_('sig', 'x' * 60)
+      .with_('x', 'x' * _b64Len(_sealOverhead));
+  // Undo base64's 4/3 expansion.
+  return ((XprsPacket.maxBytes - probe.byteLength) * 3) ~/ 4;
+}
+
+/// Whether [text], sealed to [to] from [from], keeps every word whole. A part
+/// ends at a space, so a word longer than one part (a web address) is cut and
+/// arrives broken; and every part repeats the envelope (XPRS.md 7.6), so a
+/// `file:` value ([file], with its `size:`) takes most of the room. Whoever
+/// adds a picture nobody asked for (a link card) asks this first.
+bool xprsSealedKeepsWords(String text,
+    {required String from, required String to, String? file}) {
+  final XprsPacket head;
+  try {
+    head = XprsPacket.of({
+      't': 'message',
+      'f': from,
+      'd': to,
+      'ts': '2026-01-01_00:00:00',
+      'file': file,
+      'size': file == null ? null : '999999',
+    });
+  } on ArgumentError {
+    return false;
+  }
+  // Short enough for one packet: nothing is cut.
+  final whole = head.with_('sig', 'x' * 60).with_(
+      'x', 'x' * _b64Len(_sealOverhead + utf8.encode(text).length));
+  if (whole.fits) return true;
+  final room = _sealedCapacity(head);
+  return text.split(' ').every((w) => utf8.encode(w).length <= room);
+}
+
 int _b64Len(int bytes) => ((bytes + 2) ~/ 3) * 4;
 
 /// Split [text] into pieces of at most [capacity] BYTES, at spaces only.
@@ -295,6 +327,11 @@ List<String> xprsChunkAtSpaces(String text, int capacity) {
   var current = StringBuffer();
   for (final word in text.split(' ')) {
     var w = word;
+    // What came before a word that has to be cut goes before its pieces.
+    if (current.isNotEmpty && utf8.encode(w).length > capacity) {
+      chunks.add(current.toString());
+      current = StringBuffer();
+    }
     while (utf8.encode(w).length > capacity) {
       // The budget is BYTES; `substring` counts UTF-16 units. Cutting by
       // units over-cut a word with emoji in it and could sever a surrogate

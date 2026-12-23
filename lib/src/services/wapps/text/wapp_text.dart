@@ -79,7 +79,8 @@ class WappText {
 
   /// What the person says, as it is sent: the host adds the summary of a link,
   /// as the writing box on a phone does.
-  final Future<String> Function(String words)? compose;
+  /// [to] is the one person they are for, null in a room.
+  final Future<String> Function(String words, {String? to})? compose;
 
   String? _rooms;
   final Map<String, GeoUiBlock> _fieldAt = {};
@@ -600,7 +601,7 @@ class WappText {
     if (xprsFirstUrl(words) != null) {
       _note('Reading the page behind the link');
     }
-    return f(words);
+    return f(words, to: _open.isEmpty || _open.startsWith('#') ? null : _open);
   }
 
   static final RegExp _breaks = RegExp('[\u2028\u2029]');
@@ -697,7 +698,9 @@ class WappText {
           !await _yes(_w(c.getString('confirm-label')))) {
         return;
       }
-      return _runs(cmd, c.getBool('says') == true ? await _composed(rest) : rest);
+      return _runs(cmd, c.getBool('says') == true && c.getBool('plain') != true
+          ? await _composed(rest)
+          : rest);
     }
     if (cmd == 'answer') {
       return _prompts.isEmpty ? sh.tell('No question is waiting.') : null;
