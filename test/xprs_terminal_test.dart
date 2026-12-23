@@ -332,6 +332,34 @@ void main() {
     }
   });
 
+  test('an archive that gave no link is tried again by itself, then no more',
+      () async {
+    final p = newPerson();
+    final hub = Machine('${dir.path}/h', 'X3N5K5');
+    await hub.t.configure(ssh: await freePort(), telnet: 0);
+    var away = true, tries = 0;
+    final phone = Machine('${dir.path}/p', 'X3PHNE',
+        person: p,
+        visit: visits(p.call, p.npub, () => [hub], away: (_) {
+          tries++;
+          return away;
+        }));
+    phone.t.retryFirst = const Duration(milliseconds: 50);
+    await acting(phone)
+        .act({'action': 'terminal.me', 'on': true, 'password': 'long enough 1'});
+    expect(me(phone)['ready'], isFalse);
+    away = false;
+    for (var i = 0; i < 50 && me(phone)['ready'] != true; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(me(phone)['ready'], isTrue);
+    await phone.t.settled;
+    final n = tries;
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(tries, n, reason: 'nothing left to wait for');
+    await hub.t.doors.close();
+  });
+
   test('nobody named, or none that takes it: the archive behind xprs.chat',
       () async {
     final p = newPerson();

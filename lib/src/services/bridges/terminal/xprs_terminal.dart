@@ -298,8 +298,30 @@ class XprsTerminal {
       LogService.instance.add('terminal: access not in step: $e');
     }).whenComplete(() {
       _working = false;
+      _again();
       revision.value++;
     });
+  }
+
+  /// An archive that was heard but gave no link tells nobody when it could:
+  /// it is tried again after [retryFirst], then after twice as long each
+  /// time, up to [retryMost]. Only while one is waited for; nothing runs
+  /// otherwise.
+  Duration retryFirst = const Duration(minutes: 1);
+  static const Duration retryMost = Duration(hours: 1);
+  Timer? _retry;
+  Duration? _pause;
+
+  void _again() {
+    _retry?.cancel();
+    _retry = null;
+    if (!_why.containsValue('away')) {
+      _pause = null;
+      return;
+    }
+    final p = _pause == null ? retryFirst : _pause! * 2;
+    _pause = p > retryMost ? retryMost : p;
+    _retry = Timer(_pause!, () => unawaited(sync()));
   }
 
   /// A round is going on; a page says so until it is over.
@@ -579,6 +601,7 @@ class XprsTerminal {
     final sealed = on ? await _seal(p.nsec, password) : null;
     final before = await _load(p.call);
     _why.clear();
+    _pause = null;
     await _save(p.call, {
       'on': on,
       if (on) 'ts': DateTime.now().millisecondsSinceEpoch,
