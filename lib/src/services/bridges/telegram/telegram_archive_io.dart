@@ -35,6 +35,8 @@ import 'package:reticulum/reticulum.dart'
 import 'package:zx/zx.dart';
 import 'package:zx/zxdb.dart';
 
+import '../../../storage/store_db.dart'
+    show storeBlockCacheBytes, storeRunMemoryBytes, storeTxnMemoryBytes;
 import '../../../storage/store_worker.dart';
 import '../../../util/digest_sink.dart';
 import '../../log_service.dart';
@@ -639,8 +641,20 @@ class _ArchiveWriter implements StoreWorkerTarget {
           create: true,
           systemTables: true,
           scryptLog2N: 1,
+          // 'fast', and the small limits every store here has: zx's default,
+          // 'max', codes every picture and video again with its strongest
+          // compressor at each compaction, 2 s of CPU a megabyte on a
+          // desktop and nothing gained (performance.md 8.47).
           options: ZxDbStoreOptions(
-              signer: parseSecretKey(arg as String), scryptLog2N: 1));
+              signer: parseSecretKey(arg as String),
+              scryptLog2N: 1,
+              compression: 'fast',
+              pageCacheBytes: 4 << 20,
+              blockCacheBytes: storeBlockCacheBytes,
+              txnMemoryBytes: storeTxnMemoryBytes,
+              lsmMemBytes: storeRunMemoryBytes,
+              threads: 1,
+              memoryLimit: 32 << 20));
       for (final q in TelegramArchive._schema) {
         db.execute(q);
       }

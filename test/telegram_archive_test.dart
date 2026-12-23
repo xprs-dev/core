@@ -50,6 +50,20 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test('a compaction does not compress the pictures again', () async {
+    // zx's strongest compressor took ten seconds of CPU a megabyte here, on
+    // a desktop: a phone had a core busy for hours (performance.md 8.47).
+    final film = noise(4 << 20, 11);
+    await a.keep(
+        tg: 'document.9', ext: 'mp4', name: 'film.mp4', mime: 'video/mp4',
+        path: 'Hams/film.mp4', source: parts(film));
+    final sw = Stopwatch()..start();
+    await a.clear(messages: true); // compacts; the file stays
+    expect(sw.elapsed, lessThan(const Duration(seconds: 5)));
+    final sha = base64Url.encode(crypto.sha256.convert(film).bytes).replaceAll('=', '');
+    expect(a.readRange(sha, 0, film.length), film);
+  });
+
   test('a file streams in, is kept once by its hash, and reads back', () async {
     final film = noise(1300 * 1024 + 17, 7); // six pieces, the last short
     final t = await a.keep(
