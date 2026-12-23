@@ -60,6 +60,7 @@ class XprsPerson {
 
   /// Somebody wrote to them while nothing here shows it ([onEvent] is null).
   void Function(String from)? onMail;
+  final Set<String> _told = {};
 
   /// Why something they said did not go out.
   void Function(String why)? onNotice;
@@ -312,7 +313,11 @@ class XprsPerson {
       return;
     }
     if (mine && !replay) return; // their wapp drew it as it was said
-    if (onEvent == null && !mine && !replay && !p.has('edit') && !p.has('remove')) onMail?.call(from);
+    if (onEvent == null && !mine && !replay && !p.has('edit') && !p.has('remove')) {
+      // Heard once more, over another lane: told once.
+      if (_told.length > 200) _told.clear();
+      if (_told.add(xprsIdentifier(whole))) onMail?.call(from);
+    }
     onEvent?.call('xprs.message', {
       'id': xprsIdentifier(whole),
       'type': 'message',
