@@ -198,7 +198,9 @@ class WappText {
         if (!_working) _line('* ${_safeWords(f('title'))}: type answer');
       case 'notify':
         final from = f('from'), body = _short(_safeWords(f('body')), 160);
-        // Somebody wrote to the person, or named them, somewhere else.
+        // Somebody wrote to the person, or named them, somewhere else: what is
+        // said in the room they are in is on the screen already.
+        if (from.isNotEmpty && f('title') == from && from == _open) return;
         _line(from.isEmpty
             ? '* $body'
             : f('title') == from
@@ -747,7 +749,8 @@ class WappText {
   Map<String, GeoUiBlock> _actions() {
     final out = <String, GeoUiBlock>{};
     void walk(GeoUiBlock b) {
-      if (b.keyword == 'action' && b.name != null && _values['${b.name}__hidden'] != true) {
+      // `"terminal": false`: a button that has a command of its own here.
+      if (b.keyword == 'action' && b.name != null && b.getBool('terminal') != false && _values['${b.name}__hidden'] != true) {
         // `rooms_newgroup` is `newgroup` to a person.
         final n = b.name!;
         out[_rooms != null && n.startsWith('${_rooms}_') ? n.substring(_rooms!.length + 1) : n] = b;

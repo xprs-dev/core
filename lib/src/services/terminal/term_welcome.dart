@@ -108,12 +108,12 @@ class TermWelcome {
         for (final (c, what) in [
           if (first.isNotEmpty) ('cd $first', 'start talking'),
           ('groups', 'show the most active groups'),
-          ('msg anna hi', 'write to one person'),
+          ('msg CALLSIGN hello', 'write to one person'),
           ('ls', 'show what is here'),
           ('cd settings', 'choose your name'),
           ('help', 'show all commands'),
         ])
-          '   ${_p(TermShell.green, c.padRight(13))}$what',
+          '   ${_p(TermShell.green, c.padRight(20))}$what',
         '',
         ' The ${_p(TermShell.yellow, 'Tab')} key completes names for you.',
         '',

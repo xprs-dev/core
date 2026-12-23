@@ -473,7 +473,7 @@ class TermShell {
     part(talk == null ? 'Here' : 'Commands here', extraHelp);
     part('Settings', const {
       'cat': 'cat /settings/name shows the value.',
-      'set': 'set /settings/name Anna changes the value.',
+      'set': 'set /settings/name NewName changes the value.',
     });
     part('Other commands', const {
       'clear': 'clears the screen.',
@@ -548,7 +548,7 @@ class TermShell {
   /// `set name Max Mustermann`; without a value it is asked for.
   Future<void> _set(List<String> args) async {
     final t = tree;
-    if (args.isEmpty) return bad('set: Please name a setting. Example: set name Max');
+    if (args.isEmpty) return bad('set: Please name a setting. Example: set name NewName');
     final path = await _asNamed(resolve(args.first));
     final was = t is TermFiles ? await (t as TermFiles).readFile(path) : null;
     if (was == null) return bad('set: ${args.first}: No such file');
