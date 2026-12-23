@@ -73,6 +73,43 @@ class ProfileService {
   /// still triggers a rebuild.
   final Observable<int> revision = Observable<int>(0);
 
+  /// Set by a host that can start again (the app on a phone or a desktop):
+  /// changing profile then waits for the next start ([nextProfileId]).
+  ///
+  /// The services open the profile's stores and its Reticulum identity once,
+  /// when they come up (architecture.md, "The device and its people"). A
+  /// change under a running core left all of them on the old profile while
+  /// everything signed with the new one: a mail's picture was looked for in
+  /// the wrong store, and the new callsign was announced from the old
+  /// profile's address (2026-12-22). False (the server, the web, tests):
+  /// the change is made at once, as before.
+  bool changeNeedsRestart = false;
+
+  /// The profile the next start opens, when it is not the one in use: the
+  /// host restarts as soon as the flow that chose it is done. Null when there
+  /// is nothing to restart for.
+  String? get nextProfileId => _nextId;
+  String? _nextId;
+
+  /// The profile in use, deleted, until the restart that leaves it: the
+  /// services still answer as it.
+  IwiProfile? _leaving;
+
+  /// Make [id] the profile in use, or the one the next start opens. True
+  /// when it is in use now.
+  bool _choose(String? id) {
+    if (changeNeedsRestart &&
+        _activeId != null &&
+        id != null &&
+        (id != _activeId || _leaving != null)) {
+      _nextId = id;
+      return false;
+    }
+    _nextId = null;
+    _activeId = id;
+    return true;
+  }
+
   /// Emits the name this station AIRS, whenever it changes and never otherwise.
   ///
   /// [activeProfileNotifier] carries the profile ID, and an operator setting
@@ -124,7 +161,7 @@ class ProfileService {
     for (final p in _profiles) {
       if (p.id == id) return p;
     }
-    return null;
+    return _leaving;
   }
 
   /// Read profiles.json from disk into memory. Safe to call more than
@@ -293,9 +330,9 @@ class ProfileService {
       }
     }
 
-    _activeId = profile.id;
+    final now = _choose(profile.id);
     await _persist();
-    activeProfileNotifier.value = _activeId;
+    if (now) activeProfileNotifier.value = _activeId;
     revision.value++;
     _notifyWireCallsign();
   }
@@ -332,15 +369,16 @@ class ProfileService {
   }
 
   /// Switch the active profile to [id]. Fires the notifier so the
-  /// launcher rescans. Throws [StateError] if the id is unknown.
+  /// launcher rescans. Throws [StateError] if the id is unknown. With
+  /// [changeNeedsRestart] nothing changes in this run: see [nextProfileId].
   Future<void> switchTo(String id) async {
     if (_profiles.every((p) => p.id != id)) {
       throw StateError('Unknown profile id: $id');
     }
-    if (_activeId == id) return;
-    _activeId = id;
+    if (_activeId == id && _nextId == null) return;
+    final now = _choose(id);
     await _persist();
-    activeProfileNotifier.value = id;
+    if (now) activeProfileNotifier.value = id;
     revision.value++;
     _notifyWireCallsign();
   }
@@ -350,9 +388,12 @@ class ProfileService {
   /// active id becomes null and [hasProfiles] turns false, which
   /// drops the app back into welcome-page state on the next rebuild.
   Future<void> delete(String id) async {
+    final inUse = activeProfile;
     _profiles = _profiles.where((p) => p.id != id).toList();
+    if (_nextId == id) _nextId = null;
     if (_activeId == id) {
-      _activeId = _profiles.isNotEmpty ? _profiles.first.id : null;
+      if (changeNeedsRestart && _profiles.isNotEmpty) _leaving = inUse;
+      _choose(_nextId ?? (_profiles.isNotEmpty ? _profiles.first.id : null));
     }
     await _persist();
     activeProfileNotifier.value = _activeId;
@@ -405,7 +446,7 @@ class ProfileService {
 
   Map<String, dynamic> _json() => {
         'profiles': _profiles.map((p) => p.toJson()).toList(),
-        _activeKey: _activeId,
+        _activeKey: _nextId ?? _activeId,
         if (_purge.isNotEmpty) _purgeKey: _purge,
         if (_forgotten.isNotEmpty) _forgottenKey: _forgotten.toList(),
       };

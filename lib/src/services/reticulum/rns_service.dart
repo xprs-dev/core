@@ -57,6 +57,7 @@ import '../xprs/xprs_group_act.dart';
 import '../xprs/xprs_profiles.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_monitor.dart';
+import '../xprs/xprs_qos.dart' show xprsTsEpoch;
 import '../xprs/xprs_presence.dart';
 import '../xprs/xprs_tcp.dart';
 import '../xprs/xprs_vocab.dart';
@@ -3165,13 +3166,42 @@ class RnsService {
       return;
     }
     if (p.type != 'observation') return;
-    if (_lxmfCallsign[lx] == f || _lxmfAlias[f] == lx) return;
+    final at = xprsTsEpoch(p['ts']) ?? 0;
+    final held = _lxSaid[f];
+    // An archive replays old beacons as they were signed: one written before
+    // the statement held says where the station was, not where it is.
+    if (held != null && held.lx != lx && at <= held.at) return;
+    final paired = _lxmfCallsign[lx] == f || _lxmfAlias[f] == lx;
+    final current =
+        held != null && held.lx == lx && at - held.at < _lxSaidStepSec;
+    if (paired && current) return;
     final key = XprsArchive.instance.keyResolver?.call(f);
     if (key == null || xprsVerify(p, key) != XprsSigState.verified) return;
+    // A time ahead of ours would shut out every true statement after it.
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (at > 0 && at <= nowSec + 300) {
+      _lxSaid.remove(f);
+      if (_lxSaid.length >= _maxLxmfCallsigns) {
+        _lxSaid.remove(_lxSaid.keys.first);
+      }
+      _lxSaid[f] = (lx: lx, at: at);
+    }
+    if (paired) return;
     noteLxmfCallsign(lx, f);
     XprsPeople.instance
         .noteForCall(f, XprsIdType.lxmf, lx, evidence: XprsIdEvidence.signed);
   }
+
+  /// Callsign -> the LXMF address its newest verified beacon named, and when
+  /// that beacon was written. A callsign can have several addresses on
+  /// record (a profile opened on another device, a reinstall, a name taken
+  /// from an announce); this is the one it says it is at now, so it is tried
+  /// first ([identitiesForCallsign]). Bounded, oldest out.
+  final Map<String, ({String lx, int at})> _lxSaid = {};
+
+  /// A repeat of the same address is verified again only this much later
+  /// (performance.md 8.15): a beacon comes every few seconds.
+  static const int _lxSaidStepSec = 600;
 
   /// The callsign known for an LXMF delivery destination, or '' if none.
   ///
@@ -6861,22 +6891,26 @@ class RnsService {
     String callsign, {
     Duration timeout = const Duration(seconds: 30),
   }) async {
-    final dest = _chatDestFor(callsign);
-    if (dest != null &&
-        _transport?.pathFor(_bytesFromHex(dest) ?? Uint8List(0)) != null) {
-      // A holder serving a collection where it lies answers ranges only.
-      return await fetchFileFrom(fileHash, dest, timeout: timeout) ??
-          await fetchByRangesFrom(fileHash, callsign);
-    }
-    // No chat announce heard from it, but the station is known another way
-    // (XprsPeople): every destination of a node hangs off one identity, so
-    // its file destination follows from any of them.
     final f = _files;
     if (!_up || f == null) return null;
-    final id = await reachIdentity(callsign, aspects: _aspectsFiles);
-    if (id == null) return null;
-    return await f.fetch(fileHash, id, timeout: timeout) ??
-        await fetchByRangesFrom(fileHash, callsign);
+    // Every destination of a node hangs off one identity, so its file
+    // destination follows from whatever taught that identity (XprsPeople).
+    if (await reachIdentity(callsign, aspects: _aspectsFiles) == null) {
+      return null;
+    }
+    // The address it signed for last, then the others on its record: one of
+    // them may be a device it left, and stopping there left a mail's picture
+    // on the phone for good (2026-12-22).
+    for (final id in identitiesForCallsign(callsign)) {
+      final dest = _hex(RnsDestination.hash(id, _app, _aspects));
+      // With a path, through [fetchFileFrom]: it may bring up a faster one.
+      final bytes = hasPathTo(dest)
+          ? await fetchFileFrom(fileHash, dest, timeout: timeout)
+          : await f.fetch(fileHash, id, timeout: timeout);
+      if (bytes != null) return bytes;
+    }
+    // A holder serving a collection where it lies answers ranges only.
+    return fetchByRangesFrom(fileHash, callsign);
   }
 
   static List<int> _sha256Of(Uint8List b) => crypto.sha256.convert(b).bytes;
@@ -6962,6 +6996,7 @@ class RnsService {
       {String? app,
       List<String>? aspects,
       Duration within = const Duration(seconds: 15)}) async {
+    await _learnSaid(callsign, within: within);
     final known = identityForCallsign(callsign);
     if (known != null) return known;
     final c = _bareUpper(callsign);
@@ -7036,10 +7071,66 @@ class RnsService {
       final guess = _apiStation[c] ?? _wappStation[c];
       return guess != null && stated.contains(guess.hexHash) ? guess : null;
     }
-    return _apiStation[c] ??
+    return _identitySaid(c) ??
+        _apiStation[c] ??
         _wappStation[c] ??
         _identityOfCall(c) ??
         _identityOfLxmf(c);
+  }
+
+  /// The identity at the address [c] last signed for ([_lxSaid]), or null
+  /// when it said none or that identity's key is not held.
+  RnsIdentity? _identitySaid(String c) {
+    final lx = _lxSaid[c]?.lx;
+    if (lx == null) return null;
+    final dh = _bytesFromHex(lx);
+    final onPath = dh == null ? null : _transport?.pathFor(dh)?.identity;
+    if (onPath != null) {
+      // The address may be a station's xprs/wapp one; either way it hangs
+      // off this identity.
+      return onPath;
+    }
+    for (final h in XprsPeople.instance.reachCall(c, XprsIdType.reticulum)) {
+      if (destOfIdentityHash(h, kLxmfApp, kLxmfDeliveryAspects) != lx) continue;
+      return _identityByHash(h);
+    }
+    return null;
+  }
+
+  /// Every identity [callsign] may be reached at, the likeliest first
+  /// ([identityForCallsign]), then the others on its record, newest first:
+  /// a person has several devices, and an address on record may be one the
+  /// station has left. At most [max].
+  List<RnsIdentity> identitiesForCallsign(String callsign, {int max = 3}) {
+    final c = _bareUpper(callsign);
+    final out = <RnsIdentity>[];
+    void add(RnsIdentity? id) {
+      if (id == null || out.length >= max) return;
+      if (_notStation.contains('$c|${id.hexHash}')) return;
+      if (!out.any((o) => o.hexHash == id.hexHash)) out.add(id);
+    }
+
+    if (c.isEmpty) return out;
+    add(identityForCallsign(c));
+    final stated = XprsPeople.instance
+        .reachCall(c, XprsIdType.reticulum, min: XprsIdEvidence.signed);
+    for (final h in XprsPeople.instance.reachCall(c, XprsIdType.reticulum)) {
+      if (out.length >= max) break;
+      // What the station signed for is not widened by what was guessed.
+      if (stated.isNotEmpty && !stated.contains(h)) continue;
+      add(_identityByHash(h));
+    }
+    return out;
+  }
+
+  /// Ask for the path to the address [callsign] last signed for, when its
+  /// identity is not known yet: the answer carries the key. At once when
+  /// there is nothing to ask.
+  Future<void> _learnSaid(String callsign, {required Duration within}) async {
+    final c = _bareUpper(callsign);
+    final lx = _lxSaid[c]?.lx;
+    if (lx == null || _transport == null || _identitySaid(c) != null) return;
+    await pathTo(lx, within: within);
   }
 
   /// The identity behind [c]'s LXMF destination, from the path to it: every
@@ -7107,6 +7198,7 @@ class RnsService {
         people.claim(npub, XprsIdType.callsign, call,
             evidence: XprsIdEvidence.derived);
       }
+      _leftByOthers(n.identityHex, lx, call, npub);
       return;
     }
     if (call.isEmpty || !xprsIsCallsignShaped(call)) return;
@@ -7116,6 +7208,24 @@ class RnsService {
       people.noteForCall(call, XprsIdType.lxmf, lx,
           evidence: XprsIdEvidence.observed, via: 'rns');
     }
+    _leftByOthers(n.identityHex, lx, call, null);
+  }
+
+  /// The device at [identityHex] announces itself as [call] now: any other
+  /// person whose name it announced before is not there any more. An app
+  /// up to 1.17.28 that changed profile announced the new name from the old
+  /// profile's identity until it was restarted, and a station went on
+  /// looking for that person there. Only the device itself can say this (the
+  /// announce is signed by the identity), and only about its own address.
+  void _leftByOthers(
+      String identityHex, String lx, String call, String? npub) {
+    if (call.isEmpty) return;
+    final kind = xprsKindOf(call);
+    if (kind == XprsKind.station || kind == XprsKind.bot) return;
+    final people = XprsPeople.instance;
+    final keep = {if (npub != null) npub, people.holderOfCall(call)};
+    people.leftAddress(XprsIdType.reticulum, identityHex, keep: keep);
+    if (lx.isNotEmpty) people.leftAddress(XprsIdType.lxmf, lx, keep: keep);
   }
 
   /// Deposit [bytes] to a host (identified by its [peerDestHex]) for
@@ -7242,12 +7352,16 @@ class RnsService {
     final d = f.dht;
     if (d == null) return null;
     final self = _hex(f.identity.hash);
-    final named =
-        (also ?? '').trim().isEmpty ? null : identityForCallsign(also!);
+    final named = <RnsIdentity>[];
+    if ((also ?? '').trim().isNotEmpty) {
+      await _learnSaid(also!, within: const Duration(seconds: 15));
+      named.addAll(
+          identitiesForCallsign(also).where((id) => id.hexHash != self));
+    }
     // The station named as holder is asked for its own record first: it
     // keeps one, with the piece list's hash, wherever its replicas landed.
     final records = await d.resolve(fileHash,
-        holders: [if (named != null && _hex(named.hash) != self) named]);
+        holders: named);
     final providers = <RnsIdentity>[];
     Uint8List? manifest;
     for (final r in records) {
@@ -7255,10 +7369,8 @@ class RnsService {
       providers.add(r.providerIdentity);
       manifest ??= r.manifestHash;
     }
-    if (named != null &&
-        _hex(named.hash) != self &&
-        !providers.any((p) => p.hexHash == named.hexHash)) {
-      providers.add(named);
+    for (final id in named) {
+      if (!providers.any((p) => p.hexHash == id.hexHash)) providers.add(id);
     }
     final tag = _hex(fileHash).substring(0, 8);
     if (providers.isEmpty || manifest == null) {

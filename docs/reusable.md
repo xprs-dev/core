@@ -2168,3 +2168,13 @@ is the read side; `ReleaseAsset.signedWire` carries the proof along.
 - `XprsMonitor.foreignNickOf(call)`: the name of a bridged person (nobody can
   sign for one), heard in this run or kept in the archive
   (`XprsProfiles.keptForeignNick`, one read per callsign).
+
+## Reaching a callsign that moved (2026-12-23)
+
+`RnsService.identitiesForCallsign(call)` gives up to three Reticulum
+identities of a callsign, the likeliest first: the address in its newest
+signed beacon, then the others on its record. A fetch from a named holder
+tries them in turn; `identityForCallsign` is the first alone. The address a
+beacon signs for is kept with the time it was written, so an archive's replay
+of an old beacon cannot move a station back. `XprsPeople.leftAddress` takes
+an address off the people whose name the device there no longer announces.

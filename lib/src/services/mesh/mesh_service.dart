@@ -1974,7 +1974,11 @@ class MeshService {
     // destination) is the only way a phone learns it: the public hubs pass
     // almost none of a station's announces (firmware xprs_bearer_rns).
     final lx = p['lx'];
-    if (lx != null && lx.length == 32) onPeerAddress?.call(lx, from);
+    if (lx != null && lx.length == 32) {
+      onPeerAddress?.call(lx, from);
+      // And, signed, as the address the station is at now (RnsService).
+      XprsIngest.onSignedLx?.call(p);
+    }
     // A reading without `link:` is unanswerable and discarded (section 10.6.1);
     // one about another bearer is not evidence about this radio.
     if (!xprsReadingIsScoped(p) || p['link'] != 'ble') return;

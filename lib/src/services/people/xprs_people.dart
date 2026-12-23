@@ -690,6 +690,34 @@ class XprsPeople {
     return n;
   }
 
+  /// The device at [type]:[value] names itself as one of [keep] now: the
+  /// address leaves every other person who had it from an announce. What a
+  /// holder signed for stays, and so does a station's or a bot's, which
+  /// share their person's address. How many were removed.
+  int leftAddress(String type, String value, {required Set<String> keep}) {
+    final v = XprsIdType.normalise(type, value);
+    final hs = _index[_k(type, v)];
+    if (hs == null || hs.length < 2) return 0;
+    var n = 0;
+    for (final h in List.of(hs)) {
+      if (keep.contains(h)) continue;
+      final list = _by[h] ?? const <XprsIdentity>[];
+      if (list.any((e) =>
+          e.type == XprsIdType.callsign && !e.value.startsWith('X1'))) {
+        continue;
+      }
+      if (list.any((e) =>
+              e.type == type &&
+              e.value == v &&
+              e.via == 'rns' &&
+              e.evidence.index <= XprsIdEvidence.observed.index) &&
+          remove(h, type, v)) {
+        n++;
+      }
+    }
+    return n;
+  }
+
   /// The key [npub] proved it is who the keyless record [type]:[value] was
   /// about: what that record held becomes the person's, as [evidence] at
   /// most (what was only observed of a stranger stays observed), and the
