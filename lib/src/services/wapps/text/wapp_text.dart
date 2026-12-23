@@ -409,6 +409,19 @@ class WappText {
     return f.type == 'bool' ? (v == true ? 'on' : 'off') : _safeWords('${v ?? ''}');
   }
 
+  /// Where the person is, to be there again after the wapp was lost.
+  String get openId => _open;
+
+  /// Into [id] as before, by the command that opens (`"opens": true`), with
+  /// nothing explained a second time.
+  Future<void> again(String id) async {
+    _met = true;
+    final c = wapp.commands.where((c) => c.getBool('opens') == true).firstOrNull;
+    if (id.isEmpty || c == null || _byId.containsKey(id)) return;
+    await _cli('cli.run', c.name!, id, quiet: true);
+    _select = null;
+  }
+
   /// The commands a wapp wants known first (`"intro": true`), said once.
   bool _met = false;
   Set<String> get intro => {

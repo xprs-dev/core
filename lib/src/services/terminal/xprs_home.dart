@@ -80,7 +80,7 @@ class XprsHome implements TermTree, TermFiles {
   /// within a minute it is left closed; `cd` opens it.
   Future<void> _lost(String name) async {
     _open.remove(name);
-    _ready.remove(name);
+    final was = _ready.remove(name)?.openId ?? '';
     if (_closed) return;
     final before = _lostAt[name], now = DateTime.now();
     _lostAt[name] = now;
@@ -96,6 +96,7 @@ class XprsHome implements TermTree, TermFiles {
     try {
       final w = await _wapp(name);
       if (_closed || w == null) return;
+      await w.again(was);
       // The room they were in, where it is still known.
       final at = List.of(sh.cwd);
       await sh.go(await list(at) == null ? [name] : at);
