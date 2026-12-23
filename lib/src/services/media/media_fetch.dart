@@ -691,8 +691,23 @@ class MediaFetch {
   }
 
   final Set<String> _connectorAsked = {};
+
+  /// The full-resolution original the preview [previewSha] stands for, as
+  /// the companion `t:file r:` named it (XPRS.md 7.7.7), or null.
   MediaRefInfo? originalOf(String previewSha) =>
       MediaRefIndex.instance.originalOf(previewSha);
+
+  /// The original behind the carried preview [carriedSha] was just named
+  /// ([MediaRefIndex.onOriginal]): whoever draws the preview is told through
+  /// [events], under the preview's hash, and reads [originalOf] again. The
+  /// state said is the preview's own; nothing about it changed.
+  void noteDescribed(String carriedSha) {
+    final st = _state[carriedSha] ??
+        ((archive?.call()?.has(carriedSha) ?? false)
+            ? MediaState.ready
+            : MediaState.absent);
+    _emit(carriedSha, st);
+  }
 
   /// Bytes of [shaOrRef] (hex, base64url or a ref) landed on some lane: tell
   /// listeners [MediaState.fetching] so a progress bar redraws now, without

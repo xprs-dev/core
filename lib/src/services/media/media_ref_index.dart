@@ -76,6 +76,13 @@ class MediaRefIndex {
   ZxSqlDb? _db;
   bool get ready => _db != null;
 
+  /// Told when a `t:file r:` named the original behind the preview a message
+  /// carries, with the preview's hash: a bubble already drawing the preview
+  /// learns there is an original to show instead (wired to
+  /// [MediaFetch.noteDescribed]). Nothing is said when the message is not
+  /// held yet; whoever draws it later reads [originalOf].
+  void Function(String carriedSha)? onOriginal;
+
   void init(String path) {
     close();
     final db = openStoreDb(path);
@@ -158,6 +165,17 @@ class MediaRefIndex {
           DateTime.now().millisecondsSinceEpoch,
         ],
       );
+    } catch (_) {
+      return;
+    }
+    final tell = onOriginal;
+    if (role != 'original' || tell == null) return;
+    try {
+      final rows = db.select(
+          'SELECT sha FROM media_refs '
+          "WHERE msg=? AND role='carried' AND sha<>? LIMIT 1",
+          [msg, ref.sha256]);
+      if (rows.isNotEmpty) tell(rows.first['sha'] as String);
     } catch (_) {}
   }
 

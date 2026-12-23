@@ -2221,3 +2221,19 @@ an address off the people whose name the device there no longer announces.
   (`XprsTelegram._react`, `TgAccount.react` in mtproto-dart).
 - `XprsArchive.correctionsIn(group)`: the newest correction of each message,
   to serve it beside what it corrects (`XprsHistoryServer._page`).
+
+## A held file kept on the device: `RnsService.saveArchivedFile` (2026-12-23)
+
+`saveArchivedFile(sha, name:, into:)` beside `openArchivedFile`: streams the
+file out of the media store on a worker (`exportArchiveFile`) into the
+person's own folders (`savedFilesDir(kind)`: Pictures/XPRS or Download/XPRS
+on Android, Downloads/XPRS elsewhere), byte for byte, under its name; a name
+another file holds gets " (2)", the same file saved twice is one copy.
+Answers the path. Anything that offers "save" for a file by hash calls this.
+
+## Told when a preview's original is named: `MediaRefIndex.onOriginal`
+
+A `t:file r:` naming the original behind a carried preview (XPRS.md 7.7.7)
+calls `onOriginal(previewSha)`, wired to `MediaFetch.noteDescribed`, which
+says a `MediaEvent` under the preview's hash. A screen drawing the preview
+listens to `MediaFetch.events` and reads `originalOf` again; nothing polls.

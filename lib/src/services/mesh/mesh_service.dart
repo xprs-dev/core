@@ -1080,6 +1080,8 @@ class MeshService {
         // A picture too big for the packet lane travels as its preview; the
         // original is named by the companion description (§7.7.1).
         MediaPreviews.instance.archive = (() => mediaArchive);
+        // A bubble drawing a preview is told when its original is named.
+        MediaRefIndex.instance.onOriginal = MediaFetch.instance.noteDescribed;
         // Pictures (6.3.2): ours goes on the air when the profile changes,
         // theirs are fetched through MediaFetch, so it starts once the
         // archive both of those use is in place.

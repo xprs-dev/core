@@ -13553,6 +13553,68 @@ class RnsService {
     return opened;
   }
 
+  /// Keep a copy of one archived file where the person keeps their own
+  /// files, under its real name: Pictures/XPRS (a picture or a video, so the
+  /// phone's gallery shows it) or Download/XPRS on Android, Downloads/XPRS
+  /// elsewhere. The bytes are the file's own, untouched, streamed out of the
+  /// store on a worker like [openArchivedFile]'s. A name already taken by
+  /// another file gets a number; the same file saved twice is one copy.
+  /// Answers the path written, or null (not held, or nowhere to write).
+  /// [into]: another folder than [savedFilesDir]'s.
+  Future<String?> saveArchivedFile(String shaHex,
+      {String? name, String? into}) async {
+    final sha = _normShaHex(shaHex);
+    if (sha.length != 64) return null;
+    final archive = CoreHost.mediaArchive();
+    final key = MediaArchive.storageKeyOf(sha);
+    if (archive == null || key == null) return null;
+    final meta = archive.getMeta(sha);
+    if (meta == null) return null;
+    final dir = into ??
+        savedFilesDir(
+            MediaRef.parse('file:$key.${meta.ext}')?.kind ?? MediaKind.file);
+    if (dir == null) return null;
+    final said = (name == null || name.isEmpty) ? meta.name : name;
+    var leaf = (said == null || said.isEmpty)
+        ? '${key.substring(0, 10)}.${meta.ext}'
+        : said.split('/').last.replaceAll(RegExp(r'[^\w.\- ]'), '_');
+    if (!leaf.contains('.')) leaf = '$leaf.${meta.ext}';
+    final dot = leaf.lastIndexOf('.');
+    final stem = leaf.substring(0, dot), ext = leaf.substring(dot);
+    try {
+      for (var n = 1; n <= 99; n++) {
+        final path = '$dir/${n == 1 ? leaf : '$stem ($n)$ext'}';
+        final f = fs.file(path);
+        if (await f.exists()) {
+          if (await f.length() == meta.size) return path; // saved before
+          continue;
+        }
+        final out = await exportArchiveFile(
+            dbPath: archive.dbPath, storageKey: key, outPath: path);
+        LogService.instance.add(out == null
+            ? 'media: saving a file to $dir failed'
+            : 'media: saved a file to $dir');
+        return out;
+      }
+    } catch (e) {
+      LogService.instance.add('media: saving a file to $dir failed ($e)');
+    }
+    return null;
+  }
+
+  /// Where [saveArchivedFile] writes a file of [kind]; null when this
+  /// platform gives no such place.
+  static String? savedFilesDir(MediaKind kind) {
+    if (platform.isAndroid) {
+      final shown = kind == MediaKind.image || kind == MediaKind.video;
+      return '/storage/emulated/0/${shown ? 'Pictures' : 'Download'}/XPRS';
+    }
+    final home = Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        '';
+    return home.isEmpty ? null : '$home/Downloads/XPRS';
+  }
+
   /// Where exported files are materialised for the OS to open. Set by the app
   /// (a real directory the platform lets other apps read via the FileProvider).
   String? folderExportDir;
