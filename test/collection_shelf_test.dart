@@ -1079,7 +1079,14 @@ void main() {
     await settled();
     shelf.describeAs('d1', id, 'a.jpg', title: 'Morning at the antenna', tags: ['radio']);
     await result('d1');
-    final x6 = XprsServedCollection.served.firstWhere((c) => c.path == shelf.list().single.path).x6!;
+    // Served again after the change, a moment later on a slow machine (CI).
+    XprsServedCollection? serving() => XprsServedCollection.served
+        .where((c) => c.path == shelf.list().single.path && c.x6 != null)
+        .firstOrNull;
+    for (var i = 0; i < 200 && serving() == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    final x6 = serving()!.x6!;
     final about = await XprsServedCollection.aboutFiles(x6);
     final sha = sha256.convert(utf8.encode('picture a')).toString();
     expect(about.keys, [sha], reason: 'only the described file');
