@@ -130,8 +130,13 @@ class UsageRecord {
         'done': {for (final e in done.entries) e.key: [e.value.$1, e.value.$2]},
       'anonMB': anon,
       'swapMB': (status['VmSwap'] ?? 0) >> 10,
-      'readKB': moved('read_bytes'),
-      'writeKB': moved('write_bytes'),
+      // What went through files and sockets. (read_bytes, the disk's own
+      // count, is 0 on phones whose kernel does not keep it.)
+      'readKB': moved('rchar'),
+      'writeKB': moved('wchar'),
+      // Threads, and those started since the last row: work spread over many
+      // short ones shows in no line of 'threads'.
+      'nThreads': [cpu.length, cpu.keys.where((t) => !before.containsKey(t)).length],
       'battery': power.batteryLevel,
       'plugged': power.isPowered,
       'tier': power.tier.value.name,
