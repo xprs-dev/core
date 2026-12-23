@@ -47,6 +47,7 @@ import 'xprs_id.dart';
 import 'xprs_ingest.dart';
 import 'xprs_owned_stations.dart';
 import 'xprs_packet.dart';
+import 'xprs_presence.dart' show xprsNetworkOf;
 import 'xprs_archive_policy.dart';
 import 'xprs_archiver_access.dart';
 import 'xprs_checkin_point.dart';
@@ -1072,6 +1073,9 @@ class XprsHistoryServer {
   /// identities of its folders beside them.
   static const int rosterMax = 128;
 
+  /// The most authors of another network one page brings the names of.
+  static const int foreignNamesMax = 32;
+
   /// An ask reaching back this far is a fresh look at a group: its whole
   /// roster rides the first page, whatever the acts' age. Embaixada's
   /// folders were made on 2026-12-21; filtered by a week's window, a member
@@ -1308,6 +1312,27 @@ class XprsHistoryServer {
         }
       }
       coHeldServed += covered.where((r) => ids.contains(r['id'])).length;
+    }
+    // Who wrote what another network's gateway carried in (9.11.5): nobody
+    // signs for them, so their name is an identity of its own that no ask
+    // for the group's traffic names. Sent with their words, or a member who
+    // joined yesterday reads TG1255716829 (TANK2, 2026-12-23).
+    if (!ownOnly && onlyBase.startsWith('X5') && kinds.contains('identity')) {
+      final have = {for (final r in covered) r['id']};
+      final authors = <String>{
+        for (final r in covered)
+          if (r['type'] == 'message' &&
+              xprsNetworkOf('${r['from'] ?? ''}') != null)
+            '${r['from']}',
+      };
+      for (final a in authors.take(foreignNamesMax)) {
+        final named = archive
+            .query(types: const ['identity'], from: a, limit: 4)
+            .where((r) =>
+                XprsPacket.parse('${r['wire'] ?? ''}')?.has('nick') ?? false)
+            .firstOrNull;
+        if (named != null && have.add(named['id'])) covered.add(named);
+      }
     }
     // The roster first, oldest first, as the acts were made (26.4).
     if (roster.isNotEmpty) covered.insertAll(0, roster);

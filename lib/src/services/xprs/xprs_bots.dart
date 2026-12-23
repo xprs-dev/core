@@ -704,6 +704,8 @@ class XprsBots {
       p = p.with_('nick', nick);
       if (!p.has('ts')) p = p.with_('ts', xprsNowTs(nowMs()));
       p = p.with_('via', gw);
+      // Kept, as their words are: it is served beside them.
+      XprsArchive.instance.admit(p, bearer: 'local', own: true);
       airAsIs?.call(p.encode());
       return 0;
     }
