@@ -14,6 +14,7 @@ library;
 import 'dart:async';
 import 'dart:isolate';
 
+import '../../platform/work_in_hand.dart';
 import '../log_service.dart';
 import 'xprs_archive.dart';
 
@@ -108,7 +109,7 @@ class _Writer implements XprsArchiveWriterPort {
     final c = Completer<Map<String, Object?>?>();
     _calls[id] = c;
     to.send([id, batch]);
-    return c.future;
+    return WorkInHand.run('archive-writer', () => c.future);
   }
 
   @override

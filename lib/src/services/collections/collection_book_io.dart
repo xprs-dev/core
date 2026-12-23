@@ -27,6 +27,7 @@ import 'package:crypto/crypto.dart' show Digest, sha256;
 import 'package:zx/zx.dart';
 import 'package:zx/zxdb.dart';
 
+import '../../platform/work_in_hand.dart';
 import '../xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'collection.dart';
 import 'collection_ref.dart';
@@ -188,7 +189,7 @@ class XprsCollectionBook {
         final unweighed = !legacy && await _dirs() && !await _weighed();
         final unversioned = !legacy && !await _versioned();
         final db = await ZxDatabaseAsync.open(path,
-            options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+            options: _options(signKey));
         try {
           final g = generation + 1;
           await db.execute('BEGIN');
@@ -330,7 +331,7 @@ class XprsCollectionBook {
   Future<bool> weigh({required String signKey}) => _serial(() async {
         if (!await _dirs() || await _weighed()) return false;
         final db = await ZxDatabaseAsync.open(path,
-            options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+            options: _options(signKey));
         try {
           await db.execute('BEGIN');
           await _weighIn(db);
@@ -386,7 +387,7 @@ class XprsCollectionBook {
       // The metadata tables live in the archive's database, made now so
       // every later commit is an ordinary one.
       final db = await ZxDatabaseAsync.open(path,
-          create: true, options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+          create: true, options: _options(signKey));
       try {
         await db.execute(_refsTable);
         await db.execute(_dirsTable);
@@ -407,9 +408,14 @@ class XprsCollectionBook {
   static Future<XprsCollectionBook> open(String path) async =>
       XprsCollectionBook._(path, await ZxArchive.open(path));
 
+  /// Named 'fast': store options alone mean zx's strongest compressor
+  /// (performance.md 8.47).
+  static ZxDbStoreOptions _options(String signKey) =>
+      ZxDbStoreOptions(signer: parseSecretKey(signKey), compression: 'fast');
+
   /// Runs [op] after every edit queued before it (one writer per file).
   Future<T> _serial<T>(Future<T> Function() op) {
-    final run = _tail.then((_) => op());
+    final run = _tail.then((_) => WorkInHand.run('collection-edit', op));
     _tail = run.then((_) {}, onError: (_) {});
     return run;
   }
@@ -471,7 +477,7 @@ class XprsCollectionBook {
             .firstOrNull;
         if (e == null) throw StateError('$filePath is not in the collection');
         final db = await ZxDatabaseAsync.open(path,
-            options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+            options: _options(signKey));
         try {
           await db.execute(
               'INSERT OR REPLACE INTO zx_meta '
@@ -505,7 +511,7 @@ class XprsCollectionBook {
       _serial(() async {
         if (paths.isEmpty || !await _refs() || !await _dirs()) return 0;
         final db = await ZxDatabaseAsync.open(path,
-            options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+            options: _options(signKey));
         var removed = 0;
         try {
           final g = generation + 1;
@@ -568,7 +574,7 @@ class XprsCollectionBook {
       _serial(() async {
         if (thumbs.isEmpty) return;
         final db = await ZxDatabaseAsync.open(path,
-            options: ZxDbStoreOptions(signer: parseSecretKey(signKey)));
+            options: _options(signKey));
         try {
           await db.execute('BEGIN');
           for (final t in thumbs) {

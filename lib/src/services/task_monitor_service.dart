@@ -18,6 +18,7 @@ import 'dart:async';
 import 'package:reticulum/reticulum.dart' show RnsCrypto;
 
 import 'receive/core_state.dart';
+import '../platform/usage_record.dart';
 import '../models/monitored_task.dart';
 import 'event_bus.dart';
 import 'log_service.dart';
@@ -69,6 +70,7 @@ class TaskMonitorService {
   }
 
   void _logCpuSummary(Duration window) {
+    unawaited(UsageRecord.instance.sample());
     // Worker-isolate load. Monitored tasks only cover the MAIN isolate, but the
     // crypto worker and the NOSTR relay engine can each burn a core — invisible
     // to the UI (no stalls) and lethal to the battery. Attribute them by the

@@ -18,6 +18,7 @@ import 'dart:isolate';
 
 import 'package:reticulum/reticulum.dart' show MediaArchive;
 
+import '../../platform/work_in_hand.dart';
 import '../../storage/store_db.dart';
 
 /// Arguments for the worker (must be a plain, sendable value).
@@ -45,8 +46,10 @@ Future<String?> exportArchiveFile({
   if (!File(dbPath).existsSync()) return null;
   // The worker has no keyring: the secret is looked up here.
   final job = _ExportJob(dbPath, storageKey, outPath, storeSecretFor(dbPath));
-  return Isolate.run(() => _export(job));
+  return WorkInHand.run('folder-export', () => _start(job));
 }
+
+Future<String?> _start(_ExportJob job) => Isolate.run(() => _export(job));
 
 String? _export(_ExportJob job) {
   ZxSqlDb? db;

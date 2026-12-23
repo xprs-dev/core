@@ -18,6 +18,7 @@
 import 'dart:async';
 import 'dart:isolate';
 
+import '../platform/work_in_hand.dart';
 import '../models/monitored_task.dart';
 import 'power_state.dart';
 import 'task_monitor_service.dart';
@@ -196,5 +197,5 @@ abstract class BackgroundService {
   /// must be sendable — keep it pure (no plugin/BLE access). The awaited
   /// wall-clock is what the monitor records for the tick.
   static Future<T> runOffThread<T>(Future<T> Function() computation) =>
-      Isolate.run(computation);
+      WorkInHand.run('runOffThread', () => Isolate.run(computation));
 }

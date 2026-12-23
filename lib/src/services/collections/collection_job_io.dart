@@ -33,6 +33,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show Digest, sha256;
 
+import '../../platform/work_in_hand.dart';
 import '../../storage/store_db.dart';
 import 'collection_names.dart';
 import 'collection_thumb.dart';
@@ -79,12 +80,14 @@ Future<({Isolate iso, SendPort to})> collectionJobSpawn(
     bool hostHash = false}) async {
   final port = ReceivePort();
   final ready = Completer<SendPort>();
+  final work = WorkInHand.begin('collection-job');
   port.listen((m) {
     if (m is List && m.isNotEmpty && m[0] == 'hello') {
       ready.complete(m[1] as SendPort);
     } else if (m == null) {
       // The worker ended (or died): its last word was 'end', or it never came.
       port.close();
+      WorkInHand.end(work);
       onMessage(const ['exit']);
     } else if (m is List) {
       onMessage(m);
