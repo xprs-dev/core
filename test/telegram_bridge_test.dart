@@ -454,6 +454,15 @@ void main() {
         XprsTelegram()..pathOf = () => '${dir.path}/telegram.zx';
     final tg = open();
     expect(tg.stationOf('TG555666777')!['carried'], isTrue);
+    // Somebody there who is on XPRS too: the chat names the callsign that
+    // states the account, so a wapp keeps one conversation for them.
+    expect(tg.stationOf('TG555666777')!.containsKey('person'), isFalse);
+    final stated = XprsTelegram.statedCallOf;
+    XprsTelegram.statedCallOf =
+        (c) => c == 'TG555666777' ? 'X2KARMA' : null;
+    addTearDown(() => XprsTelegram.statedCallOf = stated);
+    expect(tg.stationOf('TG555666777')!['person'], 'X2KARMA');
+    expect(tg.stationOf('TG1234567890H')!.containsKey('person'), isFalse);
     expect(tg.stationOf('TG1234567890H')!['carried'], isFalse);
     expect(tg.stationOf('TG1234567890H')!['kind'], 'foreign:telegram');
     expect(tg.setShown('TG1234567890H', true), isNull);
