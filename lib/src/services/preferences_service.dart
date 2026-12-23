@@ -808,6 +808,13 @@ class PreferencesService {
   void setXprsCatchupNews(String archiver, int atMs) =>
       _putCapped('xprs.catchupNews', archiver, atMs);
 
+  /// When each archive last answered an ask of ours at all, news or none
+  /// (ms): who to ask first after a start.
+  Map<String, int> get xprsArchiveAnswered =>
+      _intMap('xprs.archiveAnswered');
+  void setXprsArchiveAnswered(String archiver, int atMs) =>
+      _putCapped('xprs.archiveAnswered', archiver, atMs);
+
   Map<String, int> _intMap(String key) {
     final raw = _prefs.getString(key);
     if (raw == null || raw.isEmpty) return {};

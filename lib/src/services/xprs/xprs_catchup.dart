@@ -285,19 +285,19 @@ class XprsCatchup {
     return true;
   }
 
-  /// [archives] with the ones likely to answer first: those that brought
-  /// something before (kept across starts), then the rest, then those whose
+  /// [archives] with the ones likely to answer first: those that answered
+  /// an ask before (kept across starts), then the rest, then those whose
   /// last ask went unanswered. A closed group names the archives of whoever
   /// founded it, and two of Embaixada's three are away: asked in the order
   /// named, a new member waited minutes for the one that answers
   /// (TANK2, 2026-12-23).
   List<String> likeliest(Iterable<String> archives) {
-    final news = PreferencesService.instanceSync?.xprsCatchupNews ??
+    final kept = PreferencesService.instanceSync?.xprsArchiveAnswered ??
         const <String, int>{};
     int rank(String a) {
       final b = _base(a);
       if (_silentLast.contains(b)) return 2;
-      return _lastNewsMs.containsKey(b) || news.containsKey(b) ? 0 : 1;
+      return _answeredMs.containsKey(b) || kept.containsKey(b) ? 0 : 1;
     }
 
     final by = [<String>[], <String>[], <String>[]];
@@ -307,8 +307,25 @@ class XprsCatchup {
     return [for (final l in by) ...l];
   }
 
+  /// [base] answered: kept across starts, written once a day per archive.
+  void _noteAnswered(String base) {
+    final prefs = PreferencesService.instanceSync;
+    final now = nowMs();
+    final had = _answeredMs[base] ?? prefs?.xprsArchiveAnswered[base] ?? 0;
+    if (had != 0 && now - had < const Duration(days: 1).inMilliseconds) {
+      _answeredMs[base] = had;
+      return;
+    }
+    _answeredMs[base] = now;
+    if (_answeredMs.length > 256) _answeredMs.remove(_answeredMs.keys.first);
+    prefs?.setXprsArchiveAnswered(base, now);
+  }
+
+  final Map<String, int> _answeredMs = {};
+
   void _land(String base) {
     _silentLast.remove(base);
+    _noteAnswered(base);
     if (_flight?.archiver != base) return;
     _flight = null;
     // The slot is free: the directory ask that waited for it goes now.
@@ -725,6 +742,7 @@ class XprsCatchup {
     _pending.clear();
     _intervalMs.clear();
     _lastNewsMs.clear();
+    _answeredMs.clear();
     _flight = null;
     _silentLast.clear();
     _mine = const {};

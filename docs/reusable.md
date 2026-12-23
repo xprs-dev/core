@@ -2169,7 +2169,7 @@ is the read side; `ReleaseAsset.signedWire` carries the proof along.
   sign for one), heard in this run or kept in the archive
   (`XprsProfiles.keptForeignNick`, one read per callsign).
 - `XprsCatchup.likeliest(archives)`: archives in the order likely to answer
-  (brought something before, unknown, last ask unanswered). Used for a
+  (answered before, unknown, last ask unanswered). Used for a
   group's own archives and for who is asked for a group's picture.
 
 ## A group's or folder's picture (2026-12-23)
