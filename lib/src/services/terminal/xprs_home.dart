@@ -53,7 +53,8 @@ class XprsHome implements TermTree, TermFiles {
         final w = await o.open();
         final t = WappText(w, sh,
             nameOf: (c) => XprsProfiles.instance.nickFor(c) ?? '',
-            pace: () => me.wait);
+            pace: () => me.wait,
+            compose: me.compose);
         if (_closed) t.close();
         return _ready[name] = t;
       }());

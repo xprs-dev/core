@@ -20,6 +20,9 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:reticulum/reticulum.dart' show MediaKind, MediaRef;
+
+import '../../linkcards/xprs_card_line.dart';
 import '../../terminal/term_line.dart';
 import '../../terminal/term_shell.dart';
 import '../geoui/geoui_ast.dart';
@@ -45,7 +48,7 @@ class _Room {
 }
 
 class WappText {
-  WappText(this.wapp, this.sh, {String Function(String call)? nameOf, this.pace})
+  WappText(this.wapp, this.sh, {String Function(String call)? nameOf, this.pace, this.compose})
       : _nameOf = nameOf ?? ((_) => '') {
     wapp.onMessage = _take;
     for (final s in wapp.screens) {
@@ -73,6 +76,10 @@ class WappText {
   /// Seconds until the person may say something again; asked before their
   /// words are handed over, so they are not lost.
   final int Function()? pace;
+
+  /// What the person says, as it is sent: the host adds the summary of a link,
+  /// as the writing box on a phone does.
+  final Future<String> Function(String words)? compose;
 
   String? _rooms;
   final Map<String, GeoUiBlock> _fieldAt = {};
@@ -422,12 +429,12 @@ class WappText {
   String _shown(_Room r, _Msg m, {int indent = 0}) {
     final to = m.parent.isEmpty ? null : r.msgs[m.parent];
     final head = '${_moment(m.ts).$2}  ';
-    if (m.sys) return sh.paint(TermShell.dim, '$head${sh.wrap(TermShell.safe(m.text), head.length + indent)}');
+    if (m.sys) return sh.paint(TermShell.dim, '$head${sh.wrap(_said(m.text), head.length + indent)}');
     final reply = to == null ? '' : ' to ${_who(to.from)} ${_when(r, to)}';
     // The first line begins after the name; the next ones under the name.
     final lead = '${_who(m.from)}$reply: ';
     final whole = sh.wrap(
-        '$lead${TermShell.safe(m.text)}'
+        '$lead${_said(m.text)}'
         '${m.edited ? ' (edited)' : ''}'
         '${m.likes.isEmpty ? '' : ' +${m.likes.length}'}',
         head.length + indent);
@@ -535,8 +542,37 @@ class WappText {
       return sh.say(sh.paint(TermShell.dim, '* One message a minute: $s s to go. Your words stay on the line.\n'));
     }
     sh.line.unwrite();
-    await _runs(c.name!, words);
+    await _runs(c.name!, await _composed(words));
   }
+
+  Future<String> _composed(String words) async {
+    final f = compose;
+    if (f == null) return words;
+    if (xprsFirstUrl(words) != null) {
+      sh.say(sh.paint(TermShell.dim, '* Reading the page behind the link\n'));
+    }
+    return f(words);
+  }
+
+  static final RegExp _breaks = RegExp('[\u2028\u2029]');
+  static final RegExp _file =
+      RegExp(r'\s*file:[A-Za-z0-9_-]{43}\.([a-z0-9]{1,18})');
+
+  /// Words as a terminal can show them: line breaks, what a link card quotes
+  /// under a bar, and a word where a phone shows a picture or a file.
+  static String _said(String text) => TermShell.safe(text
+          .replaceAll(_breaks, '\n')
+          .replaceAllMapped(
+              _file,
+              (m) => MediaRef.classify(m[1]!) == MediaKind.image
+                  ? '\n[picture]'
+                  : '\n[file .${m[1]}]'))
+      .split('\n')
+      .where((l) => l.trim().isNotEmpty)
+      .map((l) => l.startsWith(kCardQuote)
+          ? '\u2502 ${l.substring(kCardQuote.length)}'
+          : l)
+      .join('\n');
 
   /// `ls`, `ls -100`, `ls -l` (with the day on each line), `ls *radio*`.
   Future<bool> _listed(_Room r, List<String> args) async {
@@ -613,7 +649,7 @@ class WappText {
           !await _yes(_w(c.getString('confirm-label')))) {
         return;
       }
-      return _runs(cmd, rest);
+      return _runs(cmd, c.getBool('says') == true ? await _composed(rest) : rest);
     }
     switch (cmd) {
       case 'menu':

@@ -19,8 +19,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:hex/hex.dart';
-import 'package:reticulum/reticulum.dart' show NostrCrypto;
+import 'package:reticulum/reticulum.dart' show MediaRef, NostrCrypto;
 
+import '../linkcards/xprs_card_line.dart';
 import '../log_service.dart';
 import '../receive/wapp_delivery.dart';
 import '../station/station_host.dart';
@@ -80,6 +81,32 @@ class XprsPerson {
 
   /// For tests.
   static void debugForgetPace() => _said.clear();
+
+  /// [words] as they are sent: with a summary of the page behind their first
+  /// link and its small picture attached, from the one place link cards come
+  /// from (the station's, as for its web page). Whoever reads them contacts
+  /// nobody. The words alone when there is no link, or the page says nothing
+  /// in time.
+  Future<String> compose(String words) async {
+    final url = xprsFirstUrl(words);
+    final card = _api?.linkCard;
+    if (url == null || card == null || words.contains('file:')) return words;
+    try {
+      final c = await card(url).timeout(cardWait);
+      if (c['ok'] != true) return words;
+      final out = xprsWithCard(words, '${c['line'] ?? ''}');
+      final pic = MediaRef.parse('${c['file'] ?? ''}');
+      if (pic == null) return out;
+      // The station holds the picture: others find it there.
+      _api?.fileKept?.call(pic.sha256Hex);
+      return '$out ${pic.token}';
+    } catch (_) {
+      return words;
+    }
+  }
+
+  /// How long a page may take before the words go without it.
+  static const Duration cardWait = Duration(seconds: 12);
 
   /// What `hal_xprs_post` does, as this person.
   XprsSendOutcome post(Map<String, dynamic> j) {
