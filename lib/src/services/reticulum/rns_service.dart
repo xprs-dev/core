@@ -4864,8 +4864,12 @@ class RnsService {
             _transport?.pathFailed(h, reason: 'lxmf delivery');
           })
           ..nextHopForDest = ((h) => _transport?.pathFor(h)?.nextHop)
-          ..pathIsLocal = ((h) =>
-              rnsIfaceIsLocal(rnsIfaceKind(_transport?.pathFor(h)?.via ?? '')))
+          // Nobody's hub in between: nearby, or connected to our own hub from
+          // wherever they are.
+          ..pathIsLocal = ((h) {
+            final via = _transport?.pathFor(h)?.via ?? '';
+            return via.startsWith('lanhub#') || rnsIfaceIsLocal(rnsIfaceKind(via));
+          })
           // One connectionless packet to a delivery dest — how a message
           // crosses Bluetooth, where a link handshake mostly times out.
           ..sendDataTo = ((h, d) => _transport?.sendDataTo(h, d))

@@ -12,7 +12,8 @@
 library;
 
 /// The interface labels the transport writes: `lan`, `ble`/`ble5`,
-/// `wfd:<ip>:<port>`, `tcp:<host>:<port>`, `tcps#<n>:<ip>:<port>`, `udp`, and
+/// `wfd:<ip>:<port>`, `tcp:<host>:<port>`, `tcps#<n>:<ip>:<port>`,
+/// `lanhub#<n>:<ip>:<port>`, `udp`, and
 /// (forward-looking) `lora*`, `radio`/`aprs`/`kiss`.
 String rnsIfaceKind(String via) {
   // Asked for every announce and every datagram, more than once each, and
@@ -30,6 +31,14 @@ String _ifaceKind(String via) {
   final v = via.trim().toLowerCase();
   if (v.isEmpty) return '';
   if (v.startsWith('ble')) return 'ble';
+  // A client of this station's own hub. On a home network that is a neighbour;
+  // a hub open to the world has its clients there, and their address says so.
+  // From this very machine it is the web gateway, whose visitors are anywhere.
+  if (v.startsWith('lanhub#')) {
+    return _isPrivateHost(v) && !v.contains(':127.') && !v.contains(':[::1]')
+        ? 'lan'
+        : 'internet';
+  }
   if (v.startsWith('lan') || v.startsWith('wfd') || v.startsWith('wifi')) {
     return 'lan';
   }

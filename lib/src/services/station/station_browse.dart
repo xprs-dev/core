@@ -288,8 +288,12 @@ class StationBrowse {
   /// The stations in [scope] (`local`, `regional`, `global` or `all`) whose
   /// callsign contains [search], nearest class first then by callsign, [pageMax]
   /// from [offset]: `{counts:{local,regional,global,all}, total, offset,
-  /// rows:[{call, kind, reach, bearers, age_s, api, hops?, dist_m?}]}`.
-  Map<String, dynamic> list({String scope = 'all', String search = '', int offset = 0}) {
+  /// rows:[{call, kind, reach, bearers, age_s, api, hops?, via?, dist_m?}]}`.
+  ///
+  /// Without [forOwner] no distance: it is reckoned from this station's exact
+  /// place, and a few of them would tell a guest where that is.
+  Map<String, dynamic> list(
+      {String scope = 'all', String search = '', int offset = 0, bool forOwner = true}) {
     final now = DateTime.now().millisecondsSinceEpoch;
     var all = _listed;
     if (all == null || now - _listedMs > 2000) {
@@ -343,7 +347,9 @@ class StationBrowse {
               'age_s': (now - d.lastSeenMs) ~/ 1000,
               'api': browsable(d.callsign),
               if (a != null && a['hops'] is int) 'hops': a['hops'],
-              if (at != null) 'dist_m': xprsMetres(me!, at),
+              // Who handed its newest packet on; none: it came from itself.
+              if ('${h?['via'] ?? ''}' case final via when via.isNotEmpty) 'via': via,
+              if (forOwner && at != null) 'dist_m': xprsMetres(me!, at),
             };
           }(),
       ],

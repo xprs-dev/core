@@ -31,6 +31,9 @@ class TermEntry {
 
   /// It is a file that `set` changes.
   final bool editable;
+
+  /// [info] is what somebody came to read: shown whole, however long.
+  final bool whole;
   const TermEntry(this.name,
       {this.dir = false,
       this.info = '',
@@ -38,7 +41,8 @@ class TermEntry {
       this.news = false,
       this.type = '',
       this.runs = false,
-      this.editable = false});
+      this.editable = false,
+      this.whole = false});
 }
 
 /// What the folders hold. A path is its names from the root; the root is
@@ -368,8 +372,8 @@ class TermShell {
   /// pattern only in the last part, as most people use one).
   Future<List<List<String>>> expand(String arg) async {
     final p = resolve(arg);
-    if (p.isEmpty || !hasPattern(p.last)) return [p];
-    final parent = p.sublist(0, p.length - 1);
+    if (p.isEmpty || !hasPattern(p.last)) return [await _asNamed(p)];
+    final parent = await _asNamed(p.sublist(0, p.length - 1));
     final entries = await tree.list(parent) ?? const [];
     final re = pattern(p.last);
     final showHidden = p.last.startsWith('.');
@@ -637,6 +641,8 @@ class TermShell {
   /// One thing a line, in the order of the folder: its name in the color of
   /// what it is, its type, and what it says. Cut to the width; `ls -l` shows
   /// it whole, and the dates.
+  void show(List<TermEntry> entries) => _show(entries, false);
+
   void _show(List<TermEntry> entries, bool long) {
     if (entries.isEmpty) return say(paint(dim, 'Nothing here.\n'));
     String name(TermEntry e) => '${quote(e.name)}${e.dir ? '/' : ''}';
@@ -650,7 +656,11 @@ class TermShell {
           '${dated ? '  ${e.time == null ? ' ' * 16 : _when(e.time!)}' : ''}';
       final info = e.info.isEmpty && !e.dir && !e.runs && e.type.isNotEmpty ? '(empty)' : e.info;
       final room = width - lead.length - 2;
-      final shown = long
+      // Beside a wide name on a narrow screen: under it.
+      final under = e.whole && room < 24 && info.runes.length > room;
+      final shown = under
+          ? wrap(info, 2)
+          : long || e.whole
           ? wrap(info, lead.length + 2)
           : info.runes.length <= room
               ? info
@@ -658,7 +668,7 @@ class TermShell {
                   ? ''
                   : '${String.fromCharCodes(info.runes.take(room - 1))}…';
       say('${paint(_style(e), n)}${paint('36', lead.substring(n.length))}'
-          '${shown.isEmpty ? '' : '  ${info == '(empty)' ? paint(dim, shown) : info.startsWith('on  ') ? '${paint(green, 'on')}${shown.substring(2)}' : info.startsWith('off  ') ? '${paint(red, 'off')}${shown.substring(3)}' : rich(shown)}'}\n');
+          '${under ? '\n' : ''}${shown.isEmpty ? '' : '  ${info == '(empty)' ? paint(dim, shown) : info.startsWith('on  ') ? '${paint(green, 'on')}${shown.substring(2)}' : info.startsWith('off  ') ? '${paint(red, 'off')}${shown.substring(3)}' : rich(shown)}'}\n');
     }
     final files = entries.where((e) => e.editable);
     if (files.isNotEmpty) {

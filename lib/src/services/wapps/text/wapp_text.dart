@@ -2,6 +2,8 @@
  * WappText -- the screens of a wapp as text (apps/wapps.md 6, the CLI
  * column): the same wapp, the same commands, no second program.
  *
+ *   folders          the wapp's own (`"folders": true`): it says what is in
+ *                    each, asked anew at every `ls` (sdk/wapp_cli.h)
  *   conversations    folders; going in opens one: what is written there is
  *                    said there, what others say appears, `ls` lists it
  *   command          a command of the wapp: declared by it, run by it, and it
@@ -106,6 +108,15 @@ class WappText {
   /// Lists the wapp filled during the command being run.
   final Set<String> _fresh = {};
   final Queue<Map<String, dynamic>> _prompts = Queue();
+
+  /// What the wapp says is in a folder of its own, or answers a command with;
+  /// null: nothing said.
+  List<Map>? _rows;
+  bool _noFolder = false;
+
+  /// The command block that gives the folders (`"folders": true`).
+  late final GeoUiBlock? _tree =
+      wapp.commands.where((c) => c.getBool('folders') == true).firstOrNull;
 
   /// The wapp's answer to a Tab.
   List<Map> _tab = const [];
@@ -271,6 +282,9 @@ class WappText {
             : f('title') == from
                 ? '${sh.paint(TermShell.magenta, '*')} ${_named(from)} wrote to you: ${sh.rich(body)}  ${sh.paint(TermShell.green, '(cd /${wapp.name}/${TermShell.quote(_nameIn(_room(from)))})')}'
                 : '* ${_safeWords(f('title'))}: $body');
+      case 'cli.ls':
+        _noFolder = m['none'] == true;
+        (_rows ??= []).addAll((m['rows'] as List? ?? const []).whereType<Map>());
       case 'cli.print':
         _line(TermShell.safe(f('text')));
       case 'cli.tab':
@@ -425,9 +439,43 @@ class WappText {
     }
   }
 
-  List<TermEntry>? list(List<String> path) {
+  /// The wapp's own folder at [path]; null when it has none there.
+  Future<List<TermEntry>?> _ownFolder(List<String> path) async {
+    final t = _tree;
+    if (t == null) return null;
+    _rows = null;
+    _noFolder = false;
+    await _cli('cli.ls', t.name!, path.join('/'), quiet: true);
+    final rows = _rows;
+    _rows = null;
+    return rows == null || _noFolder ? null : _entries(rows);
+  }
+
+  /// [paths]: a row may name a folder further in (`internet/X3ABCD`), as `cd`
+  /// takes it from the wapp's own.
+  List<TermEntry> _entries(List<Map> rows, {bool paths = false}) => [
+        for (final r in rows)
+          if ((paths
+                  ? '${r['name'] ?? ''}'.split('/').map(_slug).join('/')
+                  : _slug('${r['name'] ?? ''}'))
+              case final n when n.isNotEmpty)
+            TermEntry(n,
+                dir: r['dir'] == true,
+                news: r['news'] == true,
+                // A list of stations is one line each; what a folder is, whole.
+                whole: r['dir'] != true || '${r['who'] ?? ''}'.isEmpty,
+                type: _safeWords('${r['type'] ?? ''}'),
+                // Whose it is: the name, where one is known, before the rest.
+                info: [
+                  if (_safeWords(_nameOf('${r['who'] ?? ''}')) case final w when w.isNotEmpty) w,
+                  _safeWords('${r['info'] ?? ''}'),
+                ].where((s) => s.isNotEmpty).join('  '))
+      ];
+
+  Future<List<TermEntry>?> list(List<String> path) async {
     if (path.isEmpty) {
       return [
+        ...?await _ownFolder(path),
         ..._folders(''),
         for (final f in _forms.keys) TermEntry(f, dir: true, type: 'folder', info: 'options'),
         for (final e in _actions().entries)
@@ -437,7 +485,7 @@ class WappText {
     final r = _roomAt(path);
     if (r != null) return _folders(r.id);
     final form = path.length == 1 ? _forms[path.first] : null;
-    if (form == null) return null;
+    if (form == null) return _ownFolder(path);
     return [
       for (final f in _fields(form))
         TermEntry(f.name!,
@@ -507,6 +555,7 @@ class WappText {
   Future<void> entered(List<String>? path) async {
     if (path != null && path.isEmpty && !_met && intro.isNotEmpty) {
       _met = true;
+      if (_tree case final t? when t.getString('tip') != null) sh.tell(_w(t.getString('tip')));
       for (final c in intro) {
         sh.say('  ${sh.paint(TermShell.green, c.padRight(9))}${sh.rich(sh.wrap(help[c] ?? '', 11))}\n');
       }
@@ -631,7 +680,8 @@ class WappText {
 
   Map<String, String> get help => {
         for (final c in wapp.commands)
-          if (c.getBool('words') != true) c.name ?? '': _w(c.getString('tip')),
+          if (c.getBool('words') != true && c.getBool('folders') != true)
+            c.name ?? '': _w(c.getString('tip')),
         // What `ls` shows in green: an action is run by its name.
         for (final e in _actions().entries)
           if (_declared(e.key) == null) e.key: _w(e.value.getString('label')),
@@ -646,7 +696,11 @@ class WappText {
   Future<void> _runs(String name, String args) async {
     _fresh.clear();
     _select = null;
+    _rows = null;
     await _cli('cli.run', name, args);
+    // Rows in answer to a command (`find`) are shown as `ls` shows a folder.
+    if (_rows case final rows?) sh.show(_entries(rows, paths: true));
+    _rows = null;
     for (final f in _fresh.toList()) {
       _list(f);
     }
@@ -878,9 +932,13 @@ class WappText {
     return form == null ? null : _fields(form).where((f) => f.name == path.last).firstOrNull;
   }
 
-  String? read(List<String> path) {
+  Future<String?> read(List<String> path) async {
     final f = _fileAt(path);
-    return f == null ? null : _show(f);
+    if (f != null) return _show(f);
+    if (path.isEmpty) return null;
+    // A file in a folder of the wapp's own.
+    final beside = await _ownFolder(path.sublist(0, path.length - 1));
+    return beside?.where((e) => !e.dir && e.name == path.last).firstOrNull?.info;
   }
 
   /// Null when set, else why not.

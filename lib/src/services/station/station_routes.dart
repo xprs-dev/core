@@ -85,8 +85,9 @@ class StationRoutes {
   /// The ways from here to [call], best known first:
   /// `{call, self, busy, routes:[{sure, hops:[{from,to,bearer,reach,know,
   /// age_s?,rssi?}]}]}`. `sure` when no hop is a guess. Empty `routes` when
-  /// nothing is known about how to get there.
-  Map<String, dynamic> read(String call) {
+  /// nothing is known about how to get there. With [ask] false nobody is asked
+  /// anything: what a guest looks at causes no traffic.
+  Map<String, dynamic> read(String call, {bool ask = true}) {
     final to = _bare(call), me = _bare(self());
     final now = DateTime.now().millisecondsSinceEpoch;
     final routes = <List<Map<String, dynamic>>>[];
@@ -187,7 +188,7 @@ class StationRoutes {
       }
     }
 
-    for (final w in wanted.take(3)) {
+    for (final w in ask ? wanted.take(3) : const <(String, String)>[]) {
       _ask(w.$1, w.$2);
     }
     return {
