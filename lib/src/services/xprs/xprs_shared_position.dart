@@ -59,6 +59,7 @@ import 'package:xprs_core/src/platform/off_thread.dart';
 
 import '../../platform/core_host.dart';
 import '../log_service.dart';
+import '../receive/core_state.dart';
 import '../power_state.dart';
 import '../preferences_service.dart';
 import 'xprs_passphrases.dart';
@@ -228,6 +229,10 @@ class XprsSharedPosition {
   void Function(String pos, int acc) announce =
       (pos, acc) => XprsPublisher.instance.setPlace(pos, acc);
 
+  /// The place said changed: a screen that shows this station redraws
+  /// (`core.station`), so nothing asks again on a clock.
+  void Function() changed = () => CoreState.instance.changed(CoreState.station);
+
   /// Whether the owner has ever chosen to share or not (a phone is turned
   /// on once; a server and a desktop wait for their owner).
   bool Function() chosen =
@@ -335,6 +340,7 @@ class XprsSharedPosition {
     if (next == (_said ?? '|0')) return;
     _said = next;
     announce(pos, acc);
+    changed();
   }
 
   /// The fix kept from before this start, once, while it is young enough.
