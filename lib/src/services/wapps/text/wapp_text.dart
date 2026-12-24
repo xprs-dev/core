@@ -699,7 +699,9 @@ class WappText {
       };
 
   Future<void> _cli(String what, String name, String args, {bool quiet = false}) => _send({
-        'command': what, 'cli': name, 'args': args, 'room': _open //
+        'command': what, 'cli': name, 'args': args, 'room': _open,
+        // How wide the terminal is, for a wapp that draws.
+        'cols': '${sh.width}',
       }, quiet: quiet);
 
   /// Run a command of the wapp, and show what it filled or asked to show.
