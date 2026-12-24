@@ -38,6 +38,14 @@ final tree = MapTree({
 });
 
 void main() {
+  test('a folded line keeps the spaces it begins with', () {
+    expect(TermShell.wrapTo(r'     /\  / ^^ \', 0, 40), r'     /\  / ^^ \');
+    expect(TermShell.wrapTo('  1. Strike', 0, 40), '  1. Strike');
+    expect(TermShell.wrapTo('one two three four five six seven', 0, 20), 'one two three four\nfive six seven');
+    expect(TermShell.wrapTo('  1. one two three four five six seven', 0, 22), '  1. one two three\nfour five six seven');
+    expect(TermShell.wrapTo('', 0, 40), '');
+  });
+
   late TermShell sh;
   late StringBuffer out;
   var ended = false;

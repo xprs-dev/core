@@ -213,20 +213,30 @@ class TermShell {
     for (final line in text.split('\n')) {
       var at = StringBuffer();
       var n = 0;
-      for (final w in line.split(' ')) {
+      // A line keeps the spaces it begins with: a drawing, a numbered choice.
+      final lead = line.length - line.trimLeft().length;
+      final keeps = lead > 0 && lead < line.length && lead < room - gone;
+      if (keeps) {
+        at.write(' ' * lead);
+        n = lead;
+      }
+      var begun = false;
+      for (final w in (keeps ? line.substring(lead) : line).split(' ')) {
         final l = w.runes.length;
-        if (n > 0 && n + 1 + l > room - gone) {
+        if (begun && n + 1 + l > room - gone) {
           gone = 0;
           out.add('$at');
           at = StringBuffer();
           n = 0;
+          begun = false;
         }
-        if (n > 0) {
+        if (begun) {
           at.write(' ');
           n++;
         }
         at.write(w);
         n += l;
+        begun = true;
       }
       out.add('$at');
     }
