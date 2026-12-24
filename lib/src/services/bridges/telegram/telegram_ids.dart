@@ -20,7 +20,7 @@
 /// chat's number and the message's, `6022650135-41`. Every copy of one
 /// Telegram message names it the same way, whoever carried it.
 String telegramMessageId(String groupCall, int id) {
-  final n = RegExp(r'^TG([0-9]+)').firstMatch(groupCall)?.group(1) ?? '';
+  final n = _tgDigits.firstMatch(groupCall)?.group(1) ?? '';
   return '$n-$id';
 }
 
@@ -63,3 +63,5 @@ String? telegramGroupOf(String call) {
   if (m == null || m.group(3) == null) return null;
   return 'TG${m.group(1)}H';
 }
+
+final RegExp _tgDigits = RegExp(r'^TG([0-9]+)');

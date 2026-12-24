@@ -42,6 +42,8 @@ import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_group_read.dart';
 import '../people/xprs_people.dart';
 import '../xprs/xprs_groups.dart';
+import '../../profile/profile_service.dart';
+import '../xprs/xprs_gateway_dedup.dart';
 import '../xprs/xprs_presence.dart' show xprsNetworkOf;
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_parts.dart';
@@ -289,6 +291,33 @@ class WappDelivery {
             : '',
       };
 
+  /// Addresses on other networks that are this person's own: the accounts
+  /// this device is logged in to (a bridge adds its own). What such an
+  /// address wrote is the person's own words, whoever carried it here.
+  static final Set<String> ownForeign = {};
+
+  /// Whether [foreign] is this person on another network: an account of
+  /// this device, or an address this station's own callsign states (6.3.3),
+  /// however many other callsigns state it too (a person's other devices).
+  static bool isOwnForeign(String foreign) {
+    final c = foreign.trim().toUpperCase();
+    if (c.isEmpty) return false;
+    if (ownForeign.contains(c)) return true;
+    final self = XprsArchive.instance.selfCallsign.trim().toUpperCase();
+    final net = xprsNetworkOf(c);
+    if (net == null || self.isEmpty) return false;
+    final people = XprsPeople.instance;
+    final mine = (ProfileService.instance.activeProfile?.npub ?? '').trim();
+    for (final h
+        in people.holders(net, c, min: XprsIdEvidence.signed, people: true)) {
+      if (mine.isNotEmpty && h == mine) return true;
+      for (final v in people.valuesOf(h, XprsIdType.callsign)) {
+        if (v.trim().toUpperCase() == self) return true;
+      }
+    }
+    return false;
+  }
+
   static String? personOf(String foreign) {
     final c = foreign.trim().toUpperCase();
     final net = xprsNetworkOf(c);
@@ -480,8 +509,39 @@ class WappDelivery {
       final who = NostrCrypto.bareCallsign(p['f'] ?? '');
       if (who.isNotEmpty) onUnknownSigner?.call(who);
     }
-    return _publish(topic,
-        packetRow(p, sig: sig, bearer: bearer, forUs: forUs, rssi: rssi, request: request));
+    final row =
+        packetRow(p, sig: sig, bearer: bearer, forUs: forUs, rssi: rssi, request: request);
+    if (p.type != 'message') return _publish(topic, row);
+    // What the core knows of this message beyond its packet, as the opened
+    // shape says it (deliverMessage): fetched as history, the person's own
+    // words from elsewhere, the copy it takes the place of. A group's plain
+    // post arrives in THIS shape, and without them a bridge's replay of a
+    // group an X5 states rang as news and the person's own words came in
+    // as somebody else's (2026-12-24).
+    final id = '${row['id']}';
+    final history = _history.contains(id);
+    final own = _own.contains(id);
+    // A gateway's copy of a message this device translated itself from the
+    // person's own account takes that one's place (XprsGatewayDedup).
+    final replaces = _replacing[id] ??
+        (xprsNetworkOf(p['f'] ?? '') == bearer
+            ? null
+            : XprsGatewayDedup.instance.replacesOf(p));
+    if (history || own || replaces != null) {
+      // The packet stays last (see packetRow).
+      final packet = row.remove('packet');
+      if (history) row['history'] = true;
+      if (own) row['own'] = true;
+      if (replaces != null) row['replaces'] = replaces;
+      row['packet'] = packet;
+    }
+    final engines = _publish(topic, row);
+    if (engines > 0) {
+      _history.remove(id);
+      _own.remove(id);
+      _replacing.remove(id);
+    }
+    return engines;
   }
 
   /// The row a wapp is handed for [p] (`xprs.<type>`), the same whoever it is
@@ -500,6 +560,9 @@ class WappDelivery {
       'type': p.type,
       'from': p['f'] ?? '',
       ...carriedFields(p),
+      // The person's own account on another network wrote it (carried in
+      // by a gateway, or read back from the archive): their own words.
+      if (!p.has('sig') && isOwnForeign(p['f'] ?? '')) 'own': true,
       'to': p['d'] ?? '',
       'ts': p['ts'] ?? '',
       'forUs': forUs,

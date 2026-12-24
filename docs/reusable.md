@@ -221,6 +221,25 @@ foreign network's own message id (`zmid:`) plus the part number. It's checked
 at the one receive door, bounded at 256 entries and ten minutes. A server
 bridging several networks uses it the same way the phone does.
 
+
+**The device's own translation gives way (2026-12-24).** A device logged in
+to the person's own account translates a bridged group too, and its copy
+can differ from the gateway's (no link card, no `r:`). `duplicate(p, local:
+true)` (the internet door passes it when the bearer is the author's
+network) never holds ours against a gateway's; the gateway's is let
+through after ours, and `replacesOf(p)` names ours so the row says
+`replaces`. A bridge calls `noteLocal(zmid, id)` for what it says again.
+
+**Marks on a group's plain post.** `WappDelivery.asHistory` / `asOwn` /
+`asReplacing` are honoured on the packet shape too (`history`, `own`,
+`replaces`, before `packet`), not only on the opened shape. `own` is also
+set for any unsigned packet whose author is the person on another network:
+`WappDelivery.isOwnForeign(address)` (an account in `ownForeign`, which a
+bridge fills at login, or an address the station's own callsign or active
+key states, however many other callsigns state it). Ask that, never
+`personOf() == self`, which is null when several callsigns state one
+account. Rig: `test/telegram_bridged_forum_test.dart`.
+
 ### `XprsDigipeater` — repeating what we heard, on the medium we heard it
 
 The digipeat decision (what to repeat, where, how often), with no radio in it.

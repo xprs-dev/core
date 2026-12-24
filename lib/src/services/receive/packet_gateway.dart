@@ -50,6 +50,7 @@ import '../mesh/mesh_service.dart';
 import '../mesh/mesh_session.dart' show mspIsFrame;
 import '../mesh/xblob_service.dart';
 import '../xprs/xprs_gateway_dedup.dart';
+import '../xprs/xprs_presence.dart' show xprsNetworkOf;
 import '../xprs/xprs_archive.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_ingest.dart';
@@ -362,7 +363,11 @@ class PacketGateway {
     final cost = RxCost.instance;
     var at = cost.now;
     final p = XprsPacket.parse(utf8.decode(payload, allowMalformed: true));
-    if (p != null && XprsGatewayDedup.instance.duplicate(p)) {
+    // The bearer is the author's own network: this device read the person's
+    // account there and translated the message itself.
+    if (p != null &&
+        XprsGatewayDedup.instance.duplicate(p,
+            local: xprsNetworkOf(p['f'] ?? '') == bearer)) {
       translatedTwice++;
       _done(bearer, RxLane.datagram, RxVerdict.ignored);
       return;

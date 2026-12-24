@@ -60,6 +60,7 @@ import '../../receive/core_state.dart';
 import '../../reticulum/rns_service.dart';
 import '../../receive/packet_gateway.dart';
 import '../../receive/wapp_delivery.dart';
+import '../../xprs/xprs_gateway_dedup.dart';
 import '../../people/xprs_people.dart';
 import '../../xprs/xprs_carried.dart';
 import '../../xprs/xprs_command_courier.dart';
@@ -148,6 +149,17 @@ class XprsTelegram {
   TelegramLink? _link;
   bool _linked = false;
   int? _selfId;
+
+  /// The account this device is logged in to is [id] (null: none). What it
+  /// writes anywhere is the person's own words, whoever carries them here
+  /// ([WappDelivery.ownForeign]).
+  void _self(int? id) {
+    final was = _selfId;
+    if (was == id) return;
+    if (was != null) WappDelivery.ownForeign.remove('TG$was');
+    _selfId = id;
+    if (id != null) WappDelivery.ownForeign.add('TG$id');
+  }
 
   /// Bumped by every stop: a connection still on its way when the bridge
   /// was stopped (switched off, the profile changed) gives up.
@@ -460,7 +472,7 @@ class XprsTelegram {
     _offered.clear();
     _topicIcons.clear();
     _peers.clear();
-    _selfId = null;
+    _self(null);
     _cacheLoading = null;
     _cacheLoaded = false;
     _wantedOffline.clear();
@@ -507,7 +519,7 @@ class XprsTelegram {
           for (final p in list) {
             _peers[p.key] = p;
             // Who we are before Telegram says so: offline, the name shown.
-            if (p.isSelf) _selfId ??= p.id;
+            if (p.isSelf) _self(_selfId ?? p.id);
           }
         }
         _loadTopics();
@@ -629,13 +641,13 @@ class XprsTelegram {
         for (final j in peers) {
           final p = TgPeer.fromJson(j);
           _peers[p.key] = p;
-          if (p.isSelf) _selfId ??= p.id;
+          if (p.isSelf) _self(_selfId ?? p.id);
         }
         _learn();
       case TgLinkState(:final session, :final peers, :final selfId):
         _put(_kSession, session);
         if (peers != null) _put(_kPeers, peers);
-        if (selfId != null) _selfId = selfId;
+        if (selfId != null) _self(selfId);
       case TgLinkLoginToken():
         unawaited(_qrStep());
       case TgLinkGone(:final why):
@@ -808,12 +820,12 @@ class XprsTelegram {
     _loadShown();
     l.setShown(_shown);
     try {
-      _selfId = await l.start();
+      _self(await l.start());
     } on TelegramLinkError catch (e) {
       if (e.rpc && _sessionGone.contains(e.message)) {
         _put(_kSession, null);
         _put(_kPeers, null);
-        _selfId = null;
+        _self(null);
         await _stop();
         _fail('logged out of Telegram (${e.message})');
         return;
@@ -1827,6 +1839,9 @@ class XprsTelegram {
   void _remember(String id, String chat, int msg, [int? topic]) {
     _tgOf[id] = (chat, msg, topic);
     _idOf['$chat/$msg'] = id;
+    // Ours, for the day a gateway's copy of the same message arrives.
+    XprsGatewayDedup.instance
+        .noteLocal(telegramMessageId(telegramCallOf(chat) ?? '', msg), id);
     while (_tgOf.length > 4000) {
       final k = _tgOf.keys.first;
       final v = _tgOf.remove(k)!;
@@ -2338,7 +2353,7 @@ class XprsTelegram {
         } catch (_) {}
         _put(_kSession, null);
         _put(_kPeers, null);
-        _selfId = null;
+        _self(null);
         await _stop();
         return null;
     }
