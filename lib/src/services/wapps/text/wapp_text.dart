@@ -671,11 +671,14 @@ class WappText {
   static const _own = {'answer': 'answers a question that is waiting.'};
 
   GeoUiBlock? _declared(String name) =>
-      wapp.commands.where((c) => c.name == name).firstOrNull;
+      wapp.commands.where((c) => c.name == name || c.getString('short') == name).firstOrNull;
 
   /// The commands of the wapp, its actions, and the one every wapp has.
   Map<String, TermCommand> get commands => {
-        for (final c in help.keys) c: (sh, args) => _work(() => _run(c, args, sh.rest))
+        for (final c in help.keys) c: (sh, args) => _work(() => _run(c, args, sh.rest)),
+        for (final c in wapp.commands)
+          if (c.getString('short') case final s?)
+            s: (sh, args) => _work(() => _run(c.name!, args, sh.rest)),
       };
 
   Map<String, String> get help => {
@@ -722,9 +725,10 @@ class WappText {
       bare: {
         for (final c in wapp.commands)
           if (c.getBool('at') == true) c.name!: _moment0
-          // The form that makes a line this command and not words: `msg` always,
+          // The form that makes a line this command and not words: `message` always,
           // or what was for one person would be said to everybody.
-          else if (c.getString('form') case final f?) c.name!: RegExp(f)
+          else if (c.getString('form') case final f?)
+            for (final n in [c.name!, ?c.getString('short')]) n: RegExp(f)
       },
       timed: {
         for (final c in wapp.commands)
@@ -816,9 +820,10 @@ class WappText {
 
   /// Tab after one of [commands]: the wapp says how the arguments may go on.
   Future<TermCompletion?> options(String command, String args) async {
-    if (_declared(command) == null) return null;
+    final c = _declared(command);
+    if (c == null) return null;
     _tab = const [];
-    await _cli('cli.tab', command, args, quiet: true);
+    await _cli('cli.tab', c.name!, args, quiet: true);
     final o = <String>[];
     final labels = <String, String>{};
     for (final x in _tab) {
@@ -846,11 +851,18 @@ class WappText {
     };
   }
 
+  /// Does this line say something to others? `"says": true` when it has any
+  /// words, or the form that it has then: `message CALLSIGN` alone only opens.
+  bool _says(GeoUiBlock c, String rest) => switch (c.getString('says')) {
+        final f? => RegExp(f).hasMatch(rest),
+        null => c.getBool('says') == true && rest.isNotEmpty,
+      };
+
   Future<void> _run(String cmd, List<String> a, String rest) async {
     final c = _declared(cmd);
     if (c != null) {
       if (c.getBool('room') == true && _here() == null) return;
-      if (c.getBool('says') == true && rest.isNotEmpty && _paced()) return;
+      if (_says(c, rest) && _paced()) return;
       if (c.getBool('confirm') == true &&
           rest.isNotEmpty &&
           !await _yes(_w(c.getString('confirm-label')))) {

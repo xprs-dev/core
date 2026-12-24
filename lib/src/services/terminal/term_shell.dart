@@ -135,6 +135,9 @@ class TermShell {
 
   /// One line of help for each of [extra].
   Map<String, String> extraHelp;
+
+  /// The same for those that are not of this place and work here too.
+  Map<String, String> everywhereHelp = const {};
   int width = 80;
 
   /// Colors, for a person at a terminal; a program reading the answer of one
@@ -484,6 +487,7 @@ class TermShell {
       }
     }
     part(talk == null ? 'Here' : 'Commands here', extraHelp);
+    part('From every folder', everywhereHelp);
     part('Settings', const {
       'cat': 'cat /settings/name shows the value.',
       'set': 'set /settings/name NewName changes the value.',

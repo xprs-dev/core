@@ -34,7 +34,7 @@ class XprsHome implements TermTree, TermFiles {
     me.onMail = (from) {
       final n = XprsProfiles.instance.nickFor(from) ?? '';
       sh.line.interject('${sh.paint(TermShell.magenta, '*')} '
-          '${sh.rich(sh.wrap(TermShell.safe('${n.isEmpty ? from : '$n ($from)'} wrote to you. Type msg $from to read it.'), 2))}\n');
+          '${sh.rich(sh.wrap(TermShell.safe('${n.isEmpty ? from : '$n ($from)'} wrote to you. Type message $from to read it.'), 2))}\n');
     };
     sh
       ..extra = _anywhere()
@@ -184,18 +184,18 @@ class XprsHome implements TermTree, TermFiles {
           ? const []
           : (await _wapp(path.first))?.choices(path.sublist(1)) ?? const [];
 
-  /// The wapps' commands in a folder that is no wapp's, `groups` or `msg anna
-  /// hello` as the first thing typed: the wapp is started for it when need be.
+  /// The wapps' commands in a folder that is no wapp's, `groups` or `message
+  /// CALLSIGN hello` as the first thing typed: the wapp is started for it when need be.
   Map<String, TermCommand> _anywhere() => {
         // Two may have the same word (`find`): the first keeps it here.
         for (final o in _offers.values.toList().reversed)
-          for (final c in o.commands.keys)
+          for (final c in [...o.commands.keys, ...o.short.keys])
             c: (sh, args) async => (await _wapp(o.name))?.commands[c]?.call(sh, args)
       };
 
   Future<TermCompletion?> _completeAnywhere(String command, String args) async {
     for (final o in _offers.values) {
-      if (o.commands.containsKey(command)) {
+      if (o.commands.containsKey(command) || o.short.containsKey(command)) {
         return (await _wapp(o.name))?.options(command, args);
       }
     }
@@ -212,6 +212,12 @@ class XprsHome implements TermTree, TermFiles {
     sh
       ..extra = {..._anywhere(), ...?w?.commands}
       ..extraHelp = w?.help ?? {for (final o in _offers.values.toList().reversed) ...o.commands}
+      ..everywhereHelp = {
+        if (w != null)
+          for (final o in _offers.values)
+            for (final c in o.global)
+              if (!w.help.containsKey(c)) c: o.commands[c] ?? ''
+      }
       ..options = w == null
           ? _completeAnywhere
           : (c, a) => w.commands.containsKey(c) ? w.options(c, a) : _completeAnywhere(c, a);
