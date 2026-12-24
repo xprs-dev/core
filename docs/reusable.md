@@ -240,6 +240,21 @@ key states, however many other callsigns state it). Ask that, never
 `personOf() == self`, which is null when several callsigns state one
 account. Rig: `test/telegram_bridged_forum_test.dart`.
 
+**The same answer for rows read back.** `xprsWappRows` (what
+`hal_xprs_history` hands a wapp) sets `own` for words of another network by
+the same rule, never from the archive's `own` (what this station said or
+carried: a gateway host would read everybody's words as its own). A reader
+who is not the person of this device passes `ownForeign:` (the web
+visitor's reader passes "nobody's").
+Test: `test/wapp_rows_own_foreign_test.dart`.
+
+**A link's preview from the other network.** `XprsTelegram.withPage(words,
+message)` adds the preview Telegram made (`TgMessage.pageTitle`,
+`pageSummary`, mtproto-dart `TgAccount.pageWords`) as the one card line
+every card is (`xprsCardLine`, `xprsWithCard`). Another bridge whose
+network hands over a title and a summary uses the same two functions; the
+picture does not travel yet.
+
 ### `XprsDigipeater` — repeating what we heard, on the medium we heard it
 
 The digipeat decision (what to repeat, where, how often), with no radio in it.

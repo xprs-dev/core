@@ -262,7 +262,7 @@ class XprsPerson {
             // `own` in the archive is this station's; here it is this person's.
             // A bot of the server was read as the reader's own words.
             {...r, 'own': NostrCrypto.bareCallsign(p['f'] ?? '').toUpperCase() == call}
-      ]);
+      ], ownForeign: (_) => false);
 
   List<Map<String, dynamic>> groups() {
     final g = XprsGroups.instance;

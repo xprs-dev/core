@@ -60,6 +60,7 @@ import '../../receive/core_state.dart';
 import '../../reticulum/rns_service.dart';
 import '../../receive/packet_gateway.dart';
 import '../../receive/wapp_delivery.dart';
+import '../../linkcards/xprs_card_line.dart';
 import '../../xprs/xprs_gateway_dedup.dart';
 import '../../people/xprs_people.dart';
 import '../../xprs/xprs_carried.dart';
@@ -1614,10 +1615,19 @@ class XprsTelegram {
         'size': '${f.size}',
       if ((ref != null || undescribed) && f != null)
         'name': xprsFileName(f.name),
-      'm': text.isEmpty ? null : XprsLxmfBridge.wordsOf(text),
+      'm': text.isEmpty ? null : withPage(XprsLxmfBridge.wordsOf(text), m),
       'via': via,
     });
   }
+
+  /// [words] with the preview Telegram made for the link in [m] after them,
+  /// as the one card line every link card is (`xprsCardLine`); [words]
+  /// alone when there is no preview or no room for it. The preview's
+  /// picture does not travel.
+  static String withPage(String words, TgMessage m) =>
+      m.pageTitle.isEmpty && m.pageSummary.isEmpty
+          ? words
+          : xprsWithCard(words, xprsCardLine(m.pageTitle, m.pageSummary));
 
   /// The words standing for a message's media when no file travels with
   /// it: a photo or a file not fetched, a place, a contact, a poll or a die

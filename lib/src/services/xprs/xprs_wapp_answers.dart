@@ -87,12 +87,26 @@ class XprsHistoryAsk {
 
 /// Archive rows as a wapp reads them: one copy of each message, the packet
 /// parsed (XPRS.md 4.10), never the wire.
-List<Map<String, dynamic>> xprsWappRows(Iterable<Map<String, dynamic>> rows) => [
+///
+/// `own` in the archive is what this station said or carried. For words of
+/// another network (unsigned, 9.11.5) a wapp is told whose they are instead:
+/// the reader's when [ownForeign] says their account wrote them (the person
+/// of this device by default, `WappDelivery.isOwnForeign`), nobody's
+/// otherwise. A station that carried a group in (a gateway bot) was shown
+/// everybody's words as its own, and a person's own words from that network
+/// read back as somebody else's.
+List<Map<String, dynamic>> xprsWappRows(Iterable<Map<String, dynamic>> rows,
+        {bool Function(String foreign)? ownForeign}) =>
+    [
       for (final r in xprsOneCopyEach(rows.toList()))
         if (XprsPacket.parse('${r['wire'] ?? ''}') case final p)
           {
             for (final e in r.entries)
               if (e.key != 'wire') e.key: e.value,
+            if (p != null &&
+                !p.has('sig') &&
+                xprsNetworkOf(p['f'] ?? '') != null)
+              'own': (ownForeign ?? WappDelivery.isOwnForeign)(p['f'] ?? ''),
             if (p != null) ...WappDelivery.carriedFields(p),
             'packet': p?.toJson() ?? const <String, String>{},
           }

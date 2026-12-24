@@ -103,6 +103,34 @@ void main() {
     expect(p.has('sig'), isFalse);
   });
 
+  test('a link keeps the preview Telegram made for it, as a card line', () {
+    final bob = TgPeer(PeerKind.user, 555666777, 1, 'Bob Smith');
+    TgMessage link({String title = '', String summary = ''}) => TgMessage(
+        chat: 'u555666777',
+        from: 'u555666777',
+        id: 78,
+        date: DateTime.utc(2026, 12, 15, 3, 4, 5),
+        text: 'look https://x.com/someone/status/1',
+        out: false,
+        media: 'webpage',
+        pageTitle: title,
+        pageSummary: summary);
+    final card = XprsTelegram.packetFor(
+        link(title: 'Someone (@someone) on X', summary: 'The words of it.'),
+        bob,
+        author: bob,
+        self: 'X1TEST',
+        via: 'X3GATE')!;
+    expect(
+        card['m'],
+        contains('look https://x.com/someone/status/1\u2028\u2028'
+            '> Someone (@someone) on X — The words of it.'));
+    // No preview (not ready, or none): the words alone, nothing in brackets.
+    final bare = XprsTelegram.packetFor(link(), bob,
+        author: bob, self: 'X1TEST', via: 'X3GATE')!;
+    expect(bare['m'], 'look https://x.com/someone/status/1');
+  });
+
   test('a group an X5 states goes in as its gateway carries it: one packet',
       () {
     final grp = TgPeer(PeerKind.channel, 1234567890, 9, 'Hams', isGroup: true);
