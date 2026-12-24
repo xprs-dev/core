@@ -95,6 +95,7 @@ void main() {
     var fixed = '';
     var front = true;
     var asked = 0;
+    var fixAgeMs = 0;
     var hidden = 0;
     var said = <String>[];
     var kept = (latLon: '', ms: 0);
@@ -112,6 +113,7 @@ void main() {
       fixed = '';
       front = true;
       asked = 0;
+      fixAgeMs = 0;
       hidden = 0;
       sp.enabled = () => on;
       sp.radiusM = () => 100000;
@@ -122,10 +124,40 @@ void main() {
         hidden++;
         return xprsPosRedactCompute(job);
       };
-      CoreHost.locationFix = ({Duration maxAge = Duration.zero, Duration timeLimit = Duration.zero}) async {
+      CoreHost.locationFix = ({Duration maxAge = Duration.zero, Duration timeLimit = Duration.zero, bool olderOk = false}) async {
         asked++;
-        return (lat: 38.7077, lon: -9.1365, acc: 8.0);
+        return (lat: 38.7077, lon: -9.1365, acc: 8.0, ageMs: fixAgeMs);
       };
+    });
+
+    test('a fix the system held for hours replaces last week\'s, with its own time', () async {
+      on = true;
+      kept = (latLon: '49.4,8.6', ms: now - const Duration(days: 2).inMilliseconds);
+      fixAgeMs = const Duration(hours: 3).inMilliseconds;
+      await sp.refresh();
+      expect(xprsPosStrip(sp.current()!.pos), '38,-9');
+      expect(kept.ms, now - fixAgeMs);
+      final shown = sp.shownToOwner();
+      expect(shown['place'], 'gps');
+      expect(shown['place_pos'], '38.50000,-9.50000');
+      expect(shown['place_acc'], 100000);
+      expect(shown['place_ts'], (now - fixAgeMs) ~/ 1000);
+    });
+
+    test('an older fix from the system never replaces a newer one kept', () async {
+      on = true;
+      kept = (latLon: '49.4,8.6', ms: now - const Duration(hours: 1).inMilliseconds);
+      fixAgeMs = const Duration(hours: 3).inMilliseconds;
+      await sp.refresh();
+      expect(xprsPosStrip(sp.current()!.pos), '49,8');
+    });
+
+    test('the owner view says off, and none when nothing is known', () async {
+      expect(sp.shownToOwner(), {'place': 'off'});
+      on = true;
+      CoreHost.locationFix = ({Duration maxAge = Duration.zero, Duration timeLimit = Duration.zero, bool olderOk = false}) async => null;
+      await sp.refresh();
+      expect(sp.shownToOwner(), {'place': 'none'});
     });
 
     test('off: nothing, whatever the station knows', () async {

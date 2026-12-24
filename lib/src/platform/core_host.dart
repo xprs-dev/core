@@ -163,10 +163,15 @@ class CoreHost {
 
   /// A position fix to answer a peer who asked where this station is
   /// (XPRS.md 15.1), or null with no location (the default, and the web).
-  static Future<({double lat, double lon, double acc})?> Function(
-      {Duration maxAge, Duration timeLimit}) locationFix = (
+  /// `ageMs` is how old the fix is. With [olderOk], when no fix younger than
+  /// [maxAge] comes within [timeLimit], the newest one the system holds is
+  /// given whatever its age: a place that moves by the day is better said
+  /// from this morning's fix than from last week's.
+  static Future<({double lat, double lon, double acc, int ageMs})?> Function(
+      {Duration maxAge, Duration timeLimit, bool olderOk}) locationFix = (
           {Duration maxAge = const Duration(minutes: 5),
-          Duration timeLimit = const Duration(seconds: 20)}) async =>
+          Duration timeLimit = const Duration(seconds: 20),
+          bool olderOk = false}) async =>
       null;
 
   /// Counters the host keeps for work the core does not own (the USB

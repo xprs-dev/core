@@ -58,6 +58,7 @@ import 'package:reticulum/reticulum.dart' show XprsCrypto;
 import 'package:xprs_core/src/platform/off_thread.dart';
 
 import '../../platform/core_host.dart';
+import '../log_service.dart';
 import '../power_state.dart';
 import '../preferences_service.dart';
 import 'xprs_passphrases.dart';
@@ -250,6 +251,12 @@ class XprsSharedPosition {
 
   int _refreshedMs = 0;
 
+  /// A fix was asked for: its age in ms, or -1 when none came. The log says
+  /// so (never where), so a place that stays behind can be explained.
+  void Function(int ageMs) onFix = (ageMs) => LogService.instance.add(ageMs < 0
+      ? 'XPRS: position: no fix came, the place said stays as it was'
+      : 'XPRS: position: a fix ${ageMs ~/ 60000} min old');
+
   /// [refresh], at most every [refreshEvery]: what the heartbeat calls.
   Future<void> refreshIfDue() async {
     final now = nowMs();
@@ -293,14 +300,22 @@ class XprsSharedPosition {
       _askedMs = now;
       _asking = true;
       try {
+        // The newest fix the system holds is taken when no fresh one comes
+        // (indoors, a GPS with no sky): it used to be thrown away when older
+        // than ten minutes, and the place said stayed the one of the last
+        // fix that did come, for up to a week and two countries away.
         final f = await CoreHost.locationFix(
-            maxAge: refreshEvery, timeLimit: const Duration(seconds: 20));
-        if (f != null) {
+            maxAge: refreshEvery,
+            timeLimit: const Duration(seconds: 20),
+            olderOk: true);
+        final at = f == null ? 0 : now - (f.ageMs < 0 ? 0 : f.ageMs);
+        if (f != null && at >= _gpsMs) {
           _gps = (lat: f.lat, lon: f.lon);
-          _gpsMs = now;
+          _gpsMs = at;
           saveFix('${f.lat.toStringAsFixed(5)},${f.lon.toStringAsFixed(5)}',
-              now);
+              at);
         }
+        onFix(f == null ? -1 : f.ageMs);
       } catch (_) {
         // No fix is not an error: the fixed position, or nothing.
       } finally {
@@ -358,6 +373,26 @@ class XprsSharedPosition {
       aired: a == null ? '' : a.barred,
       acc: a?.acc ?? 0,
     );
+  }
+
+  /// The place as its owner's own screens show it, flat, for the answer a
+  /// wapp reads about this station: `place` is where it comes from (`off`,
+  /// `none`, `gps`, `fixed`); with a place, `place_pos` is the middle of the
+  /// square everyone reads, `place_half` that square's half-width in metres,
+  /// `place_acc` the range stated and `place_ts` when the fix was taken
+  /// (epoch seconds; absent for a typed position).
+  Map<String, Object> shownToOwner() {
+    final st = status();
+    final cell = st.aired.isEmpty ? null : xprsPosCell(st.aired);
+    return {
+      'place': cell == null && st.source != 'off' ? 'none' : st.source,
+      if (cell != null)
+        'place_pos':
+            '${cell.lat.toStringAsFixed(5)},${cell.lon.toStringAsFixed(5)}',
+      if (cell != null) 'place_half': cell.halfM,
+      if (cell != null) 'place_acc': st.acc,
+      if (cell != null && st.fixMs > 0) 'place_ts': st.fixMs ~/ 1000,
+    };
   }
 
   ({String authored, String barred, String public, int acc})? _authored() {
