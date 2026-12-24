@@ -681,6 +681,13 @@ class WappText {
             s: (sh, args) => _work(() => _run(c.name!, args, sh.rest)),
       };
 
+  /// The forms of a whole line that make it a command here (`"bare"`): a
+  /// number alone picks a choice of a game.
+  List<(RegExp, String)> get bare => [
+        for (final c in wapp.commands)
+          if (c.getString('bare') case final f?) (RegExp(f), c.name!)
+      ];
+
   Map<String, String> get help => {
         for (final c in wapp.commands)
           if (c.getBool('words') != true && c.getBool('folders') != true)

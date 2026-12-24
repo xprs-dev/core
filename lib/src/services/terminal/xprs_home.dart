@@ -223,7 +223,8 @@ class XprsHome implements TermTree, TermFiles {
           : (c, a) => w.commands.containsKey(c) ? w.options(c, a) : _completeAnywhere(c, a);
     sh
       ..talk = null
-      ..posts = null;
+      ..posts = null
+      ..bare = w?.bare ?? const [];
     await w?.entered(sh.cwd.sublist(1));
     sh.posts = w?.posts;
     sh.talk = w?.talk?.also({for (final o in _offers.values) ...o.forms});

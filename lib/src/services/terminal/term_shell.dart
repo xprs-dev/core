@@ -133,6 +133,10 @@ class TermShell {
   /// `say it is 5 o'clock` says.
   String rest = '';
 
+  /// In the folder of a wapp: the forms of a whole line that make it one of the
+  /// wapp's commands though it begins with no command (`"bare"`, wapps.md 6.1).
+  List<(RegExp, String)> bare = const [];
+
   /// One line of help for each of [extra].
   Map<String, String> extraHelp;
 
@@ -446,6 +450,13 @@ class TermShell {
     }
     final x = extra[cmd];
     if (x != null) return x(this, args);
+    // A line that is a command by its form alone: `2` picks a choice in a game.
+    for (final (form, name) in bare) {
+      final c = extra[name];
+      if (c == null || !form.hasMatch(text.trim())) continue;
+      rest = text.trim();
+      return c(this, w);
+    }
     bad('$cmd: Unknown command. Type help to see all commands.');
   }
 

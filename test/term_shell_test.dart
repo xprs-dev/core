@@ -130,6 +130,21 @@ void main() {
     expect(ended, isTrue);
   });
 
+  test('a line that is a command by its form alone', () async {
+    final got = <String>[];
+    sh.extra = {'choose': (sh, _) async => got.add(sh.rest)};
+    await sh.run('2');
+    expect(out.toString(), contains('Unknown command'));
+    sh.bare = [(RegExp(r'^[0-9]{1,2}$'), 'choose')];
+    await sh.run(' 12 ');
+    await sh.run('123');
+    await sh.run('2 apples');
+    expect(got, ['12']);
+    // A command of that name still wins, and so does one typed in full.
+    await sh.run('choose 3');
+    expect(got, ['12', '3']);
+  });
+
   test('Tab completes commands, folders and escaped names', () async {
     var c = await sh.completeAt('l', 1);
     expect(c!.options, ['logout', 'ls']);
