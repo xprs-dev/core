@@ -9,21 +9,24 @@
  * How the key is locked (user, 2026-12-25):
  *
  *   1. The password is repeated a random number of times, so that the result
- *      is [stretchMin] to [stretchMax] characters long. How many times is
- *      written nowhere.
+ *      is longer than [stretchMin] characters. How many times is written
+ *      nowhere.
  *   2. That text seals the key as NIP-49 does (scrypt, XChaCha20-Poly1305).
  *   3. The sealed key is locked once more under a secret of this station that
  *      is in no store (the pepper), so the store alone opens nothing.
  *
- * At login every possible number of repeats is tried, a handful. Whoever
- * holds a copy has to do the same for each password they guess, and each try
- * is slow by design.
+ * At login every possible number of repeats is tried, [counts] of them.
+ * Whoever holds a copy has to do the same for each password they guess, and
+ * each try is slow by design.
+ *
+ * A password set in the app arrives as a file (login_file.dart); [take] keeps
+ * what it holds for this station, and from then on both are the same.
  *
  * A password is chosen, so it can be guessed: [GuessGate] counts wrong tries
  * per callsign and per address. A callsign that never set a password is
  * answered after the same work, in the same words: nothing says who has one.
  *
- * Kept on this station only: never served, aired or handed to another one.
+ * What is kept here is never served, aired or handed to another station.
  * The nsec still logs in, always, whatever the count of guesses says.
  */
 import 'dart:convert';
@@ -103,14 +106,35 @@ class PasswordLogin {
   const PasswordLogin.refused([this.wait = Duration.zero]) : nsec = null;
 }
 
+/// Why a password cannot be chosen. [words] is for the terminal; the app says
+/// it in the language of the person.
+enum PasswordFault {
+  short('A password has at least {min} characters, or is four words or more.'),
+  long('A password has at most ${TerminalPasswords.passwordMax} characters.'),
+  shape('Use only letters, numbers and signs that every keyboard has.'),
+  upper('Add an uppercase letter.'),
+  digit('Add a number.'),
+  special('Add a special character, for example ! or #.'),
+  callsign('Do not use your callsign in the password.'),
+  easy('This password is too easy to guess. Choose another one.'),
+  key('This is a private key, not a password.');
+
+  final String words;
+  const PasswordFault(this.words);
+}
+
 class TerminalPasswords {
   TerminalPasswords();
   static final TerminalPasswords instance = TerminalPasswords();
 
   static const int passwordMin = 8, passwordMax = 64;
 
-  /// The length of the text that seals the key: the password, repeated.
-  static const int stretchMin = 50, stretchMax = 100;
+  /// The shortest one for a key that leaves this machine in a file.
+  static const int passwordMinFile = 12;
+
+  /// The text that seals the key is the password repeated until it is longer
+  /// than this, and then up to [counts] - 1 times more.
+  static const int stretchMin = 50, counts = 6;
 
   /// How many people one station keeps a key for.
   static const int maxEntries = 5000;
@@ -175,39 +199,57 @@ class TerminalPasswords {
 
   /// Why [password] cannot be chosen by [callsign], in words for the person;
   /// null when it can.
-  static String? faultOf(String password, String callsign) {
-    if (password.length < passwordMin) {
-      return 'A password has at least $passwordMin characters.';
-    }
-    if (password.length > passwordMax) {
-      return 'A password has at most $passwordMax characters.';
-    }
-    if (!shaped(password)) {
-      return 'Use only letters, numbers and signs that every keyboard has.';
-    }
-    if (!_upper.hasMatch(password)) return 'Add an uppercase letter.';
-    if (!_digit.hasMatch(password)) return 'Add a number.';
-    if (!_special.hasMatch(password)) {
-      return 'Add a special character, for example ! or #.';
+  static String? faultOf(String password, String callsign) =>
+      fault(password, callsign)?.words.replaceAll('{min}', '$passwordMin');
+
+  /// Four different words or more, 20 characters in all: long enough without
+  /// a number or a sign.
+  static bool isWords(String p) {
+    final w = p.toLowerCase().split(RegExp(r'[ .-]+')).where((x) => x.length > 2).toSet();
+    return p.length >= 20 && w.length >= 4;
+  }
+
+  static PasswordFault? fault(String password, String callsign,
+      {int min = passwordMin}) {
+    if (password.length < min) return PasswordFault.short;
+    if (password.length > passwordMax) return PasswordFault.long;
+    if (!shaped(password)) return PasswordFault.shape;
+    if (password.toLowerCase().startsWith('nsec1')) return PasswordFault.key;
+    if (!isWords(password)) {
+      if (!_upper.hasMatch(password)) return PasswordFault.upper;
+      if (!_digit.hasMatch(password)) return PasswordFault.digit;
+      if (!_special.hasMatch(password)) return PasswordFault.special;
     }
     final low = password.toLowerCase();
     final c = norm(callsign).toLowerCase();
     if (c.isNotEmpty && low.contains(c)) {
-      return 'Do not use your callsign in the password.';
+      return PasswordFault.callsign;
     }
     final letters = low.replaceAll(RegExp(r'[^a-z]'), '');
     if (_common.contains(letters) || low.codeUnits.toSet().length < 5) {
-      return 'This password is too easy to guess. Choose another one.';
+      return PasswordFault.easy;
     }
-    if (low.startsWith('nsec1')) return 'This is a private key, not a password.';
     return null;
   }
 
   /// How many times a password of [length] may be repeated.
-  static List<int> repeats(int length) => [
-        for (var k = 1; k * length <= stretchMax; k++)
-          if (k * length >= stretchMin) k
-      ];
+  static List<int> repeats(int length) {
+    final first = (stretchMin + length - 1) ~/ length;
+    return [for (var k = first; k < first + counts; k++) k];
+  }
+
+  /// [scalar] sealed under [password], repeated a number of times that nobody
+  /// is told. Takes a second and 64 MB, on a thread of its own.
+  static Future<String> lock(BigInt scalar, String password,
+      {int logN = Nip49.defaultLogN}) {
+    final all = repeats(password.length)
+        .where((k) => k * password.length > stretchMin)
+        .toList();
+    final times = all[Random.secure().nextInt(all.length)];
+    return offThread<List<Object>, String>(_sealJob,
+        [scalar.toRadixString(16).padLeft(64, '0'), password * times, logN],
+        debugLabel: 'terminal-password');
+  }
 
   // ---- keeping ----
 
@@ -218,7 +260,47 @@ class TerminalPasswords {
         Uint8List.fromList(utf8.encode('$_pepperInfo$call')), 32);
   }
 
-  bool has(String callsign) => read(norm(callsign)) != null;
+  bool has(String callsign) => read(norm(callsign))?['box'] != null;
+
+  /// When what is kept for [callsign] was set, or taken away; 0: never.
+  int setAt(String callsign) =>
+      (read(norm(callsign))?['at'] as num?)?.toInt() ?? 0;
+
+  /// Keep [sealed], the key of [npub] under their password, as a login file
+  /// written at [atMs] holds it for this station; null: that file ends it.
+  /// False when something newer is kept, or nothing can be.
+  bool take(String callsign, String npub, String? sealed, int atMs) {
+    final c = norm(callsign);
+    if (c.isEmpty || atMs <= setAt(c)) return false;
+    if (sealed == null) {
+      if (!has(c)) return false;
+      _drop(c, atMs);
+      return true;
+    }
+    final k = _pepperKey(c);
+    if (k == null || (!has(c) && count() >= maxEntries)) return false;
+    _keep(c, npub, sealed, k, atMs);
+    return true;
+  }
+
+  void _keep(String c, String npub, String sealed, Uint8List k, int atMs) {
+    final iv = ProfileCrypto.randomBytes(12);
+    final e = KeyDerivation.encryptSync(
+        Uint8List.fromList(utf8.encode(sealed)), k, iv);
+    write(c, {
+      'npub': npub,
+      'at': atMs,
+      'box': GcmBox(iv: iv, ct: e.ciphertext, mac: e.authTag).toJson(),
+      // A new password is no way round a lock.
+      'gate': (read(c)?['gate'] as Map?) ?? const GuessGate().toJson(),
+    });
+  }
+
+  /// The key goes; when it went stays, or an older file would bring it back.
+  void _drop(String c, int atMs) => write(c, {
+        'at': atMs,
+        'gate': (read(c)?['gate'] as Map?) ?? const GuessGate().toJson(),
+      });
 
   /// The key of [callsign] ([scalar], as [TerminalKeys] holds it) is kept
   /// under [password] from now on. An answer in words when it is not.
@@ -232,21 +314,10 @@ class TerminalPasswords {
       return 'This station keeps no more passwords.';
     }
     final hex = scalar.toRadixString(16).padLeft(64, '0');
-    final all = repeats(password.length);
-    final times = all[Random.secure().nextInt(all.length)];
-    final sealed = await _slow(() => offThread<List<Object>, String>(
-        _sealJob, [hex, password * times, logN],
-        debugLabel: 'terminal-password'));
+    final sealed = await _slow(() => lock(scalar, password, logN: logN));
     if (sealed == null) return 'The station is busy. Try again in a moment.';
-    final iv = ProfileCrypto.randomBytes(12);
-    final e = KeyDerivation.encryptSync(
-        Uint8List.fromList(utf8.encode(sealed)), k, iv);
-    write(c, {
-      'npub': NostrCrypto.encodeNpub(NostrCrypto.derivePublicKey(hex)),
-      'box': GcmBox(iv: iv, ct: e.ciphertext, mac: e.authTag).toJson(),
-      // A new password is no way round a lock.
-      'gate': (read(c)?['gate'] as Map?) ?? const GuessGate().toJson(),
-    });
+    _keep(c, NostrCrypto.encodeNpub(NostrCrypto.derivePublicKey(hex)), sealed,
+        k, nowMs());
     return null;
   }
 
@@ -255,7 +326,9 @@ class TerminalPasswords {
       logN: a[2] as int);
 
   /// No key of [callsign] is kept here any more.
-  void remove(String callsign) => write(norm(callsign), null);
+  void remove(String callsign) {
+    if (has(callsign)) _drop(norm(callsign), nowMs());
+  }
 
   // ---- logging in ----
 

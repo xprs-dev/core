@@ -1254,10 +1254,14 @@ class XprsCatchup {
       // A page the station could not finish is asked for again at once
       // (12.10.2: "code:206 ... ask the continuation IMMEDIATELY"), unless the
       // chain stopped moving, in which case it waits for the next window.
-      final pending = _windows[base]
+      // The look back for statuses goes ahead of it: a few pages, where a
+      // backlog of two days of public talk was a hundred (TANK2, 2026-12-26).
+      final pending = (_statusBack?.archive == base
+              ? _statusBack!.window
+              : null) ??
+          _windows[base]
               ?.where((w) => w.untilMs != null && !w.stalled)
-              .firstOrNull ??
-          (_statusBack?.archive == base ? _statusBack!.window : null);
+              .firstOrNull;
       // The interval this archiver has EARNED. One clock for everybody meant a
       // room silent for three months cost the same metered replay as one with
       // a conversation running; the cadence now follows what the archiver
@@ -1345,8 +1349,8 @@ class XprsCatchup {
   ({String archive, _Window window})? _statusBack;
   Set<String> _alwaysOn = const {};
 
-  /// [archive] just answered for its conversation: ask it for the statuses
-  /// next, unless it, or enough others, already were.
+  /// [archive] just answered for its conversation, a page or all of it: ask
+  /// it for the statuses next, unless it, or enough others, already were.
   void _wantStatuses(String archive, PreferencesService prefs) {
     if (_statusBack != null || !_alwaysOn.contains(archive)) return;
     final asked =
@@ -1706,6 +1710,8 @@ class XprsCatchup {
       if (w.statuses && (!progressed || ++w.pages >= statusBackPages)) {
         _statusesDone(st);
       }
+      final prefs = PreferencesService.instanceSync;
+      if (!w.statuses && prefs != null) _wantStatuses(st, prefs);
       _noteAnswer(st, rows > 0 && progressed ? XprsAnswer.news : XprsAnswer.quiet);
       return;
     }

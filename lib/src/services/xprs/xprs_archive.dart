@@ -3206,6 +3206,12 @@ class XprsArchive {
     return rows;
   }
 
+  /// The most (person, type) pairs answered by an index range each.
+  static const int _aboutRangesMax = 60;
+
+  /// Asks about people answered that way, for the tests.
+  int aboutAsks = 0;
+
   List<Map<String, dynamic>> _query({
     int? sinceMs,
     int? untilMs,
@@ -3412,6 +3418,20 @@ class XprsArchive {
         (onlyCall != null ||
             ownNames.isNotEmpty ||
             (from != null && from.trim().isNotEmpty));
+    // WHAT A FEW PEOPLE SAID OR WERE SENT (12.9.9), the same way: an index
+    // range per person, side and type. As one OR in a walk of every message
+    // of the window it took TANK2 550 ms for one row, on the isolate that
+    // draws, each time a partner archive asked (2026-12-26). For many people
+    // the walk is one statement where this would be thousands.
+    final aboutCalls = <String>{
+      if (about != null)
+        for (final c in about)
+          if (_base(c).isNotEmpty) _base(c)
+    };
+    final aboutTyped = _callTypeIndex &&
+        aboutCalls.isNotEmpty &&
+        byType &&
+        aboutCalls.length * {...types}.length <= _aboutRangesMax;
     // A caller that only reads conversations (message + reaction) must not
     // have its window eaten by the observation chatter, which outnumbers
     // everything else on a busy bench.
@@ -3427,6 +3447,16 @@ class XprsArchive {
     if (untilMs != null) {
       where.write(' AND pts < ?');
       args.add(untilMs);
+    }
+    if (aboutTyped) {
+      aboutAsks++;
+      return _byIndex(db, where, args, [
+        for (final c in aboutCalls)
+          for (final t in {...types}) ...[
+            ('fromc = ? AND type = ?', [c, t], 'idx_pk_ft'),
+            ('toc = ? AND type = ?', [c, t], 'idx_pk_tt'),
+          ],
+      ], lim);
     }
     if (callTyped) {
       final kinds = {...types};

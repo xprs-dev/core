@@ -14,12 +14,15 @@ import 'dart:async';
 import 'dart:io';
 
 import '../../platform/core_host.dart';
+import '../../profile/device_identity.dart';
 import '../../profile/storage_paths.dart';
 import '../../util/observable.dart';
 import '../../storage/store_db.dart';
 import '../log_service.dart';
 import '../station/ssh/ssh_server_io.dart';
+import '../xprs/xprs_sig.dart' show xprsProfileScalar;
 import 'terminal_door.dart';
+import 'terminal_logins_io.dart';
 import 'terminal_passwords.dart';
 
 class TerminalDoors {
@@ -31,6 +34,13 @@ class TerminalDoors {
 
   String? _dir;
   SshServer? _ssh;
+
+  /// The key this machine answers with as a station: the device's, or on a
+  /// server its profile's.
+  static BigInt? stationScalar() {
+    final dev = DeviceIdentity.instance;
+    return dev.ready ? dev.scalar : xprsProfileScalar();
+  }
   int _want = 0;
 
   /// Moves when the door opened, closed or was refused.
@@ -60,6 +70,8 @@ class TerminalDoors {
     if (port != _want || port == 0) {
       await _ssh?.close();
       _ssh = null;
+      _logins?.stop();
+      _logins = null;
       sshError = '';
     }
     _want = port;
@@ -67,6 +79,9 @@ class TerminalDoors {
       try {
         final d = door();
         await _keepPasswords(dir, d.passwords);
+        _logins ??= TerminalLogins(
+            passwords: d.passwords, scalar: stationScalar, dir: '$dir/in')
+          ..start();
         final s =
             await SshServer.withKeyFile(d.ssh(), '$dir/ssh_host_ed25519');
         await s.listen(port);
@@ -90,6 +105,11 @@ class TerminalDoors {
   }
 
   ZxSqlDb? _db;
+  TerminalLogins? _logins;
+
+  /// Passwords set in the app are found while the door is open.
+  Future<int> findPassword(String user, {bool wait = false}) =>
+      _logins?.ready(user, wait: wait) ?? Future.value(0);
 
   /// Where [p] keeps the locked keys on this machine; wired once.
   Future<void> _keepPasswords(String dir, TerminalPasswords p) async {
@@ -138,6 +158,8 @@ class TerminalDoors {
 
   Future<void> close() async {
     await _turn;
+    _logins?.stop();
+    _logins = null;
     await _ssh?.close();
     _ssh = null;
     _want = 0;
