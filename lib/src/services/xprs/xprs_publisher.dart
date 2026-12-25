@@ -1339,10 +1339,18 @@ class XprsPublisher {
 
   /// Is [p] worth opening an internet hub for on a phone on battery? What
   /// this person says to somebody, and the receipt they owe; nothing carried
-  /// for others.
-  static bool worthHub(XprsPacket p) =>
-      (p.type == 'message' || p.type == 'receipt') &&
-      XprsSelf.instance.isMine(p['f'] ?? '');
+  /// for others. While it is fresh: a letter nobody has confirmed is said
+  /// again each time its reader is heard, for days, and its copy is with the
+  /// archives by then ([hubWhileFresh]; a clock ahead counts as fresh).
+  static bool worthHub(XprsPacket p, {int? nowMs}) {
+    if (p.type != 'message' && p.type != 'receipt') return false;
+    if (!XprsSelf.instance.isMine(p['f'] ?? '')) return false;
+    final ts = xprsParseTs(p['ts']);
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    return ts == null || now - ts < hubWhileFresh.inMilliseconds;
+  }
+
+  static const Duration hubWhileFresh = Duration(minutes: 15);
 
   /// Would [handTo] find a lane for [call] now? Table lookups only.
   bool canHandTo(String call) {

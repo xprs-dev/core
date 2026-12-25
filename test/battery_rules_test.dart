@@ -43,8 +43,12 @@ void main() {
             nsec: '',
             createdAt: 1);
     const at = 'ts:2026-12-25_10:00:00';
-    bool worth(String w) => XprsPublisher.worthHub(p(w));
+    final then = DateTime.utc(2026, 12, 25, 10).millisecondsSinceEpoch;
+    bool worth(String w, [int later = 60000]) =>
+        XprsPublisher.worthHub(p(w), nowMs: then + later);
     expect(worth('t:message f:X1MINE d:X1THEM $at m:hi'), isTrue);
+    expect(worth('t:message f:X1MINE d:X1THEM $at m:hi', 2 * 86400000), isFalse,
+        reason: 'said again two days later: its copy is with the archives');
     expect(worth('t:receipt f:X1MINE d:X1THEM $at r:abcdef s:received'), isTrue);
     expect(worth('t:message f:X1ELSE d:X1THEM $at m:hi via:X1MINE'), isFalse,
         reason: 'carried for somebody else');
