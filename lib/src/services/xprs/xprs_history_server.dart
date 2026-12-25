@@ -998,10 +998,12 @@ class XprsHistoryServer {
   /// Null means every station in reach is.
   static bool Function(String call)? trusted;
 
-  /// What a room is made of (9.11.1): its undirected talk, the reactions to
-  /// it and its moderation. Served to any asker from whatever this station
+  /// What a room is made of (9.11.1): its undirected talk, the statuses
+  /// (16), the reactions to them and its moderation. Served to any asker from whatever this station
   /// kept of the rooms, beside its own publications (XPRS.md 12).
-  static const Set<String> roomTalk = {'message', 'reaction', 'moderate'};
+  static const Set<String> roomTalk = {
+    'message', 'reaction', 'moderate', 'status', //
+  };
 
   /// Asks heard in the last hour, for the Archiver screen.
   int get asksLastHour {
