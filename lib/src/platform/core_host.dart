@@ -13,13 +13,12 @@
  * core code never imports the app's platform, UI or wapp layers. When it needs
  * something only the host has, it asks here, and the host fills it in.
  */
-import 'package:reticulum/reticulum.dart' show MediaArchive, RnsBleRadio;
+import 'package:reticulum/reticulum.dart' show MediaArchive;
 
 import '../services/notifications/notification.dart';
 import 'advert_radio.dart';
 import 'asset_source.dart';
 import 'battery.dart';
-import 'ble_rns_radio.dart';
 import 'key_value_store.dart';
 import 'secure_store.dart';
 import 'usb_serial.dart';
@@ -135,19 +134,12 @@ class CoreHost {
 
   /// Whether the host may use Bluetooth right now (an Android runtime
   /// permission the person can refuse). False keeps every BLE interface from
-  /// being built; the host calls RnsService.radioGranted once it turns true.
+  /// being built; the host starts its radio once it turns true.
   /// Default: allowed.
   static bool Function() radioAllowed = () => true;
 
   /// The BLE5 advert radio. Default: none.
   static AdvertRadio radio = const NoAdvertRadio();
-
-  /// A new Reticulum radio over BLE5 adverts (chunking), or null when the
-  /// program has no Bluetooth. Default: none.
-  static BleRnsRadio? Function() newBle5RnsRadio = () => null;
-
-  /// A new Reticulum radio over the BLE GATT service, or null. Default: none.
-  static RnsBleRadio? Function() newGattRnsRadio = () => null;
 
   /// Hand a file, or a folder, to the system to open (a viewer, the file
   /// manager); true when something took it. Default: nothing to hand it to.
