@@ -24,7 +24,6 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 
-import 'package:xprs_core/src/platform/ble_rns_radio.dart';
 import '../files/capacity_governor.dart';
 import 'package:hex/hex.dart';
 
@@ -1065,20 +1064,6 @@ class RnsService {
   // end-to-end itself — this channel is a dumb pipe).
   final Map<String, List<Map<String, dynamic>>> _wappInbox = {};
 
-  /// The BLE radios in use, so a delivery can tell them which destination it
-  /// is actually waiting on. Their path-request budget is deliberately tiny
-  /// (the advert channel is for the room, not for resolving a 600-entry
-  /// directory), and without this the one request somebody is waiting on
-  /// queued behind the sweep and was dropped with it.
-  final List<BleRnsRadio> _bleRadios = [];
-
-  /// Ask every BLE radio to let a path request for [destHash] through.
-  void _wantPathOverBle(Uint8List destHash) {
-    for (final r in _bleRadios) {
-      r.wantPathTo(destHash);
-    }
-  }
-
   /// Last announced app_data and a periodic re-announce so the node stays
   /// visible to the mesh (and so repeaters keep an "in range" view of it). The
   /// CONTENT is supplied by the caller (e.g. the device callsign) — kept generic.
@@ -1170,38 +1155,6 @@ class RnsService {
     lan.send(pkt.pack());
   }
 
-  /// Last BLE-only presence announce.
-  int _lastBleBeaconMs = 0;
-
-  /// How often we say "I am here" on Bluetooth.
-  ///
-  /// The wide announce backs off to five minutes on battery or without wifi —
-  /// correct for hubs on the far side of the internet, useless for the device
-  /// on the table next to you, which is the ONLY device a Bluetooth-only phone
-  /// can talk to. A phone with wifi off announced every 5 minutes into a
-  /// 35-second advert TTL: its neighbour never learned its address, so no
-  /// message could be addressed to it in either direction. Airing an advert
-  /// costs no one's bandwidth and no hub anything.
-  int get _bleBeaconEveryMs =>
-      PowerState.instance.alone.value ? _beaconIdleMs : 60 * 1000;
-
-  /// Broadcast our announce on the BLE interface ONLY (never a hub uplink).
-  Future<void> _bleBeacon() async {
-    final ble = _ble;
-    if (!_up || _id == null || ble == null) return;
-    _lastBleBeaconMs = DateTime.now().millisecondsSinceEpoch;
-    final pkt = await RnsAnnounceBuilder.build(
-      _id!,
-      _app,
-      _aspects,
-      appData: Uint8List.fromList(utf8.encode(_announceText)),
-    );
-    ble.send(pkt.pack());
-    // The identity announce alone is presence, not reachability: a peer needs
-    // the LXMF delivery destination to address a message to us.
-    _announceServiceDestsOn(ble);
-  }
-
   /// Re-announce if we are overdue. Called from the Android foreground
   /// service's native heartbeat.
   ///
@@ -1216,7 +1169,6 @@ class RnsService {
     if (!_up) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastLanBeaconMs >= _lanBeaconEveryMs) unawaited(_lanBeacon());
-    if (now - _lastBleBeaconMs >= _bleBeaconEveryMs) unawaited(_bleBeacon());
     if (now - _lastAnnounceMs < _announceInterval().inMilliseconds) return;
     _announceNow();
   }
@@ -2035,21 +1987,6 @@ class RnsService {
     }
   }
 
-  // True once this node holds a BLE edge interface and relays it onto the hubs.
-  bool _bleBridge = false;
-
-  /// The BLE interface, kept so presence can be aired on IT alone — see
-  /// [_bleBeacon].
-  RnsBleInterface? _ble;
-
-  /// Bring up this node's BLE radio as an EDGE interface and turn on scoped
-  /// edge-bridge relaying, so BLE-only peers (no internet) become reachable from
-  /// across the world through us (A —BLE→ us —TCP→ hubs → C). Only the
-  /// announces/packets for those BLE peers cross to/from the hubs — the internet
-  /// announce flood is never re-aired onto BLE (see [RnsTransport.edgeBridge]),
-  /// so BLE air and the APRS traffic sharing it are protected. Automatic,
-  /// idempotent, non-fatal: a device without BLE5 (e.g. desktop) just stays a
-  /// leaf.
   /// Promote or demote this node as a TRANSPORT hub for its neighbours, on the
   /// same capacity gate that makes it an archiver (mains + Wi-Fi/Ethernet).
   ///
@@ -2116,71 +2053,14 @@ class RnsService {
     } else if (!unlimited && _hubPromoted) {
       if (!identical(_lanHub, _server)) await _lanHub?.close();
       _lanHub = null;
-      // Back to the scoped bridge: still relay BLE peers up if that is on,
-      // never re-air the hub flood across uplinks.
+      // Back to a leaf: it forwards for nobody.
       t
+        ..transportId = null
         ..edgeQuiet = false
-        ..edgeBridge = true;
+        ..edgeBridge = false;
       _hubPromoted = false;
       LogService.instance.add('RNS: hub role OFF (capacity dropped)');
     }
-  }
-
-  Future<void> _enableBleBridge() async {
-    if (_bleBridge || _transport == null || _id == null) return;
-    // Not granted (Android runtime permission): an interface built now would
-    // be deaf and mute while every log said it was up. [radioGranted] comes
-    // back here the moment the person allows it.
-    if (!CoreHost.radioAllowed()) return;
-    try {
-      // The chunking radio, not the bare Ble5Radio: an announce that does not
-      // fit one extended advert used to have nowhere to go and was dropped.
-      final radio = CoreHost.newBle5RnsRadio();
-      if (radio == null || !await radio.supported()) return; // no BLE5 here — remain a leaf
-      await radio.startScan();
-      _bleRadios.add(radio);
-      final iface = RnsBleInterface(
-        radio: radio,
-        edge: true,
-        // The label MUST match the `via` inbound packets are tagged with:
-        // everything downstream looks the interface up by that string, and a
-        // default 'ble' against a 'ble5' tag meant _ifaceByLabel never found
-        // it — so the edge-bridge never rebroadcast a BLE announce onto the
-        // hubs and no link route over BLE was ever learned.
-        label: 'ble5',
-        onPacket: (raw) => _onInbound(raw, 'ble5'),
-        log: (m) => LogService.instance.add('RNS/ble5: $m'),
-      );
-      _transport!
-        ..addInterface(iface)
-        // Scoped relay work is tiny; never auto-shed it (would stop bridging).
-        ..setPassive(false, auto: false);
-      _ifaces.add(iface);
-      _ble = iface;
-      _bleBridge = true;
-      // The bridge itself (transport id + edge bridge) is a station's: a
-      // phone on battery holds no hub to bridge onto, and the role only
-      // costs it the LAN re-air of every BLE announce and the path answers
-      // for others. The profile switch turns it on with the charger.
-      _restoreTransportRole();
-      unawaited(_bleBeacon()); // say we are here NOW, not in five minutes
-      LogService.instance.add(_transport!.edgeBridge
-          ? 'RNS: BLE edge-bridge ON (relaying BLE peers onto the hubs)'
-          : 'RNS: BLE interface up, no bridge (normal profile)');
-    } catch (e) {
-      LogService.instance.add('RNS: BLE edge-bridge unavailable: $e');
-    }
-  }
-
-  /// Whether this node is acting as a BLE↔internet edge-bridge.
-  bool get isBleBridge => _bleBridge && (_transport?.edgeBridge ?? false);
-
-  /// The host was just allowed to use Bluetooth (CoreHost.radioAllowed turned
-  /// true mid-session). A node already up on a hub adds its BLE side now; one
-  /// that is down is brought up over BLE by the autostart's next tick.
-  Future<void> radioGranted() async {
-    if (!isUp) return;
-    await _enableBleBridge();
   }
 
   // ── WiFi Direct data plane ──
@@ -2378,7 +2258,6 @@ class RnsService {
     'dest': destHex,
     'paths': _transport?.pathCount ?? 0,
     // Edge-bridge: this node relays BLE-only peers onto the internet hubs.
-    'bridge': isBleBridge,
     // Passive = shedding relay work under CPU load (still meshed + sending/
     // receiving our own traffic); annRate = inbound announces/sec driving it.
     'passive': _transport?.passive ?? false,
@@ -4310,7 +4189,6 @@ class RnsService {
     switch (p) {
       case PowerProfile.station:
         _armStationTimers();
-        _restoreTransportRole();
         if (_files != null) unawaited(_files!.republishAll());
         LogService.instance.add('RNS: station profile — clocks armed');
       case PowerProfile.normal:
@@ -4334,19 +4212,6 @@ class RnsService {
       ..edgeBridge = false
       ..edgeQuiet = false;
     LogService.instance.add('RNS: transport role off (normal profile)');
-  }
-
-  /// The BLE edge bridge, back with the charger. A promoted hub
-  /// ([_applyHubRole]) owns the flags and is left alone.
-  void _restoreTransportRole() {
-    final t = _transport;
-    if (t == null || _id == null || _hubPromoted || !_bleBridge) return;
-    if (PowerState.instance.profile.value != PowerProfile.station) return;
-    if (t.transportId != null && t.edgeBridge) return;
-    t
-      ..transportId = _id!.hash // 16-byte relay id (truncated identity hash)
-      ..edgeBridge = true;
-    LogService.instance.add('RNS: BLE edge-bridge ON (station profile)');
   }
 
   /// Drop every public hub uplink and keep everything else: the local
@@ -4522,16 +4387,6 @@ class RnsService {
                 // discovery work on busy/asymmetric public hubs.
                 awaitPathForDest: _awaitPathFor,
                 requestPath: (h) {
-                  // Jump the BLE path-request trickle, exactly as LXMF delivery
-                  // does. Without this a file fetch over Bluetooth could never
-                  // start: the radio's budget is deliberately tiny (the advert
-                  // channel is for the room, not for resolving a directory), so
-                  // the one request the fetch was waiting on was dropped with
-                  // the sweep, the link request was never sent, and the
-                  // transfer sat at parts=0/0 until it timed out. Somebody
-                  // asking for a FILE is "reach this peer", which is precisely
-                  // what the budget's escape hatch is for.
-                  _wantPathOverBle(h);
                   _transport?.requestPath(h);
                 },
                 // Pin an outbound file link to its dest's path interface (the LAN) up
@@ -4672,11 +4527,8 @@ class RnsService {
           identityForDest: (h) =>
               _transport?.pathFor(h)?.identity ??
               XprsLxmfBridge.instance.identityFor(h),
-          // A message is waiting on this one, so it jumps the BLE radio's
-          // path-request trickle — see [_wantPathOverBle].
           awaitPathForDest: _awaitPathFor,
           requestPath: (h) {
-            _wantPathOverBle(h);
             _transport?.requestPath(h);
           },
           onUnverified: XprsLxmfBridge.instance.holdUnverified,
@@ -4860,7 +4712,6 @@ class RnsService {
               _lastPathDropMs.remove(_lastPathDropMs.keys.first);
             }
             _lastPathDropMs[key] = nowMs;
-            _wantPathOverBle(h); // the re-ask must not queue behind the sweep
             _transport?.pathFailed(h, reason: 'lxmf delivery');
           })
           ..nextHopForDest = ((h) => _transport?.pathFor(h)?.nextHop)
@@ -5444,51 +5295,15 @@ class RnsService {
         case 'tcpclient':
           await _attachTcpUplink(host, port);
           break;
-        case 'ble':
-          if (!CoreHost.radioAllowed()) {
-            throw StateError('Bluetooth not granted on this host');
-          }
-          final radio = CoreHost.newGattRnsRadio();
-          if (radio == null) throw StateError('no BLE GATT radio on this host');
-          final b = RnsBleInterface(
-            radio: radio,
-            onPacket: (raw) => _onInbound(raw, 'ble'),
-            log: (m) => LogService.instance.add('RNS/ble: $m'),
-          );
-          _transport!.addInterface(b);
-          _ifaces.add(b);
-          break;
-        case 'ble5':
-          if (!CoreHost.radioAllowed()) {
-            throw StateError('Bluetooth not granted on this host');
-          }
-          final radio = CoreHost.newBle5RnsRadio();
-          if (radio == null || !await radio.supported()) {
-            throw StateError('BLE5 extended advertising unsupported');
-          }
-          await radio.startScan();
-          _bleRadios.add(radio);
-          final b5 = RnsBleInterface(
-            radio: radio,
-            label: 'ble5', // must match the inbound `via` tag — see above
-            onPacket: (raw) => _onInbound(raw, 'ble5'),
-            log: (m) => LogService.instance.add('RNS/ble5: $m'),
-          );
-          _transport!.addInterface(b5);
-          _ifaces.add(b5);
+        case 'local':
+          // No hub, so no interface: the node is up for what is on this
+          // device (identity, files, folders), and a hub is added when one
+          // is reached. Reticulum is the internet path only: never on
+          // Bluetooth, LoRa or another local radio, where XPRS packets go
+          // as they are (architecture.md 4; the owner, 2026-12-25).
           break;
         default:
           throw StateError('unknown mode $mode');
-      }
-
-      // Edge-bridge: an internet-connected node ALSO brings up its BLE radio and
-      // relays BLE-side peers onto the hubs, so a BLE-only phone becomes
-      // reachable from across the world (A —BLE→ us —TCP→ hubs → C). Automatic
-      // and non-fatal: skipped where BLE5 is unsupported (e.g. desktop), leaving
-      // a normal leaf. BLE-only nodes (ble/ble5 modes) are the leaf being
-      // bridged, so they don't add a second BLE interface here.
-      if (mode == 'tcpclient' || mode == 'tcpserver') {
-        await _enableBleBridge();
       }
 
       // Local loopback gateway: let other XPRS apps on this device share this
@@ -5523,7 +5338,7 @@ class RnsService {
       // between its clients (which it doesn't). This is what makes media fetch
       // and FEED backfill work between devices on the same network even with no
       // always-on relay. Best-effort + non-fatal (e.g. no UDP on the platform).
-      if (_lan == null && XprsLan.enabled && mode != 'ble' && mode != 'ble5') {
+      if (_lan == null && XprsLan.enabled && mode != 'local') {
         try {
           final lan = RnsLanInterface(
             port: _lanDiscoveryPort,
@@ -5870,20 +5685,6 @@ class RnsService {
     } catch (e) {
       LogService.instance.add('RNS: LXMF announce failed: $e');
     }
-  }
-
-  /// The LXMF destinations, aired on ONE interface instead of every one.
-  ///
-  /// Presence is not reachability: a peer that has only heard our identity
-  /// announce still cannot address a message to us — it needs the LXMF
-  /// delivery destination. On a Bluetooth-only link these are the two packets
-  /// that decide whether the device next to you can be written to at all, so
-  /// they ride the frequent local beacon rather than the five-minute wide
-  /// cadence, and they never touch a hub uplink.
-  Future<void> _announceServiceDestsOn(RnsInterface iface) async {
-    if (!_up || _id == null) return;
-    _applyPropagationNode();
-    unawaited(_lxmfAnnounces((pkt) => iface.send(pkt.pack())));
   }
 
   /// Announce the relay destination carrying our role/capacity/interest summary
@@ -14108,12 +13909,6 @@ class RnsService {
     _ifaces.clear();
     _transport?.close(); // kill the transport engine isolate
     _transport = null;
-    // The BLE bridge was NOT reset here, while its guard flag was: after any
-    // stop/start cycle _enableBleBridge returned early, so the new transport
-    // isolate had no BLE interface at all and nothing could be sent over
-    // Bluetooth again until the process restarted.
-    _bleBridge = false;
-    _ble = null;
     _up = false;
     _rxAnnounceAbort();
     _localReady = false;
