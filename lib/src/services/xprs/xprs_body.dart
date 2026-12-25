@@ -31,6 +31,7 @@ import 'dart:typed_data';
 import 'package:hex/hex.dart';
 
 import 'package:reticulum/reticulum.dart';
+import 'package:xprs_core/src/platform/core_host.dart';
 import 'xprs_packet.dart';
 import 'xprs_presence.dart';
 import 'xprs_sig.dart';
@@ -131,6 +132,52 @@ class XprsBandRule {
 /// The 16-byte IV and the AES block padding a sealed body pays over its text.
 const int _sealOverhead = 16 + 16;
 
+/// The most this device's Bluetooth puts in one advert, 0 without one. A
+/// phone says its own number (184 and 248 bytes measured), and a packet above
+/// it is refused whole: it never goes out as a broadcast (app/docs/ble5.md 3).
+int Function() xprsRadioCeiling = () => CoreHost.radio.maxPayload;
+
+/// What a repeating station adds to a packet: ` via:` and a callsign (9.1). A
+/// part that fills the advert is heard by a station and repeated by none.
+const int _relayRoom = 12;
+
+/// The sizes a split may aim at, best first: the radio's with room for a
+/// repeater, the radio's, the packet's own limit (XPRS.md 4).
+List<int> _partSizes() {
+  final radio = xprsRadioCeiling();
+  return [
+    if (radio > 0 && radio - _relayRoom < XprsPacket.maxBytes)
+      radio - _relayRoom,
+    if (radio > 0 && radio < XprsPacket.maxBytes) radio,
+    XprsPacket.maxBytes,
+  ];
+}
+
+/// Does a packet of [bytes] go out on this device's radio?
+bool _airs(int bytes) {
+  final radio = xprsRadioCeiling();
+  return bytes <= XprsPacket.maxBytes && (radio <= 0 || bytes <= radio);
+}
+
+/// [text] split for the best size that neither cuts a word nor needs more
+/// than nine parts; at the packet's own limit whatever that gives.
+/// [capacity] is the text one part of a size may carry.
+List<String> _split(String text, int Function(int size) capacity) {
+  var longest = 0;
+  for (final w in text.split(' ')) {
+    final n = utf8.encode(w).length;
+    if (n > longest) longest = n;
+  }
+  for (final size in _partSizes()) {
+    final room = capacity(size);
+    if (size == XprsPacket.maxBytes) return xprsChunkAtSpaces(text, room);
+    if (room <= 0 || longest > room) continue;
+    final chunks = xprsChunkAtSpaces(text, room);
+    if (chunks.isNotEmpty && chunks.length <= 9) return chunks;
+  }
+  return const [];
+}
+
 /// Build the one-to-one message [text] as [private] asks, split per section 6.6
 /// when it does not fit.
 ///
@@ -186,11 +233,15 @@ XprsBodyResult _plain(XprsPacket head, String text, BigInt? d) {
   // everything it has to say in its fields.
   final whole = text.isEmpty ? head : head.with_('m', text);
   final signed = d != null ? xprsSign(whole, d) : whole;
-  if (signed.fits) {
+  if (_airs(signed.byteLength)) {
     return XprsBodyResult.ok([signed], XprsPrivacy.plain);
   }
   final probe = head.with_('n', '9/9').with_('sig', 'x' * 60).with_('m', '');
-  final chunks = xprsChunkAtSpaces(text, XprsPacket.maxBytes - probe.byteLength);
+  final chunks = _split(text, (size) => size - probe.byteLength);
+  // Nothing smaller to be had: one packet, for the other bearers and the link.
+  if (chunks.length < 2 && signed.fits) {
+    return XprsBodyResult.ok([signed], XprsPrivacy.plain);
+  }
   if (chunks.isEmpty || chunks.length > 9) {
     return const XprsBodyResult.refused(XprsSealRefusal.tooLong);
   }
@@ -221,7 +272,7 @@ XprsBodyResult _sealed(
     return const XprsBodyResult.refused(XprsSealRefusal.cipherFailed);
   }
   final whole = xprsSign(head.with_('x', one), d);
-  if (whole.fits) {
+  if (_airs(whole.byteLength)) {
     return XprsBodyResult.ok([whole], XprsPrivacy.sealed);
   }
 
@@ -239,11 +290,11 @@ XprsBodyResult _sealed(
   // per part leaves room for one each, so the section 9.1 default -- "a station
   // signs by default" -- applies, and every part stays verifiable on its own by
   // any station that hears it.
-  final capacity = _sealedCapacity(head);
-  if (capacity <= 0) {
-    return const XprsBodyResult.refused(XprsSealRefusal.tooLong);
+  final chunks = _split(text, (size) => _sealedCapacity(head, size));
+  // Nothing smaller to be had: one packet, for the other bearers and the link.
+  if (chunks.length < 2 && whole.fits) {
+    return XprsBodyResult.ok([whole], XprsPrivacy.sealed);
   }
-  final chunks = xprsChunkAtSpaces(text, capacity);
   if (chunks.isEmpty || chunks.length > 9) {
     return const XprsBodyResult.refused(XprsSealRefusal.tooLong);
   }
@@ -274,13 +325,13 @@ XprsBodyResult _sealed(
 }
 
 /// The plaintext one sealed part under [head] may carry, in bytes.
-int _sealedCapacity(XprsPacket head) {
+int _sealedCapacity(XprsPacket head, [int size = XprsPacket.maxBytes]) {
   final probe = head
       .with_('n', '9/9')
       .with_('sig', 'x' * 60)
       .with_('x', 'x' * _b64Len(_sealOverhead));
   // Undo base64's 4/3 expansion.
-  return ((XprsPacket.maxBytes - probe.byteLength) * 3) ~/ 4;
+  return ((size - probe.byteLength) * 3) ~/ 4;
 }
 
 /// Whether [text], sealed to [to] from [from], keeps every word whole. A part
