@@ -8,6 +8,7 @@
 import 'dart:typed_data';
 
 import 'package:xprs_core/src/services/mesh/mesh_bloom.dart';
+import 'package:xprs_core/src/services/mesh/mesh_custody.dart';
 import 'package:xprs_core/src/services/mesh/mesh_session.dart';
 import 'package:test/test.dart';
 
@@ -163,6 +164,31 @@ void main() {
       expect(mspIsFrame(MspBye(0).encode()), true);
     });
 
+    test('BYE and the three file signals decode, by exact length', () {
+      expect((mspDecode(MspBye(MspBye.politeness).encode()) as MspBye).reason,
+          MspBye.politeness);
+      for (final t in [MspType.fileDone, MspType.fileOk]) {
+        final d = mspDecode(MspXferSignal(t, 0xDEADBEEF).encode());
+        expect((d as MspXferSignal).type, t);
+        expect(d.xfer, 0xDEADBEEF);
+      }
+      final f = mspDecode(MspXferSignal(MspType.fileFail, 7,
+              reason: MspFileFailReason.hashMismatch)
+          .encode()) as MspXferSignal;
+      expect((f.xfer, f.reason), (7, MspFileFailReason.hashMismatch));
+      // A parcel chunk that opens with the same bytes is not one of them.
+      for (final h in [
+        '4d0103', // no reason
+        '4d010309', // a reason nobody sends
+        '4d010301ff', // longer than a goodbye
+        '4d0125efbead', // short
+        '4d0126efbeadde00', // long
+        '4d0127efbeadde', // a failure without its reason
+      ]) {
+        expect(mspDecode(unhex(h)), isNull, reason: h);
+      }
+    });
+
     test('malformed frames decode to null, never throw', () {
       for (final f in [
         '4d0101', // empty hello body
@@ -171,6 +197,61 @@ void main() {
       ]) {
         expect(mspDecode(unhex(f)), isNull, reason: f);
       }
+    });
+  });
+
+  // The door the app uses. The tests of the session feed it directly, and so
+  // never saw that the door lost these frames (ble5.md 9.9).
+  group('MeshSessionManager.onFrame', () {
+    final m = MeshSessionManager.instance;
+    late int dropped;
+    Uint8List hello(String who) => MspHello(
+            caps: 0, callsign: who, maxFrame: 244, pendingMsgs: 0)
+        .encode();
+
+    setUp(() {
+      dropped = 0;
+      m.selfCallsign = () => 'X1AAAA';
+      m.hooks.clientSend = (_) async {};
+      m.hooks.serverSend = (_) async {};
+      m.hooks.dropClientLink = () => dropped++;
+    });
+    tearDown(() {
+      m.onLinkDown(serverSide: false);
+      m.onLinkDown(serverSide: true);
+    });
+
+    test('the goodbye of the peer ends the session cleanly, link dropped',
+        () async {
+      m.onLinkUp(serverSide: false);
+      final s = m.clientSession!;
+      expect(m.onFrame(hello('X1BBBB'), serverSide: false), isTrue);
+      expect(await s.settled, isTrue);
+      expect(m.onFrame(MspBye(MspBye.done).encode(), serverSide: false), isTrue);
+      await pumpEventQueue();
+      expect(s.closedClean, isTrue);
+      expect(m.clientSession, isNull);
+      expect(dropped, 1);
+    });
+
+    test('a goodbye after the session ended opens no new one', () {
+      for (final f in [
+        MspBye(MspBye.done).encode(),
+        MspXferSignal(MspType.fileOk, 1).encode(),
+        MspMsgAck([1]).encode(),
+      ]) {
+        expect(m.onFrame(f, serverSide: true), isTrue);
+        expect(m.servedSession, isNull);
+      }
+    });
+
+    test('a HELLO before the link was reported opens the session', () {
+      expect(m.onFrame(hello('X1BBBB'), serverSide: true), isTrue);
+      expect(m.servedSession, isNotNull);
+    });
+
+    test('a parcel that opens like a goodbye stays a parcel', () {
+      expect(m.onFrame(unhex('4d010301ffee'), serverSide: true), isFalse);
     });
   });
 

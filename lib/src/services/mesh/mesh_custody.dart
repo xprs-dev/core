@@ -92,6 +92,10 @@ class MeshSessionManager {
 
   final MeshTransportHooks hooks = MeshTransportHooks();
 
+  /// Who we are on the link, '' until the profile is ready. A field so the
+  /// door itself ([onFrame]) can be tested without a running mesh.
+  String Function() selfCallsign = () => MeshService.instance.tableCallsign;
+
   MeshSession? _client; // we dialed out
 
   /// Each new dialed session, as it is set: what [_sessionWith] waits on.
@@ -106,8 +110,7 @@ class MeshSessionManager {
   /// A GATT link came up. [serverSide] true when a central connected to our
   /// server (we are "served"); false when our own dial completed.
   void onLinkUp({required bool serverSide, int mtu = 512}) {
-    final self =
-        MeshService.instance.tableCallsign;
+    final self = selfCallsign();
     if (self.isEmpty) return; // profile not ready — plain parcel traffic only
     final send = serverSide ? hooks.serverSend : hooks.clientSend;
     if (send == null) return;
@@ -167,7 +170,11 @@ class MeshSessionManager {
     var s = serverSide ? _served : _client;
     // A peer can start speaking MSP before our connect callback ran (server
     // side sees data first on some stacks) — bring the session up lazily.
+    // Only for the HELLO, which opens every session: anything else with no
+    // session is the tail of one that ended (both sides say goodbye), and a
+    // new session for it would wait for a HELLO nobody sends.
     if (s == null) {
+      if (data[2] != MspType.hello) return true;
       onLinkUp(serverSide: serverSide);
       s = serverSide ? _served : _client;
     }

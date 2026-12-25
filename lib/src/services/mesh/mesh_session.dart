@@ -167,6 +167,9 @@ class _R {
   int o = 0;
   _R(this.d);
   bool get ok => o <= d.length;
+
+  /// Read to the last byte, nothing missing and nothing left over.
+  bool get spent => o == d.length;
   int u8() {
     if (o + 1 > d.length) {
       o = d.length + 1;
@@ -274,6 +277,12 @@ Object? mspDecode(Uint8List frame) {
       return MspChunk._decode(r);
     case MspType.winAck:
       return MspWinAck._decode(r);
+    case MspType.bye:
+      return MspBye._decode(r);
+    case MspType.fileDone:
+    case MspType.fileOk:
+    case MspType.fileFail:
+      return MspXferSignal._decode(frame[2], r);
     default:
       return null;
   }
@@ -372,6 +381,14 @@ class MspBye {
   final int reason;
   MspBye(this.reason);
   Uint8List encode() => _env(MspType.bye, _W()..u8(reason));
+
+  /// Exact length and a known reason: the frame is so short that a parcel
+  /// chunk opening with the same bytes must not pass for it.
+  static MspBye? _decode(_R r) {
+    final reason = r.u8();
+    if (!r.spent || reason > error) return null;
+    return MspBye(reason);
+  }
 }
 
 class MspMsg {
@@ -673,6 +690,14 @@ class MspXferSignal {
     if (type == MspType.fileFail) w.u8(reason);
     return _env(type, w);
   }
+
+  /// Exact length, for the reason [MspBye._decode] gives.
+  static MspXferSignal? _decode(int type, _R r) {
+    final xfer = r.u32();
+    final reason = type == MspType.fileFail ? r.u8() : 0;
+    if (!r.spent) return null;
+    return MspXferSignal(type, xfer, reason: reason);
+  }
 }
 
 class MspFileFailReason {
@@ -913,6 +938,7 @@ class MeshSession {
           delegate.gossipReceived(peerCallsign, g);
         }
       case MspType.bye:
+        if (MspBye._decode(r) == null) return;
         _log('peer bye');
         close(clean: true, notifyPeer: false);
       case MspType.msg:
@@ -944,12 +970,14 @@ class MeshSession {
         final w = MspWinAck._decode(r);
         if (w != null) await _onWinAck(w);
       case MspType.fileDone:
-        await _onFileDone(_R(Uint8List.sublistView(data, 3)).u32());
+        final d = MspXferSignal._decode(type, r);
+        if (d != null) await _onFileDone(d.xfer);
       case MspType.fileOk:
-        _onFileOk(_R(Uint8List.sublistView(data, 3)).u32());
+        final k = MspXferSignal._decode(type, r);
+        if (k != null) _onFileOk(k.xfer);
       case MspType.fileFail:
-        final rr = _R(Uint8List.sublistView(data, 3));
-        _onFileFail(rr.u32(), rr.u8());
+        final x = MspXferSignal._decode(type, r);
+        if (x != null) _onFileFail(x.xfer, x.reason);
       default:
         _log('unknown frame type 0x${type.toRadixString(16)}');
     }
