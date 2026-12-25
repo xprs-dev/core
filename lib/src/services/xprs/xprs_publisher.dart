@@ -2315,10 +2315,9 @@ class XprsPublisher {
   ///   - filing it as ours. It is already in the spool as something we HEARD;
   ///     re-entering it through [XprsIngest.own] would claim authorship of
   ///     another station's packet.
-  /// The exact wire the last [publishWire] put on the bearers -- signed
-  /// when signing applied. For a caller that needs the same bytes for
-  /// custody (a parked copy must match what the air carries, or the
-  /// receipt's identifier will not).
+  /// The last wire of any [publishWire], for a test to look at. Whoever needs
+  /// the wire of its own call takes `onWire`.
+  @visibleForTesting
   String? lastWire;
 
   /// Wires to a Telegram chat kept off the air (see [publishWire]).
@@ -2328,6 +2327,14 @@ class XprsPublisher {
       {String? slot,
       Duration? ttl,
       bool verbatim = false,
+      /// Told the exact wire this call puts on the bearers, signed when
+      /// signing applies, before the first wait; once per part when it is
+      /// split. For a caller that keeps or repeats the same bytes (a parked
+      /// copy must match what the air carries, or the receipt's identifier
+      /// will not). Never read back from the publisher afterwards: other
+      /// wires go out during the wait, and one of them was kept in place of
+      /// a part of somebody's message (2026-12-25).
+      void Function(String wire)? onWire,
       /// A non-member's message to a closed group ASKING TO JOIN (10.3:
       /// "asking to join is an ordinary message to the group"). It passes the
       /// membership door; members' screens do not show it, the group's admin
@@ -2424,6 +2431,7 @@ class XprsPublisher {
             ttl: ttl,
             verbatim: true,
             joinRequest: joinRequest,
+            onWire: onWire,
             onlyBearers: onlyBearers,
             prefer: prefer,
             spread: spread,
@@ -2438,6 +2446,7 @@ class XprsPublisher {
         LogService.instance.add('XPRS: publishWire rejected (cannot split)');
         return const {};
       }
+      if (onWire != null) parts.forEach(onWire);
       lastWire = parts.last;
       LogService.instance.add(
           'XPRS: ${p.type} split into ${parts.length} part(s) — §6.6');
@@ -2499,6 +2508,7 @@ class XprsPublisher {
       if (d != null) p = xprsSign(p, d);
     }
     final wire = p.encode();
+    onWire?.call(wire);
     lastWire = wire;
     // A bot and the people on the phone that runs it: there is no air
     // between them, as there is none between a phone and its own X3

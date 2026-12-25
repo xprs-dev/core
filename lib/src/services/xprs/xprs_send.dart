@@ -961,12 +961,10 @@ class XprsSend {
       // in a minute, one on the air. The same reasoning `moderate` already
       // carries there: a distinct record keys on its own §5 identifier.
       final slot = 'message:$id:${i + 1}';
+      var signed = parts[i].encode();
       final report = await XprsPublisher.instance
-          .publishWire(parts[i].encode(), slot: slot);
-      if (report['ble5'] == 'sent') {
-        again.add(_Aired(
-            XprsPublisher.instance.lastWire ?? parts[i].encode(), slot));
-      }
+          .publishWire(signed, slot: slot, onWire: (w) => signed = w);
+      if (report['ble5'] == 'sent') again.add(_Aired(signed, slot));
     }
     unawaited(_repeat(again, id: id));
   }
@@ -985,12 +983,12 @@ class XprsSend {
       // re-registered at +20 s and +40 s, a shared slot would put the OLDER
       // one back in the entry and evict the newer.
       final slot = 'message:$id:${i + 1}';
-      final report =
-          await XprsPublisher.instance.publishWire(parts[i].encode(), slot: slot);
+      var signed = parts[i].encode();
+      final report = await XprsPublisher.instance
+          .publishWire(signed, slot: slot, onWire: (w) => signed = w);
       // Park a custody copy of exactly the bytes that went out — the signed
       // wire, not the one composed here, or the parked copy and the air carry
       // different identifiers and a receipt releases neither.
-      final signed = XprsPublisher.instance.lastWire ?? parts[i].encode();
       try {
         MeshCustodyDelegate.onAirFrame(Uint8List.fromList(utf8.encode(signed)),
             outbound: true);

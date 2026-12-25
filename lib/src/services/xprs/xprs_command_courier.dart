@@ -64,12 +64,15 @@ class XprsCommandCourier {
   @visibleForTesting
   String Function(String wire, {required String slot, required bool spread}) air =
       (wire, {required slot, required spread}) {
-    final pub = XprsPublisher.instance;
-    // publishWire signs and records lastWire before its first await, so the
-    // signed bytes are readable the moment the call returns.
-    unawaited(pub.publishWire(wire,
-        slot: slot, ttl: advertTtl, spread: spread));
-    return pub.lastWire ?? wire;
+    // publishWire signs and tells the wire before its first await, so the
+    // signed bytes are known the moment the call returns.
+    var signed = wire;
+    unawaited(XprsPublisher.instance.publishWire(wire,
+        slot: slot,
+        ttl: advertTtl,
+        spread: spread,
+        onWire: (w) => signed = w));
+    return signed;
   };
 
   @visibleForTesting
