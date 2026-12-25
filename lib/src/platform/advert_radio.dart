@@ -31,8 +31,9 @@ abstract interface class AdvertRadio {
   /// Register/refresh a keyed frame on the shared advertising set; true when
   /// the radio ACCEPTED it (a frame over the ceiling is refused).
   /// [prio] puts it ahead of the rotation (a reply someone is waiting for).
+  /// [mail]: what a person said, or its receipt; before all other traffic.
   Future<bool> advertiseFrame(String key, int subtype, Uint8List data,
-      {Duration ttl, bool prio});
+      {Duration ttl, bool prio, bool mail});
 
   /// Queue [payload] for airing on behalf of [owner], routed by size (a small
   /// one is broadcast, a large one goes over a transient GATT link).
@@ -58,7 +59,9 @@ class NoAdvertRadio implements AdvertRadio {
   Future<void> startScan() async {}
   @override
   Future<bool> advertiseFrame(String key, int subtype, Uint8List data,
-          {Duration ttl = const Duration(seconds: 35), bool prio = false}) async =>
+          {Duration ttl = const Duration(seconds: 35),
+          bool prio = false,
+          bool mail = false}) async =>
       false;
   @override
   void enqueueAdvert(Object owner, Uint8List payload,

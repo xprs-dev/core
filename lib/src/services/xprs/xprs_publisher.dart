@@ -202,6 +202,23 @@ abstract class XprsBearer {
       bool verbatim = false});
 }
 
+/// Is [wire] something a person waits for on the other side of the radio: our
+/// own words, vote or like, the receipt we owe, or a letter somebody left with
+/// us for the station it names? Those take their turn on the shared advert
+/// before asks, repeats of a room's talk and Reticulum: behind them a private
+/// message in four parts never got through (docs/ble5.md 1).
+bool xprsSaidByAPerson(String wire) {
+  final p = XprsPacket.parse(wire);
+  if (p == null) return false;
+  const said = {
+    'message', 'receipt', 'reaction', 'poll', 'warning', 'info', 'status', //
+  };
+  if (!said.contains(p.type)) return false;
+  if (XprsSelf.instance.isMine(p['f'] ?? '')) return true;
+  return (p.type == 'message' || p.type == 'receipt') &&
+      xprsAddressesStation(p['d']);
+}
+
 class _Ble5Bearer implements XprsBearer {
   @override
   String get name => 'ble5';
@@ -239,6 +256,7 @@ class _Ble5Bearer implements XprsBearer {
         // traffic in with it meant the beacon competed with every packet the
         // station forwarded for one slot in four, and lost.
         prio: true,
+        mail: xprsSaidByAPerson(wire),
       )
           ? XprsSendResult.sent
           : XprsSendResult.refused;
