@@ -29,6 +29,7 @@ abstract interface class TextSession {
   /// The kind of terminal on the other end (`xterm`); empty: a program.
   String get term;
   int get cols;
+  int get rows;
   Stream<Uint8List> get input;
   Stream<void> get resized;
   void writeText(String s);

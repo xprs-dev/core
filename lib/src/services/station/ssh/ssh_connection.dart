@@ -116,6 +116,7 @@ class SshSession implements TextSession {
   final String term;
   @override
   int cols;
+  @override
   int rows;
 
   final StreamController<Uint8List> _input = StreamController(sync: true);

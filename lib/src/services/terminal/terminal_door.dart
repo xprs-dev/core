@@ -226,6 +226,7 @@ class TerminalDoor {
       entered: home.entered,
     )
       ..width = s.cols
+      ..height = s.rows
       ..color = command == null && s.term.isNotEmpty && s.term != 'dumb';
     home.start();
     // Asked on a line of its own, so only with somebody at a terminal.
@@ -236,7 +237,9 @@ class TerminalDoor {
           'password': 'password set lets you log in with a password instead of the key. password remove ends that.',
         };
     }
-    s.resized.listen((_) => sh.width = s.cols);
+    s.resized.listen((_) => sh
+      ..width = s.cols
+      ..height = s.rows);
     if (command != null) {
       // `ssh x1watt@host ls chat`: one command, then out.
       s.input.listen((_) {}); // what is piped in is not read

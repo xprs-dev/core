@@ -78,6 +78,21 @@ void main() {
     await Future<void>.delayed(Duration.zero);
   }
 
+  test('a line in colors: each character its own, folded like any other', () {
+    sh.color = true;
+    expect(sh.inked('ab c', '0909000a'), '\x1b[38;5;9mab\x1b[0m \x1b[38;5;10mc\x1b[0m');
+    sh.width = 20;
+    final long = List.filled(9, 'word').join(' ');
+    final o = sh.inked(long, '0b' * long.length);
+    expect(o.replaceAll(RegExp(r'\x1b\[[0-9;]*m'), ''), sh.wrap(long, 0));
+    expect(o.split('\n').every((l) => l.startsWith('\x1b[38;5;11m') && l.endsWith('\x1b[0m')), isTrue);
+    // Ink that does not fit, or is none, colors nothing.
+    expect(sh.inked('ab', '09'), 'ab');
+    expect(sh.inked('ab', '1b[H'), 'ab');
+    sh.color = false;
+    expect(sh.inked('ab', '0909'), 'ab');
+  });
+
   test('the prompt names who, where and the folder', () async {
     expect(sh.prompt(), r'x1watt@x3n5k5:/$ ');
     await run('cd chat');

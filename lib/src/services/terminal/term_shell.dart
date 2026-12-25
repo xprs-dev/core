@@ -148,6 +148,7 @@ class TermShell {
   /// The same for those that are not of this place and work here too.
   Map<String, String> everywhereHelp = const {};
   int width = 80;
+  int height = 24;
 
   /// Colors, for a person at a terminal; a program reading the answer of one
   /// command gets plain text.
@@ -162,6 +163,27 @@ class TermShell {
 
   String paint(String style, String s) =>
       color && s.isNotEmpty ? '\x1b[${style}m$s\x1b[0m' : s;
+
+  /// [text], broken at spaces to fit, each character in one of the 256 colors:
+  /// [ink] has two hex digits for each (`00`: no color). A line whose ink is
+  /// not as long as it is, or not hex, stays plain.
+  String inked(String text, String ink) {
+    final lines = wrapTo(text, 0, width);
+    final chars = lines.runes.toList();
+    if (!color || ink.length != chars.length * 2 || !_hex.hasMatch(ink)) return lines;
+    final o = StringBuffer();
+    var now = '00';
+    for (var i = 0; i < chars.length; i++) {
+      final c = chars[i] == 10 ? '00' : ink.substring(2 * i, 2 * i + 2);
+      if (c != now) o.write(c == '00' ? '\x1b[0m' : '\x1b[38;5;${int.parse(c, radix: 16)}m');
+      now = c;
+      o.writeCharCode(chars[i]);
+    }
+    if (now != '00') o.write('\x1b[0m');
+    return '$o';
+  }
+
+  static final RegExp _hex = RegExp(r'^[0-9a-f]+$');
 
   static final RegExp _marks = RegExp(r'(https?://[^\s]+)'
       r'|((?:\d{4}-\d\d-\d\d )?\b\d\d:\d\d(?::\d\d)?\b|\b\d{4}-\d\d-\d\d\b)'

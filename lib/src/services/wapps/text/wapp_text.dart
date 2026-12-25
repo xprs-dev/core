@@ -286,7 +286,10 @@ class WappText {
         _noFolder = m['none'] == true;
         (_rows ??= []).addAll((m['rows'] as List? ?? const []).whereType<Map>());
       case 'cli.print':
-        _line(TermShell.safe(f('text')));
+        final ink = f('ink');
+        ink.isEmpty
+            ? _line(TermShell.safe(f('text')))
+            : sh.line.interject('${sh.inked(TermShell.safe(f('text')), ink)}\n');
       case 'cli.tab':
         _tab = [for (final o in (m['options'] as List? ?? const []).whereType<Map>()) o];
       case 'log' || 'ui.log':
@@ -700,8 +703,9 @@ class WappText {
 
   Future<void> _cli(String what, String name, String args, {bool quiet = false}) => _send({
         'command': what, 'cli': name, 'args': args, 'room': _open,
-        // How wide the terminal is, for a wapp that draws.
-        'cols': '${sh.width}',
+        // How large the terminal is and whether it has colors, for a wapp
+        // that draws (`cli.print` with `ink`).
+        'cols': '${sh.width}', 'rows': '${sh.height}', 'colors': sh.color ? '256' : '0',
       }, quiet: quiet);
 
   /// Run a command of the wapp, and show what it filled or asked to show.

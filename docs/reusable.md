@@ -2308,6 +2308,10 @@ the one rule for a packet's chat room, read through the codec.
   `seal`, `open` with a list of passwords to try, `spend` for an answer that
   takes as long with nothing to open. Slow by design: call it through
   `offThread`.
+- `TermShell.inked(text, ink)`: a line in the 256 colors, two hex digits for
+  each character, folded like any other line. What a wapp prints with
+  `cli.print` and `ink` comes through here, so a wapp can color and nothing
+  else (no control characters pass).
 - `TerminalPasswords` (`services/terminal/terminal_passwords.dart`): a password
   instead of the nsec at the terminal. The rule for a chosen password
   (`faultOf`), the key sealed under the password repeated a hidden number of
