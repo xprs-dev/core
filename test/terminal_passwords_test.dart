@@ -56,18 +56,20 @@ void main() {
     expect(TerminalPasswords.faultOf('Tr0ub4dor&3 horse', me), isNull);
   });
 
-  test('repeated so that the text is 50 to 100 characters, for every length',
+  test('repeated until it is longer than 50 characters, six ways to do it',
       () {
     expect(TerminalPasswords.repeats(8), [7, 8, 9, 10, 11, 12]);
-    expect(TerminalPasswords.repeats(50), [1, 2]);
-    expect(TerminalPasswords.repeats(64), [1]);
+    expect(TerminalPasswords.repeats(30), [2, 3, 4, 5, 6, 7]);
+    expect(TerminalPasswords.repeats(64), [1, 2, 3, 4, 5, 6]);
     for (var n = TerminalPasswords.passwordMin;
         n <= TerminalPasswords.passwordMax;
         n++) {
       final r = TerminalPasswords.repeats(n);
-      expect(r, isNotEmpty, reason: '$n');
-      for (final k in r) {
-        expect(n * k, inInclusiveRange(50, 100));
+      expect(r, hasLength(TerminalPasswords.counts));
+      expect(n * r.first, greaterThanOrEqualTo(50));
+      // Every way that was drawn before (50 to 100 characters) still opens.
+      for (var k = 1; k * n <= 100; k++) {
+        if (k * n >= 50) expect(r, contains(k), reason: '$n x $k');
       }
     }
   });
@@ -169,7 +171,8 @@ void main() {
   test('removed: nothing is kept and the password opens nothing', () async {
     await p.set(me, scalar, good);
     p.remove(me);
-    expect(store, isEmpty);
+    expect(p.has(me), isFalse);
+    expect(jsonEncode(store), isNot(contains('box')));
     expect((await p.unlock(me, good)).nsec, isNull);
   });
 

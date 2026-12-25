@@ -7,7 +7,8 @@
  *   on a phone or a desktop   off until switched on, and then for its owner
  *                  and the callsigns they list
  *
- * Nobody's key is kept, on either side (TerminalKeys).
+ * and the password the person sets in the app, for their own logins at
+ * xprs.chat and the stations they allow ([login]).
  */
 import 'dart:async';
 
@@ -23,9 +24,11 @@ import '../../preferences_service.dart';
 import '../../terminal/terminal_door.dart';
 import '../../terminal/terminal_doors_io.dart';
 import '../../terminal/terminal_keys.dart';
+import '../../terminal/xprs_login.dart';
 import '../../xprs/xprs_archive.dart';
 import '../../xprs/xprs_archiver_access.dart';
 import '../../xprs/xprs_primary.dart';
+import '../../xprs/xprs_publisher.dart';
 import '../../xprs/xprs_station_facts_io.dart';
 
 class XprsTerminal {
@@ -38,7 +41,9 @@ class XprsTerminal {
     this.admits,
     this.owners,
     this.newcomers,
-  }) : doors = doors ?? TerminalDoors.instance;
+    XprsLogin? login,
+  }) : login = login ?? XprsLogin.instance,
+       doors = doors ?? TerminalDoors.instance;
 
   static final XprsTerminal instance = XprsTerminal();
 
@@ -50,6 +55,9 @@ class XprsTerminal {
   static const String host = 'xprs.chat';
 
   final TerminalDoors doors;
+
+  /// The password of the person, set here and used at other stations.
+  final XprsLogin login;
 
   // The defaults are the running core; tests give their own.
   final TerminalKeys? keys;
@@ -104,6 +112,7 @@ class XprsTerminal {
 
   /// Open or close the door to match the settings.
   Future<void> apply() async {
+    XprsPublisher.withDecoration.add(login.again);
     await _dropLockedKey();
     await doors.apply(
       sshOn ? sshPort : 0,
@@ -112,6 +121,7 @@ class XprsTerminal {
         host: deviceCall,
         place: () => _forAll ? _publicHost() : deviceCall(),
         allow: mayEnter,
+        findPassword: doors.findPassword,
         command: (call) => sshCommand(call, _publicHost(),
             _publicSsh > 0 ? _publicSsh : doors.sshPort),
         // Asked at each login: the door opens from the saved settings before
@@ -197,6 +207,13 @@ class XprsTerminal {
         _s?.setString('door.allow', l.join(','));
         revision.value++;
         return null;
+      // The answers of these three are words of [XprsLogin], not sentences.
+      case 'terminal.password':
+        return login.set('${b['password'] ?? ''}');
+      case 'terminal.password.stations':
+        return login.allow((b['stations'] as List).cast<String>());
+      case 'terminal.password.remove':
+        return login.remove();
     }
     return 'unknown act';
   }

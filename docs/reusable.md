@@ -2312,6 +2312,12 @@ the one rule for a packet's chat room, read through the codec.
   a command. Null when the person leaves (0, q, Ctrl-C). What was typed before the
   question, or in the first 200 ms, is not taken. A wapp asks with `cli.next`
   (apps `sdk/wapp_cli.h`), `WappText._runs` keeps it going.
+- `LoginFile`, `XprsLogin`, `TerminalLogins`: the key of a person, locked under a
+  password they set in the app, as a published file that only chosen stations can
+  begin to open (app `docs/plan-ssh.md` A3). `LoginWords.draw()` is a password of
+  five simple words, for any place that needs one.
+- `XprsPublisher.withDecoration`: what else is said again once a day.
+  `XprsFileIndex.listeners`: every verified description of a file, as it comes.
 - `TermShell.inked(text, ink)`: a line in the 256 colors, two hex digits for
   each character, folded like any other line. What a wapp prints with
   `cli.print` and `ink` comes through here, so a wapp can color and nothing

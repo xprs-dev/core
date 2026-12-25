@@ -121,18 +121,23 @@ class XprsFileIndex {
   /// indexer hear it, a repeat too, since a repeat is a holder confirming.
   void Function(XprsPacket p, String shaHex, String holder)? onRecord;
 
+  /// Others who want to hear of them (TerminalLogins).
+  final Set<void Function(XprsPacket p, String shaHex, String holder)>
+      listeners = {};
+
   /// Feed one packet the funnel accepted. True when a holder was noted.
   bool offer(XprsPacket p, {bool warmed = false}) {
     final sha = recordOf(p);
     final k = keep;
     final heard = onRecord;
-    if (sha == null || (k == null && heard == null)) return false;
+    final wanted = heard != null || listeners.isNotEmpty;
+    if (sha == null || (k == null && !wanted)) return false;
     final from = (p['f'] ?? '').split('-').first.trim().toUpperCase();
     final me = (self?.call() ?? '').trim().toUpperCase();
     if (from.isEmpty || from == me) return false;
     final held = holdersOf?.call(sha) ?? const <String>[];
     final known = held.contains(from) || held.length >= maxHolders;
-    if (known && heard == null) return false;
+    if (known && !wanted) return false;
     if (!warmed) {
       final w = warm?.call(p);
       if (w != null) {
@@ -146,6 +151,9 @@ class XprsFileIndex {
       return false;
     }
     heard?.call(p, sha, from);
+    for (final l in listeners.toList()) {
+      l(p, sha, from);
+    }
     if (known || k == null) return false;
     k(sha, from);
     noted++;

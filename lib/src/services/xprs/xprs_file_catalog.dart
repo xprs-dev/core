@@ -48,6 +48,25 @@ class XprsFileFound {
     required this.tsMs,
     required this.wire,
   });
+
+  /// What [p] describes, or null when it is no description of a file for
+  /// everybody. Says nothing about the signature.
+  static XprsFileFound? of(XprsPacket p) {
+    if (p.type != 'file' || p['d'] != null || p['kind'] != null) return null;
+    final sha = xprsFileShaOf(p['file'] ?? '');
+    final size = xprsBytesOf(p['size']);
+    final n = p['name'] ?? '';
+    if (sha == null || size <= 0 || n.isEmpty) return null;
+    return XprsFileFound(
+        publisher: (p['f'] ?? '').toUpperCase(),
+        name: n,
+        tag: p['tag'] ?? '',
+        shaHex: sha,
+        size: size,
+        tsMs: xprsParseTs(p['ts']) ?? 0,
+        wire: p.encode());
+  }
+
   final String publisher;
   final String name;
   final String tag;
@@ -70,6 +89,9 @@ class XprsFileFound {
 class XprsFileCatalog {
   XprsFileCatalog._();
   static final XprsFileCatalog instance = XprsFileCatalog._();
+
+  /// For tests: a catalog of its own.
+  XprsFileCatalog.forTest();
 
   /// How many descriptions one read considers. A publisher's release is a
   /// dozen files per channel.
@@ -108,28 +130,25 @@ class XprsFileCatalog {
     final seen = <String>{};
     for (final r in rows) {
       final p = XprsPacket.parse('${r['wire'] ?? ''}');
-      if (p == null || p.type != 'file' || p['d'] != null) continue;
-      if ((p['f'] ?? '').toUpperCase() != call) continue;
-      final sha = xprsFileShaOf(p['file'] ?? '');
-      final size = xprsBytesOf(p['size']);
-      final n = p['name'] ?? '';
-      if (sha == null || size <= 0 || n.isEmpty || p['kind'] != null) continue;
-      if (tag != null && (p['tag'] ?? '') != tag) continue;
-      if (name != null && !name(n)) continue;
+      final f = p == null ? null : XprsFileFound.of(p);
+      if (p == null || f == null || f.publisher != call) continue;
+      if (tag != null && f.tag != tag) continue;
+      if (name != null && !name(f.name)) continue;
       if (xprsVerify(p, key) != XprsSigState.verified) continue;
-      if (!seen.add('$sha $n')) continue;
-      out.add(XprsFileFound(
-          publisher: call,
-          name: n,
-          tag: p['tag'] ?? '',
-          shaHex: sha,
-          size: size,
-          tsMs: xprsParseTs(p['ts']) ?? 0,
-          wire: p.encode()));
+      if (!seen.add('${f.shaHex} ${f.name}')) continue;
+      out.add(f);
     }
     out.sort((a, b) => b.tsMs.compareTo(a.tsMs));
     return out;
   }
+
+  /// Ask the archivers what [publisher] described; completes when they
+  /// answered or gave up.
+  Future<bool> refresh(String publisher, {List<String> first = const []}) =>
+      (ask ??
+          ((p, f) => XprsFetch.instance
+              .requestFiles(p, reason: 'file catalog', first: f)))(
+          publisher, first);
 
   /// The newest file [publisher] described matching [tag] and [name].
   /// Asks the archivers (and [first], stations to ask before them) when
@@ -141,10 +160,7 @@ class XprsFileCatalog {
       List<String> first = const []}) async {
     var found = described(publisher, key, tag: tag, name: name);
     if (found.isEmpty || fresh) {
-      final asked = ask ??
-          ((p, f) => XprsFetch.instance
-              .requestFiles(p, reason: 'file catalog', first: f));
-      await asked(publisher, first);
+      await refresh(publisher, first: first);
       found = described(publisher, key, tag: tag, name: name);
     }
     return found.isEmpty ? null : found.first;

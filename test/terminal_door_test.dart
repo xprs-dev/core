@@ -15,6 +15,7 @@ import 'package:xprs_core/src/services/people/xprs_new_identity.dart';
 import 'package:xprs_core/src/services/terminal/terminal_door.dart';
 import 'package:xprs_core/src/services/terminal/terminal_doors_io.dart';
 import 'package:xprs_core/src/services/terminal/terminal_keys.dart';
+import 'package:xprs_core/src/services/terminal/terminal_logins_io.dart';
 import 'package:xprs_core/src/services/terminal/terminal_passwords.dart';
 import 'package:xprs_core/src/services/wapps/text/text_wapp.dart';
 import 'package:xprs_core/src/services/xprs/xprs_callsign_free.dart';
@@ -35,6 +36,7 @@ void main() {
   late ({String callsign, String npub, String nsec}) me;
 
   setUp(() async {
+    TerminalLogins.patience = const Duration(milliseconds: 50);
     TerminalDoor.debugForgetMade();
     TerminalPasswords.instance
       ..logN = 6

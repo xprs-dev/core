@@ -2177,6 +2177,10 @@ class XprsPublisher {
   /// holds them. Stated with the profile's own (6.3.3).
   static final Map<String, List<String>? Function()> ownIdentities = {};
 
+  /// Said again with the daily decoration, wired by whoever holds it: an
+  /// archive may have dropped its copy (XprsLogin).
+  static final Set<Future<void> Function()> withDecoration = {};
+
   /// What this station last stated per kind, so an unchanged set is aired
   /// with the daily decoration and not on every profile save.
   final Map<String, String> _statedLast = {};
@@ -2282,8 +2286,12 @@ class XprsPublisher {
       XprsIngest.own(w, bearer: air.carriedBy ?? 'none');
     }
     depositArchivers(wires, what: 'decoration');
-    // The other identities travel on the same rare schedule (6.3.3).
+    // The other identities travel on the same rare schedule (6.3.3), and so
+    // does what else a person keeps published.
     unawaited(publishIdentities());
+    for (final f in withDecoration) {
+      unawaited(f());
+    }
     // Said when something carried it: a station with no bearer up retries on
     // the next tick, and that is not news every five seconds (perf. 8.10).
     if (air.report.values.any((v) => v == 'sent')) {

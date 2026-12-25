@@ -47,6 +47,10 @@ class TerminalDoor {
   /// The name of this place, for the welcome.
   final String Function() place;
 
+  /// Finds the password somebody set in the app ([TerminalLogins.ready]);
+  /// null on a host that does not look.
+  final Future<int> Function(String user, {bool wait})? findPassword;
+
   /// What a person types to come back as [call].
   final String Function(String call) command;
 
@@ -62,6 +66,7 @@ class TerminalDoor {
     this.place = _noPlace,
     this.newcomers = _none,
     this.wapps = _noWapps,
+    this.findPassword,
   })  : keys = keys ?? TerminalKeys.instance,
         passwords = passwords ?? TerminalPasswords.instance;
 
@@ -101,8 +106,23 @@ class TerminalDoor {
           var key = password;
           var wait = Duration.zero;
           if (!isKey) {
-            // A password they chose here opens the key this station keeps.
-            final r = await passwords.unlock(user, password, peer: peer);
+            // The password they chose here or in the app opens the key this
+            // station keeps, or finds now.
+            final find = keys.isCallsign(user) &&
+                    TerminalPasswords.shaped(password)
+                ? findPassword
+                : null;
+            final at = await find?.call(user) ?? 0;
+            var r = await passwords.unlock(user, password, peer: peer);
+            if (find != null &&
+                r.nsec == null &&
+                r.wait == Duration.zero &&
+                await find(user, wait: true) != at) {
+              // It came in meanwhile. Where there was one before, its count
+              // of wrong tries goes on and wants its pause.
+              if (at != 0) await Future<void>.delayed(refusal);
+              r = await passwords.unlock(user, password, peer: peer);
+            }
             key = r.nsec ?? '';
             wait = r.wait;
           }
@@ -281,7 +301,7 @@ class TerminalDoor {
         final d = keys.scalarFor(user);
         if (d == null) return sh.bad('Log in again first.');
         tell(
-            'A password has ${TerminalPasswords.passwordMin} characters or more, with an uppercase letter, a number and a special character. It is not shown while you type.');
+            'A password has ${TerminalPasswords.passwordMin} characters or more, with an uppercase letter, a number and a special character. Four words or more are a password as well. It is not shown while you type.');
         final a = await sh.line.askSecret('New password: ');
         if (a.isEmpty) return tell('Nothing changed.');
         final fault = TerminalPasswords.faultOf(a, user);
