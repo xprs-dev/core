@@ -3,16 +3,24 @@
  * (app/docs/plan-ssh.md): every host runs it, a phone and a desktop with the
  * Bridges switch, a server from its config. Off until turned on, and then
  * nothing is opened, made or read.
+ *
+ * Also wires TerminalPasswords to this machine: its store
+ * (`terminal/passwords.zx`) and its pepper (`terminal/passwords.pepper`, 32
+ * random bytes, owner-only, in no store).
  */
+import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:async';
 import 'dart:io';
 
 import '../../platform/core_host.dart';
 import '../../profile/storage_paths.dart';
 import '../../util/observable.dart';
+import '../../storage/store_db.dart';
 import '../log_service.dart';
 import '../station/ssh/ssh_server_io.dart';
 import 'terminal_door.dart';
+import 'terminal_passwords.dart';
 
 class TerminalDoors {
   TerminalDoors._();
@@ -57,8 +65,10 @@ class TerminalDoors {
     _want = port;
     if (port != 0 && _ssh == null) {
       try {
+        final d = door();
+        await _keepPasswords(dir, d.passwords);
         final s =
-            await SshServer.withKeyFile(door().ssh(), '$dir/ssh_host_ed25519');
+            await SshServer.withKeyFile(d.ssh(), '$dir/ssh_host_ed25519');
         await s.listen(port);
         _ssh = s;
         sshError = '';
@@ -79,6 +89,42 @@ class TerminalDoors {
     revision.value++;
   }
 
+  ZxSqlDb? _db;
+
+  /// Where [p] keeps the locked keys on this machine; wired once.
+  Future<void> _keepPasswords(String dir, TerminalPasswords p) async {
+    if (_db != null) return;
+    await Directory(dir).create(recursive: true);
+    final pepper = await SshServer.secretFile('$dir/passwords.pepper');
+    final kv = (_db = openStoreDb('$dir/passwords.zx')).kv('entries');
+    try {
+      await Process.run('chmod', ['600', '$dir/passwords.zx']);
+    } on ProcessException {
+      // Android keeps an app folder private by itself.
+    }
+    Uint8List k(String c) => Uint8List.fromList(utf8.encode(c));
+    p
+      ..pepper = (() => pepper)
+      ..count = (() => kv.length)
+      ..read = (c) {
+        final v = kv.get(k(c));
+        if (v == null) return null;
+        try {
+          return (jsonDecode(utf8.decode(v)) as Map).cast<String, dynamic>();
+        } catch (_) {
+          return null;
+        }
+      }
+      // Written at once, not behind: a count of guesses outlives a crash.
+      ..write = (c, e) {
+        if (e == null) {
+          kv.delete(k(c));
+        } else {
+          kv.put(k(c), Uint8List.fromList(utf8.encode(jsonEncode(e))));
+        }
+      };
+  }
+
   /// For two days (2026-12-22 and 23) people could leave their key here,
   /// locked under a password. No key is kept any more, so those go.
   static Future<void> _dropLockedKeys(String dir) async {
@@ -95,5 +141,7 @@ class TerminalDoors {
     await _ssh?.close();
     _ssh = null;
     _want = 0;
+    _db?.dispose();
+    _db = null;
   }
 }

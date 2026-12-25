@@ -2300,3 +2300,21 @@ the list on its index, then each row by its key (`_heardRows`,
 `_roomOfRows`). Deletes are by key or key range, never `NOT IN` over the
 table (app/docs/performance.md 8.50, the scan guard). `_roomOf(packet)` is
 the one rule for a packet's chat room, read through the codec.
+
+## A private key locked under a password (2026-12-25)
+
+- `Nip49` (reticulum-dart `util/nostr_nip49.dart`): NIP-49, a NOSTR private key
+  sealed under a password as `ncryptsec1...` (scrypt, XChaCha20-Poly1305).
+  `seal`, `open` with a list of passwords to try, `spend` for an answer that
+  takes as long with nothing to open. Slow by design: call it through
+  `offThread`.
+- `TerminalPasswords` (`services/terminal/terminal_passwords.dart`): a password
+  instead of the nsec at the terminal. The rule for a chosen password
+  (`faultOf`), the key sealed under the password repeated a hidden number of
+  times and locked again under a secret of the station, `unlock` with
+  `GuessGate` (wrong tries counted per callsign and per address, kept across
+  restarts). Reuse `GuessGate` and `faultOf` for any other password a person
+  chooses.
+- `TermShell.own` / `ownHelp`: commands of the host itself that work in every
+  folder (`password`), beside those of the wapps. `TermLine.askSecret` asks for
+  what must not be shown.

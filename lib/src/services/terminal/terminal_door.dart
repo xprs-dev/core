@@ -2,7 +2,8 @@
  * TerminalDoor -- who may come in through SSH, and what they find
  * (app/docs/plan-ssh.md).
  *
- *   ssh x1abcd@host   a callsign: the password is their nsec (TerminalKeys)
+ *   ssh x1abcd@host   a callsign: the password is their nsec (TerminalKeys),
+ *                     or the password they chose here (TerminalPasswords)
  *   ssh host          anybody else, where newcomers are taken: a new identity
  *                     is made (XprsNewIdentity), its nsec shown once, and they
  *                     are in as that
@@ -24,9 +25,13 @@ import 'term_shell.dart';
 import 'term_welcome.dart';
 import 'xprs_home.dart';
 import 'terminal_keys.dart';
+import 'terminal_passwords.dart';
 
 class TerminalDoor {
   final TerminalKeys keys;
+
+  /// The passwords people chose here, each locking a copy of their key.
+  final TerminalPasswords passwords;
 
   /// The name this archive goes by in the prompt (its X3).
   final String Function() host;
@@ -50,13 +55,15 @@ class TerminalDoor {
 
   TerminalDoor({
     TerminalKeys? keys,
+    TerminalPasswords? passwords,
     required this.host,
     required this.allow,
     required this.command,
     this.place = _noPlace,
     this.newcomers = _none,
     this.wapps = _noWapps,
-  }) : keys = keys ?? TerminalKeys.instance;
+  })  : keys = keys ?? TerminalKeys.instance,
+        passwords = passwords ?? TerminalPasswords.instance;
 
   static List<TextWappOffer> _noWapps(XprsPerson _) => const [];
 
@@ -89,20 +96,32 @@ class TerminalDoor {
 
   SshDoor ssh() => SshDoor(
         guest: (user) => newcomers() != null && !keys.isCallsign(user),
-        password: (user, password) async {
-          final call = keys.open(password, user);
+        password: (user, password, peer) async {
+          final isKey = password.trim().toLowerCase().startsWith('nsec1');
+          var key = password;
+          var wait = Duration.zero;
+          if (!isKey) {
+            // A password they chose here opens the key this station keeps.
+            final r = await passwords.unlock(user, password, peer: peer);
+            key = r.nsec ?? '';
+            wait = r.wait;
+          }
+          final call = key.isEmpty ? null : keys.open(key, user);
           if (call != null && allow(call)) {
             return SshPasswordVerdict(true, '', call);
           }
           if (call != null) keys.close(call);
           await Future<void>.delayed(refusal);
           // Said after a refusal, never before the login: the prompt of the
-          // client says "password", and here that is the key.
+          // client says "password". The same words whether or not this
+          // callsign has a password here.
           return SshPasswordVerdict(
               false,
-              password.trim().toLowerCase().startsWith('nsec1')
+              isKey
                   ? ''
-                  : 'The password is your private key: nsec1...');
+                  : wait > const Duration(seconds: 5)
+                      ? 'Too many wrong passwords. Try again in ${TerminalPasswords.waitWords(wait)}, or log in with your private key (nsec1...).'
+                      : 'Type your password, or your private key (nsec1...).');
         },
         // The key lives as long as the connection, whatever the client did
         // with it.
@@ -209,6 +228,14 @@ class TerminalDoor {
       ..width = s.cols
       ..color = command == null && s.term.isNotEmpty && s.term != 'dumb';
     home.start();
+    // Asked on a line of its own, so only with somebody at a terminal.
+    if (command == null) {
+      sh
+        ..own = {'password': (sh, args) => _password(sh, args, user)}
+        ..ownHelp = const {
+          'password': 'password set lets you log in with a password instead of the key. password remove ends that.',
+        };
+    }
     s.resized.listen((_) => sh.width = s.cols);
     if (command != null) {
       // `ssh x1watt@host ls chat`: one command, then out.
@@ -223,8 +250,58 @@ class TerminalDoor {
     sh.say(_look(s).inside(
         name: home.me.nick.isEmpty ? user : home.me.nick,
         back: input,
-        start: home.firstSteps));
+        start: {
+          ...home.firstSteps,
+          if (!passwords.has(user))
+            'password set': 'log in with a password next time',
+        }));
     sh.line.start();
     return sh;
+  }
+
+  /// `password`, `password set`, `password remove`: the person's own, typed
+  /// where nobody reads along and never as a word of the command.
+  Future<void> _password(TermShell sh, List<String> args, String user) async {
+    void tell(String t) => sh.say('${sh.wrap(t, 0)}\n');
+    final has = passwords.has(user);
+    final back = command(user.toLowerCase());
+    switch (args.isEmpty ? '' : args.first.toLowerCase()) {
+      case 'set':
+        if (args.length > 1) {
+          // What was typed after it may be the password: not kept to scroll
+          // back to.
+          final h = sh.line.history;
+          if (h.isNotEmpty && h.last.contains(args[1])) h.removeLast();
+          return sh.bad(
+              'Type password set alone. You are asked for the password then, and it is not shown.');
+        }
+        final d = keys.scalarFor(user);
+        if (d == null) return sh.bad('Log in again first.');
+        tell(
+            'A password has ${TerminalPasswords.passwordMin} characters or more, with an uppercase letter, a number and a special character. It is not shown while you type.');
+        final a = await sh.line.askSecret('New password: ');
+        if (a.isEmpty) return tell('Nothing changed.');
+        final fault = TerminalPasswords.faultOf(a, user);
+        if (fault != null) return sh.bad('$fault Nothing changed.');
+        final b = await sh.line.askSecret('Type it again: ');
+        if (a != b) return sh.bad('The two are not the same. Nothing changed.');
+        tell('Locking your key. This takes a few seconds.');
+        final why = await passwords.set(user, d, a);
+        if (why != null) return sh.bad(why);
+        tell(
+            '${has ? 'Your password is changed' : 'Your password is set'}. Next time type the line below and then the password.');
+        sh.say('\n   ${sh.paint(TermShell.green, back)}\n\n');
+        return tell(
+            'This station keeps your key locked under the password. Without the password nobody opens it, so choose one that is hard to guess. Your key (nsec1...) still logs you in. password remove deletes the locked key.');
+      case 'remove':
+        if (!has) return tell('You have no password here.');
+        passwords.remove(user);
+        return tell(
+            'Your password is removed and this station keeps no copy of your key. Log in with your key (nsec1...).');
+      default:
+        return tell(has
+            ? 'You have a password here. password set changes it. password remove deletes it and the locked key.'
+            : 'You have no password here. password set lets you log in with a password instead of the key.');
+    }
   }
 }

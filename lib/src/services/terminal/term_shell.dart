@@ -137,6 +137,11 @@ class TermShell {
   /// wapp's commands though it begins with no command (`"bare"`, wapps.md 6.1).
   List<(RegExp, String)> bare = const [];
 
+  /// The commands of the host itself, in every folder (`password`), with
+  /// one line of help for each.
+  Map<String, TermCommand> own = const {};
+  Map<String, String> ownHelp = const {};
+
   /// One line of help for each of [extra].
   Map<String, String> extraHelp;
 
@@ -403,7 +408,8 @@ class TermShell {
 
   // ---- running ----
 
-  bool _isCommand(String word) => builtins.contains(word) || extra.containsKey(word);
+  bool _isCommand(String word) =>
+      builtins.contains(word) || extra.containsKey(word) || own.containsKey(word);
 
   Future<void> run(String text) async {
     final t = talk;
@@ -458,7 +464,7 @@ class TermShell {
       case 'logout':
         return exit();
     }
-    final x = extra[cmd];
+    final x = extra[cmd] ?? own[cmd];
     if (x != null) return x(this, args);
     // A line that is a command by its form alone: `2` picks a choice in a game.
     for (final (form, name) in bare) {
@@ -513,6 +519,7 @@ class TermShell {
       'cat': 'cat /settings/name shows the value.',
       'set': 'set /settings/name NewName changes the value.',
     });
+    part('Your account', ownHelp);
     part('Other commands', const {
       'clear': 'clears the screen.',
       'history': 'shows what you typed before.',
@@ -749,7 +756,7 @@ class TermShell {
       final slash = word.startsWith('/');
       if (first) {
         final of = slash
-            ? [for (final c in {...builtins, ...extra.keys}) '/$c']
+            ? [for (final c in {...builtins, ...extra.keys, ...own.keys}) '/$c']
             : [...t.bare.keys, ...TermTalk.shell.keys];
         if (typed.isEmpty) return null;
         final hits = [for (final c in of) if (c.startsWith(typed)) c]..sort();
@@ -764,7 +771,7 @@ class TermShell {
       }
     }
     if (first) {
-      final all = [...builtins, ...extra.keys]..sort();
+      final all = {...builtins, ...extra.keys, ...own.keys}.toList()..sort();
       return TermCompletion(
           start, [for (final c in all) if (c.startsWith(typed)) c]);
     }

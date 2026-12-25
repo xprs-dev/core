@@ -15,6 +15,7 @@ import 'package:xprs_core/src/services/people/xprs_new_identity.dart';
 import 'package:xprs_core/src/services/terminal/terminal_door.dart';
 import 'package:xprs_core/src/services/terminal/terminal_doors_io.dart';
 import 'package:xprs_core/src/services/terminal/terminal_keys.dart';
+import 'package:xprs_core/src/services/terminal/terminal_passwords.dart';
 import 'package:xprs_core/src/services/wapps/text/text_wapp.dart';
 import 'package:xprs_core/src/services/xprs/xprs_callsign_free.dart';
 
@@ -35,6 +36,9 @@ void main() {
 
   setUp(() async {
     TerminalDoor.debugForgetMade();
+    TerminalPasswords.instance
+      ..logN = 6
+      ..debugForget();
     dir = await Directory.systemTemp.createTemp('xprs_door_');
     File('${dir.path}/ask.sh')
         .writeAsStringSync('#!/bin/sh\nprintf "%s\\n" "\$XPRS_TEST_PW"\n');
@@ -110,8 +114,36 @@ void main() {
     await t.configure(ssh: await freePort());
     final r = await ssh(me.callsign.toLowerCase(), 'hunter2', 'whoami');
     expect(r.exitCode, 255);
-    expect('${r.stderr}', contains('private key: nsec1'));
+    expect('${r.stderr}', contains('or your private key (nsec1...)'));
     expect('${r.stderr}', contains('Permission denied (password).'));
+  }, skip: !hasSsh);
+
+  test('a password they chose logs them in; the key on disk is locked', () async {
+    await t.configure(ssh: await freePort());
+    final p = TerminalPasswords.instance;
+    final call = me.callsign;
+    expect(
+        await p.set(call, BigInt.parse(NostrCrypto.decodeNsec(me.nsec), radix: 16),
+            'Harbour#42x'),
+        isNull);
+    final r = await ssh(call.toLowerCase(), 'Harbour#42x', 'whoami');
+    expect('${r.stdout}'.trim(), call.toLowerCase(), reason: '${r.stderr}');
+    expect(keys.isOpen(call), isFalse, reason: 'gone with the line');
+    nowhere(me.nsec);
+    // One command has nobody to ask, so it sets no password.
+    final c = await ssh(call.toLowerCase(), 'Harbour#42x', 'password set');
+    expect('${c.stdout}', contains('Unknown command'));
+    // Wrong, and for a callsign with none: the same words.
+    final w = await ssh(call.toLowerCase(), 'Harbour#42y', 'whoami');
+    final n = await ssh('x1none', 'Harbour#42y', 'whoami');
+    for (final x in [w, n]) {
+      expect(x.exitCode, 255);
+      expect('${x.stderr}', contains('Type your password, or your private key'));
+    }
+    // The key still logs in while the password is held back.
+    expect((await ssh(call.toLowerCase(), me.nsec, 'whoami')).exitCode, 0);
+    p.remove(call);
+    expect((await ssh(call.toLowerCase(), 'Harbour#42x', 'whoami')).exitCode, 255);
   }, skip: !hasSsh);
 
   test('a newcomer gets an identity, sees its key once, and is in', () async {
