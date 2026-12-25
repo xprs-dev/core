@@ -118,6 +118,9 @@ class WappText {
   late final GeoUiBlock? _tree =
       wapp.commands.where((c) => c.getBool('folders') == true).firstOrNull;
 
+  /// What the wapp waits for after its answer (`cli.next`): one key, or a line.
+  Map<String, dynamic>? _next;
+
   /// The wapp's answer to a Tab.
   List<Map> _tab = const [];
 
@@ -290,6 +293,8 @@ class WappText {
         ink.isEmpty
             ? _line(TermShell.safe(f('text')))
             : sh.line.interject('${sh.inked(TermShell.safe(f('text')), ink)}\n');
+      case 'cli.next':
+        _next = m;
       case 'cli.tab':
         _tab = [for (final o in (m['options'] as List? ?? const []).whereType<Map>()) o];
       case 'log' || 'ui.log':
@@ -708,8 +713,33 @@ class WappText {
         'cols': '${sh.width}', 'rows': '${sh.height}', 'colors': sh.color ? '256' : '0',
       }, quiet: quiet);
 
-  /// Run a command of the wapp, and show what it filled or asked to show.
+  /// Run a command of the wapp. As long as each answer says what comes next
+  /// (`cli.next`, sdk/wapp_cli.h) the person stays with the wapp: a key or a
+  /// line is the argument of the command it names, until they leave.
   Future<void> _runs(String name, String args) async {
+    _next = null;
+    await _runOnce(name, args);
+    while (_next != null) {
+      final n = _next!;
+      _next = null;
+      final to = _declared('${n['cli'] ?? ''}');
+      if (to == null) return;
+      while (_prompts.isNotEmpty) {
+        await _answer(_prompts.removeFirst());
+      }
+      final keys = '${n['keys'] ?? ''}';
+      final label = sh.paint(TermShell.yellow, _safeWords('${n['label'] ?? '> '}'));
+      final a = keys.isEmpty ? await sh.line.askLine(label) : await sh.line.askKey(label, keys);
+      if (a == null) {
+        final bye = _safeWords('${n['bye'] ?? ''}');
+        return bye.isEmpty ? null : sh.tell(bye);
+      }
+      await _runOnce(to.name!, a);
+    }
+  }
+
+  /// One command, and what it filled or asked to show.
+  Future<void> _runOnce(String name, String args) async {
     _fresh.clear();
     _select = null;
     _rows = null;

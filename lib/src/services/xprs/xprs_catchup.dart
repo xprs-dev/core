@@ -796,6 +796,8 @@ class XprsCatchup {
     _lastAskMs.clear();
     _newsSeen.clear();
     _windows.clear();
+    _statusBack = null;
+    _alwaysOn = const {};
     _edgeMs.clear();
     _refusedUntilMs.clear();
     _pending.clear();
@@ -1191,6 +1193,14 @@ class XprsCatchup {
     // as new traffic arrived. Reach back a month instead, once, against one
     // known archiver, and stop as soon as there is enough to read.
     _updateBackfill(knownAlwaysOn, fresh);
+    _alwaysOn = knownAlwaysOn.toSet();
+    // Gone or silent: another that answers is asked instead of waiting here.
+    // [_busy] first: it is what notes an ask that outlived its grace.
+    _busy(now);
+    final back = _statusBack?.archive;
+    if (!_alwaysOn.contains(back) || _silentLast.contains(back)) {
+      _statusBack = null;
+    }
     final everyone = [
       ...fresh,
       // An always-on archiver we have never heard on the air has no station record
@@ -1223,8 +1233,9 @@ class XprsCatchup {
       // (12.10.2: "code:206 ... ask the continuation IMMEDIATELY"), unless the
       // chain stopped moving, in which case it waits for the next window.
       final pending = _windows[base]
-          ?.where((w) => w.untilMs != null && !w.stalled)
-          .firstOrNull;
+              ?.where((w) => w.untilMs != null && !w.stalled)
+              .firstOrNull ??
+          (_statusBack?.archive == base ? _statusBack!.window : null);
       // The interval this archiver has EARNED. One clock for everybody meant a
       // room silent for three months cost the same metered replay as one with
       // a conversation running; the cadence now follows what the archiver
@@ -1289,6 +1300,49 @@ class XprsCatchup {
     // spending a ring entry every thirty seconds.
     _lastSweepMs = now;
     _lastSweepSeen = fresh.length;
+  }
+
+  // ── The statuses said before they were asked for ──────────────────────────
+  //
+  // The conversation ask names `status` since 2026-12-25, but the mark of
+  // every archive had passed the ones it never brought. So each of the first
+  // few always-on archives that answer is asked once for a month of them: a
+  // few pages, statuses alone, continued like any 206 chain (12.10.2). Asked
+  // of more than one because a small station answers too, holding only its
+  // own. What was asked is kept with the marks, under `status@<archive>`.
+  // A deliberate fetch (12.10.1 step 4): once per archive, its own mark,
+  // after the poll, bounded in time and in records. The bound is in pages
+  // because a replayed row carries `via:` and is not counted (11.2.1).
+  static const int statusBackArchives = 3;
+  static const int statusBackPages = 25;
+  static String _statusMarkKey(String archiver) => 'status@$archiver';
+  ({String archive, _Window window})? _statusBack;
+  Set<String> _alwaysOn = const {};
+
+  /// [archive] just answered for its conversation: ask it for the statuses
+  /// next, unless it, or enough others, already were.
+  void _wantStatuses(String archive, PreferencesService prefs) {
+    if (_statusBack != null || !_alwaysOn.contains(archive)) return;
+    final asked =
+        prefs.xprsCatchupMarks.keys.where((k) => k.startsWith('status@'));
+    if (asked.length >= statusBackArchives ||
+        asked.contains(_statusMarkKey(archive))) {
+      return;
+    }
+    final now = nowMs();
+    _statusBack = (
+      archive: archive,
+      window: _Window(now - backfillWindow.inMilliseconds,
+          endMs: now, statuses: true),
+    );
+  }
+
+  void _statusesDone(String archive) {
+    _statusBack = null;
+    final prefs = PreferencesService.instanceSync;
+    if (prefs != null) {
+      _setMark(_statusMarkKey(archive), nowMs() ~/ 1000, prefs);
+    }
   }
 
   /// How many conversation records the archive holds. The stop condition is
@@ -1499,11 +1553,16 @@ class XprsCatchup {
     // And `moderate`: a removal in the public rooms (10.10.3) is the room's
     // record, and a station that asked only for the messages would keep
     // showing what every station nearer the moderator had taken down.
+    // And `status`: a post is read later by whoever was away (16). Not asked
+    // for, the Status feed of a phone held only what was said while it
+    // listened, whatever its archives had (2026-12-25).
     // And `file`, between archivers: the records of which files each holds
     // (12.9.2), for the ones a hand-on (12.9.8) missed.
-    final kinds = (PreferencesService.instanceSync?.xprsPublicArchiver ?? false)
-        ? 'message,moderate,mailbox,file'
-        : 'message,moderate';
+    final kinds = w.statuses
+        ? 'status'
+        : (PreferencesService.instanceSync?.xprsPublicArchiver ?? false)
+            ? 'message,moderate,status,mailbox,file'
+            : 'message,moderate,status';
     final p = XprsPacket.of({
       't': 'command',
       'f': self,
@@ -1616,12 +1675,19 @@ class XprsCatchup {
             '${prev == null ? "" : " at ${_ts(prev)}"} — back to the ordinary '
             'cadence');
       }
+      if (w.statuses && (!progressed || ++w.pages >= statusBackPages)) {
+        _statusesDone(st);
+      }
       _noteAnswer(st, rows > 0 && progressed ? XprsAnswer.news : XprsAnswer.quiet);
       return;
     }
 
     // 200/404: this window is finished.
     _noteAnswer(st, rows > 0 ? XprsAnswer.news : XprsAnswer.quiet);
+    if (w.statuses) {
+      _statusesDone(st);
+      return;
+    }
     wins?.remove(w);
     if (st == _backfillStation) {
       // The window is finished, which for a backfill means the month is
@@ -1636,6 +1702,7 @@ class XprsCatchup {
     // been answered for.
     final prefs = PreferencesService.instanceSync;
     if (prefs == null) return;
+    _wantStatuses(st, prefs);
     final done = (wins == null || wins.isEmpty)
         ? (_edgeMs[st] ?? ask.atMs)
         : wins.map((x) => x.sinceMs).reduce(math.min);
@@ -1673,7 +1740,10 @@ class XprsCatchup {
     if (ts == null || now - ts < _replayAge.inMilliseconds) return;
     final w = f.window;
     if (w != null) {
-      if ((p.type != 'message' && p.type != 'moderate') || p.has('via')) return;
+      final asked = w.statuses
+          ? p.type == 'status'
+          : p.type == 'message' || p.type == 'moderate' || p.type == 'status';
+      if (!asked || p.has('via')) return;
       final top = w.untilMs ?? (w.endMs + 1000);
       if (ts < w.sinceMs - 1000 || ts >= top) return;
       w.pageRows++;
@@ -2323,7 +2393,15 @@ class _Ask {
 /// [sinceMs, endMs), paged newest first. [untilMs] is where the last page
 /// stopped (null before the first page), and the next ask continues below it.
 class _Window {
-  _Window(this.sinceMs, {required this.endMs, this.untilMs});
+  _Window(this.sinceMs,
+      {required this.endMs, this.untilMs, this.statuses = false});
+
+  /// The one look back for statuses ([XprsCatchup._statusBack]): asks for
+  /// them alone, and moves no conversation mark.
+  final bool statuses;
+
+  /// Pages of it answered so far.
+  int pages = 0;
   final int sinceMs;
   final int endMs;
   int? untilMs;

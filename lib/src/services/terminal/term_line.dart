@@ -97,9 +97,53 @@ class TermLine {
     return c.future;
   }
 
+  /// The keys that answer by themselves ([askKey]); null: a line is typed.
+  String? _keys;
+  int _keysFrom = 0;
+
+  /// Milliseconds after the question in which a key is not taken: the second
+  /// tap of a double tap would answer a question nobody has read.
+  static const int keyRestMs = 200;
+  int Function() nowMs = () => DateTime.now().millisecondsSinceEpoch;
+
+  /// Ask for one key of [keys] from inside a command, taken without Enter:
+  /// [label] is the prompt. Letters in any case. Null when the person leaves:
+  /// 0 or q (unless they are in [keys]), Ctrl-C or Ctrl-D. Other keys do
+  /// nothing, and neither do those typed before the question was there.
+  Future<String?> askKey(String label, String keys) async {
+    _gaveUp = false;
+    _line = [];
+    _cur = 0;
+    _ahead.clear();
+    final c = _ask = Completer<String>();
+    _askLabel = label;
+    _keys = keys;
+    _keysFrom = nowMs() + keyRestMs;
+    _busy = false;
+    _draw();
+    final a = await c.future;
+    return _gaveUp ? null : a;
+  }
+
+  void _oneKey(int r) {
+    final k = String.fromCharCode(r).toLowerCase();
+    final mine = r > 32 && _keys!.contains(k);
+    if (!mine && r != 3 && r != 4 && k != '0' && k != 'q') return;
+    if (r > 32 && nowMs() < _keysFrom) return;
+    _gaveUp = !mine;
+    if (r > 32) {
+      _line = [r];
+      _cur = 1;
+      _draw();
+    }
+    _leave(r == 3 ? '^C' : '');
+    _answer(mine ? k : '');
+  }
+
   void _answer(String text) {
     final c = _ask;
     _ask = null;
+    _keys = null;
     _hidden = false;
     _busy = true; // the command that asked goes on
     _line = [];
@@ -149,6 +193,10 @@ class TermLine {
       return;
     }
     if (_esc.isNotEmpty) return _escape(r);
+    if (_keys != null) {
+      if (r == 27) _esc = [27]; // an arrow is more than one byte
+      return r == 27 ? null : _oneKey(r);
+    }
     final tab = r == 9;
     if (!tab) _lastTab = false;
     switch (r) {
@@ -248,6 +296,7 @@ class TermLine {
     }
     final params = String.fromCharCodes(_esc.sublist(2, _esc.length - 1));
     _esc = [];
+    if (_keys != null) return;
     switch (String.fromCharCode(r)) {
       case 'A':
         _walk(-1);

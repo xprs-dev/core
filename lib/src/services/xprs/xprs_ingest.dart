@@ -373,12 +373,18 @@ class XprsIngest {
           (p['d'] ?? '').trim().isEmpty) ||
       xprsIsArchiverObservation(p);
 
-  /// A room's talk heard within its scope (9.11.1): an undirected message or
-  /// a reaction whose `scope:` admits the bearer it arrived on. The same
+  /// A room's talk heard within its scope (9.11.1): an undirected message, a
+  /// status or a reaction whose `scope:` admits the bearer it arrived on. A
+  /// status is "published, kept, and read later" by whoever was away (16):
+  /// left out of here, a phone showed one only when its page was open at the
+  /// moment it was heard, and held none of the 34 its archive had
+  /// (2026-12-25). The same
   /// reach test the archive applies on read (XprsArchive._reachOf), so a row
   /// is kept exactly when a room would show it.
   static bool _isRoomTalk(XprsPacket p, String bearer) {
-    if (p.type != 'reaction' && p.type != 'message') return false;
+    if (p.type != 'reaction' && p.type != 'message' && p.type != 'status') {
+      return false;
+    }
     final d = (p['d'] ?? '').trim().toUpperCase();
     // An open group this station follows is a room too (7.3): anyone may
     // post to it, and what is said there is what the person joined for.
