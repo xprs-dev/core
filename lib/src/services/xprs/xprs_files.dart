@@ -36,6 +36,7 @@ import 'package:meta/meta.dart';
 import 'package:reticulum/reticulum.dart';
 
 import '../log_service.dart';
+import '../power_state.dart';
 import '../mesh/mesh_bulk_spool.dart';
 import '../media/media_ref_index.dart';
 import 'xprs_id.dart';
@@ -888,9 +889,13 @@ class XprsFileFetch {
     if (net == null || want == null) return;
     if (!want.netStarted.add(h)) return;
     // The internet middle needs a hub; a phone on battery holds one up
-    // for the fetch (RnsSession) and lets it go when the bytes are in.
-    unawaited(CoreHost.requestHub(
-        'fetch:${sha.substring(0, 8)}', const Duration(minutes: 15)));
+    // for the fetch (RnsSession) and lets it go when the bytes are in. Only
+    // for somebody looking: a picture nobody waits for comes when the app is
+    // opened or the charger is in, not in a pocket (performance.md 8.54).
+    if (PowerState.instance.worksForOthers || CoreHost.anyoneLooking()) {
+      unawaited(CoreHost.requestHub(
+          'fetch:${sha.substring(0, 8)}', const Duration(minutes: 15)));
+    }
     want.netRunning.add(h);
     void failed() {
       want.netRunning.remove(h);

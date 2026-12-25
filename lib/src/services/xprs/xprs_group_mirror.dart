@@ -30,8 +30,10 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import '../../platform/key_value_store.dart';
+import '../power_state.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
 import 'xprs_publisher.dart';
@@ -69,6 +71,9 @@ class _State {
   int nextAtMs = 0;
   bool identityOnly = false;
 
+  /// Asks in a row nobody answered.
+  int silent = 0;
+
   /// The ask went out as a person ([MirrorPair.asker]), so it shares that
   /// person's one slot at the archiver with their catch-up.
   bool byPerson = false;
@@ -84,6 +89,10 @@ class XprsGroupMirror {
   static const Duration interval = Duration(minutes: 1);
   static const Duration quietCeiling = Duration(minutes: 10);
   static const Duration refusedFor = Duration(minutes: 10);
+
+  /// The slowest a peer that does not answer is asked; an answer brings the
+  /// ordinary cadence back.
+  static const Duration awayCeiling = Duration(hours: 1);
   static const Duration askGrace = Duration(seconds: 40);
   static const Duration firstWindow = Duration(days: 30);
   static const Duration identityWindow = Duration(days: 400);
@@ -201,8 +210,14 @@ class XprsGroupMirror {
     return found;
   }
 
+  /// Keeping rooms in step is a station's work: a phone on battery leaves it
+  /// (PowerState.worksForOthers). Its own groups still come with its
+  /// catch-up, and [poke] (somebody is waiting) asks all the same.
+  bool Function() worksForOthers = () => PowerState.instance.worksForOthers;
+
   /// Ask every pair that is due. Called once a minute by the host.
-  Future<void> tick() async {
+  Future<void> tick({bool wanted = false}) async {
+    if (!wanted && !worksForOthers()) return;
     final list = pairs();
     _groups = {for (final p in list) if (p.group != null) p.group!};
     final keys = {for (final p in list) p.key};
@@ -215,6 +230,14 @@ class XprsGroupMirror {
         if (now - s.askedAtMs < askGrace.inMilliseconds) continue;
         _pending.remove(s.askId); // outlived its grace: the peer is away
         s.askId = null;
+        // Away is asked less and less, as quiet is. It was asked every
+        // minute for ever, and the command courier airs each unanswered ask
+        // up to five times on every bearer (performance.md 8.54).
+        // The first silence may be one lost packet: asked again as usual.
+        if (++s.silent > 1) {
+          s.intervalMs = math.min(s.intervalMs * 2, awayCeiling.inMilliseconds);
+          s.nextAtMs = s.askedAtMs + s.intervalMs;
+        }
       }
       if (now < s.nextAtMs) continue;
       if (_base(pair.asker ?? '').isNotEmpty &&
@@ -244,7 +267,7 @@ class XprsGroupMirror {
     for (final e in _state.entries) {
       if (e.key.endsWith('|$g')) e.value.nextAtMs = 0;
     }
-    unawaited(tick());
+    unawaited(tick(wanted: true));
   }
 
   Future<void> _ask(MirrorPair pair, _State s, int now,
@@ -296,6 +319,7 @@ class XprsGroupMirror {
       return;
     }
     final code = int.tryParse(p['code'] ?? '') ?? 0;
+    s.silent = 0;
     if (code == 202) return; // the page follows
     _pending.remove(p['r']);
     s.askId = null;

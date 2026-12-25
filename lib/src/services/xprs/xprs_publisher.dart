@@ -301,10 +301,14 @@ class _ReticulumBearer implements XprsBearer {
     // local bearers hold, or waits — a catch-up ask is asked again on its
     // cadence, a deposit goes with the next session, and what is in a
     // pocket is not lost by not being asked for right now.
-    if (dest.isNotEmpty &&
-        PowerState.instance.profile.value == PowerProfile.normal) {
-      final type = p?.type ?? '';
-      if (type == 'message' || type == 'receipt') {
+    //
+    // And only OUR mail (2026-12-25). The sweep hands over other people's
+    // held mail every minute, a hub teaches paths to everybody, a path makes
+    // held mail look deliverable: a phone in a pocket kept its hub open for
+    // ever with twenty strangers' letters (performance.md 8.54). Theirs
+    // rides a hub that is up anyway, or waits for the charger.
+    if (dest.isNotEmpty && p != null && !PowerState.instance.worksForOthers) {
+      if (XprsPublisher.worthHub(p)) {
         unawaited(CoreHost.requestHub('directed:$dest', const Duration(minutes: 5)));
       } else if (RnsService.instance.connectedHubs.isEmpty &&
           !RnsService.instance.reachableByCallsign(dest)) {
@@ -1332,6 +1336,13 @@ class XprsPublisher {
     return RnsService.instance
         .wappSendTo('xprs', hex, Uint8List.fromList(utf8.encode(wire)));
   }
+
+  /// Is [p] worth opening an internet hub for on a phone on battery? What
+  /// this person says to somebody, and the receipt they owe; nothing carried
+  /// for others.
+  static bool worthHub(XprsPacket p) =>
+      (p.type == 'message' || p.type == 'receipt') &&
+      XprsSelf.instance.isMine(p['f'] ?? '');
 
   /// Would [handTo] find a lane for [call] now? Table lookups only.
   bool canHandTo(String call) {

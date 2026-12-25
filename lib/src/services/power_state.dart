@@ -322,6 +322,14 @@ class PowerState {
           ? PowerProfile.normal
           : PowerProfile.station);
 
+  /// Whether this device does other people's work now: carries their mail
+  /// over the internet, copies what it hears to archives, keeps records for
+  /// the network. A station does; a phone on battery does not, or it never
+  /// sleeps (performance.md 8.54). What a neighbour needs over Bluetooth or
+  /// the LAN is not this: a message left with the phone is handed over when
+  /// its recipient is heard, whatever the battery (store-and-forward.md 5.5).
+  bool get worksForOthers => profile.value == PowerProfile.station;
+
   /// The preference: 'auto' (follow the charger), 'station', 'normal'.
   String get profileMode => _profileMode;
   String _profileMode = 'auto';

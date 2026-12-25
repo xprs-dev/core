@@ -1511,6 +1511,12 @@ class MeshService {
               RnsService.instance.reachableByCallsign(call) ||
               XprsMonitor.instance.heardDirectly(call,
                   within: const Duration(minutes: 10), radioOnly: true))
+          ..here = ((call) =>
+              XprsLinePeers.instance.isConnected(call) ||
+              XprsLineLane.instance.connectedTo(call) ||
+              XprsMonitor.instance.heardDirectly(call,
+                  within: const Duration(minutes: 10), radioOnly: true))
+          ..mine = XprsSelf.instance.isMine
           // A served visitor's deposit is cancelled by a receipt this
           // station HEARD for it, since the packet is in no outbox here.
           ..receiptSeen = ((id) => MeshStore.instance.wasReceived(id))

@@ -5260,6 +5260,8 @@ class RnsService {
 
         // A progress bar redraws when a fetch's bytes move, not on a timer.
         _files?.onFetchProgress = (h) => onFileFetchProgress?.call(h);
+        // Other people's file records are a station's to keep.
+        _files?.dht?.keepsForOthers = () => PowerState.instance.worksForOthers;
 
         // Auto-configure the serving budget + advertised capacity from the device
         // situation (charger + Wi-Fi => unlimited; cellular => off/sparing; etc.).

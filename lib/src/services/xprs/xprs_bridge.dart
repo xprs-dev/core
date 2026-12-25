@@ -51,6 +51,7 @@ import 'dart:typed_data';
 
 import '../log_service.dart';
 import '../preferences_service.dart';
+import '../power_state.dart';
 import '../reticulum/rns_service.dart';
 import 'xprs_callsign.dart';
 import 'xprs_id.dart';
@@ -207,6 +208,8 @@ class XprsBridge {
         'stale': stale,
         'recipientHadIt': recipientHadIt,
         'outOfRange': outOfRange,
+        'offered': offered,
+        'waiting': waiting,
         'policy': {'bridge': policy.bridge, 'archivers': policy.archivers},
       };
 
@@ -391,7 +394,46 @@ class XprsBridge {
   /// they arrived on, and heard them itself.
   static int archiverHeardIt = 0;
 
+  /// Copies for the archives heard while this device was on battery, oldest
+  /// first: identifier to (wire, lane). In memory and bounded: a restart
+  /// forgets them, and then the archives have what others handed them.
+  final Map<String, (String, String)> _waiting = {};
+  static const int maxWaiting = 500;
+  int get waiting => _waiting.length;
+
+  /// Copies handed to the sender, whether or not it confirmed them
+  /// ([toArchivers] counts the confirmed ones, which one unacknowledged
+  /// packet never is).
+  static int offered = 0;
+
+  bool Function() worksForOthers = () => PowerState.instance.worksForOthers;
+  bool _watchingPower = false;
+
+  /// The charger is back: what waited goes to the archives, one per turn.
+  Future<void> flushWaiting() async {
+    while (_waiting.isNotEmpty && worksForOthers()) {
+      final id = _waiting.keys.first;
+      final (wire, lane) = _waiting.remove(id)!;
+      await _toArchivers(wire, id, lane);
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
   Future<void> _toArchivers(String wire, String id, String lane) async {
+    // One encrypted message per archive per packet heard: on a phone on
+    // battery that was ninety a minute with nobody using it
+    // (performance.md 8.54). They wait for the charger.
+    if (!worksForOthers()) {
+      if (!_watchingPower) {
+        _watchingPower = true;
+        PowerState.instance.profile
+            .addListener(() => unawaited(flushWaiting()));
+      }
+      if (_waiting.containsKey(id)) return;
+      if (_waiting.length >= maxWaiting) _waiting.remove(_waiting.keys.first);
+      _waiting[id] = (wire, lane);
+      return;
+    }
     final archivers =
         PreferencesService.instanceSync?.xprsNamedArchivers ?? const <String>[];
     if (archivers.isEmpty) return;
@@ -416,6 +458,7 @@ class XprsBridge {
       final hex = RnsService.instance.lxmfDestForCallsign(call);
       if (hex.isEmpty) continue; // not addressable right now; not an error
       _remember(key);
+      offered++;
       try {
         final ok = await RnsService.instance
             .wappSendTo('xprs', hex, Uint8List.fromList(utf8.encode(wire)));
