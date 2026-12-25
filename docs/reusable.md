@@ -2308,6 +2308,10 @@ the one rule for a packet's chat room, read through the codec.
   `seal`, `open` with a list of passwords to try, `spend` for an answer that
   takes as long with nothing to open. Slow by design: call it through
   `offThread`.
+- `TermLine.askKey(label, keys)`: one key as an answer, without Enter, from inside
+  a command. Null when the person leaves (0, q, Ctrl-C). What was typed before the
+  question, or in the first 200 ms, is not taken. A wapp asks with `cli.next`
+  (apps `sdk/wapp_cli.h`), `WappText._runs` keeps it going.
 - `TermShell.inked(text, ink)`: a line in the 256 colors, two hex digits for
   each character, folded like any other line. What a wapp prints with
   `cli.print` and `ink` comes through here, so a wapp can color and nothing

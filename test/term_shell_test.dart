@@ -385,6 +385,59 @@ void main() {
     expect(screen(), 'news\nok\nroom>');
   });
 
+  test('one key answers without Enter, and 0 leaves', () async {
+    final screen = StringBuffer();
+    var now = 1000;
+    final got = <String?>[];
+    late final TermLine l;
+    l = TermLine(
+        write: screen.write,
+        prompt: () => '> ',
+        onEnd: () => got.add('ended'),
+        onLine: (t) async {
+          if (t != 'play') return got.add('line $t');
+          for (String? k = ''; k != null;) {
+            got.add(k = await l.askKey('key? ', '123s'));
+          }
+        })
+      ..nowMs = () => now;
+    Future<void> keys(String s) async {
+      l.feed(Uint8List.fromList(utf8.encode(s)));
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    l.start();
+    await keys('play\r1'); // typed ahead of the question: not an answer
+    expect(got, isEmpty);
+    await keys('2'); // too soon to have been read
+    expect(got, isEmpty);
+    now += TermLine.keyRestMs;
+    await keys('1');
+    expect(got, ['1']);
+    await keys('1'); // the second tap of a double tap
+    expect(got, ['1']);
+    now += TermLine.keyRestMs;
+    await keys('\r 9x\t\x1b[A\x1b[C'); // Enter by habit, no such key, arrows
+    expect(got, ['1']);
+    l.interject('news\n'); // what others say stands above the question
+    expect(screen.toString(), endsWith('news\r\n\rkey? \x1b[K'));
+    await keys('S');
+    expect(got, ['1', 's']);
+    now += TermLine.keyRestMs;
+    await keys('0');
+    expect(got, ['1', 's', null]);
+    await keys('ls\r'); // the command line is back
+    expect(got.last, 'line ls');
+    await keys('play\r');
+    await keys('\x03'); // Ctrl-C leaves at once
+    expect(got.last, isNull);
+    await keys('play\r');
+    await keys('\x04');
+    expect(got.last, isNull);
+    expect(l.history, ['play', 'ls', 'play']);
+  });
+
   test('columns lay out across the width', () {
     final s = TermLine.columns(['a', 'bb', 'ccc', 'dddd'], 40);
     expect(s.split('\r\n').where((l) => l.isNotEmpty).length, 1);
