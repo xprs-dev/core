@@ -377,8 +377,8 @@ class XprsIngest {
   /// status or a reaction whose `scope:` admits the bearer it arrived on. A
   /// status is "published, kept, and read later" by whoever was away (16):
   /// left out of here, a phone showed one only when its page was open at the
-  /// moment it was heard, and held none of the 34 its archive had
-  /// (2026-12-25). The same
+  /// moment it was heard, and lacked 33 of the 34 its archive had
+  /// (TANK2, 2026-12-25). The same
   /// reach test the archive applies on read (XprsArchive._reachOf), so a row
   /// is kept exactly when a room would show it.
   static bool _isRoomTalk(XprsPacket p, String bearer) {
