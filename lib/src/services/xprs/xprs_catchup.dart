@@ -798,6 +798,8 @@ class XprsCatchup {
     _windows.clear();
     _statusBack = null;
     _alwaysOn = const {};
+    _talkTurn = false;
+    _talkAtMs = 0;
     _edgeMs.clear();
     _refusedUntilMs.clear();
     _pending.clear();
@@ -1077,6 +1079,19 @@ class XprsCatchup {
     final near = [for (final s in fresh) _base(s.callsign)];
     // First: one small ask of one station, and somebody may be waiting.
     await _pullMail(selfCallsign, now, prefs);
+    // "The poll comes first" (12.10.1): after a fetch of something followed,
+    // the conversation has the next turn. Asked only after the groups, it was
+    // never asked at all by a phone in several groups that many stations are
+    // said to hold: each silent one kept the one ask slot for a grace, and
+    // the next was due by then (TANK2, no public room asked for since
+    // 2026-12-23). Somebody waiting for a group they opened keeps the turn,
+    // but for one conversation ask a minute.
+    if (_talkAtMs == 0) _talkAtMs = now;
+    final waiting = _urgent.isNotEmpty || _urgentPaging.isNotEmpty;
+    if (_talkTurn && (!waiting || now - _talkAtMs >= _talkAtLeastMs)) {
+      await _pollConversation(
+          selfCallsign, fresh, deep, knownAlwaysOn, now, prefs);
+    }
     await _pullFollowed(
         selfCallsign,
         (_urgent.isEmpty
@@ -1161,6 +1176,13 @@ class XprsCatchup {
         .toList();
     await _askDirectories(selfCallsign, _directoryWanted, now);
   }
+
+  /// Whose turn the one ask slot is: the conversation's, after a followed
+  /// fetch went out, or theirs, after a conversation ask and at start (a
+  /// reinstalled member waits for the group first, 2026-12-22).
+  bool _talkTurn = false;
+  int _talkAtMs = 0;
+  static const int _talkAtLeastMs = 60000;
 
   /// The conversation poll of 12.10.1: every station in earshot and every
   /// always-on archiver, one ask at a time, each on its own window.
@@ -1266,8 +1288,12 @@ class XprsCatchup {
       // floor does not hold back (12.10.2).
       var openNew = false;
       if (overdue || seen != news) {
-        final last =
-            math.max(_lastAskMs[base] ?? 0, _followArchiverAtMs[base] ?? 0);
+        // The conversation's own ask of an archive the person chose keeps its
+        // own pace: every page of a group fetched there moves the other time.
+        final own = _lastAskMs[base] ?? 0;
+        final last = overdue && _operatorTrusted(base, selfCallsign)
+            ? own
+            : math.max(own, _followArchiverAtMs[base] ?? 0);
         openNew = last == 0 || now - last >= _floorMsFor(base, prefs);
       }
       if (!openNew && pending == null) continue;
@@ -1586,6 +1612,8 @@ class XprsCatchup {
     w.pageRows = 0;
     _flight = _Flight(archiver, now, window: w);
     _lastAskMs[archiver] = now;
+    _talkTurn = false;
+    _talkAtMs = now;
 
     final send = sendOverride ?? XprsPublisher.instance.publishWire;
     await send(p.encode());
@@ -2253,6 +2281,7 @@ class XprsCatchup {
         group && !roster && (_looking(station, now) || _urgentPaging.contains(k)),
         roster);
     if (names) _namesAnswered.remove(k);
+    if (!mail) _talkTurn = true;
     if (mail) _mailTries++;
     if (mail && untilMs == null) _mailNewestMs = 0;
     _followAskedAtMs[k] = now;
