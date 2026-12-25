@@ -2399,6 +2399,7 @@ class RnsService {
     // back, relayed announces it had nobody to give to, peers it knows.
     'lanSelfDropped': _lan?.selfDropped ?? 0,
     'lanNobodyDropped': _lan?.nobodyDropped ?? 0,
+    'lanSpared': _lan?.spared ?? 0,
     'lanPeers': _lan?.peerCount ?? 0,
     'datagrams': {
       'sent': datagramsSent,
@@ -5532,7 +5533,18 @@ class RnsService {
             onPacket: (raw) => _onInbound(raw, 'lan'),
             log: (m) => LogService.instance.add('RNS/lan: $m'),
             label: 'lan',
-          );
+          )
+            // Who exists, for a neighbour with no hub: the announce that
+            // carries a callsign, a station's address, a room being joined.
+            // Not the LXMF one: that is every LXMF user of the public
+            // network, thousands a minute to a phone in a pocket. A
+            // neighbour that needs one asks, and is answered
+            // (performance.md 8.54).
+            ..overlayNames = {
+              _hex(RnsDestination.nameHash(_app, _aspects)),
+              _hex(RnsDestination.nameHash(_app, _aspectsWapp)),
+              _hex(RnsDestination.nameHash(_rvApp, _rvAspects)),
+            };
           await lan.bind();
           _lan = lan;
           _transport!.addInterface(lan);
