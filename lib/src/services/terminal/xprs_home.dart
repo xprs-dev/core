@@ -6,6 +6,11 @@
  *   /<wapp>            its rooms, lists and options, as WappText shows them
  *   /settings/name     how others see them (XPRS.md 6.3.2)
  *   /settings/about    a line about them
+ *   /settings/nsec     their private key, to save it
+ *   /settings/wapps    which wapps run here, for an owner of the station
+ *
+ * A wapp's commands work in its own folder and nowhere else (the owner,
+ * 2026-12-26): no wapp adds a word to the whole terminal.
  *
  * Nothing here knows what a chat is: every folder but the settings is a wapp,
  * the one the app runs on its screen, and a host without an engine for wapps
@@ -13,17 +18,18 @@
  */
 import 'dart:async';
 
+import 'package:reticulum/reticulum.dart' show NostrCrypto;
+
 import '../wapps/text/text_wapp.dart';
 import '../wapps/text/wapp_text.dart';
 import '../people/xprs_persons.dart';
 import '../xprs/xprs_profiles.dart';
 import '../xprs/xprs_vocab.dart' show xprsNickValue;
-import 'term_line.dart';
 import 'term_shell.dart';
 
 class XprsHome implements TermTree, TermFiles {
-  XprsHome(this.me, List<TextWappOffer> Function(XprsPerson who) wapps)
-      : _offers = {for (final o in wapps(me)) o.name: o} {
+  XprsHome(this.me, this._wapps, {this.shelf}) {
+    _look();
     me.onNotice = (why) => sh.line.interject('${sh.paint(TermShell.red, '* ${sh.wrap(TermShell.safe(why), 2)}')}\n');
   }
 
@@ -34,27 +40,56 @@ class XprsHome implements TermTree, TermFiles {
     me.onMail = (from) {
       final n = XprsProfiles.instance.nickFor(from) ?? '';
       sh.line.interject('${sh.paint(TermShell.magenta, '*')} '
-          '${sh.rich(sh.wrap(TermShell.safe('${n.isEmpty ? from : '$n ($from)'} wrote to you. Type message $from to read it.'), 2))}\n');
+          '${sh.rich(sh.wrap(TermShell.safe('${n.isEmpty ? from : '$n ($from)'} wrote to you.${_mail == null ? '' : ' Type cd /$_mail to read it.'}'), 2))}\n');
     };
-    sh
-      ..extra = _anywhere()
-      ..extraHelp = {for (final o in _offers.values.toList().reversed) ...o.commands}
-      ..options = _completeAnywhere;
+    sh.elsewhere = _elsewhere;
     unawaited(me.announce());
   }
 
   final XprsPerson me;
-  final Map<String, TextWappOffer> _offers;
+  final List<TextWappOffer> Function(XprsPerson who) _wapps;
+
+  /// Loads and unloads the wapps of this station; null for somebody who does
+  /// not own it.
+  final TextWappShelf? shelf;
+
+  Map<String, TextWappOffer> _offers = const {};
+
+  /// The wapps as they are now: one may have been loaded or unloaded since the
+  /// login. One that is gone is closed, and its folder with it.
+  void _look() {
+    _offers = {for (final o in _wapps(me)) o.name: o};
+    for (final n in _open.keys.toList()) {
+      if (_offers.containsKey(n)) continue;
+      _open.remove(n);
+      _ready.remove(n)?.close();
+      if (sh.cwd.firstOrNull != n) continue;
+      sh.talk = null; // nothing is said into a wapp that is closed
+      sh.line.interject('${sh.paint(TermShell.yellow, '* $n was unloaded from this station.')}\n');
+      unawaited(Future(() => sh.go(const [])));
+    }
+  }
+
+  /// The wapp letters are read in: the one that writes to a callsign.
+  String? get _mail => _offers.values
+      .where((o) => o.commands.containsKey('message'))
+      .firstOrNull
+      ?.name;
+
+  /// Where the command [word] works, when it is a wapp's: said to somebody who
+  /// types it in another folder.
+  String? _elsewhere(String word) => _offers.values
+      .where((o) => o.commands.containsKey(word) || o.short.containsKey(word))
+      .firstOrNull
+      ?.name;
   final Map<String, Future<WappText>> _open = {};
   final Map<String, WappText> _ready = {};
   late final TermShell sh;
   bool _closed = false;
 
-  /// What somebody new can type: into each wapp, and what it does from here.
-  Map<String, String> get firstSteps => {
-        for (final o in _offers.values) 'cd ${o.name}': o.enter,
-        for (final o in _offers.values) ...o.start,
-      };
+  /// What somebody new can type: into each wapp.
+  Map<String, String> get firstSteps =>
+      {for (final o in _offers.values) 'cd ${o.name}': o.enter};
 
   /// The wapp [name], started the first time somebody goes in.
   Future<WappText?> _wapp(String name) async {
@@ -120,10 +155,13 @@ class XprsHome implements TermTree, TermFiles {
 
   // ---- folders ----
 
-  static const _settings = {'name': true, 'about': true, 'callsign': false, 'key': false};
+  static const _settings = {
+    'name': true, 'about': true, 'callsign': false, 'key': false, 'nsec': false, //
+  };
 
   @override
   Future<List<TermEntry>?> list(List<String> path) async {
+    _look();
     if (path.isEmpty) {
       return [
         for (final o in _offers.values)
@@ -133,6 +171,13 @@ class XprsHome implements TermTree, TermFiles {
       ];
     }
     if (path.first == 'settings') {
+      if (path.length == 2 && path[1] == 'wapps' && shelf != null) {
+        return [
+          for (final w in shelf!.all)
+            TermEntry(w.name,
+                type: 'on/off', editable: true, info: '${w.on ? 'on' : 'off'}  ${w.info}')
+        ];
+      }
       return path.length > 1
           ? null
           : [
@@ -140,7 +185,13 @@ class XprsHome implements TermTree, TermFiles {
                 TermEntry(e.key,
                     type: e.value ? 'text' : 'fixed',
                     editable: e.value,
-                    info: _value(e.key))
+                    // Not shown by a look at the folder: somebody may see the screen.
+                    info: e.key == 'nsec'
+                        ? 'your private key. Type cat nsec to see it'
+                        : _value(e.key)),
+              if (shelf != null)
+                const TermEntry('wapps',
+                    dir: true, type: 'folder', info: 'load and unload the wapps of this station'),
             ];
     }
     return (await _wapp(path.first))?.list(path.sublist(1));
@@ -150,14 +201,22 @@ class XprsHome implements TermTree, TermFiles {
         'name' => me.nick,
         'about' => me.about,
         'callsign' => me.call,
+        'nsec' => NostrCrypto.encodeNsec(me.key.toRadixString(16).padLeft(64, '0')),
         _ => me.npub,
       });
+
+  ({String name, bool on, String info})? _shelved(List<String> path) =>
+      path.length == 3 && path[0] == 'settings' && path[1] == 'wapps'
+          ? shelf?.all.where((w) => w.name == path[2]).firstOrNull
+          : null;
 
   @override
   Future<String?> readFile(List<String> path) async => path.length < 2
       ? null
       : path.first == 'settings'
-          ? (path.length == 2 && _settings.containsKey(path[1]) ? _value(path[1]) : null)
+          ? _shelved(path) != null
+              ? (_shelved(path)!.on ? 'on' : 'off')
+              : (path.length == 2 && _settings.containsKey(path[1]) ? _value(path[1]) : null)
           : (await _wapp(path.first))?.read(path.sublist(1));
 
   @override
@@ -165,6 +224,11 @@ class XprsHome implements TermTree, TermFiles {
     if (path.first != 'settings') {
       final w = await _wapp(path.first);
       return w == null ? 'No such file' : w.write(path.sublist(1), value);
+    }
+    if (_shelved(path) case final w?) {
+      final on = value.toLowerCase() == 'on';
+      if (!on && value.toLowerCase() != 'off') return 'please use on or off';
+      return shelf!.turn(w.name, on);
     }
     if (path[1] == 'name') {
       final n = xprsNickValue(value);
@@ -181,26 +245,8 @@ class XprsHome implements TermTree, TermFiles {
   @override
   Future<List<String>> choices(List<String> path) async =>
       path.length < 2 || path.first == 'settings'
-          ? const []
+          ? (_shelved(path) == null ? const [] : const ['on', 'off'])
           : (await _wapp(path.first))?.choices(path.sublist(1)) ?? const [];
-
-  /// The wapps' commands in a folder that is no wapp's, `groups` or `message
-  /// CALLSIGN hello` as the first thing typed: the wapp is started for it when need be.
-  Map<String, TermCommand> _anywhere() => {
-        // Two may have the same word (`find`): the first keeps it here.
-        for (final o in _offers.values.toList().reversed)
-          for (final c in [...o.commands.keys, ...o.short.keys])
-            c: (sh, args) async => (await _wapp(o.name))?.commands[c]?.call(sh, args)
-      };
-
-  Future<TermCompletion?> _completeAnywhere(String command, String args) async {
-    for (final o in _offers.values) {
-      if (o.commands.containsKey(command) || o.short.containsKey(command)) {
-        return (await _wapp(o.name))?.options(command, args);
-      }
-    }
-    return null;
-  }
 
   Future<void> entered(TermShell sh) async {
     final at = sh.cwd.firstOrNull;
@@ -210,17 +256,9 @@ class XprsHome implements TermTree, TermFiles {
     final w = _ready[at];
     // What can be done here is the wapp's to say.
     sh
-      ..extra = {..._anywhere(), ...?w?.commands}
-      ..extraHelp = w?.help ?? {for (final o in _offers.values.toList().reversed) ...o.commands}
-      ..everywhereHelp = {
-        if (w != null)
-          for (final o in _offers.values)
-            for (final c in o.global)
-              if (!w.help.containsKey(c)) c: o.commands[c] ?? ''
-      }
-      ..options = w == null
-          ? _completeAnywhere
-          : (c, a) => w.commands.containsKey(c) ? w.options(c, a) : _completeAnywhere(c, a);
+      ..extra = {...?w?.commands}
+      ..extraHelp = w?.help ?? const {}
+      ..options = w?.options;
     sh
       ..talk = null
       ..posts = null

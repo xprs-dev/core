@@ -89,7 +89,7 @@ class TermWelcome {
         '   Key        ${_p(TermShell.yellow, nsec)}',
         '',
         ' ${_p(TermShell.yellow, 'SAVE THE KEY NOW.')} '
-            '${TermShell.wrapTo('It is shown only once and we do not keep a copy. Anyone who has it can write in your name. Nobody can recover it for you.', 1, width, first: 19)}',
+            '${TermShell.wrapTo('We do not keep a copy. It is also in the folder settings while you are logged in. Anyone who has it can write in your name. Nobody can recover it for you.', 1, width, first: 19)}',
         '',
         ' ${_w('To come back later type this command:')}',
         '',

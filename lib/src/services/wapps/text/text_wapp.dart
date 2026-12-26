@@ -39,28 +39,33 @@ abstract class TextWapp {
 
 /// A wapp a host offers in its terminal, opened when somebody goes in.
 class TextWappOffer {
-  const TextWappOffer(this.name, this.info, this.open, {this.commands = const {}, this.enter = '', this.start = const {}, this.forms = const {}, this.short = const {}, this.global = const {}});
+  const TextWappOffer(this.name, this.info, this.open,
+      {this.commands = const {}, this.enter = '', this.forms = const {}, this.short = const {}});
   final String name;
   final String info;
   final Future<TextWapp> Function() open;
 
-  /// Its commands that need no room, with a line of help each: they work from
-  /// anywhere in the terminal.
+  /// Its commands that need no room, with a line of help each. They work in
+  /// its folder.
   final Map<String, String> commands;
 
   /// Other words for some of them (`"short"`), each with the command it is.
   final Map<String, String> short;
 
-  /// Those of [commands] that `help` lists in every folder (`"anywhere"`).
-  final Set<String> global;
-
-  /// What going in is for, and its commands for somebody new: how each is
-  /// typed, and what it does.
+  /// What going in is for.
   final String enter;
 
-  /// The commands of it that are commands wherever people write, with the form
-  /// that makes a line one (`"form"`): `msg` typed in another wapp's room must
-  /// never be said there.
+  /// The commands of it that are never words, with the form that makes a line
+  /// one (`"form"`): `msg` typed in another wapp's room is not said there; they
+  /// are told where it works.
   final Map<String, RegExp> forms;
-  final Map<String, String> start;
+}
+
+/// The wapps a station has, each loaded (people find it in the terminal) or
+/// not. Its owners turn them on and off while it runs.
+abstract class TextWappShelf {
+  List<({String name, bool on, String info})> get all;
+
+  /// Null when done, else why not.
+  String? turn(String name, bool on);
 }

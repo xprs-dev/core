@@ -127,6 +127,10 @@ class XprsTerminal {
         // Asked at each login: the door opens from the saved settings before
         // the host has said what it runs.
         wapps: (who) => XprsTerminal.wapps(who),
+        shelf: (call) => (owners ?? DeviceIdentity.instance.owners)()
+                .contains(TerminalKeys.norm(call))
+            ? XprsTerminal.shelf
+            : null,
         // Where only some are let in, nobody new is.
         newcomers: () => _forAll && allowed.isEmpty
             ? newcomers ?? XprsNewIdentity.instance
@@ -139,6 +143,9 @@ class XprsTerminal {
   /// them (the server).
   static List<TextWappOffer> Function(XprsPerson who) wapps = _none;
   static List<TextWappOffer> _none(XprsPerson _) => const [];
+
+  /// Loads and unloads them, for the owners of the station.
+  static TextWappShelf? shelf;
 
   /// Set by a host that knows its public name; hub1 has one for people.
   String publicName = '';

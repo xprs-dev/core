@@ -145,8 +145,9 @@ class TermShell {
   /// One line of help for each of [extra].
   Map<String, String> extraHelp;
 
-  /// The same for those that are not of this place and work here too.
-  Map<String, String> everywhereHelp = const {};
+  /// The folder a word is a command in, when it is one of another folder:
+  /// they are told, and nothing is done here.
+  String? Function(String word)? elsewhere;
   int width = 80;
   int height = 24;
 
@@ -441,6 +442,7 @@ class TermShell {
       if (l.startsWith('/') && !l.startsWith('//')) {
         // Never said by mistake: a command nobody knows is told, not posted.
         if (!_isCommand(word.substring(1))) {
+          if (_otherFolder(word.substring(1))) return;
           return bad('$word: Unknown command. Type /help to see all commands. Type // to write a line that begins with /');
         }
         l = l.substring(1);
@@ -495,7 +497,16 @@ class TermShell {
       rest = text.trim();
       return c(this, w);
     }
+    if (_otherFolder(cmd)) return;
     bad('$cmd: Unknown command. Type help to see all commands.');
+  }
+
+  /// A command of another folder: where it works, not what it would do.
+  bool _otherFolder(String word) {
+    final f = elsewhere?.call(word);
+    if (f == null) return false;
+    bad('$word works in the folder $f. Type cd /$f first.');
+    return true;
   }
 
   /// The examples in a line of help: `like 13:23:59` in green and yellow.
@@ -536,7 +547,6 @@ class TermShell {
       }
     }
     part(talk == null ? 'Here' : 'Commands here', extraHelp);
-    part('From every folder', everywhereHelp);
     part('Settings', const {
       'cat': 'cat /settings/name shows the value.',
       'set': 'set /settings/name NewName changes the value.',

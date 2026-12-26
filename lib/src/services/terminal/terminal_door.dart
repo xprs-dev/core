@@ -57,6 +57,10 @@ class TerminalDoor {
   /// The wapps this station runs in its terminal, for one person.
   final List<TextWappOffer> Function(XprsPerson who) wapps;
 
+  /// What loads and unloads them, for an owner of the station; null for
+  /// everybody else.
+  final TextWappShelf? Function(String call) shelf;
+
   TerminalDoor({
     TerminalKeys? keys,
     TerminalPasswords? passwords,
@@ -66,11 +70,14 @@ class TerminalDoor {
     this.place = _noPlace,
     this.newcomers = _none,
     this.wapps = _noWapps,
+    this.shelf = _noShelf,
     this.findPassword,
   })  : keys = keys ?? TerminalKeys.instance,
         passwords = passwords ?? TerminalPasswords.instance;
 
   static List<TextWappOffer> _noWapps(XprsPerson _) => const [];
+
+  static TextWappShelf? _noShelf(String _) => null;
 
   static XprsNewIdentity? _none() => null;
   static String _noPlace() => '';
@@ -229,7 +236,8 @@ class TerminalDoor {
   TermShell _shell(TextSession s, String user,
       {String? command, bool input = true}) {
     var ended = false;
-    final home = XprsHome(XprsPerson(user, keys.scalarFor(user)!), wapps);
+    final home = XprsHome(XprsPerson(user, keys.scalarFor(user)!), wapps,
+        shelf: shelf(user));
     void end([int status = 0]) {
       if (ended) return;
       ended = true;

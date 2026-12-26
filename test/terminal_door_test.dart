@@ -178,7 +178,7 @@ void main() {
     final call = RegExp(r'X1[A-Z0-9]{4}').firstMatch(first)![0]!;
     expect(NostrKeyGenerator.deriveCallsign(
         NostrKeyGenerator.derivePublicKey(nsec)!), call);
-    expect(first, contains('shown only once'));
+    expect(first, contains('It is also in the folder settings'));
     expect(first.replaceAll('/', ''), isNot(matches('[a-z],|\'')), reason: 'plain sentences');
     expect(first, contains('ssh ${call.toLowerCase()}@xprs.chat'));
     expect(entered, isEmpty, reason: 'not in the directory before they are in');
