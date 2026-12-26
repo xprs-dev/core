@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/preferences_service.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/station/email/email_listener_io.dart';
 import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
@@ -99,6 +100,40 @@ void main() {
     test('nothing without a signature, on either question', () {
       expect(ask('only:x1me@xprs.chat', signed: false), isEmpty);
       expect(ask('only:X1ME', signed: false).join(), isNot(contains('@')));
+    });
+    group('and what its owner wrote', () {
+      const letter = 't:message f:X1ME d:john-doe@example.org '
+          'ts:2026-12-23_08:45:00 relay:X3GW m:Back';
+      setUp(() {
+        a.admit(_p(letter), bearer: 'email', tier: Tier.followed);
+        a.admit(_p('t:message f:X1ME d:X1ANN ts:2026-12-23_08:46:00 m:a@b.org'),
+            bearer: 'rns');
+        a.flush();
+      });
+      test('a public archive says to nobody else who was written to', () async {
+        final prefs = await PreferencesService.instance();
+        addTearDown(PreferencesService.resetForTest);
+        expect(prefs.xprsPublicArchiver, isTrue);
+        // Their chat is served, so the answer is not empty for another reason.
+        final mine = ask('only:X1ME', signed: false).join();
+        expect(mine, contains('d:X1ANN'));
+        expect(mine, isNot(contains('john-doe')));
+        expect(ask('', signed: false).join(), isNot(contains('john-doe')));
+        expect(ask('only:X1ME', from: 'X1EVE').join(), isNot(contains('john-doe')));
+        expect(ask('only:X1ME').join(), contains('john-doe'));
+      });
+      test('goes to its owner, newest first, without their chat', () {
+        expect(ask('only:x1me@xprs.chat'), [letter, notice]);
+      });
+      test('to nobody without a signature, on either question', () {
+        expect(ask('only:x1me@xprs.chat', signed: false), isEmpty);
+        expect(ask('only:X1ME', signed: false).join(), isNot(contains('john-doe')));
+        expect(ask('', signed: false).join(), isNot(contains('john-doe')));
+      });
+      test('and not to somebody else', () {
+        expect(ask('only:X1ME', from: 'X1EVE').join(), isNot(contains('john-doe')));
+        expect(ask('only:x1me@xprs.chat', from: 'X1EVE'), isEmpty);
+      });
     });
     test('nobody asks for the mail of somebody else', () {
       expect(ask('only:x1other@xprs.chat'), isEmpty);

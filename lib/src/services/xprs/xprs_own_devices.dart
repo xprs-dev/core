@@ -37,6 +37,7 @@ import 'dart:typed_data';
 
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
+import 'xprs_presence.dart' show xprsIsEmailLetter;
 import 'xprs_sig.dart';
 import 'xprs_vocab.dart';
 
@@ -60,6 +61,11 @@ class XprsOwnDevices {
 
   /// Keep a publication on our own shelf.
   void Function(XprsPacket p, String bearer) keep = (_, _) {};
+
+  /// Show a letter to an e-mail address, written elsewhere, to the wapp that
+  /// shows e-mail. False: nobody was there to take it, so it is not kept
+  /// either, and is taken when it is offered or asked for again.
+  bool Function(XprsPacket p, String bearer) letter = (_, _) => true;
 
   /// The archivers the person chose (the list without this device's `X3`),
   /// and when they chose it (epoch seconds, 0 for never).
@@ -145,6 +151,10 @@ class XprsOwnDevices {
     }
     if (type == 'mailbox') {
       _list(p);
+      return;
+    }
+    if (xprsIsEmailLetter(p) && !letter(p, bearer)) {
+      _decided.remove(id);
       return;
     }
     kept++;

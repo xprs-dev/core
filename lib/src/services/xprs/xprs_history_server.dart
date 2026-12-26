@@ -56,7 +56,7 @@ import 'xprs_station_api.dart';
 import 'xprs_publisher.dart';
 import 'xprs_same_station.dart';
 import 'xprs_sig.dart';
-import 'xprs_presence.dart' show xprsIsEmailNotice;
+import 'xprs_presence.dart' show xprsIsEmailLetter, xprsIsEmailNotice;
 import 'xprs_vocab.dart';
 import 'package:xprs_core/src/platform/core_host.dart';
 import '../../profile/device_identity.dart';
@@ -1089,7 +1089,7 @@ class XprsHistoryServer {
     final w = '${r['wire'] ?? ''}';
     if (r['type'] != 'message' || !w.contains('@')) return false;
     final q = XprsPacket.parse(w);
-    return q != null && xprsIsEmailNotice(q);
+    return q != null && (xprsIsEmailNotice(q) || xprsIsEmailLetter(q));
   }
 
   /// One page of a `cmd:history` answer, the same on every door: what [from]
@@ -1112,9 +1112,9 @@ class XprsHistoryServer {
       required int now,
       required int size}) {
     final archive = XprsArchive.instance;
-    // Who writes e-mail to somebody is told to them alone, and only when
-    // their signature says it is them: the words are sealed, the address of
-    // the writer is not.
+    // Who writes e-mail to somebody, and to whom they write, is told to them
+    // alone, and only when their signature says it is them: the words are
+    // sealed, the address at the other end is not.
     bool proven() =>
         p.has('sig') &&
         xprsVerify(p, archive.keyResolver?.call(from)) == XprsSigState.verified;
@@ -1142,13 +1142,25 @@ class XprsHistoryServer {
         now - (sinceMs ?? 0) >= rosterFreshLook.inMilliseconds;
     final raw = [
       if (mailAsk && mine)
-        ...archive.query(
-            sinceMs: sinceMs,
-            untilMs: untilMs,
-            to: [from],
-            types: const ['message'],
-            fromEmail: true,
-            limit: size + 1)
+        // What came in and what they wrote, so each of their devices has both.
+        ...([
+          ...archive.query(
+              sinceMs: sinceMs,
+              untilMs: untilMs,
+              to: [from],
+              types: const ['message'],
+              fromEmail: true,
+              limit: size + 1),
+          ...archive.query(
+              sinceMs: sinceMs,
+              untilMs: untilMs,
+              from: from,
+              types: const ['message'],
+              toEmail: true,
+              limit: size + 1),
+        ]..sort((a, b) =>
+                ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0)))
+            .take(size + 1)
       else if (!mailAsk)
       ...archive.query(
           sinceMs: sinceMs,

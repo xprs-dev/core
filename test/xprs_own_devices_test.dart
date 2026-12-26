@@ -75,6 +75,25 @@ void main() {
     expect(kept, ['hi']);
   });
 
+  test('a letter to an e-mail address is shown, and kept once somebody took it', () {
+    final letter = signed({'t': 'message', 'd': 'ann@example.org',
+        'ts': '2026-12-11_10:06:00', 'relay': 'X3GW', 'm': 'letter'});
+    var there = false;
+    final shown = <String>[];
+    o.letter = (p, _) {
+      if (there) shown.add(p['m'] ?? '');
+      return there;
+    };
+    addTearDown(() => o.letter = (_, _) => true);
+    o.heard(letter, bearer: 'rns');
+    expect(kept, isEmpty);
+    there = true;
+    o.heard(letter, bearer: 'rns');
+    o.heard(letter, bearer: 'lan');
+    expect(shown, ['letter']);
+    expect(kept, ['letter']);
+  });
+
   test('an ask to this device\'s X3 from another device of mine is answered', () {
     final answered = <String>[];
     o.answer = (p, bearer) => answered.add('${p['only']} $bearer');

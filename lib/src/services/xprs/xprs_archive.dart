@@ -3150,6 +3150,7 @@ class XprsArchive {
     /// addressee and "never offered to a third party".
     String? mailFor,
     bool fromEmail = false,
+    bool toEmail = false,
     /// Only what these people said or were sent (12.9.9): rows whose author
     /// or addressee is one of them. What a person's other holder is served.
     /// At most 500 callsigns; more selects nothing.
@@ -3189,6 +3190,7 @@ class XprsArchive {
         fromKind: fromKind,
         mailFor: mailFor,
         fromEmail: fromEmail,
+        toEmail: toEmail,
         about: about,
         room: room,
         id: id,
@@ -3225,6 +3227,7 @@ class XprsArchive {
     XprsKind? fromKind,
     String? mailFor,
     bool fromEmail = false,
+    bool toEmail = false,
     Set<String>? about,
     String? room,
     String? id,
@@ -3250,6 +3253,7 @@ class XprsArchive {
         fromKind == null &&
         mailFor == null &&
         !fromEmail &&
+        !toEmail &&
         about == null &&
         (from == null || from.trim().isEmpty) &&
         to != null &&
@@ -3312,6 +3316,12 @@ class XprsArchive {
     // `d:` (the column holds a callsign, cut at a dash).
     if (fromEmail) {
       where.write(" AND instr(substr(wire, 1, instr(wire, ' d:')), '@') > 0");
+    }
+    // Written to one: the `@` in the word after ` d:`.
+    if (toEmail) {
+      where.write(" AND instr(wire, ' d:') > 0 AND "
+          "instr(substr(wire, instr(wire, ' d:') + 3, "
+          "instr(substr(wire, instr(wire, ' d:') + 3) || ' ', ' ')), '@') > 0");
     }
     if (from != null && from.trim().isNotEmpty) {
       where.write(' AND fromc = ?');
@@ -3573,6 +3583,7 @@ class XprsArchive {
         rankFor == null &&
         !ownOnly &&
         !fromEmail &&
+        !toEmail &&
         about == null &&
         fromKind == null &&
         (mailFor == null || mailFor.trim().isEmpty) &&

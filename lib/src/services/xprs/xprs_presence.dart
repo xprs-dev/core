@@ -240,6 +240,13 @@ bool xprsIsEmailNotice(XprsPacket p) =>
     (p['f'] ?? '').contains('@') &&
     !(p['d'] ?? '').contains('@');
 
+/// A letter a person wrote to an e-mail address. The gateway keeps it beside
+/// the notices, and it is asked for in the same way (9.11.5).
+bool xprsIsEmailLetter(XprsPacket p) =>
+    p.type == 'message' &&
+    (p['d'] ?? '').contains('@') &&
+    !(p['f'] ?? '').contains('@');
+
 
 /// What an ADDRESS names, for a wapp that has to file a conversation under
 /// it: the one rule, so no wapp tests a prefix of its own (the chat wapp did,

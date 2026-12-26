@@ -3656,6 +3656,7 @@ class MeshService {
       }
       ..keep = ((p, bearer) =>
           XprsArchive.instance.admit(p, bearer: bearer, own: true))
+      ..letter = MeshCourier.instance.deliverOwnLetter
       ..list = (() => PreferencesService.instanceSync?.xprsArchivers ?? const [])
       ..chosenAt = (() => PreferencesService.instanceSync?.xprsArchiversAt ?? 0)
       ..setList = (before, after, at) {
