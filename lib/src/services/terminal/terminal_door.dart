@@ -25,6 +25,7 @@ import 'term_shell.dart';
 import 'term_welcome.dart';
 import 'xprs_home.dart';
 import 'terminal_keys.dart';
+import 'terminal_stats.dart';
 import 'terminal_passwords.dart';
 
 class TerminalDoor {
@@ -251,9 +252,12 @@ class TerminalDoor {
     var ended = false;
     final home = XprsHome(XprsPerson(user, keys.scalarFor(user)!), wapps,
         shelf: shelf(user));
+    // Somebody at a terminal is a visitor; one command from a script is not.
+    final visit = command == null ? TerminalStats.instance.enter(user) : null;
     void end([int status = 0]) {
       if (ended) return;
       ended = true;
+      visit?.end();
       home.close();
       s.close(status);
     }
@@ -291,11 +295,14 @@ class TerminalDoor {
       return sh;
     }
     if (input) s.input.listen(sh.line.feed, onDone: end);
+    sh.line.pressed = visit!.touch;
     sh.say(_look(s).inside(
         name: home.me.nick.isEmpty ? user : home.me.nick,
         back: input,
+        board: TerminalStats.instance.billboard(sh, user),
         start: {
           ...home.firstSteps,
+          'cd stats': 'see who was here and who plays best',
           if (!passwords.has(user))
             'password set': 'log in with a password next time',
         }));

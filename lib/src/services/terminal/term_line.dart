@@ -181,7 +181,11 @@ class TermLine {
     }
   }
 
+  /// Told at each key, whatever it does.
+  void Function()? pressed;
+
   void feed(Uint8List bytes) {
+    pressed?.call();
     _pending.add(bytes);
     var data = _pending.takeBytes();
     // Keep an incomplete UTF-8 sequence for the next chunk.

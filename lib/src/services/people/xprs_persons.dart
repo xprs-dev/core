@@ -68,9 +68,13 @@ class XprsPerson {
 
   bool _heard(String topic) => _ears.values.any((e) => e.$1.contains(topic));
 
+  /// While mail is read back: the wapp it is read for.
+  Object? _only;
+
   void _tell(String topic, Map<String, dynamic> row) {
-    for (final (topics, fn) in _ears.values.toList()) {
-      if (topics.contains(topic)) fn(topic, row);
+    for (final e in _ears.entries.toList()) {
+      if (_only != null && !identical(e.key, _only)) continue;
+      if (e.value.$1.contains(topic)) e.value.$2(topic, row);
     }
   }
 
@@ -371,7 +375,8 @@ class XprsPerson {
   /// Their mail, held here: read back oldest first. Opening one is a curve
   /// operation, so each is a turn of its own and the station goes on working
   /// between them.
-  Future<void> readMail({bool Function()? while_}) async {
+  /// Only to the wapp [to], when it is one that asked.
+  Future<void> readMail({bool Function()? while_, Object? to}) async {
     final a = XprsArchive.instance;
     // What was heard in the last seconds is still waiting to be written.
     await a.flushNow();
@@ -386,9 +391,11 @@ class XprsPerson {
     for (final r in rows) {
       if (while_ != null && !while_()) return;
       final p = XprsPacket.parse('${r['wire'] ?? ''}');
-      final to = p?['d'] ?? '';
-      if (p == null || to.startsWith('X5') || xprsIsOpenGroupName(to)) continue;
+      final d = p?['d'] ?? '';
+      if (p == null || d.startsWith('X5') || xprsIsOpenGroupName(d)) continue;
+      _only = to;
       hear(p, bearer: '${r['bearer'] ?? ''}', replay: true);
+      _only = null;
       await Future<void>(() {});
     }
   }

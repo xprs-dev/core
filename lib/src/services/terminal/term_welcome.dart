@@ -101,10 +101,11 @@ class TermWelcome {
       ].join('\n');
 
   /// For somebody who is in.
-  String inside({required String name, required bool back, required Map<String, String> start}) => [
+  String inside({required String name, required bool back, required Map<String, String> start, String board = ''}) => [
         if (back) banner(),
         ' ${_p(TermShell.green, back ? 'Welcome back $name!' : 'You are now inside the platform as $name.')}',
         '',
+        if (board.isNotEmpty) board,
         for (final (c, what) in [
           for (final e in start.entries) (e.key, e.value),
           ('ls', 'show what is here'),
