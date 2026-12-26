@@ -74,6 +74,12 @@ class MeshTransportHooks {
   /// Drop the client GATT link (session over — free the radio).
   void Function()? dropClientLink;
 
+  /// Is a link we dropped still on the air? Letting go of it is not the end
+  /// of it: the radio link stays up for one to four seconds more, and a dial
+  /// made meanwhile joins it and dies with it. The transport calls
+  /// [MeshTransferScheduler.linkFree] when it is really gone.
+  bool Function()? linkClosing;
+
   /// True while the transport's parcel lane still has traffic in flight on
   /// the shared link (queued parcels or unacked receipts).
   bool Function()? parcelLaneBusy;
@@ -149,13 +155,18 @@ class MeshSessionManager {
     } else {
       _client = null;
     }
-    if (!serverSide && s != null && s.peerCallsign.isNotEmpty) {
-      // Feed the scheduler's backoff: a session that ended itself (BYE) or
-      // had nothing outstanding is a clean visit; a mid-work drop is not.
-      MeshTransferScheduler.instance.dialResult(s.peerCallsign,
-          clean: s.state == MeshSessionState.closed || s.idle);
+    if (!serverSide) {
+      if (s != null && s.peerCallsign.isNotEmpty) {
+        // Feed the scheduler's backoff: a session that ended itself (BYE) or
+        // had nothing outstanding is a clean visit; a mid-work drop is not.
+        MeshTransferScheduler.instance.dialResult(s.peerCallsign,
+            clean: s.state == MeshSessionState.closed || s.idle);
+      } else {
+        MeshTransferScheduler.instance.dialFailed();
+      }
     }
     s?.close(clean: false);
+    MeshTransferScheduler.instance.linkFree();
   }
 
   /// Feed an inbound MSP frame. Returns true when consumed (caller must not
@@ -202,6 +213,8 @@ class MeshSessionManager {
     if (s.peerCallsign.isNotEmpty) {
       MeshTransferScheduler.instance
           .dialResult(s.peerCallsign, clean: s.closedClean);
+    } else {
+      MeshTransferScheduler.instance.dialFailed();
     }
   }
 

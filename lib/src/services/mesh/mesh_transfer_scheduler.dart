@@ -171,11 +171,40 @@ class MeshTransferScheduler {
     final c = callsign.toUpperCase();
     _nextTry.remove(c);
     _backoff.remove(c);
+    if (_radioTaken) _wanted = true;
     _onTick();
     final mgr = MeshSessionManager.instance;
     if (_dialing == c) return true;
     final live = mgr.clientSession?.peerCallsign ?? mgr.servedSession?.peerCallsign;
     return live != null && live.toUpperCase() == c;
+  }
+
+  /// Somebody asked for a peer while the radio was still spoken for: decide
+  /// again as soon as it is free, not at the next tick.
+  bool _wanted = false;
+
+  bool get _radioTaken {
+    final mgr = MeshSessionManager.instance;
+    return mgr.anyActive || (mgr.hooks.linkClosing?.call() ?? false);
+  }
+
+  /// A link is gone from the air. Runs the decision that [pokeFor] could not
+  /// take while it was up; with nobody waiting it does nothing, so a peer
+  /// that refuses what we hold is not dialled again the moment it leaves.
+  void linkFree() {
+    if (!_wanted || _radioTaken) return;
+    _wanted = false;
+    _onTick();
+  }
+
+  /// Our dial ended and no peer ever named itself on it: a failed dial, said
+  /// at once. Left unsaid it kept every other dial waiting for the 110 s a
+  /// connect may take (docs/ble5.md 9.11).
+  void dialFailed() {
+    final d = _dialing;
+    if (d == null) return;
+    LogService.instance.add('Mesh: the dial to $d ended before a session');
+    dialResult(d, clean: false);
   }
 
   /// The stations in reach this one has something for, as the store's own
@@ -278,6 +307,14 @@ class MeshTransferScheduler {
       }
       hooks.dropClientLink?.call(); // cancel the pending background connect
       dialResult(d, clean: false);
+    }
+
+    // The link we let go of is still on the air, and a dial now would join it
+    // and die with it. [linkFree] says when it is gone. Not a failure: no
+    // backoff.
+    if (hooks.linkClosing?.call() ?? false) {
+      _decide('waiting: the last link is still closing');
+      return;
     }
 
     final now = DateTime.now();
