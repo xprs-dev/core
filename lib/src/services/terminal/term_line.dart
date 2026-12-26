@@ -125,6 +125,21 @@ class TermLine {
     return _gaveUp ? null : a;
   }
 
+  Completer<void>? _resting;
+
+  /// Wait [d] inside a command, or until any key is pressed. The key only ends
+  /// the wait: it is not typed anywhere.
+  Future<void> rest(Duration d) async {
+    if (_stopped || d <= Duration.zero) return;
+    final c = _resting = Completer<void>();
+    final t = Timer(d, () {
+      if (!c.isCompleted) c.complete();
+    });
+    await c.future;
+    t.cancel();
+    _resting = null;
+  }
+
   void _oneKey(int r) {
     final k = String.fromCharCode(r).toLowerCase();
     final mine = r > 32 && _keys!.contains(k);
@@ -189,6 +204,10 @@ class TermLine {
 
   void _key(int r) {
     if (_busy) {
+      if (_resting case final c?) {
+        if (!c.isCompleted) c.complete();
+        return;
+      }
       if (_ahead.length < aheadMax) _ahead.add(r);
       return;
     }

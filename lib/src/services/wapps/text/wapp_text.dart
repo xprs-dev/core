@@ -147,6 +147,11 @@ class WappText {
 
   /// [quiet]: said in answer to a command that prints the outcome itself.
   void _take(Map<String, dynamic> m, {bool quiet = false}) {
+    final waits = _held;
+    if (waits != null && m['type'] != 'cli.tab') {
+      waits.add((m, quiet));
+      return;
+    }
     String f(String k) => '${m[k] ?? ''}';
     switch (f('type')) {
       case 'ui.rooms.set':
@@ -289,10 +294,20 @@ class WappText {
         _noFolder = m['none'] == true;
         (_rows ??= []).addAll((m['rows'] as List? ?? const []).whereType<Map>());
       case 'cli.print':
-        final ink = f('ink');
-        ink.isEmpty
-            ? _line(TermShell.safe(f('text')))
-            : sh.line.interject('${sh.inked(TermShell.safe(f('text')), ink)}\n');
+        final ink = f('ink'), text = TermShell.safe(f('text'));
+        _tall += [
+          for (final l in (ink.isEmpty ? sh.wrap(text, 0) : text).split('\n'))
+            l.isEmpty ? 1 : (l.runes.length + sh.width - 1) ~/ sh.width
+        ].fold(0, (a, b) => a + b);
+        ink.isEmpty ? _line(text) : sh.line.interject('${sh.inked(text, ink)}\n');
+      case 'cli.pause':
+        final ms = int.tryParse(f('ms')) ?? 0;
+        if (ms <= 0) {
+          _tall = 0;
+        } else if (sh.color && _running) {
+          _pause = (ms: ms.clamp(0, pauseMax), again: m['again'] == true);
+          _held = [];
+        }
       case 'cli.next':
         _next = m;
       case 'cli.tab':
@@ -748,12 +763,51 @@ class WappText {
     }
   }
 
+  // ---- a wapp that takes its time (`cli.pause`, sdk/wapp_cli.h) ----
+
+  /// The longest one pause, and all of them in one answer, in milliseconds.
+  static const int pauseMax = 10000, pausesMax = 30000;
+
+  /// What the wapp said after a pause, until it is over; null: none is on.
+  List<(Map<String, dynamic>, bool)>? _held;
+  ({int ms, bool again}) _pause = (ms: 0, again: false);
+
+  /// Rows of the screen printed since the picture began.
+  int _tall = 0;
+  bool _running = false;
+
+  /// Shows what was held, each part after its pause. Only this person waits:
+  /// the wapp has finished, and is free for others.
+  Future<void> _play() async {
+    var left = pausesMax;
+    while (_held != null) {
+      final p = _pause, ms = p.ms < left ? p.ms : left;
+      left -= ms;
+      await sh.line.rest(Duration(milliseconds: ms));
+      if (p.again && _tall > 0 && _tall < sh.height) sh.out('\x1b[${_tall}A\r\x1b[J');
+      _tall = 0;
+      final then = _held!;
+      _held = null;
+      for (final (m, quiet) in then) {
+        _take(m, quiet: quiet); // the next pause holds what comes after it
+      }
+    }
+  }
+
   /// One command, and what it filled or asked to show.
   Future<void> _runOnce(String name, String args) async {
     _fresh.clear();
     _select = null;
     _rows = null;
-    await _cli('cli.run', name, args);
+    _tall = 0;
+    _running = true;
+    try {
+      await _cli('cli.run', name, args);
+      await _play();
+    } finally {
+      _running = false;
+      _held = null;
+    }
     // Rows in answer to a command (`find`) are shown as `ls` shows a folder.
     if (_rows case final rows?) sh.show(_entries(rows, paths: true));
     _rows = null;
