@@ -232,13 +232,13 @@ class TerminalStats {
         '${sh.paint(TermShell.dim, dots)} ${sh.paint(TermShell.cyan, what)}\n';
   }
 
-  String _head(TermShell sh, String s) => '${sh.paint(TermShell.magenta, s)}\n';
+  String _head(TermShell sh, String s) => '${sh.paint(TermShell.magenta, sh.wrap(s, 0))}\n';
 
   String _places(TermShell sh, String head, List<(String, int)> of,
           String Function(int) say, String me, String none) =>
       _head(sh, head) +
       (of.isEmpty
-          ? '   $none\n'
+          ? '  $none\n'
           : [
               for (var i = 0; i < of.length; i++)
                 _row(sh, i + 1, name(of[i].$1), say(of[i].$2), me: of[i].$1 == me)
@@ -303,7 +303,7 @@ class TerminalStats {
   String _games(TermShell sh, String me) {
     final all = boards();
     return _places(sh, 'Best players today, all games', points(10, today: true, of: all),
-            (n) => '$n points', me, 'Nobody has played today yet. Be the first!') +
+            (n) => '$n points', me, 'No points yet. Be the first!') +
         [
           for (final b in all)
             _places(sh, '${b.title}, best of all time', points(5, of: [b]), (n) => '$n points', me, 'Nobody yet.')
@@ -318,7 +318,7 @@ class TerminalStats {
         _head(sh, 'In 7 days: ${w.people} people, ${w.logins} logins, ${span(w.seconds)}.') +
         '\n' +
         _places(sh, 'Best players today', points(5, today: true), (n) => '$n points', me,
-            'Nobody has played today yet. Be the first!') +
+            'No points yet. Be the first!') +
         _places(sh, 'Most time here, last 7 days', time(5), span, me, 'Nobody yet.') +
         _head(sh, 'Last visitors') +
         [
