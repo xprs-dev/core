@@ -26,6 +26,7 @@ import 'dart:convert';
 import '../../platform/key_value_store.dart';
 import '../log_service.dart';
 import '../preferences_service.dart';
+import '../reticulum/rns_service.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_id.dart';
@@ -45,7 +46,7 @@ class XprsPersonCopies {
     bool Function(String call)? isHere,
     KeyValueStore? Function()? store,
     int Function()? nowMs,
-  })  : hand = hand ?? XprsPublisher.instance.handTo,
+  })  : hand = hand ?? _hand,
         holdersOf = holdersOf ?? ((c) => XprsArchive.instance.holdersFor(c)),
         askWhere = askWhere ??
             ((c) => XprsFetch.instance.requestMailbox(c,
@@ -76,6 +77,15 @@ class XprsPersonCopies {
   static const Duration waitingMaxAge = Duration(days: 14);
 
   int handed = 0, kept = 0;
+
+  /// A route to an archive can be gone for a moment, and somebody waits for it:
+  /// it is asked for, and the copy handed over when the answer is here.
+  static Future<bool> _hand(String a, String w) async {
+    if (await XprsPublisher.instance.handTo(a, w)) return true;
+    await RnsService.instance.reachStation(a).timeout(const Duration(seconds: 15),
+        onTimeout: () => null);
+    return XprsPublisher.instance.handTo(a, w);
+  }
 
   static bool _thisStation(String c) {
     final b = _base(c);
