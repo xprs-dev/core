@@ -2716,21 +2716,26 @@ class XprsArchive {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final base = _base(baseCallsign);
     final rows = db.select(
-        'SELECT wire FROM mailbox_decl WHERE fromc=? '
+        'SELECT wire, ts, until FROM mailbox_decl WHERE fromc=? '
         'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
-        'ORDER BY (until IS NULL) ASC, ts DESC LIMIT 1',
+        'ORDER BY (until IS NULL) ASC, ts DESC LIMIT 32',
         [base, now, now]);
     if (rows.isEmpty) {
       final me = archiverName;
       return _served.contains(base) && me.isNotEmpty ? [me] : const [];
     }
-    final p = XprsPacket.parse(rows.first['wire'] as String);
-    if (p == null) return const [];
-    return (p['hold'] ?? '')
-        .split(',')
-        .map(_base)
-        .where((c) => c.isNotEmpty)
-        .toList();
+    // A list too long for one packet is said in several of the same moment
+    // (XprsMailbox.pieces), the fuller ones first.
+    final parts = [
+      for (final r in rows)
+        if (r['ts'] == rows.first['ts'] && r['until'] == rows.first['until'])
+          XprsPacket.parse(r['wire'] as String)?['hold'] ?? ''
+    ]..sort((a, b) => b.length.compareTo(a.length));
+    return {
+      for (final h in parts)
+        for (final c in h.split(','))
+          if (_base(c).isNotEmpty) _base(c)
+    }.toList();
   }
 
   /// Whether [baseCallsign] currently has an active declaration naming us —
@@ -2779,7 +2784,8 @@ class XprsArchive {
     final access = XprsArchiverAccess.instance;
     final out = <String, Set<String>>{};
     final seen = <String>{};
-    // Newest active declaration per person, as holdersFor reads it.
+    // Newest active declaration per person, as holdersFor reads it: by its
+    // index, all the packets of a long list, the ones not naming us too.
     for (final r in db.select(
         'SELECT fromc, wire FROM mailbox_decl WHERE pos>=0 '
         'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
@@ -2787,11 +2793,8 @@ class XprsArchive {
         [now, now])) {
       final person = r['fromc'] as String;
       if (!seen.add(person) || !access.admits(person)) continue;
-      final p = XprsPacket.parse(r['wire'] as String);
-      if (p == null) continue;
-      for (final h in (p['hold'] ?? '').split(',')) {
-        final c = _base(h);
-        if (c.isEmpty || me.contains(c) || c == person) continue;
+      for (final c in holdersFor(person, nowMs: now)) {
+        if (me.contains(c) || c == person) continue;
         (out[c] ??= <String>{}).add(person);
       }
     }

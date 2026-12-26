@@ -3349,8 +3349,7 @@ class MeshService {
     final identity = pub.ownIdentityWire();
     if (identity != null) c.send(identity);
     final hold = XprsCatchup.instance.mailboxHoldCsv();
-    final decl = hold.isEmpty ? null : pub.mailboxWire(hold);
-    if (decl != null) c.send(decl);
+    pub.mailboxWires(hold).forEach(c.send);
     var ask = XprsPacket.of({
       't': 'request', 'f': self, 'd': c.callsign, 'ts': xprsNowTs(), 'q': 'mail', 'only': self,
     });

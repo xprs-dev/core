@@ -50,6 +50,7 @@ import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_sig.dart';
 import 'station_api.dart';
+import 'station_room_keep.dart';
 import 'station_visitors.dart';
 import 'station_visits.dart';
 import '../bridges/terminal/xprs_terminal.dart';
@@ -361,6 +362,46 @@ class StationHost {
     mirror.haveKey = (g) => XprsGroups.instance.foundingOf(g) != null;
     mirror.onMeshRoom = a.autoMirror;
     a.onSync = mirror.poke;
+    // Every archive of the people whose rooms these are keeps them as well.
+    _keep = StationRoomKeep(
+        api: a,
+        store: a.store,
+        self: selfCall,
+        holdersOf: XprsArchive.instance.holdersFor,
+        visit: (to) async {
+          final d = DeviceIdentity.instance;
+          final key = d.ready ? d.scalar : xprsProfileScalar();
+          if (key == null) return null;
+          return StationVisits.instance.toAs(
+              to,
+              StationVisitor(
+                  call: selfCall().toUpperCase().split('-').first,
+                  identityWire: () =>
+                      XprsPublisher.instance.deviceIdentityWire() ??
+                      XprsPublisher.instance.ownIdentityWire(),
+                  sign: (w) {
+                    final p = XprsPacket.parse(w);
+                    return p == null ? null : xprsSign(p, key).encode();
+                  }));
+        });
+    a.foundingWire = (room) {
+      final id = XprsGroups.instance.foundingOf(room)?.id;
+      if (id == null) return null;
+      for (final r in XprsArchive.instance.query(from: room, types: const ['identity'], limit: 20)) {
+        if (r['id'] == id) return '${r['wire']}';
+      }
+      return null;
+    };
+    // One of them is enough: the others learn it from that one (12.9.9).
+    a.onRoomSaid = (wires, keepers) => unawaited(() async {
+          for (final k in keepers) {
+            var all = true;
+            for (final w in wires) {
+              all = all && await XprsPublisher.instance.handTo(k, w);
+            }
+            if (all) return;
+          }
+        }());
     final prevResult = XprsIngest.onResult;
     XprsIngest.onResult = (p) {
       prevResult?.call(p);
@@ -393,7 +434,10 @@ class StationHost {
     _passAt = now;
     applyMesh(a.settings);
     unawaited(XprsGroupMirror.instance.tick());
+    unawaited(_keep?.pass());
   }
+
+  StationRoomKeep? _keep;
 
   /// The administrator's mesh settings (docs/plan-mesh-trust.md) as the one
   /// snapshot the receive door, the digipeater and the history server read.

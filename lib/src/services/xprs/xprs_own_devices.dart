@@ -45,10 +45,6 @@ class XprsOwnDevices {
   XprsOwnDevices._();
   static final XprsOwnDevices instance = XprsOwnDevices._();
 
-  /// The longest list a declaration carries: own `X3`s and chosen archivers.
-  /// A signed declaration must fit one packet (9.12).
-  static const int listMax = 8;
-
   /// Is the §5 identifier already in this archive? (Our echo, or a copy we
   /// already kept.)
   bool Function(String id) held = (_) => false;
@@ -190,7 +186,6 @@ class XprsOwnDevices {
       next = [...before, ...theirs.where((c) => !before.contains(c))];
       if (next.length != before.length) listsMerged++;
     }
-    if (next.length > listMax) next = next.sublist(0, listMax);
     final changed = next.join(',') != before.join(',');
     if (changed || at != null) setList(before, next, at);
     // A device that does not know us yet hears us now. When the list

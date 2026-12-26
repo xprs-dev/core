@@ -2316,6 +2316,7 @@ class WebChatApi {
     final w = p.encode();
     keep!(w);
     _bindRoomFiles(w, room);
+    _roomSaid(room, w);
     return WebChatReply(200, {'ok': true, 'id': _idOf(p), 'wire': w});
   }
 
@@ -2342,6 +2343,7 @@ class WebChatApi {
     final w = whole.encode();
     keep!(w);
     _bindRoomFiles(w, room);
+    _roomSaid(room, w);
     return WebChatReply(200, {'ok': true, 'id': _idOf(whole), 'wire': w, 'parts': done.partIds.length});
   }
 
@@ -2415,6 +2417,9 @@ class WebChatApi {
         'seen': [for (final x in meta['seen'] as List? ?? const []) '$x'],
       },
       if (meta['mirrored'] == true) ...{'mirrored': true, 'owner': meta['owner']},
+      // Whose room it is, and the archives that keep it as well.
+      'people': _peopleOf(meta).toList(),
+      if (_keepers(meta) case final k when k.isNotEmpty) 'kept_by': k.toList(),
       'posting': meta['posting'],
       'role': role,
       if (role == 'invited' && who != null) ...{
@@ -2471,6 +2476,7 @@ class WebChatApi {
       return no(400, 'malformed');
     }
     final session = '${b['session'] ?? ''}';
+    if (b['action'] == 'keep') return _keepRooms(b, session);
     if (_adminOf(session) == null) {
       return no(403, "only the station's administrator manages rooms");
     }
@@ -2655,6 +2661,157 @@ class WebChatApi {
   /// list, or the owner of a room this station mirrors. An unlisted asker a
   /// public room answered is remembered (bounded), so the room asks them back.
   bool? roomServable(String group, String asker) {
+    final meta = _hostsRooms ? _rooms[_base(group)] : null;
+    if (meta != null && _keepers(meta).contains(_base(asker))) return true;
+    return _roomServable(group, asker);
+  }
+
+  /// Whether [who] may read the hosted room [group]; null: not a room here.
+  bool? roomReadable(String group, String who) {
+    final call = _hostedRoom(group);
+    if (call == null) return null;
+    return _rooms[call]!['visibility'] != 'private' || _isMember(call, _base(who));
+  }
+
+  /// Whose room it is: the people of this station, or the person whose archive
+  /// this station is.
+  Set<String> _peopleOf(Map<String, dynamic> meta) => {
+        if (meta['mirrored'] == true)
+          _base('${meta['person'] ?? ''}')
+        else ...[
+          for (final o in stationOwners()) _base(o),
+          _base(adminCall ?? ''),
+        ],
+      }.where((c) => c.startsWith('X1')).toSet();
+
+  /// The other stations that keep a public room: every archive its people
+  /// declared (XPRS.md 10.10.1). A person is never what a room depends on; any
+  /// one of their archives serves it and takes posts, and they bring each other
+  /// up to date. Not a private room, nor one its owner took back (`shared` off).
+  Set<String> _keepers(Map<String, dynamic> meta) {
+    if (meta['kind'] == 'mesh' || meta['visibility'] == 'private') return const {};
+    if (meta['mirrored'] != true && meta['shared'] == false) return const {};
+    final of = holdersOf;
+    if (of == null) return const {};
+    return {for (final p in _peopleOf(meta)) ...of(p).map(_base)}..remove(_station);
+  }
+
+  /// The rooms of this station that [person]'s archives keep, as they are
+  /// handed over ([_keepRooms]).
+  List<Map<String, dynamic>> roomsToKeep(String person) {
+    if (!_hostsRooms) return const [];
+    return [
+      for (final e in _rooms.entries)
+        if (e.value['mirrored'] != true &&
+            _keepers(e.value).isNotEmpty &&
+            _peopleOf(e.value).contains(_base(person)))
+          if (foundingWire?.call(e.key) case final id?)
+            {
+              'call': e.key,
+              'name': e.value['name'],
+              'about': e.value['about'] ?? '',
+              'kind': e.value['kind'] ?? 'chat',
+              'posting': e.value['posting'] ?? 'anyone',
+              'identity': id,
+            }
+    ];
+  }
+
+  /// The people whose rooms this station holds as their own.
+  Set<String> get roomPeople => {
+        for (final e in _hostsRooms ? _rooms.values : const <Map<String, dynamic>>[])
+          if (e['mirrored'] != true) ..._peopleOf(e)
+      };
+
+  /// The signed identity a room of this station was founded with, from the
+  /// host's archive.
+  String? Function(String room)? foundingWire;
+
+  static const Set<String> _keptKinds = {'chat', 'forum', 'gallery', 'music', 'library'};
+
+  /// `{"action":"keep","person":X1,"owner":X3,"rooms":[...]}`: the station
+  /// [owner] of that person hands over the list of their public rooms, and this
+  /// station, an archive the person declared, keeps them. The whole list each time:
+  /// what is not in it any more is let go.
+  WebChatReply _keepRooms(Map<String, dynamic> b, String session) {
+    WebChatReply no(int status, String why) =>
+        WebChatReply(status, {'ok': false, 'error': why});
+    final who = _base(sessionCall(session) ?? '');
+    final owner = _base('${b['owner'] ?? ''}'), person = _base('${b['person'] ?? ''}');
+    if (who.isEmpty || (who != owner && who != person)) {
+      return no(403, 'rooms are handed over by their station');
+    }
+    // The person's own signed list is the permission, for both stations.
+    final holds = holdersOf?.call(person).map(_base).toSet() ?? const <String>{};
+    if (owner == _station || !holds.contains(_station) || !holds.contains(owner)) {
+      return no(403, 'this station is not an archive of that person');
+    }
+    final list = b['rooms'];
+    if (list is! List) return no(400, 'rooms is a list');
+    final rooms = _rooms;
+    final kept = <String>{};
+    for (final x in list) {
+      if (x is! Map || kept.length >= _keptMax) continue;
+      final call = _base('${x['call'] ?? ''}');
+      final id = XprsPacket.parse('${x['identity'] ?? ''}');
+      final kind = '${x['kind'] ?? 'chat'}';
+      if (!call.startsWith('X5') || !_callRe.hasMatch(call) || !_keptKinds.contains(kind)) continue;
+      // Founded by the station that hands it over, by the room's own word.
+      if (id == null || _base(id['f'] ?? '') != call ||
+          !(id['hold'] ?? '').split(',').map(_base).contains(owner)) {
+        continue;
+      }
+      final have = rooms[call];
+      if (have != null && (have['mirrored'] != true || have['owner'] != owner)) continue;
+      groups!.offerIdentity(id);
+      if (groups!.foundingOf(call) == null) continue; // its signature did not hold
+      if (have == null) keep!(id.encode());
+      String words(String k, int max) {
+        final t = '${x[k] ?? ''}'.replaceAll(RegExp(r'\s+'), ' ').trim();
+        return t.length > max ? t.substring(0, max) : t;
+      }
+
+      final name = words('name', 32);
+      rooms[call] = {
+        ..._mirroredMeta(owner, name.isEmpty ? call : name, kind, 'public',
+            x['posting'] == 'members' ? 'members' : 'anyone'),
+        'about': words('about', 120),
+        'person': person,
+        'created': have?['created'] ?? now().millisecondsSinceEpoch,
+      };
+      kept.add(call);
+    }
+    final gone = [
+      for (final e in rooms.entries)
+        if (e.value['mirrored'] == true && e.value['owner'] == owner &&
+            e.value['person'] == person && !kept.contains(e.key))
+          e.key
+    ];
+    gone.forEach(rooms.remove);
+    _saveRooms(rooms);
+    for (final c in kept) {
+      onSync?.call(c);
+    }
+    return WebChatReply(200, {'ok': true, 'kept': kept.toList()});
+  }
+
+  /// Rooms of one person an archive keeps.
+  static const int _keptMax = 64;
+
+  /// Something was said in a room that others keep: [wires] go to one of
+  /// [keepers] at once, and the rest learn it from there.
+  void Function(List<String> wires, List<String> keepers)? onRoomSaid;
+
+  void _roomSaid(String room, String wire) {
+    final k = {
+      ..._keepers(_rooms[room]!),
+      if (_rooms[room]!['mirrored'] == true && _rooms[room]!['person'] != null)
+        _base('${_rooms[room]!['owner']}'),
+    };
+    if (k.isNotEmpty) onRoomSaid?.call([wire], k.toList());
+  }
+
+  bool? _roomServable(String group, String asker) {
     if (!_hostsRooms) return null;
     final rooms = _rooms;
     final call = _base(group);
@@ -2693,11 +2850,12 @@ class WebChatApi {
     if (meta == null) return const [];
     if (meta['mirrored'] == true) {
       final o = _base('${meta['owner'] ?? ''}');
-      return o.isEmpty ? const [] : [o];
+      return {if (o.isNotEmpty) o, ..._keepers(meta)}.toList();
     }
-    if (meta['shared'] != true) return const [];
-    if (meta['mesh'] == true) return trustedSet().toList();
+    if (meta['shared'] != true) return _keepers(meta).toList();
+    if (meta['mesh'] == true) return {...trustedSet(), ..._keepers(meta)}.toList();
     return {
+      ..._keepers(meta),
       for (final x in meta['peers'] as List? ?? const []) '$x',
       for (final x in meta['seen'] as List? ?? const []) '$x',
     }.toList();
@@ -2835,11 +2993,18 @@ class WebChatApi {
         }
       } else if (meta['mirrored'] == true) {
         final owner = _base('${meta['owner'] ?? ''}');
-        if (owner.isNotEmpty) out.add(MirrorPair(group: e.key, peer: owner));
-      } else if (meta['shared'] == true) {
+        for (final p in {if (owner.isNotEmpty) owner, ..._keepers(meta)}) {
+          out.add(MirrorPair(group: e.key, peer: p));
+        }
+      } else if (meta['shared'] != true) {
+        for (final p in _keepers(meta)) {
+          out.add(MirrorPair(group: e.key, peer: p));
+        }
+      } else {
         final peers = meta['mesh'] == true
             ? trustedSet()
             : <String>{
+                ..._keepers(meta),
                 for (final x in meta['peers'] as List? ?? const []) '$x',
                 for (final x in meta['seen'] as List? ?? const []) '$x',
               };

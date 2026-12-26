@@ -670,33 +670,66 @@ class XprsMailbox {
   /// only way anybody else can learn where to send a receipt, and a receipt
   /// that never reaches the holder is why an archiver re-airs mail that
   /// arrived days ago.
-  String? declaration(
+  List<String> declaration(
       {required String self, required List<String> holds, String? since}) {
     final me = self.trim().toUpperCase();
     final list = holds
         .map((c) => c.trim().toUpperCase())
         .where((c) => c.isNotEmpty && c != me)
         .toList();
-    if (me.isEmpty || list.isEmpty) return null;
-    return XprsPacket.of({
-      't': 'mailbox',
-      'f': me,
-      'ts': xprsNowTs(),
-      'hold': list.join(','),
-      'since': since,
-    }).encode();
+    if (me.isEmpty) return const [];
+    final ts = xprsNowTs();
+    return [
+      for (final l in pieces(list, self: me, since: since))
+        XprsPacket.of({
+          't': 'mailbox',
+          'f': me,
+          'ts': ts,
+          'hold': l.join(','),
+          'since': since,
+        }).encode()
+    ];
   }
+
+  /// [holds] cut into `hold:` values that each fit one signed packet (9.12).
+  /// A person names as many archives as they like: what does not fit goes in
+  /// further declarations of the same `ts:`, which are read as one list
+  /// (XprsArchive.holdersFor). The first carries the ones that come first.
+  static List<List<String>> pieces(Iterable<String> holds,
+      {required String self, String? since}) {
+    final out = <List<String>>[];
+    var at = <String>[];
+    bool fits(List<String> l) =>
+        XprsPacket.of({
+          't': 'mailbox', 'f': self, 'ts': '2026-01-01_00:00:00',
+          'hold': l.join(','), 'since': since,
+        }).byteLength + _signature <= XprsPacket.maxBytes;
+    for (final h in holds) {
+      if (at.isNotEmpty && !fits([...at, h])) {
+        out.add(at);
+        at = <String>[];
+      }
+      at.add(h);
+    }
+    if (at.isNotEmpty) out.add(at);
+    return out;
+  }
+
+  /// ` sig:` and its 60 characters.
+  static const int _signature = 65;
 
   Future<bool> declare() async {
     final self = (selfCallsign?.call() ?? '').trim().toUpperCase();
-    final wire = declaration(
+    final wires = declaration(
         self: self,
         holds: (declared ?? archivers)?.call() ?? const <String>[],
         since: since?.call());
-    if (wire == null || publish == null) return false;
-    await publish!(wire);
+    if (wires.isEmpty || publish == null) return false;
+    for (final w in wires) {
+      await publish!(w);
+    }
     XprsMailboxCounters.declared++;
-    LogService.instance.add('Mailbox: declared ${wire.split("hold:").last} '
+    LogService.instance.add('Mailbox: declared ${[for (final w in wires) w.split("hold:").last].join(' ')} '
         'as this station\'s mailbox (13.12)');
     return true;
   }

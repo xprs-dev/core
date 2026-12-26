@@ -4,6 +4,10 @@
  *
  *   folders          the wapp's own (`"folders": true`): it says what is in
  *                    each, asked anew at every `ls` (sdk/wapp_cli.h)
+ *                    a row with `room` is a conversation of that id, one with
+ *                    `writes: false` a page to read; `"files": true`: `cat` asks the
+ *                    wapp for the whole of a file (`cli.cat`, `cli.text`)
+ *   link             `"link": "/users"`: a folder of the terminal shown here too
  *   conversations    folders; going in opens one: what is written there is
  *                    said there, what others say appears, `ls` lists it
  *   command          a command of the wapp: declared by it, run by it, and it
@@ -45,6 +49,9 @@ class _Room {
   String name = '', parent = '', last = '';
   int unread = 0;
   bool noPost = false;
+
+  /// Only read here: `ls` lists it, a line typed is a command.
+  bool feed = false;
 
   final LinkedHashMap<String, _Msg> msgs = LinkedHashMap();
 }
@@ -117,6 +124,19 @@ class WappText {
   /// The command block that gives the folders (`"folders": true`).
   late final GeoUiBlock? _tree =
       wapp.commands.where((c) => c.getBool('folders') == true).firstOrNull;
+
+  /// The conversations among those folders, by path in lower case.
+  final Map<String, String> _at = {};
+
+  /// Folders of the terminal this wapp shows in its own.
+  Map<String, List<String>> get links => {
+        for (final c in wapp.commands)
+          if (c.getString('link') case final l?)
+            c.name ?? '': [for (final p in l.split('/')) if (p.isNotEmpty) p]
+      };
+
+  /// The whole of a file, as the wapp gave it.
+  String? _whole;
 
   /// What the wapp waits for after its answer (`cli.next`): one key, or a line.
   Map<String, dynamic>? _next;
@@ -293,6 +313,8 @@ class WappText {
       case 'cli.ls':
         _noFolder = m['none'] == true;
         (_rows ??= []).addAll((m['rows'] as List? ?? const []).whereType<Map>());
+      case 'cli.text':
+        _whole = TermShell.safe(f('text'));
       case 'cli.print':
         final ink = f('ink'), text = TermShell.safe(f('text'));
         _tall += [
@@ -433,6 +455,7 @@ class WappText {
 
   _Room? _roomAt(List<String> path) {
     if (path.isEmpty && _home != null) return _byId[_home];
+    if (_at[path.join('/').toLowerCase()] case final id?) return _byId[id];
     _Room? at;
     for (final n in path) {
       at = _in(at?.id ?? '')[n];
@@ -471,7 +494,16 @@ class WappText {
     await _cli('cli.ls', t.name!, path.join('/'), quiet: true);
     final rows = _rows;
     _rows = null;
-    return rows == null || _noFolder ? null : _entries(rows);
+    if (rows == null || _noFolder) return null;
+    for (final x in rows) {
+      final id = '${x['room'] ?? ''}';
+      if (id.isEmpty) continue;
+      _at[[...path, _slug('${x['name'] ?? ''}')].join('/').toLowerCase()] = id;
+      _room(id)
+        ..name = '${x['name'] ?? ''}'
+        ..feed = x['writes'] == false;
+    }
+    return _entries(rows);
   }
 
   /// [paths]: a row may name a folder further in (`internet/X3ABCD`), as `cd`
@@ -499,6 +531,9 @@ class WappText {
     if (path.isEmpty) {
       return [
         ...?await _ownFolder(path),
+        for (final c in wapp.commands)
+          if (c.getString('link') != null)
+            TermEntry(c.name!, dir: true, type: 'folder', info: _w(c.getString('tip')), whole: true),
         ..._folders(''),
         for (final f in _forms.keys) TermEntry(f, dir: true, type: 'folder', info: 'options'),
         for (final e in _actions().entries)
@@ -673,6 +708,7 @@ class WappText {
         if (only == null || only.hasMatch('${_who(m.from)} ${m.text}')) m
     ]..sort((a, b) => a.ts.compareTo(b.ts));
     if (all.isEmpty) {
+      if (r.feed && only == null) return sh.tell('Nothing here yet.');
       return sh.tell(only == null ? 'There are no messages here yet. Write the first one!' : 'No message matches.');
     }
     var day = '';
@@ -723,7 +759,8 @@ class WappText {
 
   Map<String, String> get help => {
         for (final c in wapp.commands)
-          if (c.getBool('words') != true && c.getBool('folders') != true && c.getBool('hint') != true)
+          if (c.getBool('words') != true && c.getBool('folders') != true &&
+              c.getBool('hint') != true && c.getString('link') == null)
             c.name ?? '': _w(c.getString('tip')),
         // What `ls` shows in green: an action is run by its name.
         for (final e in _actions().entries)
@@ -828,7 +865,7 @@ class WappText {
   TermTalk? get talk {
     final r = _byId[_open];
     final say = wapp.commands.where((c) => c.getBool('words') == true).firstOrNull;
-    if (r == null || say == null) return null;
+    if (r == null || say == null || r.feed) return null;
     return TermTalk(
       prompt: _nameIn(r),
       // The wapp says which of its commands name a moment (`"at": true`).
@@ -852,7 +889,11 @@ class WappText {
 
   /// `ls` on a page of posts, which are published with a command of the wapp.
   Future<bool> Function(List<String> args)? get posts {
-    final r = _home != null && _open == _home ? _byId[_home] : null;
+    final r = _home != null && _open == _home
+        ? _byId[_home]
+        : _byId[_open]?.feed == true
+            ? _byId[_open]
+            : null;
     return r == null ? null : (args) => _listed(r, args);
   }
 
@@ -1060,6 +1101,11 @@ class WappText {
     final f = _fileAt(path);
     if (f != null) return _show(f);
     if (path.isEmpty) return null;
+    if (_tree?.getBool('files') == true) {
+      _whole = null;
+      await _cli('cli.cat', _tree!.name!, path.join('/'), quiet: true);
+      return _whole;
+    }
     // A file in a folder of the wapp's own.
     final beside = await _ownFolder(path.sublist(0, path.length - 1));
     return beside?.where((e) => !e.dir && e.name == path.last).firstOrNull?.info;

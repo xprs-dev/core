@@ -39,9 +39,6 @@ class XprsGroupDeposit {
   /// then and the archivers have announced.
   static const Duration settle = Duration(minutes: 3);
 
-  /// How many archivers one station deposits with.
-  static const int maxArchivers = 3;
-
   /// The groups whose record this station is in a position to vouch for
   /// being complete: the ones it administers or moderates.
   List<String> Function()? groups;
@@ -118,7 +115,7 @@ class XprsGroupDeposit {
     final out = [
       for (final a in (archivers?.call() ?? const <String>[]))
         if (a.trim().isNotEmpty) a.trim().toUpperCase(),
-    ].take(maxArchivers).toList();
+    ];
     for (final s in spares?.call() ?? const <String>[]) {
       final c = s.trim().toUpperCase();
       if (c.isEmpty || out.contains(c)) continue;

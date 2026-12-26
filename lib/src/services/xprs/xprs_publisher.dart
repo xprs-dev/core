@@ -503,8 +503,8 @@ class _ReticulumBearer implements XprsBearer {
     // that answers it can be left where the requester reads (above, for
     // [named]): the admin's station seldom heard it otherwise.
     final ownDecl = asking && author == me
-        ? XprsPublisher.instance.mailboxWire(XprsCatchup.instance.mailboxHoldCsv())
-        : null;
+        ? XprsPublisher.instance.mailboxWires(XprsCatchup.instance.mailboxHoldCsv())
+        : const <String>[];
     // The people an act NAMES may never have heard the group announce itself:
     // a `t:identity` is undirected, so over Reticulum it is an announce, and
     // the hubs drop those between their own clients (see [send]). Without the
@@ -575,7 +575,9 @@ class _ReticulumBearer implements XprsBearer {
           sends.add(RnsService.instance.wappSendTo('xprs', hex, b));
 
       if (named.contains(call)) bundle.forEach(out);
-      if (ownDecl != null) out(Uint8List.fromList(utf8.encode(ownDecl)));
+      for (final d in ownDecl) {
+        out(Uint8List.fromList(utf8.encode(d)));
+      }
       out(bytes);
     }
     // Left with the archivers where the other side reads, on the lane a
@@ -587,7 +589,7 @@ class _ReticulumBearer implements XprsBearer {
     final leftWith = <String>[];
     final leave = [
       if (named.isNotEmpty) ...bundle.map((b) => utf8.decode(b, allowMalformed: true)),
-      ?ownDecl,
+      ...ownDecl,
       wire,
     ];
     void leaveWith(String a) {
@@ -1724,8 +1726,8 @@ class XprsPublisher {
         .join(',');
     if (call.isEmpty || hold.isEmpty) return const {};
 
-    final wire = mailboxWire(hold);
-    if (wire == null) {
+    final wires = mailboxWires(hold);
+    if (wires.isEmpty) {
       if (xprsProfileScalar() == null) {
         LogService.instance.add(
             'XPRS: mailbox declaration NOT aired — no signing key, and an '
@@ -1737,17 +1739,21 @@ class XprsPublisher {
     // Its OWN slot. This used to fall through to the bearer-side default,
     // `status`, and a slot is a rotation key on BLE5 — one frame per slot — so
     // a mailbox declaration evicted the discovery beacon from the air.
-    final air = await _fanOut([wire], slot: 'mailbox');
+    final air = await _fanOut(wires, slot: 'mailbox');
     final report = air.report;
     final carriedBy = air.carriedBy;
-    if (carriedBy != null) XprsIngest.own(wire, bearer: carriedBy);
+    if (carriedBy != null) {
+      for (final w in wires) {
+        XprsIngest.own(w, bearer: carriedBy);
+      }
+    }
     // And a copy addressed to every archive it names: the declaration is
     // their admission ticket (13.12) and what tells each one who else holds
     // the same person (12.9.9). Aired alone it reached the hub and whoever
     // gossiped it on; an archive behind another hub learned it was chosen
     // hours later, and held nothing for that person until then (measured:
     // a desktop's second archive, 2026-12-19).
-    final handed = depositArchivers([wire], what: 'mailbox');
+    final handed = depositArchivers(wires, what: 'mailbox');
     if (handed > 0) report['archives'] = '$handed';
     LogService.instance.add('XPRS: mailbox hold:$hold — '
         '${report.entries.map((e) => "${e.key}:${e.value}").join(", ")}');
@@ -1939,23 +1945,26 @@ class XprsPublisher {
   }
 
   /// The signed `t:mailbox hold:` declaration (13.12) naming [holdCsv], as
-  /// one wire, or null with no callsign, an empty list or no signing key.
-  String? mailboxWire(String holdCsv) {
+  /// one wire or as many as the list needs; none with no callsign, an empty
+  /// list or no signing key.
+  List<String> mailboxWires(String holdCsv) {
     final call =
         (ProfileService.instance.activeProfile?.wireCallsign ?? '').trim();
     final hold = holdCsv
         .split(',')
         .map((c) => c.trim().toUpperCase())
-        .where((c) => c.isNotEmpty)
-        .join(',');
-    if (call.isEmpty || hold.isEmpty) return null;
-    final p = XprsPacket.of({
-      't': 'mailbox', 'f': call.toUpperCase(), 'ts': xprsNowTs(), 'hold': hold,
-      'since': xprsMailboxSince(),
-    });
+        .where((c) => c.isNotEmpty);
     final d = xprsProfileScalar();
-    if (!p.fits || d == null) return null;
-    return xprsSign(p, d).encode();
+    if (call.isEmpty || hold.isEmpty || d == null) return const [];
+    final me = call.toUpperCase(), ts = xprsNowTs(), since = xprsMailboxSince();
+    return [
+      for (final l in XprsMailbox.pieces(hold, self: me, since: since))
+        xprsSign(
+            XprsPacket.of({
+              't': 'mailbox', 'f': me, 'ts': ts, 'hold': l.join(','), 'since': since,
+            }),
+            d).encode()
+    ];
   }
 
   Future<Map<String, String>> _publishIdentityAs(String call, String npub,
