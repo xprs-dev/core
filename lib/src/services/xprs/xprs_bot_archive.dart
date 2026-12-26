@@ -12,6 +12,8 @@
  *       uses      what that module uses (read from it at build)
  *       approved  what its owner said yes to
  *       usage     what the runner counted, with its log
+ *       heard     the identifiers of the messages it was handed, so that a
+ *                 copy that comes after a restart is not answered again
  *       who       its owner's choice of who it answers (the Bots wapp's)
  *   - KV `files`: every file the script writes (hal_file_*, its kv.json),
  *     as one entry per path (ArchiveProfileStorage)

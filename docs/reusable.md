@@ -828,6 +828,13 @@ settings directly.
   up). Call it at the moment a transfer or a directed wire needs the shared
   transport (`cmd:file` answered 202, an internet fetch, a wire for the
   Reticulum bearer), idempotently, never checking first.
+- **`XprsHubAsk`** (`services/xprs/xprs_hub_ask.dart`): whether a packet of
+  our own opens that hub on battery. A receipt never does, words to somebody
+  near only when they did not confirm in 30 s. A new kind of packet that
+  wants a hub is decided there, not with a `requestHub` of its own.
+- **`XprsBots.readHeard` / `writeHeard`**: the messages a bot was handed, kept
+  in its archive. Anything that answers what it receives needs such a list on
+  disk, or every restart answers the held copies again.
 - **`CoreHost.radioAllowed()` + `RnsService.radioGranted()`**: whether the
   host may use Bluetooth right now (an Android runtime permission the person
   can refuse). While false, no BLE interface is built (`start(mode:'ble5'|

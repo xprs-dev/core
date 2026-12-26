@@ -19,6 +19,7 @@ library;
 
 import 'xprs_group_act.dart' show xprsGroupName;
 import 'xprs_group_deposit.dart';
+import 'xprs_hub_ask.dart';
 import '../people/xprs_people.dart';
 import '../../profile/iwi_profile.dart';
 import 'xprs_archivers_known.dart';
@@ -296,8 +297,8 @@ class _ReticulumBearer implements XprsBearer {
     // directed wire, and the catch-up asks every known archiver at least
     // every ten minutes, the hears report runs every five: the "hub on
     // request" was a hub always on, with a reconnect every ten minutes on
-    // top (docs/performance.md 8.23). A message or a receipt opens a
-    // session; everything else rides a hub that is up anyway, a path the
+    // top (docs/performance.md 8.23). A message opens a session;
+    // everything else rides a hub that is up anyway, a path the
     // local bearers hold, or waits — a catch-up ask is asked again on its
     // cadence, a deposit goes with the next session, and what is in a
     // pocket is not lost by not being asked for right now.
@@ -309,7 +310,13 @@ class _ReticulumBearer implements XprsBearer {
     // rides a hub that is up anyway, or waits for the charger.
     if (dest.isNotEmpty && p != null && !PowerState.instance.worksForOthers) {
       if (XprsPublisher.worthHub(p)) {
-        unawaited(CoreHost.requestHub('directed:$dest', const Duration(minutes: 5)));
+        // A receipt opens none, and a message to somebody near waits for
+        // their confirmation first (XprsHubAsk).
+        if (await XprsHubAsk.instance.own(p, wire, dest,
+            open: RnsService.instance.connectedHubs.isNotEmpty ||
+                RnsService.instance.reachableByCallsign(dest))) {
+          return XprsSendResult.queued;
+        }
       } else if (RnsService.instance.connectedHubs.isEmpty &&
           !RnsService.instance.reachableByCallsign(dest)) {
         return XprsSendResult.refused;

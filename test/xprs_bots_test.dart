@@ -43,6 +43,7 @@ void main() {
   late List<Map<String, dynamic>> rows;
   late Who owner, friend, stranger;
   var now = 0;
+  var heard = <String, List<String>>{};
 
   XprsPacket signed(Who w, String wire) =>
       xprsSign(XprsPacket.parse(wire)!, w.key);
@@ -52,6 +53,7 @@ void main() {
     stored = null;
     aired = [];
     rows = [];
+    heard = {};
     owner = Who('X1');
     friend = Who('X1');
     stranger = Who('X1');
@@ -72,6 +74,8 @@ void main() {
         return 1;
       })
       ..nowMs = (() => now)
+      ..readHeard = ((c) => heard[c] ?? const [])
+      ..writeHeard = ((c, ids) => heard[c] = ids)
       ..bind = null
       ..lx = null;
   });
@@ -306,6 +310,46 @@ void main() {
                 senderKeyHex: NostrKeyGenerator.getPublicKeyHex(b.npub))
             .clear,
         'understood');
+  });
+
+  test('a copy that comes after a restart is confirmed, not answered again',
+      () async {
+    final b = await running();
+    final asked = signed(friend, 't:message f:${friend.call} '
+        'd:${b.callsign} ts:${xprsNowTs(now)} m:what is new');
+    bots.offer(asked, bearer: 'rns');
+    expect(rows, hasLength(1));
+    for (var run = 0; run < 3; run++) {
+      bots.resetForTest();
+      await bots.ensure();
+      aired.clear();
+      now += 86400 * 1000;
+      bots.offer(asked, bearer: 'rns');
+      bots.offer(asked, bearer: 'lan');
+      expect(rows, hasLength(1), reason: 'start ${run + 1}');
+      final r = XprsPacket.parse(aired.single)!;
+      expect(r.type, 'receipt', reason: 'whoever holds the copy lets it go');
+      expect(r['r'], xprsIdentifier(asked));
+    }
+    bots.offer(
+        signed(friend, 't:message f:${friend.call} d:${b.callsign} '
+            'ts:${xprsNowTs(now)} m:and now'),
+        bearer: 'rns');
+    expect(rows, hasLength(2), reason: 'new words are');
+  });
+
+  test('a message nobody took is not kept as handed over', () async {
+    final b = await running();
+    final asked = signed(friend, 't:message f:${friend.call} '
+        'd:${b.callsign} ts:${xprsNowTs(now)} m:too early');
+    final was = bots.publish;
+    bots.publish = (t, j) => 0;
+    bots.offer(asked, bearer: 'rns');
+    bots.publish = was;
+    bots.resetForTest();
+    await bots.ensure();
+    bots.offer(asked, bearer: 'rns');
+    expect(rows.single['text'], 'too early');
   });
 
   test('words longer than one packet reach it as one message (6.6)',

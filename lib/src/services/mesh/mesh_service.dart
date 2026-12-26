@@ -78,6 +78,7 @@ import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_archiver_push.dart';
 import '../xprs/xprs_file_index.dart';
 import '../xprs/xprs_holder_index.dart';
+import '../xprs/xprs_hub_ask.dart';
 import '../xprs/xprs_open_group_mods.dart';
 import '../xprs/xprs_public_moderators.dart';
 import '../xprs/xprs_public_moderators_sync.dart';
@@ -861,6 +862,10 @@ class MeshService {
           // AFTER the receipt must not be parked all over again.
           MeshStore.instance.recordReceivedAm(id);
           XprsEmailSender.instance.confirm(id, p['f'] ?? '');
+          // Overheard, a receipt for somebody else says nothing about us.
+          if (XprsSelf.instance.isMine(p['d'] ?? '')) {
+            XprsHubAsk.instance.confirmed(p['f'] ?? '');
+          }
 
           // AND TELL WHOEVER SENT IT. Releasing custody is only half of what
           // a receipt is for: the other half is the sender learning that the
