@@ -828,6 +828,9 @@ settings directly.
   up). Call it at the moment a transfer or a directed wire needs the shared
   transport (`cmd:file` answered 202, an internet fetch, a wire for the
   Reticulum bearer), idempotently, never checking first.
+- **`XprsBots.readHeard` / `writeHeard`**: the messages a bot was handed, kept
+  in its archive. Anything that answers what it receives needs such a list on
+  disk, or every restart answers the held copies again.
 - **`CoreHost.radioAllowed()` + `RnsService.radioGranted()`**: whether the
   host may use Bluetooth right now (an Android runtime permission the person
   can refuse). While false, no BLE interface is built (`start(mode:'ble5'|

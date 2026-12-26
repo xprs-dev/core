@@ -31,6 +31,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -158,6 +159,26 @@ class XprsBots {
   /// `identity`.
   Future<Map<String, dynamic>?> Function() read = _readArchives;
   Future<void> Function(Map<String, dynamic> doc) write = _writeArchives;
+
+  /// The messages a bot was handed, by identifier, oldest first: read once
+  /// per run and written as each is handed over, in the bot's own archive
+  /// (`heard`). Kept in memory alone, every restart forgot them, and the
+  /// copies other stations still held were answered all over again: one
+  /// question got four answers on four days (n5, 2026-12-26).
+  List<String> Function(String call) readHeard = _readHeard;
+  void Function(String call, List<String> ids) writeHeard = _writeHeard;
+
+  static List<String> _readHeard(String call) {
+    try {
+      final v = jsonDecode(XprsBotArchive.of(call)?.text('heard') ?? '[]');
+      return v is List ? [for (final id in v) '$id'] : const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static void _writeHeard(String call, List<String> ids) =>
+      XprsBotArchive.of(call)?.putJson('heard', ids);
 
   /// A removed bot's archive goes, whole.
   Future<void> Function(String call) forget = XprsBotArchive.delete;
@@ -653,7 +674,7 @@ class XprsBots {
       p = p.with_('scope', me.reach);
     }
     final f = air;
-    final m = _meter.putIfAbsent(from, _Meter.new);
+    final m = _meterOf(from);
     final r = (p['r'] ?? '').trim().toLowerCase();
     // The answer to a relayed command goes back the way it came (11.4).
     final road = m.back[r];
@@ -890,7 +911,7 @@ class XprsBots {
   final Map<String, _Meter> _meter = {};
 
   void _remember(String bot, String id, String wire) {
-    final m = _meter.putIfAbsent(bot, _Meter.new);
+    final m = _meterOf(bot);
     m.answered.remove(id);
     if (m.answered.length >= 64) m.answered.remove(m.answered.keys.first);
     m.answered[id] = wire;
@@ -953,7 +974,7 @@ class XprsBots {
       notAnswered++;
       return true;
     }
-    final m = _meter.putIfAbsent(to, _Meter.new);
+    final m = _meterOf(to);
     // Words longer than one packet (6.6): each part is opened and kept until
     // the set is whole, and the bot is handed the message, never a part of
     // one, as a person's wapp is. A part that cannot be opened yet is not
@@ -1039,6 +1060,14 @@ class XprsBots {
     } else if (m.seen.contains(id)) {
       repeats++;
       return true;
+    } else if (m.heard.contains(id)) {
+      // Answered before this start. Whoever handed this copy over still
+      // holds it, so it is told once more that it arrived (9.3), and the
+      // bot is not asked again.
+      repeats++;
+      m.note(id);
+      if (type == 'message') _acknowledge(to, from, id, p);
+      return true;
     }
 
     // 30.2: a bounded number of answers per period, refused out loud.
@@ -1108,9 +1137,16 @@ class XprsBots {
       ],
     };
     delivered++;
-    publish(topic, jsonEncode(row));
+    // Kept once somebody took it. Not a command: it is too old after 300 s
+    // (11.4), and until then answered again from memory.
+    if (publish(topic, jsonEncode(row)) > 0 && type != 'command') {
+      writeHeard(to, m.keep(id));
+    }
     return true;
   }
+
+  _Meter _meterOf(String call) =>
+      _meter.putIfAbsent(call, () => _Meter(readHeard(call)));
 
   void _acknowledge(String bot, String from, String id, XprsPacket source) {
     final d = _scalar[bot];
@@ -1144,6 +1180,21 @@ class XprsBots {
 }
 
 class _Meter {
+  _Meter(Iterable<String> before) : heard = LinkedHashSet.of(before);
+
+  /// What was handed to this bot in this run and before it.
+  final LinkedHashSet<String> heard;
+
+  /// A held copy lives a week (MeshStore), so more than a week of what a
+  /// busy bot is written.
+  static const int heardMax = 1024;
+
+  List<String> keep(String id) {
+    heard.add(id);
+    if (heard.length > heardMax) heard.remove(heard.first);
+    return heard.toList();
+  }
+
   /// Command id to the result last said for it.
   final Map<String, String> answered = {};
 
