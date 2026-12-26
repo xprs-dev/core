@@ -29,11 +29,13 @@
  */
 import '../../profile/device_identity.dart';
 import 'dart:async';
+import 'xprs_line.dart';
 import 'xprs_station_policy.dart';
 import 'dart:math' as math;
 
 
 import '../log_service.dart';
+import '../power_state.dart';
 import '../preferences_service.dart';
 import '../reticulum/rns_service.dart';
 import 'xprs_bots.dart';
@@ -347,6 +349,38 @@ class XprsCatchup {
   /// battery on news no one is awake to read (docs/performance.md 6.5).
   bool get _visible => CoreHost.anyoneLooking();
 
+  /// On battery with nobody looking: asked least, and only of the archives
+  /// this station has. What is said to this person comes down the socket to
+  /// their archive without being asked for (performance.md 8.54).
+  bool get _resting => !_visible && !worksForOthers();
+  bool Function() worksForOthers = () => PowerState.instance.worksForOthers;
+
+  /// The least time between two asks of one archive while [_resting].
+  static const Duration restingEvery = Duration(minutes: 30);
+
+  // ── A look at the network, for a phone with no socket to an archive ────
+  //
+  // On battery no hub is held. Whoever has a socket to their archive is
+  // delivered to on it. Whoever has none (no archive chosen yet, or it
+  // names no address to dial) would hear nothing from afar until the
+  // charger, so a hub is opened for a moment now and then, and all the time
+  // somebody is looking.
+  static const Duration lookEvery = Duration(minutes: 15);
+  static const Duration lookFor = Duration(minutes: 2);
+  int _lookedAtMs = 0;
+  bool Function() archiveSocketUp = () => XprsLineLane.instance.anyConnected;
+
+  void lookIfDue(int now) {
+    if (worksForOthers() || archiveSocketUp()) {
+      _lookedAtMs = now;
+      return;
+    }
+    final every = _visible ? const Duration(minutes: 1) : lookEvery;
+    if (now - _lookedAtMs < every.inMilliseconds) return;
+    _lookedAtMs = now;
+    unawaited(CoreHost.requestHub('look', lookFor));
+  }
+
   /// What this peer will tolerate. Only an always-on archiver's raised budgets
   /// (12.9.4) can serve a fast caller; our own other devices are not metered
   /// at all by the responder, so they count as fast too.
@@ -395,6 +429,7 @@ class XprsCatchup {
   int _floorMsFor(String base, PreferencesService prefs) {
     final peer = _classOf(base, _selfCallsign);
     var floor = XprsCadence.floorFor(peer, visible: _visible).inMilliseconds;
+    if (_resting) floor = math.max(floor, restingEvery.inMilliseconds);
     // The operator's own knob still applies, in the direction that is always
     // safe: xprsCatchupMinutes may make this station poll SLOWER than the
     // section 12.10.1 floor, never faster. Somebody minding their battery can
@@ -692,6 +727,7 @@ class XprsCatchup {
     // fast (docs/performance.md 4.2 -- cheap checks first, and this is one).
     if (now - _lastTickMs < 5000) return;
     _lastTickMs = now;
+    lookIfDue(now);
     if (_ticking || _selfCallsign.isEmpty) return;
     if (now - _identityAtMs >= identityEvery.inMilliseconds) {
       _identityAtMs = now;
@@ -1044,7 +1080,9 @@ class XprsCatchup {
       // tank2, installed minutes earlier on a different network, already
       // resolved X3ARK to an LXMF destination two hops away through a public
       // hub. It could have asked at any moment; it just never knew it should.
-      ...RnsService.instance.announcedCallsigns(prefix: 'X3'),
+      // Not while resting: these are strangers, up to dozens of them.
+      if (!_resting || mine.isEmpty)
+        ...RnsService.instance.announcedCallsigns(prefix: 'X3'),
     ]) {
       final base = _base(c);
       if (base.isEmpty || base == selfBase) continue;
@@ -2086,7 +2124,12 @@ class XprsCatchup {
     }
     if (followed.isEmpty || archivers.isEmpty || _busy(now)) return;
     final followEvery =
-        (_visible ? followEveryVisible : followEveryHidden).inMilliseconds;
+        (_resting
+                ? restingEvery
+                : _visible
+                    ? followEveryVisible
+                    : followEveryHidden)
+            .inMilliseconds;
     final asked = <String>[];
     for (final a in archivers) {
       // One ask out at a time (see [_flight]), and never faster than the

@@ -43,6 +43,7 @@ import 'xprs_presence.dart' show xprsIsEmailDest, xprsIsEmailNotice;
 import 'dart:async';
 
 import '../log_service.dart';
+import '../power_state.dart';
 import 'xprs_copy_ledger.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
@@ -60,6 +61,9 @@ class XprsMailboxCounters {
   static int receiptsToHolders = 0;
   static int sweepDelivered = 0;
   static int sweepSkipped = 0;
+
+  /// Reachable over the internet only, and this phone is on battery.
+  static int sweepWaiting = 0;
   static int asksHandedOver = 0;
   static int asksSuperseded = 0;
   static int receiptsExpired = 0;
@@ -77,6 +81,7 @@ class XprsMailboxCounters {
         'receiptsToHolders': receiptsToHolders,
         'sweepDelivered': sweepDelivered,
         'sweepSkipped': sweepSkipped,
+        'sweepWaiting': sweepWaiting,
         'asksHandedOver': asksHandedOver,
         'asksSuperseded': asksSuperseded,
         'receiptsExpired': receiptsExpired,
@@ -89,6 +94,7 @@ class XprsMailboxCounters {
   static void debugReset() {
     deposited = depositFailed = depositSkipped = depositNoArchiver = 0;
     declared = receiptsToHolders = sweepDelivered = sweepSkipped = 0;
+    sweepWaiting = 0;
     asksHandedOver = asksSuperseded = receiptsExpired = 0;
     depositExtra = depositTheirs = depositWaiting = depositLate = 0;
   }
@@ -744,6 +750,17 @@ class XprsMailbox {
   /// delivered twice within a second.
   bool _sweeping = false;
 
+  /// Does this device carry other people's mail over the internet now
+  /// (PowerState.worksForOthers)?
+  bool Function() worksForOthers = () => PowerState.instance.worksForOthers;
+
+  /// Is [call] here: heard directly on a radio or the LAN, or on a socket
+  /// with this station?
+  bool Function(String call)? here;
+
+  /// Is [call] one of this station's own names?
+  bool Function(String call)? mine;
+
   Future<int> sweepHeld({int max = 8}) async {
     if (_sweeping) return 0;
     _sweeping = true;
@@ -799,6 +816,15 @@ class XprsMailbox {
       }
       if (!(reachable?.call(m.target) ?? false)) {
         XprsMailboxCounters.sweepSkipped++;
+        continue;
+      }
+      // On battery other people's mail is handed to whoever is HERE (heard
+      // on Bluetooth or the LAN, or on a socket), never sent after them over
+      // the internet: that waits for the charger. Our own goes either way.
+      if (!worksForOthers() &&
+          !(mine?.call(hp?['f'] ?? '') ?? false) &&
+          !(here?.call(m.target) ?? false)) {
+        XprsMailboxCounters.sweepWaiting++;
         continue;
       }
       noteAttempt?.call(m.key);
