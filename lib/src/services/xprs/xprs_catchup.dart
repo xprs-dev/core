@@ -1370,20 +1370,21 @@ class XprsCatchup {
     _lastSweepSeen = fresh.length;
   }
 
-  // ── The statuses said before they were asked for ──────────────────────────
+  // ── The statuses and likes said before they were asked for ────────────────
   //
-  // The conversation ask names `status` since 2026-12-25, but the mark of
-  // every archive had passed the ones it never brought. So each of the first
-  // few always-on archives that answer is asked once for a month of them: a
-  // few pages, statuses alone, continued like any 206 chain (12.10.2). Asked
-  // of more than one because a small station answers too, holding only its
-  // own. What was asked is kept with the marks, under `status@<archive>`.
+  // The conversation ask names `status` since 2026-12-25 and `reaction` since
+  // the day after, but the mark of every archive had passed the ones it never
+  // brought. So each of the first few always-on archives that answer is asked
+  // once for a month of them: a few pages, those two alone, continued like any
+  // 206 chain (12.10.2). Asked of more than one because a small station
+  // answers too, holding only its own. What was asked is kept with the marks,
+  // under `posts@<archive>` (`status@` was the same look back without likes).
   // A deliberate fetch (12.10.1 step 4): once per archive, its own mark,
   // after the poll, bounded in time and in records. The bound is in pages
   // because a replayed row carries `via:` and is not counted (11.2.1).
   static const int statusBackArchives = 3;
   static const int statusBackPages = 25;
-  static String _statusMarkKey(String archiver) => 'status@$archiver';
+  static String _statusMarkKey(String archiver) => 'posts@$archiver';
   ({String archive, _Window window})? _statusBack;
   Set<String> _alwaysOn = const {};
 
@@ -1392,7 +1393,7 @@ class XprsCatchup {
   void _wantStatuses(String archive, PreferencesService prefs) {
     if (_statusBack != null || !_alwaysOn.contains(archive)) return;
     final asked =
-        prefs.xprsCatchupMarks.keys.where((k) => k.startsWith('status@'));
+        prefs.xprsCatchupMarks.keys.where((k) => k.startsWith('posts@'));
     if (asked.length >= statusBackArchives ||
         asked.contains(_statusMarkKey(archive))) {
       return;
@@ -1624,13 +1625,15 @@ class XprsCatchup {
     // And `status`: a post is read later by whoever was away (16). Not asked
     // for, the Status feed of a phone held only what was said while it
     // listened, whatever its archives had (2026-12-25).
+    // And `reaction`: a like given while a phone was away belongs to the post
+    // it names (7.5), and nothing else ever brings it.
     // And `file`, between archivers: the records of which files each holds
     // (12.9.2), for the ones a hand-on (12.9.8) missed.
     final kinds = w.statuses
-        ? 'status'
+        ? 'status,reaction'
         : (PreferencesService.instanceSync?.xprsPublicArchiver ?? false)
-            ? 'message,moderate,status,mailbox,file'
-            : 'message,moderate,status';
+            ? 'message,moderate,status,reaction,mailbox,file'
+            : 'message,moderate,status,reaction';
     final p = XprsPacket.of({
       't': 'command',
       'f': self,
@@ -1782,6 +1785,11 @@ class XprsCatchup {
     if (sec > _markFor(st, prefs)) _setMark(st, sec, prefs);
   }
 
+  /// What the conversation ask brings, as a reader sees it.
+  static const Set<String> _talkTypes = {
+    'message', 'moderate', 'status', 'reaction',
+  };
+
   /// How old a packet must be to count as HISTORY rather than live traffic.
   static const Duration _replayAge = Duration(minutes: 1);
 
@@ -1813,8 +1821,8 @@ class XprsCatchup {
     final w = f.window;
     if (w != null) {
       final asked = w.statuses
-          ? p.type == 'status'
-          : p.type == 'message' || p.type == 'moderate' || p.type == 'status';
+          ? p.type == 'status' || p.type == 'reaction'
+          : _talkTypes.contains(p.type);
       if (!asked || p.has('via')) return;
       final top = w.untilMs ?? (w.endMs + 1000);
       if (ts < w.sinceMs - 1000 || ts >= top) return;
@@ -2474,8 +2482,8 @@ class _Window {
   _Window(this.sinceMs,
       {required this.endMs, this.untilMs, this.statuses = false});
 
-  /// The one look back for statuses ([XprsCatchup._statusBack]): asks for
-  /// them alone, and moves no conversation mark.
+  /// The one look back for statuses and likes ([XprsCatchup._statusBack]):
+  /// asks for those alone, and moves no conversation mark.
   final bool statuses;
 
   /// Pages of it answered so far.

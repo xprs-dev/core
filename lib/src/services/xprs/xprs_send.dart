@@ -284,7 +284,7 @@ class XprsSend {
     // bytes are gated.
     final lift = xprsLiftFile(text);
     head = xprsLiftOntoHead(head, lift);
-    final body = lift.found ? lift.text : text;
+    final body = lift.text;
 
     // A closed group (26): its words are sealed to the group's READING key
     // (xprs_group_read), never in the clear and never to the group's own key,
@@ -893,7 +893,7 @@ class XprsSend {
     final lift = xprsLiftFile(text);
     head = xprsLiftOntoHead(head, lift);
     final built = xprsBuildDirect(
-        head: head, text: lift.found ? lift.text : text, private: false,
+        head: head, text: lift.text, private: false,
         signingKey: _as?.key);
     if (!built.ok) {
       refused++;

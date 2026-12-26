@@ -31,6 +31,7 @@ import 'package:reticulum/reticulum.dart';
 
 import '../log_service.dart';
 import '../people/xprs_people.dart';
+import 'xprs_file_lift.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
 
@@ -511,23 +512,14 @@ class XprsLxmfBridge {
   /// a line break U+2028, no other control character, the spaces around a
   /// break dropped. A title leads, as its own paragraph.
   static String _words(String title, String content) {
-    String clean(String s) => s
-        .replaceAll('\r\n', '\n')
-        .replaceAll('\r', '\n')
-        .replaceAll(RegExp(r'\n{2,}'), '\u2029')
-        .replaceAll('\n', '\u2028')
-        .replaceAll(RegExp(r'[\x00-\x08\x0b-\x1f\x7f\t]'), ' ')
-        .replaceAllMapped(RegExp(' *([\u2028\u2029]) *'), (m) => m[1]!)
-        .trim();
-    final t = clean(title), c = clean(content);
+    final t = xprsWireLines(title), c = xprsWireLines(content);
     if (t.isEmpty) return c;
     if (c.isEmpty) return t;
     return '$t\u2029$c';
   }
 
   /// `m:` back to LXMF text.
-  static String _lines(String m) =>
-      m.replaceAll('\u2029', '\n\n').replaceAll('\u2028', '\n');
+  static String _lines(String m) => xprsTypedLines(m);
 
   static String _iso(double ts) {
     final t = DateTime.fromMillisecondsSinceEpoch((ts * 1000).round(),

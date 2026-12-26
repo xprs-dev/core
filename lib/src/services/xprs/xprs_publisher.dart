@@ -1578,7 +1578,7 @@ class XprsPublisher {
         mood: mood, scope: scope, replyTo: replyTo, editOf: editOf);
     if (withdraw) head = head.with_('remove', 'status');
     final built =
-        _compose(head, lift.found ? lift.text : body, signingKey: signingKey);
+        _compose(head, lift.text, signingKey: signingKey);
     if (built.wires.isEmpty || built.whole == null) {
       return (wires: const [], id: '', lift: lift);
     }
@@ -1625,7 +1625,7 @@ class XprsPublisher {
     final lift = xprsLiftFile(body);
     final head = _statusHead(call.isEmpty ? 'X1AAAA' : call, '2026-01-01_00:00:00', lift,
         replyTo: replyTo, editOf: editOf);
-    final words = lift.found ? lift.text : body;
+    final words = lift.text;
     final p = words.isEmpty ? head : head.with_('m', words);
     final sig = nostrSigned ? _nostrSigChars : _sigChars;
     // What is left for words: with none yet, the ` m:` the first one brings

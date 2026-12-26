@@ -82,11 +82,33 @@ String? xprsFileName(String? raw) {
   return n;
 }
 
-/// Take the first `file:` token out of [text] and describe it.
-XprsFileLift xprsLiftFile(String text) {
+/// Text as a person typed it, as `m:` carries it (XPRS.md 4.11 "Lines"): a
+/// line break is U+2028, an empty line U+2029, any other control character a
+/// space, and the spaces around a break dropped. A packet is one line, so a
+/// newline left in it ends it at the first station that reads lines: a status
+/// of two lines reached the archives as its first one, without its signature
+/// (2026-12-23). [xprsTypedLines] is the way back.
+String xprsWireLines(String text) => text
+    .replaceAll('\r\n', '\n')
+    .replaceAll('\r', '\n')
+    .replaceAll(RegExp(r'[ \t]*\n[ \t]*'), '\n')
+    .replaceAll(RegExp(r'\n{2,}'), '\u2029')
+    .replaceAll('\n', '\u2028')
+    .replaceAll(RegExp(r'[\x00-\x1f\x7f]'), ' ')
+    .replaceAllMapped(RegExp(' *([\u2028\u2029]) *'), (m) => m[1]!)
+    .trim();
+
+/// `m:` with its breaks as newlines, for a reader or an editor.
+String xprsTypedLines(String m) =>
+    m.replaceAll('\u2029', '\n\n').replaceAll('\u2028', '\n');
+
+/// Take the first `file:` token out of [typed] and describe it. Everything
+/// said passes through here, so the words come out as `m:` carries them.
+XprsFileLift xprsLiftFile(String typed) {
+  final text = xprsWireLines(typed);
   final refs = MediaRef.findAll(text);
   if (refs.isEmpty) {
-    return XprsFileLift(text: text.trim());
+    return XprsFileLift(text: text);
   }
   final ref = refs.first;
   final rest = text
@@ -94,8 +116,8 @@ XprsFileLift xprsLiftFile(String text) {
       .replaceAll(_szRe, '') // the old in-body size hint; `size:` replaces it
       // Spaces left where the token was close up; the line breaks the
       // person wrote (4.11) stay, as in a message with no file.
-      .replaceAll(RegExp(r'[^\S\n\u2028\u2029]+'), ' ')
-      .replaceAllMapped(RegExp(r' *([\n\u2028\u2029]) *'), (m) => m[1]!)
+      .replaceAll(RegExp(r'[^\S\u2028\u2029]+'), ' ')
+      .replaceAllMapped(RegExp(r' *([\u2028\u2029]) *'), (m) => m[1]!)
       .trim();
   final m = XprsFileLift.meta?.call(ref.sha256);
   final self = '${ref.sha256}.${ref.ext}';
@@ -131,7 +153,9 @@ XprsPacket xprsLiftFileOnPacket(XprsPacket p) {
   final body = p['m'] ?? '';
   if (body.isEmpty) return p;
   final lift = xprsLiftFile(body);
-  if (!lift.found) return p;
+  if (!lift.found) {
+    return lift.text == body || p.has('sig') ? p : p.with_('m', lift.text);
+  }
 
   var out = p.with_('file', lift.file!);
   out = lift.text.isEmpty ? out.without(const {'m'}) : out.with_('m', lift.text);

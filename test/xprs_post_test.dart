@@ -6,6 +6,7 @@
  * message by every other reader.
  */
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/xprs/xprs_file_lift.dart';
 import 'package:xprs_core/src/services/xprs/xprs_key_wait.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
@@ -90,6 +91,27 @@ void main() {
       expect(s.post(kind: 'status', text: 'hi', replyTo: 'nope').code, 0);
       expect(s.post(kind: 'status', text: 'hi', editOf: 'nope').code, 0);
       expect(s.post(kind: 'status', withdraw: 'nope').code, 0);
+    });
+
+    // 2026-12-23: a status of two lines went out with the newline in it.
+    // Stations hand packets on one to a line, so every archive kept the first
+    // sentence alone, without the signature that followed the second.
+    test('a line break travels as U+2028: the packet stays one line', () {
+      final key = BigInt.parse('1f' * 32, radix: 16);
+      for (final (typed, wire) in [
+        ('SSH is coming.\nType ssh to enter', 'SSH is coming.\u2028Type ssh to enter'),
+        ('one \r\n two\n\n\nthree\tx', 'one\u2028two\u2029three x'),
+      ]) {
+        final w = XprsPublisher.instance
+            .debugStatusWires('X1WATT', typed, signingKey: key).single;
+        expect(w, isNot(matches(RegExp(r'[\x00-\x1f]'))));
+        final p = XprsPacket.parse(w)!;
+        expect(p['m'], wire);
+        expect(p.has('sig'), isTrue);
+      }
+      expect(xprsTypedLines('one\u2028two\u2029three'), 'one\ntwo\n\nthree');
+      // Words already in wire form pass unchanged.
+      expect(xprsWireLines('a\u2028\u2028b\u2029c'), 'a\u2028\u2028b\u2029c');
     });
 
     test('a repost is a reaction word, and nothing else is', () {
