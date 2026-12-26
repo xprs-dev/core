@@ -76,6 +76,12 @@ class StationVisits {
     });
   }
 
+  /// The visit to [call] made for [who], somebody logged in on this station:
+  /// the link is the station's, proven once, and the session on it is theirs.
+  /// What they may read there is decided by who they are, not by who we are.
+  Future<StationVisit?> toAs(String call, StationVisitor who) async =>
+      (await to(call))?.as(who);
+
   /// How many addresses of one callsign a visit tries when the device at
   /// each proves to be another station.
   static const int otherTries = 3;

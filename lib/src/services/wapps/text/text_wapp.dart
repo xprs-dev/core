@@ -40,9 +40,12 @@ abstract class TextWapp {
 /// A wapp a host offers in its terminal, opened when somebody goes in.
 class TextWappOffer {
   const TextWappOffer(this.name, this.info, this.open,
-      {this.commands = const {}, this.enter = '', this.forms = const {}, this.short = const {}});
+      {this.email = false, this.commands = const {}, this.enter = '', this.forms = const {}, this.short = const {}});
   final String name;
   final String info;
+
+  /// It reads the e-mail of the person (the permission `email.read`).
+  final bool email;
   final Future<TextWapp> Function() open;
 
   /// Its commands that need no room, with a line of help each. They work in

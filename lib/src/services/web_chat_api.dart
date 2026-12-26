@@ -45,6 +45,7 @@
  * Pure over its callbacks (no sockets, no singletons) so every rule is tested
  * without a phone; ShareAppService is the socket half.
  */
+import 'bridges/email/xprs_email_bridge.dart';
 import 'xprs/xprs_presence.dart' show xprsKindOf;
 import 'dart:async';
 import 'dart:convert';
@@ -278,6 +279,15 @@ class WebChatApi {
   /// a signed `t:mailbox hold:` posted through `/api/xprs/send`.
   final String? Function(String call)? offerMailbox;
 
+  /// What this station holds that was said to [call] or by them to one other
+  /// callsign or address, newest first; null: taken out of [publicRows].
+  final List<Map<String, dynamic>> Function(
+      {required String call, int? sinceMs, int? untilMs, required int limit})? mailRows;
+
+  /// A visitor said something and it was taken: the packet, or the parts of
+  /// it. The host hands copies to the archives they chose (XprsPersonCopies).
+  final void Function(List<String> wires, {required String peer})? onSaid;
+
   /// How many packets this station holds for a callsign and would hand over
   /// (9.12.3's `q:mail`): the session reply's `mail`.
   final int Function(String call)? mailFor;
@@ -467,6 +477,8 @@ class WebChatApi {
     this.keepersOf,
     this.offerMailbox,
     this.mailFor,
+    this.mailRows,
+    this.onSaid,
   })  : now = now ?? DateTime.now,
         // `self` is the node's own owner through its own API
         // (StationHost.own): at home by definition, whatever the host's rule.
@@ -964,6 +976,10 @@ class WebChatApi {
           if (where.dial != null) 'dial': where.dial,
         },
       'features': <String, bool>{},
+      // The e-mail this station takes and sends for people (XPRS.md 9.11.5),
+      // so somebody whose archive it is writes from another station through it.
+      if (XprsEmailBridge.here?.call() case final m?)
+        'email': {'domain': m.domain, 'gateway': m.gateway, 'key': m.key, 'sends': m.sends},
       // Files by reference (GET/POST /api/xprs/file/<ref>).
       if (fileStore != null)
         'file': {'get': true, 'put': true, 'max': fileMax},
@@ -1097,7 +1113,23 @@ class WebChatApi {
     final limit =
         (int.tryParse(q['limit'] ?? '') ?? defaultLimit).clamp(1, maxLimit);
     final mark = cursor?.call();
+    // Both ways, for somebody reading their conversations from elsewhere:
+    // asked for by name, because a page that asks for its mail draws every
+    // row as received.
+    final both = q['both'] == '1';
+    final kept = mailRows;
     final rows = _filedSince(q, [
+      // Their mail by itself. Taken out of the newest rows of everything, it
+      // was gone from the answer of a busy archive after a few dozen lines of
+      // public talk.
+      if (kept != null)
+        for (final r in kept(
+            call: _base(call),
+            sinceMs: _when(q['since']),
+            untilMs: _when(q['until']),
+            limit: limit))
+          if (both || _base('${r['to'] ?? ''}') == _base(call)) r,
+      if (kept == null)
       for (final r in publicRows(
         sinceMs: _when(q['since']),
         untilMs: _when(q['until']),
@@ -1112,6 +1144,7 @@ class WebChatApi {
       'count': rows.length,
       'held': held(readable.toList()),
       'time': 'synced',
+      if (both && kept != null) 'both': true,
       if (mark != null) 'cursor': mark,
       'rows': rows,
     });
@@ -1744,6 +1777,7 @@ class WebChatApi {
         XprsArchive.instance.purgePublic(p['r']!.trim().toLowerCase());
       }
       airVerbatim?.call(w);
+      onSaid?.call([w], peer: peer);
       return WebChatReply(200, {'ok': true, 'id': _idOf(p), 'wire': w});
     }
     if (p.type == 'moderate') {
@@ -1777,6 +1811,7 @@ class WebChatApi {
           receive(w);
         }
         airVerbatim?.call(w);
+        onSaid?.call([w], peer: peer);
         return WebChatReply(200, {'ok': true, 'id': id, 'wire': w});
       }
       final foreign = t.startsWith('X5') && t != _station && _hostedRoom(t) == null;
@@ -1794,6 +1829,7 @@ class WebChatApi {
         receive(w);
       }
       airVerbatim?.call(w);
+      onSaid?.call([w], peer: peer);
       return WebChatReply(200, {'ok': true, 'id': _idOf(p), 'wire': w});
     }
     // A hosted room decides what it takes (a forum room takes posts too,
@@ -1897,6 +1933,7 @@ class WebChatApi {
       // rule; a whole signed packet goes out once, now.
       if (parts == null && !lx) airVerbatim?.call(w);
     }
+    onSaid?.call(parts ?? [p.encode()], peer: peer);
     if (lx) {
       unawaited(XprsLxmfBridge.instance
           .sendPacket(p['d']!.trim().toUpperCase(), judged, _idOf(judged)));
@@ -3505,6 +3542,40 @@ bool isPrivateAddress(String address) {
   if (first == null) return false;
   return (first & 0xfe00) == 0xfc00 || // fc00::/7 unique local
       (first & 0xffc0) == 0xfe80; // fe80::/10 link-local
+}
+
+/// The archive-backed [WebChatApi.mailRows]: what is kept that was said to
+/// [call] by one other, or by them to one other. A group's talk is not mail,
+/// and neither are the asks between stations.
+List<Map<String, dynamic>> archiveMailRows(
+    {required String call, int? sinceMs, int? untilMs, required int limit}) {
+  final a = XprsArchive.instance;
+  a.flushBeforeRead();
+  const types = ['message', 'reaction', 'file'];
+  bool one(Map<String, dynamic> r) {
+    final to = '${r['to'] ?? ''}'.trim();
+    return to.isNotEmpty && !to.startsWith('X5') && !to.startsWith('X6') &&
+        !xprsIsOpenGroupName(to);
+  }
+
+  final rows = <Object?, Map<String, dynamic>>{
+    for (final r in [
+      ...a.query(sinceMs: sinceMs, untilMs: untilMs, types: types, to: [call], limit: limit),
+      // Half of what somebody says is in rooms: read on until there is enough.
+      ...a
+          .query(
+              sinceMs: sinceMs,
+              untilMs: untilMs,
+              types: types,
+              from: call,
+              limit: (limit * 4).clamp(1, 1000))
+          .where(one)
+          .take(limit),
+    ])
+      r['id']: r,
+  }.values.toList()
+    ..sort((x, y) => (y['ts'] as int).compareTo(x['ts'] as int));
+  return rows.length > limit ? rows.sublist(0, limit) : rows;
 }
 
 /// The archive-backed [WebChatApi.publicRows]: undirected rows of [types]

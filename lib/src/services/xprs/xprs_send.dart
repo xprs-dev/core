@@ -121,7 +121,12 @@ class XprsSendOutcome {
 /// key, and handed to [air] instead of to the publisher: the owner's outbox,
 /// held messages, bridges and shared files are not theirs.
 class XprsAuthor {
-  const XprsAuthor({required this.call, required this.key, required this.air});
+  const XprsAuthor(
+      {required this.call, required this.key, required this.air, this.mail});
+
+  /// Words to an e-mail address, as their mail (XprsEmailSender.sendAs): false
+  /// when it cannot go. Null: this author writes no mail.
+  final bool Function(String to, String text, String replyTo, String id)? mail;
   final String call;
   final BigInt key;
   final void Function(List<String> wires) air;
@@ -247,6 +252,15 @@ class XprsSend {
     }
     if (_as == null) {
       XprsSelf.instance.noteOutbound(dest, self);
+    } else if (mail && _as!.mail != null) {
+      final id = xprsIdentifier(head.with_('m', text));
+      if (original.isNotEmpty || !_as!.mail!(dest, text, replyTo.trim(), id)) {
+        refused++;
+        return const XprsSendOutcome(
+            form: '', id: '', parts: 0, refusal: XprsSealRefusal.noRecipientKey);
+      }
+      sent++;
+      return XprsSendOutcome(form: 'x', id: id, parts: 1);
     } else if (xprsKindOf(dest) == XprsKind.foreign) {
       // Another network is reached over the owner's own account there.
       refused++;

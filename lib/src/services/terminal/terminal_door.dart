@@ -221,10 +221,11 @@ class TerminalDoor {
             return s.close(1);
           }
           await maker.claim(k);
+          XprsPerson.noteMade(opened!);
           wait.stop();
           // Off the screen, and off what can be scrolled back to.
           s.writeText('\x1b[2J\x1b[3J\x1b[H');
-          final sh = _shell(s, opened!, input: false);
+          final sh = _shell(s, opened!, input: false, isNew: true);
           sub.onData(sh.line.feed);
         } finally {
           busy = false;
@@ -248,10 +249,13 @@ class TerminalDoor {
       station: place());
 
   TermShell _shell(TextSession s, String user,
-      {String? command, bool input = true}) {
+      {String? command, bool input = true, bool isNew = false}) {
     var ended = false;
-    final home = XprsHome(XprsPerson(user, keys.scalarFor(user)!), wapps,
-        shelf: shelf(user));
+    final me = XprsPerson(user, keys.scalarFor(user)!);
+    // An identity made here has no archive yet, and one that names none is
+    // found by nobody who was not listening (XPRS.md 12.8.3, step zero).
+    if (isNew) unawaited(me.keepAt(host().toUpperCase()));
+    final home = XprsHome(me, wapps, shelf: shelf(user));
     // Somebody at a terminal is a visitor; one command from a script is not.
     final visit = command == null ? TerminalStats.instance.enter(user) : null;
     void end([int status = 0]) {

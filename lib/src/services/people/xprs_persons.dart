@@ -9,8 +9,12 @@
  * door (WebChatApi `/api/xprs/send`), which checks the signature, the rooms,
  * the moderation and the pace, and refuses to let anybody speak as the station.
  *
+ * This station is only where they sit. Their mail is read from the archives they
+ * declared as well as from this one, and what they do goes to those archives
+ * ([XprsPersonArchives], XprsPersonCopies).
+ *
  * Their private words are opened in memory for them alone. Nothing of theirs
- * is written to disk here, and nothing enters the message topics of the wapps
+ * is written to disk here in the clear, and nothing enters the message topics of the wapps
  * of this device: mail for its owner would count as delivered when a stranger
  * is the only one listening.
  */
@@ -21,13 +25,20 @@ import 'dart:typed_data';
 import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart' show MediaRef, NostrCrypto;
 
+import '../../platform/key_value_store.dart';
+import '../bridges/email/xprs_email_bridge.dart';
+import '../bridges/email/xprs_email_reader.dart';
+import '../bridges/email/xprs_email_sender.dart';
 import '../linkcards/xprs_card_line.dart';
 import '../log_service.dart';
+import '../preferences_service.dart';
 import '../receive/wapp_delivery.dart';
+import '../station/station_api.dart';
 import '../station/station_host.dart';
 import '../web_chat_api.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_body.dart';
+import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_group_index.dart' show xprsIsOpenGroupName;
 import '../xprs/xprs_group_read.dart';
 import '../xprs/xprs_groups.dart';
@@ -40,11 +51,13 @@ import '../xprs/xprs_send.dart';
 import '../xprs/xprs_sig.dart';
 import '../xprs/xprs_vocab.dart';
 import '../xprs/xprs_wapp_answers.dart';
+import 'xprs_person_archives.dart';
 
 class XprsPerson {
   XprsPerson(this.call, this.key,
-      {this.api, this.onNotice, int Function()? nowMs})
-      : pubHex = NostrCrypto.derivePublicKey(key.toRadixString(16).padLeft(64, '0')),
+      {this.api, this.onNotice, int Function()? nowMs, XprsPersonArchives? archives})
+      : _archives = archives,
+        pubHex = NostrCrypto.derivePublicKey(key.toRadixString(16).padLeft(64, '0')),
         _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   final String call;
@@ -66,19 +79,239 @@ class XprsPerson {
       _ears[who] = (topics, fn);
   void unlisten(Object who) => _ears.remove(who);
 
-  bool _heard(String topic) => _ears.values.any((e) => e.$1.contains(topic));
+  // ---- their archives ----
 
-  /// While mail is read back: the wapp it is read for.
-  Object? _only;
+  XprsPersonArchives? _archives;
+  XprsPersonArchives get archives => _archives ??= XprsPersonArchives(
+      call,
+      StationVisitor(
+          call: call,
+          identityWire: () =>
+              XprsPublisher.instance.identityWire(call, npub, key: key),
+          sign: (w) {
+            final p = XprsPacket.parse(w);
+            return p == null ? null : xprsSign(p, key).encode();
+          }),
+      mailGateway: () => account.gateway);
 
-  void _tell(String topic, Map<String, dynamic> row) {
-    for (final e in _ears.entries.toList()) {
-      if (_only != null && !identical(e.key, _only)) continue;
-      if (e.value.$1.contains(topic)) e.value.$2(topic, row);
+  /// So many messages came from [archive], that this station did not have.
+  void Function(String archive, int messages)? onArchive;
+
+  /// They are in: what their archives hold is fetched, while they go on.
+  Future<void> begin() async {
+    _cameMs;
+    await announce();
+    if (_gone) return;
+    await _readHere();
+    await fromArchives();
+    if (_gone || archives.all.isEmpty) return;
+    // What comes in while they are here is told to the archives, not to us.
+    _again = Timer.periodic(whileHere, (_) => check());
+  }
+
+  /// How often the archives are asked while the person is here: the pace of a
+  /// phone somebody is looking at (architecture.md 4).
+  static const Duration whileHere = Duration(minutes: 2);
+  Timer? _again;
+  late final int _cameMs = _nowMs();
+
+  bool _gone = false;
+  bool get gone => _gone;
+
+  /// They left: what was opened for them is forgotten.
+  void end() {
+    _gone = true;
+    _again?.cancel();
+    final r = _reader;
+    if (r != null) XprsEmailSender.instance.unlisten(call, _emailMoved);
+    _reader = null;
+    _mail.clear();
+    _unopened.clear();
+    _ears.clear();
+  }
+
+  int _archivesAtMs = 0;
+  Future<void>? _fetching;
+
+  /// What their archives hold and this station does not, handed to the wapps
+  /// they have open. [sinceMs]: only newer.
+  Future<void> fromArchives({int? sinceMs}) =>
+      _fetching ??= _fromArchives(sinceMs).whenComplete(() {
+        _fetching = null;
+      });
+
+  Future<void> _fromArchives(int? sinceMs) async {
+    _archivesAtMs = _nowMs();
+    final first = sinceMs == null, came = _cameMs;
+    final work = <Future<void>>[];
+    await archives.read((archive, rows) {
+      work.add(() async {
+        var n = 0;
+        for (final r in rows) {
+          if (_gone) return;
+          final p = XprsPacket.parse('${r['wire'] ?? ''}');
+          if (p == null || !_raw(p)) continue;
+          final before = _mail.length;
+          // Said since they came: news, like what is heard here.
+          final news = !first && (xprsParseTs(p['ts']) ?? 0) > came - 60000;
+          hear(p, bearer: 'internet', replay: !news, from_: archive);
+          if (_mail.length > before) n++;
+          await Future<void>(() {});
+        }
+        if (n > 0 && first && !_gone) onArchive?.call(archive, n);
+      }());
+    }, sinceMs: sinceMs);
+    await Future.wait(work);
+  }
+
+  /// How often a person who opens their mail again makes the archives work.
+  static const Duration askAgain = Duration(seconds: 15);
+
+  /// Somebody is looking at their mail: what is new is asked for.
+  void check() {
+    if (_gone || _nowMs() - _archivesAtMs < askAgain.inMilliseconds) return;
+    // A little further back than the last time: a mail may take a moment to
+    // be filed where it arrives.
+    unawaited(fromArchives(
+        sinceMs: _archivesAtMs - const Duration(minutes: 10).inMilliseconds));
+  }
+
+  /// Names [archive] as where their words and their mail are kept (9.12): for
+  /// somebody whose identity was made here and has none yet.
+  Future<bool> keepAt(String archive) async {
+    final p = xprsSign(
+        XprsPacket.of({'t': 'mailbox', 'f': call, 'ts': xprsNowTs(), 'hold': archive}),
+        key);
+    return p.fits && await _air([p.encode()]);
+  }
+
+  // ---- their e-mail (app/docs/plan-email.md) ----
+
+  /// Their address at the archive of theirs that is an e-mail gateway. This
+  /// station comes first when it is one and they declared it, and stands in
+  /// when no archive of theirs is.
+  XprsEmailAccount get account => XprsEmailBridge.instance.accountOf(call, key,
+      at: XprsEmailBridge.here != null &&
+              archives.copies.holdersOf(call).any(archives.copies.isHere)
+          ? null
+          : _archives?.emailGateway);
+
+  /// Identities made on this station, and when. One costs nothing to make, so
+  /// for [newFor] it writes e-mail only inside the domain: whoever makes them
+  /// to mail strangers in bulk is not let out (the owner, 2026-12-26).
+  static const Duration newFor = Duration(days: 3);
+  static const String _madeKey = 'terminal.made';
+  static KeyValueStore? Function() store = () => PreferencesService.instanceSync?.store;
+  static Map<String, dynamic> _made() {
+    try {
+      return jsonDecode(store()?.getString(_madeKey) ?? '{}') as Map<String, dynamic>;
+    } catch (_) {
+      return {};
     }
   }
 
-  /// Somebody wrote to them while no wapp here shows it.
+  /// [call] was made here now.
+  static void noteMade(String call, {int? nowMs}) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final m = _made()..removeWhere((_, t) => now - (t as num) > newFor.inMilliseconds);
+    m[call] = now;
+    unawaited(store()?.setString(_madeKey, jsonEncode(m)));
+  }
+
+  /// Until when this person writes only inside the domain, or null.
+  DateTime? get newUntil {
+    final t = _made()[call];
+    if (t is! num || _nowMs() - t >= newFor.inMilliseconds) return null;
+    return DateTime.fromMillisecondsSinceEpoch(t.toInt() + newFor.inMilliseconds);
+  }
+
+  bool _sendMail(String to, String text, String re, String id) {
+    final a = account, until = newUntil;
+    if (until != null && !to.toLowerCase().endsWith('@${a.domain}')) {
+      String two(int n) => '$n'.padLeft(2, '0');
+      onNotice?.call('A new identity can write to addresses outside ${a.domain} '
+          'from ${until.year}-${two(until.month)}-${two(until.day)} '
+          '${two(until.hour)}:${two(until.minute)}.');
+      return false;
+    }
+    return XprsEmailSender.instance
+        .sendAs(a, to, text, re, id, air: (w) => unawaited(_air([w])));
+  }
+
+  XprsEmailReader? _reader;
+  XprsEmailReader get reader {
+    final have = _reader;
+    if (have != null) return have;
+    XprsEmailSender.instance.listen(call, _emailMoved);
+    return _reader = XprsEmailReader.of(key,
+        changed: _emailMoved,
+        from: (ref, put, {required from, required max}) =>
+            archives.file(ref, put, from: from, max: max));
+  }
+
+  void _emailMoved() => _tell('core.email', const {});
+
+  /// What `hal_email` answers this person: a number, or what is written as
+  /// JSON (the app's own verb, wapp_engine.dart, is the reference).
+  Object? email(Map<String, dynamic> req) {
+    String s(String k) => '${req[k] ?? ''}';
+    final size = int.tryParse(s('size'));
+    final a = account;
+    final sender = XprsEmailSender.instance;
+    switch (s('op')) {
+      case 'state':
+        return {
+          'enabled': true,
+          'receive': true,
+          'send': true,
+          'domain': a.domain,
+          'gateway': a.gateway,
+          'address': a.address,
+          'may_send': a.maySend,
+          'status': {'reachable': a.gatewayKey != null, 'receives': true,
+            'sends': a.sendsOut ? 'on' : 'off', 'checked': _nowMs()},
+        };
+      case 'check':
+        check();
+        return 0;
+      case 'open':
+        reader.open(s('file'), gateway: s('gateway'), size: size, auto: req['auto'] == true);
+        return 0;
+      case 'mail':
+        return reader.mail(s('file'));
+      case 'attachment':
+        reader.openAttachment(
+            file: s('file'),
+            sha256: s('sha256'),
+            name: s('name'),
+            gateway: s('gateway'),
+            size: size,
+            type: s('type'));
+        return 0;
+      case 'attachment_state':
+        return reader.attachment(s('file'));
+      case 'sending':
+        reader; // from now on they are told
+        final st = sender.standing(by: call, gateway: a.gateway);
+        sender.clearSent(by: call);
+        return st;
+      case 'unsent':
+        final u = sender.unsentOf(call);
+        sender.clearUnsent(by: call);
+        return u;
+    }
+    return -1;
+  }
+
+  bool _heard(String topic) => _ears.values.any((e) => e.$1.contains(topic));
+
+  void _tell(String topic, Map<String, dynamic> row) {
+    for (final (topics, fn) in _ears.values.toList()) {
+      if (topics.contains(topic)) fn(topic, row);
+    }
+  }
+
+  /// Somebody wrote to them while no wapp here shows it. An address: by e-mail.
   void Function(String from)? onMail;
   final Set<String> _told = {};
 
@@ -163,7 +396,11 @@ class XprsPerson {
         private: (want & 1) != 0,
         joinRequest: (want & 4) != 0,
         kind: f('kind').trim().toLowerCase(),
-        as: XprsAuthor(call: call, key: key, air: (w) => unawaited(_air(w))));
+        as: XprsAuthor(
+            call: call,
+            key: key,
+            air: (w) => unawaited(_air(w)),
+            mail: _sendMail));
     if (r.ok && words) {
       final now = _nowMs();
       _said.removeWhere((_, t) => now - t > pace.inMilliseconds);
@@ -208,6 +445,10 @@ class XprsPerson {
   /// State the name and the line about them, signed, for everybody. The
   /// picture, set on a phone, stays.
   Future<bool> setProfile({String? nick, String? about}) async {
+    // One statement holds the name, the line and the picture. What this
+    // station never heard would be taken from them by the new one, so their
+    // archives are asked first.
+    await archives.known();
     final d = XprsProfiles.instance.decorationFor(call);
     final wires = XprsPublisher.composeDecoration(
         call: call,
@@ -257,6 +498,12 @@ class XprsPerson {
     for (final g in q.to ?? const <String>[]) {
       if (g.startsWith('X5') || xprsIsOpenGroupName(g)) _api?.onGroupRead?.call(g);
     }
+    // Somebody's words may be in other archives than this one: opening them
+    // here is the cue to fetch them, as in the app (XprsFetch).
+    final about = q.about;
+    if (about.isNotEmpty) {
+      XprsFetch.instance.requestStation(about, reason: 'terminal');
+    }
     return _readable(q);
   }
 
@@ -291,11 +538,24 @@ class XprsPerson {
   final XprsPartTable _parts = XprsPartTable();
 
   /// [p], heard now or ([replay]) read back: handed on when it is theirs.
-  void hear(XprsPacket p, {required String bearer, bool replay = false}) {
-    if (!_shown.contains(p.type) || !mayRead(p)) return;
-    final from = NostrCrypto.bareCallsign(p['f'] ?? '').toUpperCase();
-    final to = NostrCrypto.bareCallsign(p['d'] ?? '').toUpperCase();
+  void hear(XprsPacket p,
+      {required String bearer, bool replay = false, String from_ = ''}) {
+    if (_gone || !_shown.contains(p.type) || !mayRead(p)) return;
+    // An e-mail address is written as it is; a callsign in capitals.
+    String name(String? c) => (c ?? '').contains('@')
+        ? c!.trim().toLowerCase()
+        : NostrCrypto.bareCallsign(c ?? '').toUpperCase();
+    final from = name(p['f']);
+    final to = name(p['d']);
     final mine = from == call;
+    // E-mail is sealed between the person and the gateway: the address at the
+    // other end has no key (XPRS.md 9.11.5).
+    final byMail = from.contains('@') || to.contains('@');
+    final gateway = !byMail
+        ? ''
+        : mine
+            ? (p['relay'] ?? '').split(',').first.trim().toUpperCase()
+            : XprsEmailBridge.instance.gatewayFor(p, ownKey: key);
     final mail = p.type == 'message' &&
         to.isNotEmpty && !to.startsWith('X5') && !xprsIsOpenGroupName(to);
     final author = mine
@@ -304,8 +564,14 @@ class XprsPerson {
     String? clear = p['m'] ?? '';
     if (p.has('x')) {
       // Sealed: between the two of them, so either way the other key opens it.
-      final other =
-          mine ? XprsArchive.instance.keyResolver?.call(to) : author;
+      final Uint8List? other;
+      if (byMail) {
+        final k = XprsEmailBridge.instance.keyOf(gateway);
+        other = k == null ? null : Uint8List.fromList(HEX.decode(k));
+      } else {
+        other = mine ? XprsArchive.instance.keyResolver?.call(to) : author;
+        if (other == null && mail) return _needsKey(mine ? to : from, p, from_);
+      }
       clear = !mail || other == null
           ? null
           : xprsReadBody(p, ownKey: key, senderKeyHex: HEX.encode(other)).clear;
@@ -327,20 +593,23 @@ class XprsPerson {
     if (sig == XprsSigState.forged.name) return;
     if (!mail) {
       if (mine && !replay && whole.type == 'message') return;
-      _tell(
-          'xprs.${whole.type}',
-          WappDelivery.packetRow(whole, sig: sig, bearer: bearer, forUs: false)
-            // The station decided that this person may read the room.
-            ..['inRange'] = true);
+      final row = WappDelivery.packetRow(whole, sig: sig, bearer: bearer, forUs: false)
+        // The station decided that this person may read the room.
+        ..['inRange'] = true;
+      // One about a message between two is wanted by a wapp opened later.
+      if (to.isNotEmpty && !to.startsWith('X5') && !xprsIsOpenGroupName(to)) {
+        _hold('xprs.${whole.type}', xprsIdentifier(whole), row);
+      }
+      _tell('xprs.${whole.type}', row);
       return;
     }
-    if (mine && !replay) return; // their wapp drew it as it was said
+    if (mine && !replay) _raw(p);
     if (!_heard('xprs.message') && !mine && !replay && !p.has('edit') && !p.has('remove')) {
       // Heard once more, over another lane: told once.
       if (_told.length > 200) _told.clear();
       if (_told.add(xprsIdentifier(whole))) onMail?.call(from);
     }
-    _tell('xprs.message', {
+    final row = {
       'id': xprsIdentifier(whole),
       'type': 'message',
       'from': mine ? to : from,
@@ -361,9 +630,56 @@ class XprsPerson {
       'edit': p['edit'] ?? '',
       'remove': (p['remove'] ?? '') == 'message' ? (p['r'] ?? '') : '',
       'r': p.has('remove') ? '' : (p['r'] ?? ''),
+      if (byMail) 'network': 'email',
+      if (byMail) 'gateway': gateway,
       if (replay) 'history': true,
       if (mine) 'own': true,
-    });
+    };
+    // Told live now, read back to a wapp opened later.
+    _hold('xprs.message', '${row['id']}', {...row, 'history': true});
+    if (mine && !replay) return; // their wapp drew it as it was said
+    _tell('xprs.message', row);
+  }
+
+  /// What was opened for them since they came, for the wapps they open: in
+  /// memory, the newest [held].
+  final Map<String, (String, Map<String, dynamic>)> _mail = {};
+  static const int held = 1500;
+  void _hold(String topic, String id, Map<String, dynamic> row) {
+    _mail['$topic $id ${row['edit'] ?? ''}${row['remove'] ?? ''}'] = (topic, row);
+    if (_mail.length > held) _mail.remove(_mail.keys.first);
+  }
+
+  /// The packets looked at already, by what they are: opening one costs a
+  /// curve operation, and several archives hold the same. False: seen before.
+  final Set<String> _seen = {};
+  bool _raw(XprsPacket p) {
+    if (_seen.length > 6000) _seen.clear();
+    return _seen.add('${xprsIdentifier(p)} ${p['n'] ?? ''}');
+  }
+
+  /// Sealed by somebody whose key this station has not heard: the archives are
+  /// asked for it, [archive] first, and then it is opened.
+  final Map<String, List<XprsPacket>> _unopened = {};
+  void _needsKey(String who, XprsPacket p, String archive) {
+    final waiting = _unopened[who];
+    if (waiting != null) {
+      if (waiting.length < 200) waiting.add(p);
+      return;
+    }
+    if (_unopened.length >= 50) return;
+    _unopened[who] = [p];
+    unawaited(XprsFetch.instance
+        .requestKeys(who, reason: 'a message for $call', first: [
+      if (archive.isNotEmpty) archive,
+      ...xprsVia(p).reversed,
+    ]).then((_) {
+      final l = _unopened.remove(who) ?? const [];
+      if (_gone || XprsArchive.instance.keyResolver?.call(who) == null) return;
+      for (final q in l) {
+        hear(q, bearer: 'internet', replay: true);
+      }
+    }));
   }
 
   /// The packets a wapp in a terminal shows as they are heard.
@@ -372,31 +688,46 @@ class XprsPerson {
   /// How much of their mail is read back at login.
   static const int mailRows = 60;
 
-  /// Their mail, held here: read back oldest first. Opening one is a curve
-  /// operation, so each is a turn of its own and the station goes on working
-  /// between them.
-  /// Only to the wapp [to], when it is one that asked.
-  Future<void> readMail({bool Function()? while_, Object? to}) async {
-    final a = XprsArchive.instance;
-    // What was heard in the last seconds is still waiting to be written.
-    await a.flushNow();
-    final rows = <Object?, Map<String, dynamic>>{
-      for (final r in [
-        ...a.query(types: const ['message'], to: [call], limit: mailRows),
-        ...a.query(types: const ['message'], from: call, limit: mailRows),
-      ])
-        if ('${r['to'] ?? ''}'.isNotEmpty) r['id']: r,
-    }.values.toList()
-      ..sort((x, y) => (x['ts'] as int).compareTo(y['ts'] as int));
-    for (final r in rows) {
+  Future<void>? _here;
+
+  /// Their mail held on this station, opened once a login, oldest first.
+  /// Opening one is a curve operation, so each is a turn of its own and the
+  /// station goes on working between them.
+  Future<void> _readHere() => _here ??= () async {
+        final a = XprsArchive.instance;
+        // What was heard in the last seconds is still waiting to be written.
+        await a.flushNow();
+        const types = ['message', 'reaction'];
+        final rows = <Object?, Map<String, dynamic>>{
+          for (final r in [
+            ...a.query(types: types, to: [call], limit: mailRows),
+            // Apart: a busy conversation must not push out the letters.
+            ...a.query(types: const ['message'], to: [call], fromEmail: true, limit: mailRows),
+            ...a.query(types: types, from: call, limit: mailRows),
+          ])
+            if ('${r['to'] ?? ''}'.isNotEmpty) r['id']: r,
+        }.values.toList()
+          ..sort((x, y) => (x['ts'] as int).compareTo(y['ts'] as int));
+        for (final r in rows) {
+          if (_gone) return;
+          final p = XprsPacket.parse('${r['wire'] ?? ''}');
+          final to = p?['d'] ?? '';
+          if (p == null || to.startsWith('X5') || xprsIsOpenGroupName(to) || !_raw(p)) continue;
+          hear(p, bearer: '${r['bearer'] ?? ''}', replay: true);
+          await Future<void>(() {});
+        }
+      }();
+
+  /// What is known of their mail, for [who], a wapp just opened that listens
+  /// ([listen]); what their archives add later comes as it arrives.
+  Future<void> readMail({required Object who, bool Function()? while_}) async {
+    await _readHere();
+    int ts(Map<String, dynamic> r) => (r['ts'] as num?)?.toInt() ?? 0;
+    final rows = _mail.values.toList()..sort((x, y) => ts(x.$2).compareTo(ts(y.$2)));
+    for (final (topic, row) in rows) {
       if (while_ != null && !while_()) return;
-      final p = XprsPacket.parse('${r['wire'] ?? ''}');
-      final d = p?['d'] ?? '';
-      if (p == null || d.startsWith('X5') || xprsIsOpenGroupName(d)) continue;
-      _only = to;
-      hear(p, bearer: '${r['bearer'] ?? ''}', replay: true);
-      _only = null;
-      await Future<void>(() {});
+      final ear = _ears[who];
+      if (ear != null && ear.$1.contains(topic)) ear.$2(topic, row);
     }
   }
 }
@@ -410,7 +741,10 @@ class XprsPersons {
   Iterable<XprsPerson> get here => _here;
 
   void enter(XprsPerson p) => _here.add(p);
-  void leave(XprsPerson p) => _here.remove(p);
+  void leave(XprsPerson p) {
+    _here.remove(p);
+    p.end();
+  }
 
   /// A packet this station heard (XprsIngest). Signatures are checked on the
   /// crypto worker first, once for everybody; handed over in a turn of its

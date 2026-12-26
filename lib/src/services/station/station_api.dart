@@ -257,6 +257,12 @@ class StationVisit {
   final StationCarrier _carry;
   final StationVisitor? visitor;
 
+  /// The same link with a session of its own for [who].
+  StationVisit as(StationVisitor who) => StationVisit(station, (m, p, q, b, {headers = const {}}) {
+        lastUsedMs = DateTime.now().millisecondsSinceEpoch;
+        return _carry(m, p, q, b, headers: headers);
+      }, visitor: who);
+
   /// Calls made and calls that got no answer (a `perf:` line reads these).
   static int calls = 0, unanswered = 0;
 

@@ -27,6 +27,7 @@ import '../preferences_service.dart';
 import '../mesh/mesh_service.dart';
 import '../receive/packet_gateway.dart';
 import '../reticulum/rns_service.dart';
+import '../people/xprs_person_copies.dart';
 import '../people/xprs_people.dart';
 import '../web_chat_api.dart';
 import '../bridges/xprs_bridges.dart';
@@ -136,6 +137,17 @@ WebChatApi stationWebChatApi({
       keepersOf: (c) => XprsHistoryServer.tryFor(c, selfBase: StationHost.instance.selfCall()),
       offerMailbox: MeshService.instance.offerMailbox,
       mailFor: MeshService.instance.mailFor,
+      mailRows: archiveMailRows,
+      // What a visitor says is kept by the archives they chose too. A page
+      // posts the key of its visitor at each visit, which those archives
+      // have; from the terminal it is said on purpose.
+      onSaid: (wires, {required peer}) {
+        if (!peer.startsWith(WebChatApi.terminalPeer) &&
+            XprsPacket.parse(wires.first)?.type == 'identity') {
+          return;
+        }
+        unawaited(XprsPersonCopies.instance.said(wires));
+      },
       mayAir: XprsPublisher.instance.mayAir,
       // The station is the device (XPRS.md 12, "The archiver is a station"):
       // a phone or a desktop answers, proves a visit and signs its rooms'

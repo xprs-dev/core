@@ -79,7 +79,7 @@ class TermLine {
 
   /// Keys typed while a command runs, taken up after it (as a shell does).
   final Queue<int> _ahead = Queue();
-  static const int aheadMax = 4096;
+  static const int aheadMax = 128 * 1024;
   Completer<String>? _ask;
   String _askLabel = '';
   bool _stopped = false;

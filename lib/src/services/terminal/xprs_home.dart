@@ -41,12 +41,24 @@ class XprsHome implements TermTree, TermFiles {
     XprsPersons.instance.enter(me);
     // In no wapp yet, so no wapp tells them.
     me.onMail = (from) {
+      if (from.contains('@')) {
+        final at = _letters;
+        sh.line.interject('${sh.paint(TermShell.magenta, '*')} '
+            '${sh.rich(sh.wrap(TermShell.safe('New e-mail from $from.${at == null ? '' : ' Type cd /$at to read it.'}'), 2))}\n');
+        return;
+      }
       final n = XprsProfiles.instance.nickFor(from) ?? '';
       sh.line.interject('${sh.paint(TermShell.magenta, '*')} '
           '${sh.rich(sh.wrap(TermShell.safe('${n.isEmpty ? from : '$n ($from)'} wrote to you.${_mail == null ? '' : ' Type cd /$_mail to read it.'}'), 2))}\n');
     };
     sh.elsewhere = _elsewhere;
-    unawaited(me.announce());
+    me.onArchive = (archive, n) => sh.line.interject('${sh.paint(TermShell.cyan, '*')} '
+        '${sh.wrap('$n ${n == 1 ? 'message' : 'messages'} of yours came from the archive $archive.', 2)}\n');
+    unawaited(me.begin().then((_) {
+      if (_closed || me.archives.declared) return;
+      sh.line.interject('${sh.paint(TermShell.yellow, '*')} '
+          '${sh.wrap('No archive was found for your account. What you write here is kept on this station.', 2)}\n');
+    }));
   }
 
   final XprsPerson me;
@@ -78,6 +90,9 @@ class XprsHome implements TermTree, TermFiles {
       .where((o) => o.commands.containsKey('message'))
       .firstOrNull
       ?.name;
+
+  /// The wapp e-mail is read in: the one that asked for it in its permissions.
+  String? get _letters => _offers.values.where((o) => o.email).firstOrNull?.name;
 
   /// Where the command [word] works, when it is a wapp's: said to somebody who
   /// types it in another folder.

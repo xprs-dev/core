@@ -731,8 +731,11 @@ class WappText {
         ..._own,
       };
 
-  Future<void> _cli(String what, String name, String args, {bool quiet = false}) => _send({
+  Future<void> _cli(String what, String name, String args,
+          {bool quiet = false, bool next = false}) => _send({
         'command': what, 'cli': name, 'args': args, 'room': _open,
+        // An answer to what the wapp asked for, not a command typed anew.
+        if (next) 'next': '1',
         // How large the terminal is and whether it has colors, for a wapp
         // that draws (`cli.print` with `ink`).
         'cols': '${sh.width}', 'rows': '${sh.height}', 'colors': sh.color ? '256' : '0',
@@ -759,7 +762,7 @@ class WappText {
         final bye = _safeWords('${n['bye'] ?? ''}');
         return bye.isEmpty ? null : sh.tell(bye);
       }
-      await _runOnce(to.name!, a);
+      await _runOnce(to.name!, a, next: true);
     }
   }
 
@@ -795,14 +798,14 @@ class WappText {
   }
 
   /// One command, and what it filled or asked to show.
-  Future<void> _runOnce(String name, String args) async {
+  Future<void> _runOnce(String name, String args, {bool next = false}) async {
     _fresh.clear();
     _select = null;
     _rows = null;
     _tall = 0;
     _running = true;
     try {
-      await _cli('cli.run', name, args);
+      await _cli('cli.run', name, args, next: next);
       await _play();
     } finally {
       _running = false;
@@ -1000,6 +1003,8 @@ class WappText {
   Map<String, GeoUiBlock> _actions() {
     final out = <String, GeoUiBlock>{};
     void walk(GeoUiBlock b) {
+      // A whole screen a terminal has commands for instead.
+      if (b.keyword == 'screen' && b.getBool('terminal') == false) return;
       // `"terminal": false`: a button that has a command of its own here.
       if (b.keyword == 'action' && b.name != null && b.getBool('terminal') != false && _values['${b.name}__hidden'] != true) {
         // `rooms_newgroup` is `newgroup` to a person.

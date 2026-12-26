@@ -18,6 +18,7 @@
  */
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -41,10 +42,35 @@ import '../../xprs/xprs_sig.dart' show xprsProfileScalar;
 import 'xprs_email_bridge.dart';
 
 class XprsEmailReader {
-  XprsEmailReader._();
+  XprsEmailReader._()
+      : _scalar = xprsProfileScalar,
+        _changed = (() => CoreState.instance.changed(topic)),
+        _from = null;
   static final XprsEmailReader instance = XprsEmailReader._();
 
+  /// The reader of somebody logged in on this station: with their key
+  /// [scalar], told of changes by [changed], and a sealed file this station
+  /// does not hold comes [from] their archives, given to them. What it opens is
+  /// theirs alone, so nobody shares one, and nothing opened is written to disk.
+  XprsEmailReader.of(BigInt scalar,
+      {required void Function() changed,
+      required Future<bool> Function(
+              String ref, Future<void> Function(Uint8List part, int offset) put,
+              {required String from, required int max})
+          from})
+      : _scalar = (() => scalar),
+        _changed = changed,
+        _from = from;
+
   static const String topic = CoreState.email;
+
+  final BigInt? Function() _scalar;
+  final void Function() _changed;
+  final Future<bool> Function(
+      String ref, Future<void> Function(Uint8List part, int offset) put,
+      {required String from, required int max})? _from;
+
+  bool get _guest => _from != null;
 
   /// A mail larger than this is not opened (its attachments are apart, so
   /// a real one is far smaller).
@@ -84,7 +110,7 @@ class XprsEmailReader {
     while (m.length > 1 && (m.length > _keep || total > _keepChars)) {
       total -= chars(m.remove(m.keys.first)!);
     }
-    CoreState.instance.changed(topic);
+    _changed();
   }
 
   /// A mail up to this large may be opened as it arrives, with nobody asking
@@ -165,6 +191,10 @@ class XprsEmailReader {
       int? size,
       String type = '',
       bool view = true}) {
+    if (_guest) {
+      unawaited(_text(file, sha256, gateway, size));
+      return;
+    }
     final st = _files[file];
     if (st?['state'] == 'ready') {
       if (view) unawaited(CoreHost.openFile('${st!['path']}'));
@@ -183,6 +213,36 @@ class XprsEmailReader {
     unawaited(_attachment(
             file, sha256, _named(name, type), gateway, size, view)
         .whenComplete(() => _toView.remove(file)));
+  }
+
+  /// An attachment larger than this is not shown in a terminal.
+  static const int maxText = 256 * 1024;
+
+  /// The words of an attachment, for a terminal: opened in memory, `text` once
+  /// ready. One that is no text is `failed` and says so.
+  Future<void> _text(String file, String sha256, String gateway, int? size) async {
+    final st = _files[file]?['state'];
+    if (st == 'ready' || st == 'fetching' || st == 'opening') return _changed();
+    final ref = emailFileRef(file);
+    if (ref == null || _keysOf(gateway).isEmpty || sha256.length != 64) {
+      return _failed(_files, file, ref == null ? 'not a file' : 'no key');
+    }
+    if ((size ?? 0) > maxText) return _failed(_files, file, 'too large');
+    _set(_files, file, {'state': 'fetching'});
+    final enc = await _fetchToFile(ref, gateway, null, 'att', tapped: true);
+    if (enc == null) return _failed(_files, file, 'not found');
+    _set(_files, file, {'state': 'opening'});
+    try {
+      final t = await offThread(_openText, (enc, _keysOf(gateway), sha256),
+          debugLabel: 'email-text');
+      t == null
+          ? _failed(_files, file, 'not text')
+          : _set(_files, file, {'state': 'ready', 'text': t});
+    } catch (e) {
+      _failed(_files, file, 'does not open: ${e.runtimeType}');
+    } finally {
+      await _delete(enc);
+    }
   }
 
   /// [name] with the ending of its [type] when it has none.
@@ -254,7 +314,7 @@ class XprsEmailReader {
   /// .gatewayFor] may name a station that only carried it.
   List<Uint8List> _keysOf(String gateway) {
     final b = XprsEmailBridge.instance;
-    final d = xprsProfileScalar();
+    final d = _scalar();
     if (d == null) return const [];
     return [
       for (final key in <String>{?b.keyOf(gateway), ?b.gatewayKey})
@@ -275,6 +335,8 @@ class XprsEmailReader {
   Future<String?> _fetchToFile(
       MediaRef ref, String gateway, int? size, String kind,
       {required bool tapped}) async {
+    final from = _from;
+    if (from != null) return _forGuest(ref, gateway, kind, from);
     // Between the gateway and this person, and nowhere else: taken for a
     // public file, the archives of the gateway were asked first and the
     // gateway 45 seconds later (a photo in a mail, 2026-12-23).
@@ -288,6 +350,46 @@ class XprsEmailReader {
         size: size,
         max: kind == 'mail' ? maxMail : maxAttachment,
         userTapped: tapped);
+    return ok ? path : null;
+  }
+
+  static int _guests = 0;
+
+  /// The sealed bytes of [ref] for somebody logged in here: out of this
+  /// station's own store when it is the gateway, else from their archives.
+  Future<String?> _forGuest(
+      MediaRef ref,
+      String gateway,
+      String kind,
+      Future<bool> Function(
+              String ref, Future<void> Function(Uint8List part, int offset) put,
+              {required String from, required int max})
+          from) async {
+    final dir = await _dir('work');
+    // Two people may open files at once, and one file of the two.
+    final path = '$dir/$kind-${_guests++}-${ref.sha256.substring(0, 16)}';
+    final max = kind == 'mail' ? maxMail : maxText + 1024;
+    final media = MeshService.instance.media;
+    final size = media?.sizeOf(ref.sha256);
+    if (media != null && size != null) {
+      return size <= max && await copyOut(media, ref.sha256, size, path) ? path : null;
+    }
+    // In order, and from the start again when another archive is asked.
+    var f = fs.file(path).openWrite();
+    var ok = false;
+    try {
+      ok = await from('${ref.sha256}.${ref.ext}', (part, offset) async {
+        if (offset == 0) {
+          await f.close();
+          f = fs.file(path).openWrite();
+        }
+        f.add(part);
+        await f.flush();
+      }, from: gateway, max: max);
+    } finally {
+      await f.close();
+    }
+    if (!ok) await _delete(path);
     return ok ? path : null;
   }
 
@@ -360,6 +462,26 @@ Future<Map<String, Object?>?> _openMail((String, List<Uint8List>) job) async {
     final m = emailRead(out.takeBytes());
     // A wrong key passes for a right one once in 256: a mail has a writer.
     if (m.from.isNotEmpty) return m.toJson();
+  }
+  return null;
+}
+
+/// On a worker: the attachment at [job.$1] as text, checked against its
+/// content hash; null when it does not open or is no text.
+Future<String?> _openText((String, List<Uint8List>, String) job) async {
+  final (path, keys, shaHex) = job;
+  for (final shared in keys) {
+    final (key, iv) = emailAttachmentKey(shared, HEX.decode(shaHex));
+    final out = BytesBuilder(copy: false);
+    if (!await emailCbcOpen(fs.file(path).openRead(), key, iv, out.add)) continue;
+    final b = out.takeBytes();
+    if (emailHex(crypto.sha256.convert(b).bytes) != shaHex) continue;
+    if (b.contains(0)) return null;
+    try {
+      return utf8.decode(b);
+    } catch (_) {
+      return null;
+    }
   }
   return null;
 }

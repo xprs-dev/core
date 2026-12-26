@@ -146,7 +146,9 @@ class XprsEmailSender {
 
   /// [wire] (a notice to [gateway]) kept until the gateway confirms it.
   /// [as] is the identifier the writer knows the mail by.
-  Future<void> keepWaiting(String wire, String gateway, {String as = ''}) async {
+  /// [by]: whose it is, when not the person's of this device.
+  Future<void> keepWaiting(String wire, String gateway,
+      {String as = '', String by = ''}) async {
     final p = XprsPacket.parse(wire);
     if (p == null) return;
     XprsFileAcl.instance.bindFromMessage(p);
@@ -154,17 +156,19 @@ class XprsEmailSender {
       ..add({
         'id': xprsIdentifier(p),
         'as': as,
+        if (by.isNotEmpty) 'by': by,
         'gw': gateway.trim().toUpperCase(),
         'wire': wire,
         'ms': nowMs(),
       });
     while (w.length > waitingMax) {
-      _unsent('${w.removeAt(0)['as']}', 'too many messages were waiting');
+      final e = w.removeAt(0);
+      _unsent('${e['as']}', 'too many messages were waiting', by: '${e['by'] ?? ''}');
     }
     await _writeWaiting(w);
     _armAgain(fresh: true);
     // Written and handed over: the writer is told it waits for the server.
-    CoreState.instance.changed(CoreState.email);
+    _tell(by);
   }
 
   /// A verified receipt [state] for [id] from [by]: the mail is out when it
@@ -174,10 +178,12 @@ class XprsEmailSender {
     final w = _readWaiting();
     final from = by.trim().toUpperCase();
     final n = w.length;
-    final out = <String>[];
+    final out = <(String, String)>[];
     w.removeWhere((e) {
       final hit = e['id'] == id && e['gw'] == from;
-      if (hit && '${e['as'] ?? ''}'.isNotEmpty) out.add('${e['as']}');
+      if (hit && '${e['as'] ?? ''}'.isNotEmpty) {
+        out.add(('${e['as']}', '${e['by'] ?? ''}'));
+      }
       return hit;
     });
     if (w.length == n) return;
@@ -185,12 +191,17 @@ class XprsEmailSender {
     // The writer is told: kept until the mail client takes it ([standing]).
     if (out.isNotEmpty) {
       final done = _read(_sentKey)
-        ..addAll([for (final as in out) {'id': as, 'ms': nowMs()}]);
+        ..addAll([
+          for (final (id, by) in out)
+            {'id': id, 'ms': nowMs(), if (by.isNotEmpty) 'by': by}
+        ]);
       while (done.length > waitingMax) {
         done.removeAt(0);
       }
       unawaited(_write(_sentKey, done));
-      CoreState.instance.changed(CoreState.email);
+      for (final by in {for (final (_, by) in out) by}) {
+        _tell(by);
+      }
     }
     if (w.isEmpty) {
       _againTimer?.cancel();
@@ -222,15 +233,39 @@ class XprsEmailSender {
 
   /// The mail [id] will not go, because [why]: kept until the mail client
   /// takes it ([unsent]), and it is told there is one.
-  void _unsent(String id, String why) {
+  void _unsent(String id, String why, {String by = ''}) {
     if (id.isEmpty) return;
-    final u = _read(_unsentKey)..add({'id': id, 'why': why});
+    final u = _read(_unsentKey)
+      ..add({'id': id, 'why': why, if (by.isNotEmpty) 'by': by});
     while (u.length > waitingMax) {
       u.removeAt(0);
     }
     unawaited(_write(_unsentKey, u));
-    CoreState.instance.changed(CoreState.email);
+    _tell(by);
   }
+
+  /// What moved belongs to the person of this device ('' ) or to somebody
+  /// logged in on it, who hears it while they are there.
+  void _tell(String by) {
+    if (by.isEmpty) return CoreState.instance.changed(CoreState.email);
+    for (final f in List.of(_guests[by] ?? const <void Function()>[])) {
+      f();
+    }
+  }
+
+  final Map<String, List<void Function()>> _guests = {};
+
+  /// [fn] is called when a mail of [by], logged in here, moved.
+  void listen(String by, void Function() fn) => (_guests[by] ??= []).add(fn);
+  void unlisten(String by, void Function() fn) {
+    final l = _guests[by]?..remove(fn);
+    if (l != null && l.isEmpty) _guests.remove(by);
+  }
+
+  /// Mails of people logged in here that are being written: in memory only,
+  /// because until it is sealed a mail is clear text, and this disk is not
+  /// theirs. Cut off by a stop, it was never said to be sent.
+  final Map<String, Set<String>> _guestJobs = {};
 
   static const String _sentKey = 'email.out.sent';
 
@@ -239,24 +274,33 @@ class XprsEmailSender {
   /// server has not said it is out), `near` (the server is in reach now),
   /// and `sent` as `{id, ms}`, the ones the server said are out, until
   /// [clearSent]. A mail that will not go is in [unsent].
-  Map<String, Object?> standing() => {
-        'writing': [for (final j in _read(_jobsKey)) '${j['id']}'],
+  ///
+  /// [by]: of somebody logged in on this station.
+  Map<String, Object?> standing({String by = '', String? gateway}) => {
+        'writing': by.isEmpty
+            ? [for (final j in _read(_jobsKey)) '${j['id']}']
+            : [...?_guestJobs[by]],
         'waiting': [
           for (final e in _readWaiting())
-            if ('${e['as'] ?? ''}'.isNotEmpty) '${e['as']}'
+            if ('${e['as'] ?? ''}'.isNotEmpty && _of(e, by)) '${e['as']}'
         ],
-        'near': reaches(XprsEmailBridge.instance.gateway),
-        'sent': _read(_sentKey),
+        'near': reaches(gateway ?? XprsEmailBridge.instance.gateway),
+        'sent': [for (final e in _read(_sentKey)) if (_of(e, by)) e],
       };
 
-  void clearSent() {
-    if (_read(_sentKey).isNotEmpty) unawaited(_write(_sentKey, const []));
-  }
+  static bool _of(Map<String, Object?> e, String by) => '${e['by'] ?? ''}' == by;
+
+  void clearSent({String by = ''}) => _clear(_sentKey, by);
 
   /// The mails that did not go, as `{id, why}`, until [clearUnsent].
-  List<Map<String, Object?>> get unsent => _read(_unsentKey);
-  void clearUnsent() {
-    if (unsent.isNotEmpty) unawaited(_write(_unsentKey, const []));
+  List<Map<String, Object?>> get unsent => unsentOf('');
+  List<Map<String, Object?>> unsentOf(String by) =>
+      [for (final e in _read(_unsentKey)) if (_of(e, by)) e];
+  void clearUnsent({String by = ''}) => _clear(_unsentKey, by);
+
+  void _clear(String key, String by) {
+    final all = _read(key), rest = [for (final e in all) if (!_of(e, by)) e];
+    if (rest.length != all.length) unawaited(_write(key, rest));
   }
 
   /// The mails not confirmed yet, handed to their gateway again; the
@@ -274,7 +318,8 @@ class XprsEmailSender {
         LogService.instance
             .add('email: a mail was never confirmed by its gateway');
         failed++;
-        _unsent('${e['as'] ?? ''}', 'the e-mail server did not collect it');
+        _unsent('${e['as'] ?? ''}', 'the e-mail server did not collect it',
+            by: '${e['by'] ?? ''}');
         continue;
       }
       keep.add(e);
@@ -293,19 +338,20 @@ class XprsEmailSender {
   bool _send(String to, String text, String replyTo, String id,
       {bool kept = false}) {
     final b = XprsEmailBridge.instance;
-    final key = b.gatewayKey;
     final d = xprsProfileScalar();
     final self = XprsSelf.instance.forPeer(to);
-    if (!b.maySendTo(to) ||
-        key == null ||
-        d == null ||
-        b.address.isEmpty ||
-        self.isEmpty ||
-        MeshService.instance.media == null ||
-        _busy >= maxBusy) {
+    if (!b.maySendTo(to) || d == null || b.address.isEmpty || self.isEmpty) {
       return false;
     }
-    _busy++;
+    final a = XprsEmailAccount(
+        self: self,
+        scalar: d,
+        address: b.address,
+        domain: b.domain,
+        gateway: b.gateway,
+        gatewayKey: b.gatewayKey,
+        sendsOut: b.status.sendsAtAll);
+    if (!_may(a)) return false;
     // On disk before the writer is told it is on its way.
     if (!kept) {
       unawaited(_write(
@@ -318,18 +364,45 @@ class XprsEmailSender {
               if (replyTo.isNotEmpty) 're': replyTo,
             })));
     }
-    unawaited(_out(to, text, replyTo, id, self, d, key, b).whenComplete(() async {
+    _busy++;
+    unawaited(_out(a, to, text, replyTo, id, '', (w) {
+      unawaited(XprsPublisher.instance.publishWire(w));
+    }).whenComplete(() async {
       _busy--;
       await _drop(id);
     }));
     return true;
   }
 
-  Future<void> _out(String to, String text, String replyTo, String id,
-      String self, BigInt d, String key, XprsEmailBridge b) async {
+  bool _may(XprsEmailAccount a) =>
+      a.gatewayKey != null && MeshService.instance.media != null && _busy < maxBusy;
+
+  /// A mail of somebody logged in on this station ([a]): written, sealed and
+  /// kept as one of the person's of this device is, and what names it leaves
+  /// through [air], as everything they say does. Once it is sealed it goes
+  /// whether or not they stay.
+  bool sendAs(XprsEmailAccount a, String to, String text, String replyTo,
+      String id, {required void Function(String wire) air}) {
+    if (!a.maySendTo(to) || !_may(a)) return false;
+    final jobs = _guestJobs[a.self] ??= {};
+    jobs.add(id);
+    _busy++;
+    unawaited(_out(a, to, text, replyTo, id, a.self, air).whenComplete(() {
+      _busy--;
+      jobs.remove(id);
+      if (jobs.isEmpty) _guestJobs.remove(a.self);
+    }));
+    return true;
+  }
+
+  Future<void> _out(XprsEmailAccount b, String to, String text, String replyTo,
+      String id, String by, void Function(String wire) air) async {
     final media = MeshService.instance.media!;
-    final base = await CoreHost.appSupportDir() ?? '.';
-    final work = '$base/email/out/${id.length > 16 ? id.substring(0, 16) : id}';
+    final base = (by.isEmpty ? null : await emailMemoryDir()) ??
+        await CoreHost.appSupportDir() ??
+        '.';
+    // Two people may write at the same second.
+    final work = '$base/email/out/$by${id.length > 16 ? id.substring(0, 16) : id}';
     await fs.directory(work).create(recursive: true);
     try {
       final (subject, words) = _subjectOf(text);
@@ -342,18 +415,18 @@ class XprsEmailSender {
       for (final ref in emailFilesIn(words)) {
         final size = media.sizeOf(ref.sha256);
         if (size == null) {
-          _fail(id, 'an attachment is no longer on this device');
+          _fail(id, by, 'an attachment is no longer on this device');
           return;
         }
         total += size;
         if (total > maxMail) {
-          _fail(id, 'the attachments are larger than 10 MB together');
+          _fail(id, by, 'the attachments are larger than 10 MB together');
           return;
         }
         final name = 'attachment${atts.length + 1}.${ref.ext}';
         final path = '$work/a${atts.length}';
         if (!await XprsEmailReader.copyOut(media, ref.sha256, size, path)) {
-          _fail(id, 'an attachment could not be read');
+          _fail(id, by, 'an attachment could not be read');
           return;
         }
         atts.add((
@@ -366,8 +439,8 @@ class XprsEmailSender {
       body = emailNameFiles(body, names);
       final made = await emailPrepareOut((
         workDir: work,
-        self: self,
-        writer: d,
+        self: b.self,
+        writer: b.scalar,
         from: b.address,
         to: to,
         subject: subject,
@@ -375,26 +448,34 @@ class XprsEmailSender {
         attachments: atts,
         domain: b.domain,
         gateway: b.gateway,
-        gatewayPubHex: key,
+        gatewayPubHex: b.gatewayKey!,
         inReplyTo: replyTo,
         nowMs: DateTime.now().millisecondsSinceEpoch,
       ));
       if (made == null) {
-        _fail(id, 'the message could not be written');
+        _fail(id, by, 'the message could not be written');
         return;
       }
       // Kept before the packet naming them leaves: no packet names bytes
       // nobody holds (docs/plan-email.md 3).
       for (final (path, ext, token) in made.files) {
         if (await _keep(media, path, ext) != token) {
-          _fail(id, 'there is no room to keep the message');
+          _fail(id, by, 'there is no room to keep the message');
           return;
         }
       }
-      await keepWaiting(made.wire, b.gateway, as: id);
+      // The gateway fetches the files from the writer, and the address of
+      // somebody logged in here is their phone: so they are taken there first.
+      if (by.isNotEmpty && XprsEmailBridge.here?.call()?.gateway != b.gateway) {
+        final place = XprsPublisher.instance.depositFileTo;
+        for (final (_, _, token) in made.files) {
+          await place?.call(b.gateway, token.replaceFirst('file:', ''));
+        }
+      }
+      await keepWaiting(made.wire, b.gateway, as: id, by: by);
       // Asked first: airing it may itself bring a route up.
       final near = reaches(b.gateway);
-      unawaited(XprsPublisher.instance.publishWire(made.wire));
+      air(made.wire);
       // No route to the gateway yet (the app has just started): the copy
       // that waits for one goes the moment its line or an uplink is up.
       if (!near) unawaited(handAgain(b.gateway, made.wire));
@@ -403,7 +484,7 @@ class XprsEmailSender {
           '${atts.length} attachment(s)');
     } catch (e) {
       LogService.instance.add('email: writing failed: ${e.runtimeType}');
-      _fail(id, 'the message could not be written');
+      _fail(id, by, 'the message could not be written');
     } finally {
       try {
         await fs.directory(work).delete(recursive: true);
@@ -411,10 +492,10 @@ class XprsEmailSender {
     }
   }
 
-  void _fail(String id, String why) {
+  void _fail(String id, String by, String why) {
     failed++;
     LogService.instance.add('email: a mail was not sent ($why)');
-    _unsent(id, why);
+    _unsent(id, why, by: by);
   }
 
   /// The first line is the subject when a blank line follows it, as the

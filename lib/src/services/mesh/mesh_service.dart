@@ -13,6 +13,7 @@
  * they are leaves: they see the street but the street can't route via them.
  */
 import '../bridges/email/xprs_email_bridge.dart';
+import '../people/xprs_person_copies.dart';
 import '../xprs/xprs_presence.dart' show xprsIsEmailDest, xprsIsEmailNotice;
 import '../../profile/iwi_profile.dart';
 import '../../profile/device_identity.dart';
@@ -1487,6 +1488,7 @@ class MeshService {
           CapacityGovernor.instance.netKind.addListener(() {
             if (CapacityGovernor.instance.netKind.value != NetKind.cellular) {
               unawaited(XprsMailbox.instance.flushWaiting());
+              unawaited(XprsPersonCopies.instance.flush());
             }
           });
         }
@@ -1606,6 +1608,7 @@ class MeshService {
           XprsLineLane.instance.nudge();
           // A chosen archiver reached over the internet may be back.
           unawaited(XprsMailbox.instance.flushWaiting());
+          unawaited(XprsPersonCopies.instance.flush());
         };
         // 12.9.8: an always-on public archiver hands what it takes
         // first-hand to the other archivers it knows.
@@ -3358,6 +3361,7 @@ class MeshService {
     // What was composed with nowhere to put it goes now.
     pub.flushDeferredDeposits();
     unawaited(XprsMailbox.instance.flushWaiting());
+    unawaited(XprsPersonCopies.instance.flush());
   }
 
   /// The cache of archivers' announcements (13.0.5), by callsign, re-read

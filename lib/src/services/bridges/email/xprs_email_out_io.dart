@@ -76,3 +76,21 @@ Future<EmailOutMade?> _prepare(EmailOutJob j) async {
     files: [for (final f in r.files) (f.path, f.ext, f.token)],
   );
 }
+
+/// A folder in memory for a mail that is not of the person of this machine:
+/// it is clear text until it is sealed, and must not lie on the disk of a
+/// server. Null where there is none (then the ordinary work folder is used).
+Future<String?> emailMemoryDir() async {
+  if (!Platform.isLinux || !await Directory('/dev/shm').exists()) return null;
+  final d = '/dev/shm/xprs-mail-$pid';
+  try {
+    if (!await Directory(d).exists()) {
+      await Directory(d).create();
+      final r = await Process.run('chmod', ['700', d]);
+      if (r.exitCode != 0) return null;
+    }
+    return d;
+  } catch (_) {
+    return null;
+  }
+}

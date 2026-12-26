@@ -68,6 +68,19 @@ class XprsHistoryAsk {
     limit = limit.clamp(1, 200);
   }
 
+  /// The one station whose words are asked for, or '': the cue to fetch what
+  /// the archives hold of it (12.6, XprsFetch). A lookup by identifier is a
+  /// question about one row already held, never a cue.
+  String get about {
+    final c = (from ?? only ?? '').trim();
+    return id == null &&
+            !badKind &&
+            (types == null || types!.contains('message')) &&
+            xprsAddressesStation(c)
+        ? c
+        : '';
+  }
+
   /// [reader]: only what may be offered to them (12.1); null is the owner.
   List<Map<String, dynamic>> rows({String? reader}) => badKind
       ? const []

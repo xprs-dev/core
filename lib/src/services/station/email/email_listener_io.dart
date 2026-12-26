@@ -19,12 +19,14 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:hex/hex.dart';
-import 'package:reticulum/reticulum.dart' show MediaRef;
+import 'package:reticulum/reticulum.dart' show MediaRef, Tier;
 
 import '../../../platform/off_thread.dart';
 import '../../../profile/device_identity.dart';
 import '../../../util/digest_sink.dart';
+import '../../bridges/email/xprs_email_bridge.dart';
 import '../../bridges/email/xprs_email_reader.dart';
+import '../../bridges/email/xprs_email_sender.dart';
 import '../../log_service.dart';
 import '../../mesh/mesh_service.dart';
 import '../../receive/packet_gateway.dart';
@@ -235,6 +237,7 @@ class XprsEmailGateway {
     }
     await _refreshTls();
     XprsIngest.onGatewayOut = takeOut;
+    XprsEmailBridge.here = _said;
     _server = await RawServerSocket.bind(address, port, v6Only: false);
     _server!.listen(_accept, onError: (Object e) {
       LogService.instance.add('email: listener error: $e');
@@ -249,6 +252,7 @@ class XprsEmailGateway {
 
   Future<void> stop() async {
     if (XprsIngest.onGatewayOut == takeOut) XprsIngest.onGatewayOut = null;
+    if (XprsEmailBridge.here == _said) XprsEmailBridge.here = null;
     // What is still being fetched comes again: its writer was not told yet.
     _stopping = true;
     for (final t in _retries.values) {
@@ -266,6 +270,14 @@ class XprsEmailGateway {
     for (final c in _conns.toList()) {
       c.close();
     }
+  }
+
+  /// This gateway, for the people logged in on this station.
+  ({String domain, String gateway, String key, bool sends})? _said() {
+    final name = gatewayName(), key = keyFor(name);
+    return key == null
+        ? null
+        : (domain: domains.first, gateway: name, key: key, sends: send == 'on' || send == 'mock');
   }
 
   /// The certificate, read again only when its file changed (renewals).
@@ -352,6 +364,9 @@ class XprsEmailGateway {
     }
     final n = _writer.notice(p);
     if (n == null) return true; // a repeat, or not the writer's
+    // Kept with the mail that comes in (sealed, and for the writer alone), so
+    // every device of the writer finds what they sent.
+    XprsArchive.instance.admit(p, bearer: 'email', tier: Tier.followed);
     if (_outBusy >= maxOutBusy ||
         _outWriters.contains(n.writer) ||
         !limits.mayFetch(n.writer)) {
@@ -726,6 +741,8 @@ class XprsEmailGateway {
     if (key == null || me.isEmpty) return;
     final r = XprsReceipt.ackFor(id, from: me, to: writer, key: key);
     if (r != null) air(r.encode());
+    // A mail written on this very station: nobody hears their own receipt.
+    XprsEmailSender.instance.confirm(id, me);
   }
 
   Future<EmailFetched?> _fetchOut(

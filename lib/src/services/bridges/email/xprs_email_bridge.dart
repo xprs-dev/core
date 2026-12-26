@@ -93,6 +93,42 @@ class EmailDomainStatus {
       );
 }
 
+/// The e-mail of one person: who they are, their address, and the gateway
+/// that takes and writes their mail. The person this device belongs to has
+/// one ([XprsEmailBridge.own]), and so has everybody logged in on it
+/// ([XprsEmailBridge.accountOf]).
+class XprsEmailAccount {
+  const XprsEmailAccount({
+    required this.self,
+    required this.scalar,
+    required this.address,
+    required this.domain,
+    required this.gateway,
+    required this.gatewayKey,
+    required this.sendsOut,
+  });
+
+  /// Their callsign and their private key.
+  final String self;
+  final BigInt scalar;
+  final String address;
+  final String domain;
+  final String gateway;
+  final String? gatewayKey;
+
+  /// The gateway writes to other domains than its own.
+  final bool sendsOut;
+
+  bool get maySend => gateway.isNotEmpty && gatewayKey != null && address.isNotEmpty;
+
+  /// Mail to [to] may go out: the gateway sends out, or [to] is at its domain.
+  bool maySendTo(String to) {
+    final at = to.lastIndexOf('@');
+    return maySend &&
+        (sendsOut || (at > 0 && to.substring(at + 1).toLowerCase() == domain));
+  }
+}
+
 class XprsEmailBridge {
   XprsEmailBridge({this.fetch, this.selfCallsign, this.store, int Function()? nowMs})
       : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
@@ -213,6 +249,46 @@ class XprsEmailBridge {
     return c.isEmpty ? '' : '${c.toLowerCase()}@$domain';
   }
 
+  /// The e-mail gateway [archive] says it is in its `/api/services`; null when
+  /// it is none, or names a key that is not its own.
+  static ({String domain, String gateway, String key, bool sends})? gatewayIn(
+      String archive, Map<String, dynamic>? services) {
+    final m = services?['email'];
+    if (m is! Map) return null;
+    final domain = _domainOf('${m['domain'] ?? ''}');
+    final gateway = _callOf('${m['gateway'] ?? ''}');
+    final key = '${m['key'] ?? ''}'.toLowerCase();
+    if (domain == null || gateway != archive.toUpperCase() || key.length != 64 ||
+        !_derives(gateway!, key)) {
+      return null;
+    }
+    return (domain: domain, gateway: gateway, key: key, sends: m['sends'] == true);
+  }
+
+  /// This station is an e-mail gateway itself: what it says of itself, with
+  /// nobody to ask. Set by the gateway while it runs.
+  static ({String domain, String gateway, String key, bool sends})? Function()? here;
+
+  /// The e-mail of [call], somebody logged in on this station with [scalar]:
+  /// an address at this station when it is a gateway, else at the domain this
+  /// station knows.
+  ///
+  /// [at]: what an archive of theirs that is an e-mail gateway said of itself
+  /// ([gatewayIn]); it is theirs, so it comes before this station.
+  XprsEmailAccount accountOf(String call, BigInt scalar,
+      {({String domain, String gateway, String key, bool sends})? at}) {
+    final h = at ?? here?.call();
+    final d = h?.domain ?? domain;
+    return XprsEmailAccount(
+        self: call,
+        scalar: scalar,
+        address: '${NostrCrypto.bareCallsign(call).toLowerCase()}@$d',
+        domain: d,
+        gateway: h?.gateway ?? gateway,
+        gatewayKey: h?.key ?? gatewayKey,
+        sendsOut: h?.sends ?? status.sendsAtAll);
+  }
+
   /// Mail may go out: on, sending on, a gateway, and its key.
   bool get maySend => enabled && send && gateway.isNotEmpty && gatewayKey != null;
 
@@ -243,6 +319,8 @@ class XprsEmailBridge {
   String? keyOf(String call) {
     final c = call.trim().toUpperCase();
     if (c.isEmpty) return null;
+    final h = here?.call();
+    if (h != null && h.gateway == c) return h.key;
     if (status.gateway == c && status.gatewayKey.isNotEmpty) {
       return status.gatewayKey;
     }
@@ -266,6 +344,7 @@ class XprsEmailBridge {
   String gatewayFor(XprsPacket p, {BigInt? ownKey}) {
     final via = xprsVia(p);
     final known = <String>{
+      ?here?.call()?.gateway,
       if (gateway.isNotEmpty) gateway.toUpperCase(),
       ...via.take(4),
     };
