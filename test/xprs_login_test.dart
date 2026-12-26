@@ -33,7 +33,7 @@ Id _new({bool station = false}) {
 /// A station with a door: its store, and the network as the test plays it.
 class _Station {
   _Station(this.id, this.net, String dir,
-      {Future<bool> Function(String call)? askKey, Future<void>? slow}) {
+      {Future<bool> Function(String call)? askKey, Future<void>? slow, Future<void> Function(String holder)? bytes}) {
     final store = <String, Map<String, dynamic>>{};
     passwords = TerminalPasswords()
       ..logN = 4
@@ -63,6 +63,7 @@ class _Station {
           })
           ..fetchFrom = (f, holder, to, _) async {
             fetched++;
+            await bytes?.call(holder);
             final b = net.files[f.shaHex];
             if (b == null) return null;
             final o = File('$to/${f.shaHex}.json');
@@ -270,7 +271,7 @@ void main() {
     }
   });
 
-  test('a wrong password waits for the search once, whoever it is for',
+  test('a wrong password waits while the search runs, whoever it is for',
       () async {
     await go([chat.call]);
     final gate = Completer<void>();
@@ -285,9 +286,28 @@ void main() {
       w.reset();
       await s.logins.ready(who);
       await s.logins.ready(who, wait: true);
-      expect(w.elapsedMilliseconds, lessThan(50), reason: who);
+      // Its file is on the way: the next try waits as well. For a name with
+      // no file the search is over.
+      expect(w.elapsedMilliseconds, who == me.call ? greaterThan(50) : lessThan(80), reason: '$who, at the next try');
+      expect(s.logins.searching(who), who == me.call, reason: who);
     }
     gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    for (final who in [me.call, 'X1NONE']) {
+      expect(s.logins.searching(who), isFalse, reason: who);
+      final w = Stopwatch()..start();
+      await s.logins.ready(who, wait: true);
+      expect(w.elapsedMilliseconds, lessThan(50), reason: '$who: nothing left to wait for');
+    }
+  });
+
+  test('a file that was found is waited for longer: one try is enough', () async {
+    await go([chat.call]);
+    TerminalLogins.patience = const Duration(milliseconds: 60);
+    addTearDown(() => TerminalLogins.patience = const Duration(seconds: 15));
+    final s = _Station(chat, net, dir.path,
+        bytes: (_) => Future<void>.delayed(const Duration(milliseconds: 300)));
+    expect(await s.login(me.call, pw), isTrue);
   });
 
   test('the key of the person is asked for together with the file', () async {

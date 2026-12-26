@@ -67,9 +67,10 @@ class SshDoor {
 
   /// The password [user] typed (the `password` method, so the client asks
   /// in its own words: "user@host's password:"), and where they are
-  /// ([SshSession.peer]). Null: keys only.
+  /// ([SshSession.peer]). `say` shows them a line while they wait for the
+  /// answer. Null: keys only.
   final Future<SshPasswordVerdict> Function(
-      String user, String password, String peer)? password;
+      String user, String password, String peer, void Function(String) say)? password;
 
   /// Is [user] let in with nothing to prove? Their session says `guest`
   /// ([SshSession.loggedInBy]); null: nobody.
@@ -768,7 +769,9 @@ class SshConnection implements DoorConnection {
     if (method == 'password' && door.password != null) {
       // TRUE asks to change the password, which is done from the app.
       if (r.boolean()) return _failure();
-      final v = await door.password!(user, r.text(), peer);
+      final v = await door.password!(user, r.text(), peer, (t) {
+        if (!_closed) _say(t);
+      });
       if (v.ok) {
         // Gone while it was being checked: what it opened is closed.
         if (_closed) {

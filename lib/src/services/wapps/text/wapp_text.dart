@@ -559,11 +559,21 @@ class WappText {
           if (c.getBool('intro') == true) c.name ?? ''
       };
 
+  /// What to do first, before the commands (`"hint": true`, no command): its
+  /// `tip`, a line each.
+  Iterable<String> get _hints => [
+        for (final c in wapp.commands)
+          if (c.getBool('hint') == true) ..._w(c.getString('tip')).split('\n')
+      ];
+
   /// The person went to [path] inside this wapp, or out of it (null).
   Future<void> entered(List<String>? path) async {
     if (path != null && path.isEmpty && !_met && intro.isNotEmpty) {
       _met = true;
       if (_tree case final t? when t.getString('tip') != null) sh.tell(_w(t.getString('tip')));
+      for (final h in _hints) {
+        sh.say('${sh.rich(sh.wrap(h, 0)).replaceAllMapped(RegExp(r'\b(?:cd \w+|ls|help)\b'), (m) => sh.paint(TermShell.green, m[0]!))}\n');
+      }
       for (final c in intro) {
         sh.say('  ${sh.paint(TermShell.green, c.padRight(9))}${sh.rich(sh.wrap(help[c] ?? '', 11))}\n');
       }
@@ -698,7 +708,7 @@ class WappText {
 
   Map<String, String> get help => {
         for (final c in wapp.commands)
-          if (c.getBool('words') != true && c.getBool('folders') != true)
+          if (c.getBool('words') != true && c.getBool('folders') != true && c.getBool('hint') != true)
             c.name ?? '': _w(c.getString('tip')),
         // What `ls` shows in green: an action is run by its name.
         for (final e in _actions().entries)

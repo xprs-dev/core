@@ -86,9 +86,20 @@ class TerminalLogins {
   /// [askEveryMs]; a test shortens it.
   static Duration patience = Duration(seconds: 15);
 
+  /// How much longer when the file was found and is on its way: not for every
+  /// mistyped password.
+  static Duration arriving = Duration(seconds: 30);
+  final Set<String> _coming = {};
+
   /// How long one holder has to say that it has the file.
   static const Duration holderWithin = Duration(seconds: 12);
   static const Duration fetchWithin = Duration(seconds: 40);
+
+  /// The same in the first round. The file is a few hundred bytes: who has it
+  /// sends it within a second, and one holder that said yes and sent nothing
+  /// kept a person waiting for 40 s, past the end of their login, while the
+  /// next one had it at once (2026-12-26).
+  static const Duration quickly = Duration(seconds: 6);
 
   /// The archives are asked for one callsign at most this often, and after
   /// [askAgainMs] when the login failed: the station may just have started, or
@@ -120,7 +131,7 @@ class TerminalLogins {
   ///
   /// With [wait], after a wrong password: when that search ended, or in
   /// [patience]. Another answer than before means that something newer is
-  /// here. One login waits for one search, whether or not there is a password
+  /// here. A login waits while a search runs, whether or not there is a password
   /// here, so how long a refusal takes does not say who has one.
   Future<int> ready(String user, {bool wait = false}) async {
     final c = TerminalKeys.norm(user);
@@ -129,7 +140,9 @@ class TerminalLogins {
       final a = _asked[c];
       if (a != null) {
         _asked[c] = (at: a.at, failed: true, work: null);
-        await a.work?.timeout(patience, onTimeout: () {});
+        final w = a.work ?? _busy[c];
+        await w?.timeout(patience, onTimeout: () {});
+        if (_coming.contains(c)) await w?.timeout(arriving, onTimeout: () {});
       }
       return passwords.setAt(c);
     }
@@ -144,6 +157,11 @@ class TerminalLogins {
     unawaited(work);
     return passwords.setAt(c);
   }
+
+  /// A search for what [user] set in the app is running. Every callsign
+  /// that is tried is searched for; that somebody published a login file is
+  /// public anyway, what it holds is not.
+  bool searching(String user) => _busy.containsKey(TerminalKeys.norm(user));
 
   /// One piece of work at a time for a callsign. [f]: this file, instead of
   /// looking for one.
@@ -211,7 +229,15 @@ class TerminalLogins {
     if (at <= passwords.setAt(c)) return true;
     if (f.size <= 0 || f.size > LoginFile.maxBytes) return true;
     // An archive the person chose has it already.
-    final bytes = held(f.shaHex) ?? await _fetch(f);
+    var bytes = held(f.shaHex);
+    if (bytes == null) {
+      _coming.add(c);
+      try {
+        bytes = await _fetch(f);
+      } finally {
+        _coming.remove(c);
+      }
+    }
     if (bytes == null) return false;
     final npub = NostrCrypto.encodeNpub(hex);
     final got = await offThread<List<Object>, (bool, String?)>(
@@ -228,7 +254,9 @@ class TerminalLogins {
   Future<Uint8List?> _fetch(XprsFileFound f) async {
     await Directory(dir).create(recursive: true);
     final path = await catalog.fetch(f,
-        destDir: dir, timeout: fetchWithin, acceptWithin: holderWithin);
+            destDir: dir, timeout: quickly, acceptWithin: quickly) ??
+        await catalog.fetch(f,
+            destDir: dir, timeout: fetchWithin, acceptWithin: holderWithin);
     if (path == null) return null;
     final file = File(path);
     try {

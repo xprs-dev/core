@@ -51,6 +51,9 @@ class TerminalDoor {
   /// null on a host that does not look.
   final Future<int> Function(String user, {bool wait})? findPassword;
 
+  /// Whether that search is still running for [user].
+  final bool Function(String user)? searching;
+
   /// What a person types to come back as [call].
   final String Function(String call) command;
 
@@ -72,6 +75,7 @@ class TerminalDoor {
     this.wapps = _noWapps,
     this.shelf = _noShelf,
     this.findPassword,
+    this.searching,
   })  : keys = keys ?? TerminalKeys.instance,
         passwords = passwords ?? TerminalPasswords.instance;
 
@@ -108,7 +112,7 @@ class TerminalDoor {
 
   SshDoor ssh() => SshDoor(
         guest: (user) => newcomers() != null && !keys.isCallsign(user),
-        password: (user, password, peer) async {
+        password: (user, password, peer, say) async {
           final isKey = password.trim().toLowerCase().startsWith('nsec1');
           var key = password;
           var wait = Duration.zero;
@@ -121,6 +125,13 @@ class TerminalDoor {
                 : null;
             final at = await find?.call(user) ?? 0;
             var r = await passwords.unlock(user, password, peer: peer);
+            if (find != null &&
+                r.nsec == null &&
+                r.wait == Duration.zero &&
+                (searching?.call(user) ?? false)) {
+              // Said while they wait, to whoever tries whatever name.
+              say('Looking for a password set in the XPRS app. This can take a moment, please wait.');
+            }
             if (find != null &&
                 r.nsec == null &&
                 r.wait == Duration.zero &&
@@ -148,7 +159,9 @@ class TerminalDoor {
                   ? ''
                   : wait > const Duration(seconds: 5)
                       ? 'Too many wrong passwords. Try again in ${TerminalPasswords.waitWords(wait)}, or log in with your private key (nsec1...).'
-                      : 'Type your password, or your private key (nsec1...).');
+                      : searching?.call(user) ?? false
+                          ? 'Still looking for a password set in the XPRS app. Please try the same password again in a minute.'
+                          : 'Type your password, or your private key (nsec1...).');
         },
         // The key lives as long as the connection, whatever the client did
         // with it.

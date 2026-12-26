@@ -122,6 +122,7 @@ class XprsTerminal {
         place: () => _forAll ? _publicHost() : deviceCall(),
         allow: mayEnter,
         findPassword: doors.findPassword,
+        searching: doors.searching,
         command: (call) => sshCommand(call, _publicHost(),
             _publicSsh > 0 ? _publicSsh : doors.sshPort),
         // Asked at each login: the door opens from the saved settings before

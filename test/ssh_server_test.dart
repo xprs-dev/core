@@ -40,7 +40,7 @@ void main() {
         SshDoor(
           keyAllowed: (user, line) async =>
               user == 'X1TEST' && allowed.contains(line),
-          password: (user, password, _) async => password == '12345678'
+          password: (user, password, _, _) async => password == '12345678'
               ? const SshPasswordVerdict(true)
               : const SshPasswordVerdict(false, 'Try again later.'),
           banner: 'XPRS test door',

@@ -108,6 +108,7 @@ class TerminalDoors {
   TerminalLogins? _logins;
 
   /// Passwords set in the app are found while the door is open.
+  bool searching(String user) => _logins?.searching(user) ?? false;
   Future<int> findPassword(String user, {bool wait = false}) =>
       _logins?.ready(user, wait: wait) ?? Future.value(0);
 
