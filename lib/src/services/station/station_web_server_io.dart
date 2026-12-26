@@ -63,7 +63,7 @@ class StationWebServer implements AcmeWebServer {
   String address = '';
 
   /// Largest body a visitor may post: a signed wire is well under this.
-  static const int maxBody = 8192;
+  static const int maxBody = WebChatApi.maxBody;
 
   int get port => _server?.port ?? 0;
 

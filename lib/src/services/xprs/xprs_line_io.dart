@@ -67,7 +67,7 @@ class XprsLineClient {
   int _rxPackets = 0, _txPackets = 0;
 
   static const int _maxLine = 512;
-  static const int _maxBuffered = 8192;
+  static const int _maxBuffered = XprsPacket.maxReadBytes;
   static const Duration _connectTimeout = Duration(seconds: 12);
   static const Duration _retryFloor = Duration(seconds: 15);
   static const Duration _retryCeiling = Duration(minutes: 10);

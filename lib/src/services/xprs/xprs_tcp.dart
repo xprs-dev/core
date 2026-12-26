@@ -102,7 +102,7 @@ class XprsTcp {
   /// Lines longer than this are not XPRS (a packet is 250 bytes); a peer
   /// sending one is talking some other protocol at the wrong port.
   static const int _maxLine = 512;
-  static const int _maxBuffered = 8192;
+  static const int _maxBuffered = XprsPacket.maxReadBytes;
 
   static int served = 0;
 

@@ -10,6 +10,7 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/folders/disk_folder.dart';
 import 'package:xprs_core/src/services/web_chat_api.dart';
 import 'package:xprs_core/src/services/xprs/xprs_files.dart';
+import 'package:xprs_core/src/services/xprs/xprs_shared_folder.dart';
 
 String _ref(List<int> bytes, String ext) =>
     '${base64Url.encode(crypto.sha256.convert(bytes).bytes).replaceAll('=', '')}.$ext';
@@ -51,6 +52,39 @@ void main() {
     expect(readFileRange(f.path, 8, 100), [8, 9]);
     expect(readFileRange(f.path, 10, 1), isNull);
     expect(readFileRange('${dir.path}/missing', 0, 1), isNull);
+  });
+
+  test('a shared folder is held as soon as it is listed, before any network', () async {
+    final share = Directory('${dir.path}/maps')..createSync();
+    final f = File('${share.path}/world-z6-1.pmtiles')..writeAsBytesSync(List.filled(100, 7));
+    final folder = XprsSharedFolder(share.path, indexDir: '${dir.path}/idx');
+    var asked = 0;
+    final api = WebChatApi(
+      publicRows: ({sinceMs, untilMs, required types, from, visitor, room, required limit}) => [],
+      held: (t) => 0,
+      receive: (_) {},
+      mayAir: (_) => true,
+      selfCallsign: () => 'X3PTZM',
+      keyOf: (_) => null,
+      appPath: () => null,
+      fileStore: () => null,
+    )
+      ..mapSources = (() {
+        asked++;
+        return const ['X3AAAA'];
+      })
+      ..visitGet = (station, path, headers) async => null;
+    final both = await Future.wait([folder.list(), folder.list()]);
+    expect(both.first.single.name, 'world-z6-1.pmtiles');
+    expect(XprsFileServer.instance.heldFor(both.first.single.shaHex)!.path, f.path);
+    final maps = (await api.handle('GET', '/api/services', {}, '')).json['maps'] as List;
+    expect((maps.single as Map)['name'], 'world-z6-1.pmtiles');
+    expect(asked, 0, reason: 'it has a map of its own: no other station is asked');
+    expect(Directory('${dir.path}/idx').listSync().where((e) => e.path.endsWith('.published')),
+        isEmpty, reason: 'listing says nothing to anyone');
+    f.deleteSync();
+    expect(await folder.list(), isEmpty);
+    expect(XprsFileServer.instance.heldFor(both.first.single.shaHex), isNull);
   });
 
   test('the visitor API reads a held disk file by range, and whole when small', () async {

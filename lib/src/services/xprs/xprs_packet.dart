@@ -40,6 +40,12 @@ class XprsPacket {
   /// The largest a packet may be on any bearer (`docs/XPRS.md` section 2).
   static const int maxBytes = 250;
 
+  /// The longest text a door reads from a stranger as one packet: what the
+  /// TCP line and the HTTP API take. Many times [maxBytes], so a wire with a
+  /// long broken tail is still read; anything longer is no packet and is not
+  /// parsed, kept or passed on.
+  static const int maxReadBytes = 8192;
+
   /// A key is 1 to 16 characters, lowercase letters and digits, starting with a
   /// letter (`docs/XPRS.md` section 4).
   static final RegExp _key = RegExp(r'^[a-z][a-z0-9]{0,15}$');
@@ -120,10 +126,10 @@ class XprsPacket {
         // it rejoined parts whose `via:` was at the end, and the trailer.
         // None of them is signed or in the identifier, so the copy that is
         // put back together is the one its author signed (XPRS.md 5, 9.1).
-        final path = <String>[];
+        final path = <String>{};
         void take(String v) {
           for (final c in v.split(',')) {
-            if (c.isNotEmpty && !path.contains(c)) path.add(c);
+            if (c.isNotEmpty) path.add(c);
           }
         }
 
@@ -186,42 +192,48 @@ class XprsPacket {
   /// showed it twice. A message that merely mentions either field, with
   /// words after it, is left whole. (message, trailing fields in wire order)
   static (String, List<MapEntry<String, String>>) _trailer(String rest) {
-    var text = rest.replaceFirst(_lineEnd, '');
+    final text = rest.substring(0, _withoutLineEnd(rest));
     String? sig;
     var cut = -1;
     var tail = '';
-    final sigs = _sigAt.allMatches(text).toList();
-    for (final g in sigs.reversed) {
-      final after = text.substring(g.end);
-      if (_onlyTrailer(after)) {
-        sig = g.group(1)!;
-        cut = g.start;
-        tail = after;
-        break;
-      }
+    // Where the trailer starts, found once from the end. Testing what
+    // follows each `sig:` and `via:` separately read the rest of the text
+    // for every one of them: a megabyte of ` via:X` held the isolate for 26
+    // seconds (2026-12-26).
+    final from = _trailerFrom(text);
+    RegExpMatch? last;
+    for (final g in _sigAt.allMatches(text)) {
+      if (g.end + 1 >= from) last = g;
+    }
+    if (last != null) {
+      sig = last.group(1)!;
+      cut = last.start;
+      tail = text.substring(last.end);
     }
     if (cut < 0) {
-      for (final v in _viaAt.allMatches(text)) {
-        final after = text.substring(v.start);
-        if (_onlyTrailer(after)) {
-          cut = v.start;
-          tail = after;
-          break;
-        }
+      for (final v in _viaAt.allMatches(text, from > 0 ? from - 1 : 0)) {
+        cut = v.start;
+        tail = text.substring(v.start);
+        break;
       }
       // A `via:` cut short by the size limit just before it (` vi`), then
       // the next relay's own: trailer too.
       if (cut >= 0) {
-        final g = _cutShortBefore.firstMatch(text.substring(0, cut));
-        if (g != null) cut = g.start;
+        for (final short in const [' v', ' vi', ' via', ' via:']) {
+          final at = cut - short.length;
+          if (at >= 0 && text.startsWith(short, at)) {
+            cut = at;
+            break;
+          }
+        }
       }
     }
     if (cut < 0) return (text, const []);
-    final calls = <String>[];
+    final calls = <String>{};
     for (final tok in tail.split(' ')) {
       if (!tok.startsWith('via:')) continue; // a piece of a list: dropped
       for (final c in tok.substring(4).split(',')) {
-        if (_wholeCall.hasMatch(c) && !calls.contains(c)) calls.add(c);
+        if (_wholeCall.hasMatch(c)) calls.add(c);
       }
     }
     return (
@@ -233,17 +245,18 @@ class XprsPacket {
     );
   }
 
-  /// Whether [s] holds nothing but trailer (see [_trailer]).
-  static bool _onlyTrailer(String s) {
-    for (final tok in s.split(' ')) {
-      if (tok.isEmpty) continue;
-      if (!_trailerToken.hasMatch(tok)) return false;
+  /// The start of the first word after which [s] holds nothing but trailer
+  /// (see [_trailer]); its length + 1 when the last word is none.
+  static int _trailerFrom(String s) {
+    var from = s.length + 1;
+    while (from > 0) {
+      final gap = from >= 2 ? s.lastIndexOf(' ', from - 2) : -1;
+      final word = s.substring(gap + 1, from - 1);
+      if (word.isNotEmpty && !_trailerToken.hasMatch(word)) break;
+      from = gap + 1;
     }
-    return true;
+    return from;
   }
-
-  /// A `via:` cut short at the end of the words (` v`, ` vi`, ` via`, ` via:`).
-  static final RegExp _cutShortBefore = RegExp(r' (?:v|vi|via|via:)$');
 
   /// A `sig:` of its own shape, as a word of its own.
   static final RegExp _sigAt = RegExp(r' sig:(\S{40,})');
@@ -265,8 +278,16 @@ class XprsPacket {
   static final RegExp _viaInside = RegExp(
       r' via:(X[0-9][A-Z0-9]{4}(?:-[A-Za-z0-9]{1,4})?(?:,X[0-9][A-Z0-9]{4}(?:-[A-Za-z0-9]{1,4})?)*)(?= |$)');
 
-  /// Line ends and padding after the last field.
-  static final RegExp _lineEnd = RegExp(r'[\r\n\x00]+$');
+  /// The length of [s] without the line ends and padding after its last field.
+  static int _withoutLineEnd(String s) {
+    var n = s.length;
+    while (n > 0) {
+      final c = s.codeUnitAt(n - 1);
+      if (c != 0x0d && c != 0x0a && c != 0) break;
+      n--;
+    }
+    return n;
+  }
 
   /// Fields that come after `m:`, in this order (section 4).
   static const List<String> trailing = ['sig', 'via'];

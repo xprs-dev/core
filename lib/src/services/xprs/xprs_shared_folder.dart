@@ -49,37 +49,50 @@ class XprsSharedFolder {
 
   String get _publishedPath => '$indexDir/${_safe(dir)}.published';
 
-  /// Hash what changed, hold every file, and publish the listing when it
-  /// differs from the last one published. Safe to call on a timer.
+  Future<List<XprsFolderEntry>>? _listing;
+
+  /// Hash what changed and hold every file, so this machine serves them.
+  /// Needs no network and says nothing to anyone: a station lists its own
+  /// folders before it opens its doors, or its first visitors are told it
+  /// has no map while it goes to ask other stations for one.
+  Future<List<XprsFolderEntry>> list() =>
+      _listing ??= _list().whenComplete(() => _listing = null);
+
+  /// [list], then publish the listing when it differs from the last one
+  /// published. Safe to call on a timer.
   Future<void> refresh() async {
     if (_busy) return;
     _busy = true;
     try {
-      final files = await source.scanAsync();
-      if (!_served) {
-        RnsService.instance.addFileSource(source);
-        _served = true;
-      }
-      final now = <String>{};
-      final entries = <XprsFolderEntry>[];
-      for (final f in files) {
-        now.add(f.sha);
-        entries.add(XprsFolderEntry(shaHex: f.sha, size: f.size, name: f.name));
-        XprsFileServer.instance.hold(XprsHeldFile(
-            path: f.path, shaHex: f.sha, size: f.size, name: f.name, ext: f.ext));
-      }
-      for (final gone in _held.difference(now)) {
-        XprsFileServer.instance.drop(gone);
-      }
-      _held
-        ..clear()
-        ..addAll(now);
-      await _publish(entries);
+      await _publish(await list());
     } catch (e) {
       LogService.instance.add('shared folder $dir: $e');
     } finally {
       _busy = false;
     }
+  }
+
+  Future<List<XprsFolderEntry>> _list() async {
+    final files = await source.scanAsync();
+    if (!_served) {
+      RnsService.instance.addFileSource(source);
+      _served = true;
+    }
+    final now = <String>{};
+    final entries = <XprsFolderEntry>[];
+    for (final f in files) {
+      now.add(f.sha);
+      entries.add(XprsFolderEntry(shaHex: f.sha, size: f.size, name: f.name));
+      XprsFileServer.instance.hold(XprsHeldFile(
+          path: f.path, shaHex: f.sha, size: f.size, name: f.name, ext: f.ext));
+    }
+    for (final gone in _held.difference(now)) {
+      XprsFileServer.instance.drop(gone);
+    }
+    _held
+      ..clear()
+      ..addAll(now);
+    return entries;
   }
 
   Future<void> _publish(List<XprsFolderEntry> entries) async {

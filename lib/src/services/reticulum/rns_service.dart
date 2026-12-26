@@ -406,6 +406,14 @@ class RnsService {
   /// and it must be findable without a build.
   int lxmfMalformedWires = 0;
 
+  void _malformedWire() {
+    lxmfMalformedWires++;
+    if (lxmfMalformedWires == 1 || lxmfMalformedWires % 64 == 0) {
+      LogService.instance.add('LXMF: $lxmfMalformedWires protocol wire(s) '
+          'arrived that do not parse — not shown, not ingested');
+    }
+  }
+
   final List<Map<String, dynamic>> _lxmfInbox = [];
 
   /// Envelope hashes of LXMF messages already accepted. Retries now re-send
@@ -4724,6 +4732,12 @@ class RnsService {
             // sit.
             final xprsWire = m.contentString;
             if (xprsLooksLikeWire(xprsWire)) {
+              // Longer than any door reads as a packet: not one, whatever
+              // it starts with, and nothing is kept of it.
+              if (xprsWire.length > XprsPacket.maxReadBytes) {
+                _malformedWire();
+                return;
+              }
               try {
                 // Through the door, not around it. This is how two of our
                 // stations talk over the internet, so the packet gets the
@@ -4741,15 +4755,7 @@ class RnsService {
               // them: docs/performance.md section 8.7's third shape -- "a guard
               // that logs every occurrence of something that happens in a loop"
               // -- is what put a phone into swap, and these arrive in bursts.
-              if (XprsPacket.parse(xprsWire) == null) {
-                lxmfMalformedWires++;
-                if (lxmfMalformedWires == 1 ||
-                    lxmfMalformedWires % 64 == 0) {
-                  LogService.instance.add(
-                      'LXMF: $lxmfMalformedWires protocol wire(s) arrived that '
-                      'do not parse — not shown, not ingested');
-                }
-              }
+              if (XprsPacket.parse(xprsWire) == null) _malformedWire();
               return;
             }
             // A person on LXMF (Sideband, NomadNet), not one of our
@@ -5978,7 +5984,7 @@ class RnsService {
     // Core tap for XPRS off the hub lane: archived under the mailbox-
     // declaration rule (docs/XPRS.md sections 13.12 and 12.3), never shown
     // as an air sighting. The wapp inbox below still gets its copy.
-    if (tag == 'xprs') {
+    if (tag == 'xprs' && payload.length <= XprsPacket.maxReadBytes) {
       try {
         PacketGateway.instance.receiveInternet(from, payload, bearer: bearer);
       } catch (_) {}

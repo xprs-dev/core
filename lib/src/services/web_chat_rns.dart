@@ -47,9 +47,19 @@ Future<Object?> webChatLinkAnswer(WebChatApi api, Object? data, String peer) asy
   final qm = data['q'];
   if (qm is Map) qm.forEach((k, v) => q['$k'] = '$v');
   final b = data['b'];
+  // The web server's limits hold here too: a link carries megabytes, and
+  // whoever opens one is a stranger. A file has the store's own limit.
+  final isFile = p.startsWith(_filePath);
+  final size = b is List<int> ? b.length : b is String ? b.length : 0;
+  if (size > (isFile ? api.fileMax : WebChatApi.maxBody) ||
+      q.values.any((v) => v.length > WebChatApi.maxBody)) {
+    return {'s': 413, 't': 'application/json', 'b': _json({'ok': false, 'error': 'too long'})};
+  }
   Uint8List? raw;
   var body = '';
-  if (b is List<int>) {
+  if (b is List<int> && isFile) {
+    raw = Uint8List.fromList(b);
+  } else if (b is List<int>) {
     raw = Uint8List.fromList(b);
     body = utf8.decode(raw, allowMalformed: true);
   } else if (b is String) {

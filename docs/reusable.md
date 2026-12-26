@@ -512,7 +512,9 @@ Large files on disk (docs/plan-file-sharing.md):
   `recursive: false` takes the top level only; `*.part` files are never indexed.
 - `XprsSharedFolder(dir, indexDir:)` (`xprs/xprs_shared_folder.dart`): a
   directory held for `cmd:file` and `/api/xprs/file`, served on the files lane,
-  and published as a signed folder (7.7.3) when its listing changes. The
+  and published as a signed folder (7.7.3) when its listing changes.
+  `list()` holds the files without a network and says nothing to anyone (a
+  station does it before its first visitor); `refresh()` publishes too. The
   server's `share_dirs` uses it. The app's `/api/xprs/folder/publish` does the
   same steps by hand and could call it.
 - `XprsFileServer.heldFile(sha)`: what the station holds for a digest, with
@@ -2332,3 +2334,6 @@ the one rule for a packet's chat room, read through the codec.
 - `TermShell.own` / `ownHelp`: commands of the host itself that work in every
   folder (`password`), beside those of the wapps. `TermLine.askSecret` asks for
   what must not be shown.
+- `XprsPacket.maxReadBytes` (8 KB): the longest text any door reads as one
+  packet (TCP, HTTP, a Reticulum link, LXMF, a radio frame). A new door that
+  takes a packet from a stranger checks it before `XprsPacket.parse`.

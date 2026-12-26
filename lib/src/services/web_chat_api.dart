@@ -641,6 +641,11 @@ class WebChatApi {
   final Set<String> visitors = {};
   void Function(int count)? onVisitors;
 
+  /// Largest body or value a visitor may send, a file's bytes apart: a
+  /// signed wire is well under this. The same over HTTP and over a
+  /// Reticulum link.
+  static const int maxBody = XprsPacket.maxReadBytes;
+
   Future<WebChatReply> handle(
       String method, String path, Map<String, String> query, String body,
       {String peer = '', Uint8List? raw, String? range}) async {

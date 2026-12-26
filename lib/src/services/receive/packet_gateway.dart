@@ -248,8 +248,9 @@ class PacketGateway {
     // Text from here down. `allowMalformed` because a frame off the air is
     // not a promise of valid UTF-8, and a decode throw would take the whole
     // receive path down with it.
-    final text = utf8.decode(bytes, allowMalformed: true);
-    final p = XprsPacket.parse(text);
+    final packetSized = bytes.length <= XprsPacket.maxReadBytes;
+    final text = packetSized ? utf8.decode(bytes, allowMalformed: true) : '';
+    final p = packetSized ? XprsPacket.parse(text) : null;
     // The LAN only: the storm was measured there, and Bluetooth's advert
     // rotation and custody hand-overs depend on hearing a frame again.
     if (p != null && peer.isNotEmpty && bearer == 'lan') {
