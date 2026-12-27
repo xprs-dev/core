@@ -2391,3 +2391,30 @@ uses these two, not a search of the archive.
 
 `XprsPersonArchives.keep(rows, of:, only:, tier:)`: files what another station answered,
 signed and not here yet, and says how much of it was new.
+
+## A wapp of a station as a text screen, from any device (core, 2026-12-27)
+
+A person plays a wapp on the main station from their own phone or desktop,
+with the text and keys of the terminal, and without SSH: the visit the
+device already has (StationVisits, `/xprs/api` over Reticulum), a session
+proven by signature, and one route.
+
+- `services/terminal/station_text.dart` `StationText`: the station end,
+  behind `POST /api/text` (`WebChatApi.textScreen`, API-HTTP.md). One
+  `TermShell` per visitor and wapp over an `XprsHome(only: wapp)`; a call
+  may wait for news (no poll); idle screens close by a deadline each call
+  pushes back.
+- `XprsPerson.visitor(call, pubHex, kvLock:)`: somebody whose key is not
+  here. `hasKey` is false, `post` refuses with a notice. Use it for anything
+  a proven visitor does on a station.
+- `services/people/person_kv_lock.dart` `personKvLock(keyHex)`: the one
+  lock of what a wapp keeps per person on a station; the device makes it and
+  sends it in place of the key (the server's `PersonKv.lockOf` calls it).
+- `services/terminal/station_text_client.dart` `StationTextClient`: the
+  device end. `open(cols, rows)`, `type(keys)`, `size`, `close`; `onOut`,
+  `onState` (`connecting`, `open`, `offline`, `refused`, `ended`). Tries
+  again on `RnsService.uplinkUps` or a key, never on a clock. The main
+  station is `PreferencesService.xprsMainStation`, else `kXprsPrimaryCallsign`.
+- `services/terminal/term_screen.dart` `TermScreen`: a pure model of what a
+  terminal shows (rows, colours, cursor, scroll back) for a screen that
+  draws the text itself. `write(text)`, `runsOf(row)`, `text`.

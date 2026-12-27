@@ -242,6 +242,9 @@ WebChatApi stationWebChatApi({
       // Link cards for the web chat page, made here as the phone's Link
       // cards wapp makes them (one maker, xprs_link_cards_io.dart).
       ..linkCard = xprsLinkCardJson
+      // The wapps this station runs as text, played by a visitor from their
+      // own device (StationText); a host without such wapps answers 404.
+      ..textScreen = ((call, q) => XprsTerminal.instance.text.ask(call, q))
       // A station that shares no world map reads one through a visit to an
       // archiver that does (WebChatApi.borrowMaps).
       ..mapSources = (() {

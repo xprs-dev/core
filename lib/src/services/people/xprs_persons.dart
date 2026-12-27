@@ -55,14 +55,33 @@ import 'xprs_notices.dart';
 import 'xprs_person_archives.dart';
 
 class XprsPerson {
-  XprsPerson(this.call, this.key,
+  XprsPerson(this.call, BigInt key,
       {this.api, this.onNotice, int Function()? nowMs, XprsPersonArchives? archives})
       : _archives = archives,
+        _key = key,
+        kvLock = null,
         pubHex = NostrCrypto.derivePublicKey(key.toRadixString(16).padLeft(64, '0')),
         _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
+  /// Somebody who visits this station from a device of their own (the
+  /// station API, a session proven with their key): the key stays there.
+  /// They read what a visitor reads and use what a wapp keeps for them
+  /// ([kvLock]); nothing is said or signed as them here ([hasKey]).
+  XprsPerson.visitor(this.call, this.pubHex,
+      {this.kvLock, this.api, this.onNotice, int Function()? nowMs})
+      : _key = null,
+        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+
   final String call;
-  final BigInt key;
+  final BigInt? _key;
+
+  /// Their private key, while they are logged in with it.
+  BigInt get key => _key ?? (throw StateError('$call is a visitor: their key is not here'));
+  bool get hasKey => _key != null;
+
+  /// What opens what their wapps keep here ([personKvLock]), given by a
+  /// visitor in place of the key it is made from; null: made from [key].
+  final Uint8List? kvLock;
   final String pubHex;
 
   /// The station door; tests give their own.
@@ -385,6 +404,11 @@ class XprsPerson {
   /// beside this station and the archives they are for anyway.
   XprsSendOutcome post(Map<String, dynamic> j, {void Function(List<String> wires)? also}) {
     String f(String k) => (j[k] ?? '').toString();
+    if (!hasKey) {
+      // A visitor signs on their own device; nothing is said for them here.
+      onNotice?.call('Writing to others works from your own device, or after a login with your key.');
+      return XprsSendOutcome.malformed;
+    }
     if (j['hide'] == true) {
       onNotice?.call('Hiding part of a message does not work in a terminal yet.');
       return XprsSendOutcome.malformed;

@@ -409,6 +409,13 @@ class WebChatApi {
   /// page then sends a link with no card. See xprsLinkCardJson.
   Future<Map<String, dynamic>> Function(String url)? linkCard;
 
+  /// The text screen of a wapp this station runs, for a visitor who proved
+  /// their key (`POST /api/text`, body `{session, wapp, id?, lock?, cols?,
+  /// rows?, in?, wait?}`): what they typed goes in, what the shell wrote
+  /// comes back as `{ok, id, out, ended}` (StationText). Null on a host
+  /// that runs no wapps as text.
+  Future<(int, Map<String, dynamic>)> Function(String call, Map<String, dynamic> ask)? textScreen;
+
   /// Cards asked per session in the current minute: a visitor may not turn
   /// this station into a fetcher of anything at any rate.
   final Map<String, ({int minute, int n})> _cardsAsked = {};
@@ -724,6 +731,20 @@ class WebChatApi {
       }
       return WebChatReply(200, await linkCard!(query['url'] ?? ''));
     }
+    if (method == 'POST' && path == '/api/text' && textScreen != null) {
+      Map<String, dynamic> j;
+      try {
+        j = (jsonDecode(body) as Map).cast<String, dynamic>();
+      } catch (_) {
+        return const WebChatReply(400, {'ok': false, 'error': 'JSON expected'});
+      }
+      final who = sessionCall('${j['session'] ?? query['session'] ?? ''}');
+      if (who == null) {
+        return const WebChatReply(403, {'ok': false, 'error': 'prove your key first'});
+      }
+      final (status, json) = await textScreen!(who, j);
+      return WebChatReply(status, json);
+    }
     if (method == 'GET' && path == '/api/xprs/devices' && devices != null) {
       final rows = devices!();
       return WebChatReply(200, {'ok': true, 'count': rows.length, 'devices': rows});
@@ -1014,6 +1035,8 @@ class WebChatApi {
         'session': true,
         // And makes link cards for what they share (GET /api/linkcard).
         'linkcard': linkCard != null,
+        // And plays the wapps it runs as text for them (POST /api/text).
+        if (textScreen != null) 'text': true,
         // And tells them where their mail is kept and how much waits
         // (`holders`, `offer`, `mail` on `/api/session`), and takes their
         // signed `t:mailbox` and `t:receipt` through `/api/xprs/send`.
