@@ -320,12 +320,20 @@ class XprsPersonSpace {
   /// How long the folder waits for an archive that is slow to tell its rooms.
   static Duration roomsWait = const Duration(seconds: 8);
 
+  /// And for the others, once one has told them. What comes later is there at
+  /// the next look.
+  static Duration roomsMore = const Duration(milliseconds: 700);
+
   Future<List<SpaceRoom>> _askRooms() async {
     await read();
     final found = <String, SpaceRoom>{for (final r in _rooms ?? const <SpaceRoom>[]) r.call: r};
-    // Every one of them: a room may have reached only some yet. Told as soon as
-    // each answers, and nobody waits for one that is away.
-    await Future.wait([
+    // Every one of them: a room may have reached only some yet.
+    final one = Completer<void>();
+    List<SpaceRoom> told() => _rooms = [
+          for (final r in found.values)
+            if (shows(r.kind == 'forum' ? 'forum' : 'chat')) r
+        ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final all = Future.wait([
       for (final a in holders)
         () async {
           try {
@@ -349,14 +357,18 @@ class XprsPersonSpace {
               found[c] = SpaceRoom(c, '${j['name'] ?? c}', '${j['about'] ?? ''}', kind,
                   j['posting'] != 'members' && j['state'] != 'closed', a);
             }
+            told();
+            if (!one.isCompleted) one.complete();
           } catch (_) {}
         }()
-    ]).timeout(roomsWait, onTimeout: () => const []);
+    ]);
+    await Future.any([
+      all,
+      one.future.then((_) => Future<void>.delayed(roomsMore)),
+      Future<void>.delayed(roomsWait),
+    ]);
     _roomsMs = DateTime.now().millisecondsSinceEpoch;
-    return _rooms = [
-      for (final r in found.values)
-        if (shows(r.kind == 'forum' ? 'forum' : 'chat')) r
-    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return told();
   }
 
   /// The topics of forum [r]: what each is called, by whom, how many answers.
