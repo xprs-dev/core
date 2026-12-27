@@ -232,7 +232,10 @@ class XprsFetch {
     if (c.isEmpty ||
         self.isEmpty ||
         c == self ||
-        (!xprsAddressesStation(c) && kind != _kMailbox)) {
+        // A torrent's key binding is asked for like a station's.
+        (!xprsAddressesStation(c) &&
+            kind != _kMailbox &&
+            !(kind == _kIdentity && c.startsWith('X6')))) {
       return false;
     }
     requested++;

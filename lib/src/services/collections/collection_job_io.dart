@@ -36,6 +36,7 @@ import 'package:crypto/crypto.dart' show Digest, sha256;
 import '../../platform/work_in_hand.dart';
 import '../../storage/store_db.dart';
 import 'collection_names.dart';
+import 'torrent_lists_io.dart';
 import 'collection_thumb.dart';
 
 /// What a job is asked to do: the collection, and each source (a folder or
@@ -185,6 +186,8 @@ Future<void> _work(List a) async {
 
     // ── the batch: committed to the collection by the main isolate first ──
     final pending = <(String path, String disk, int size, int mtime, String sha, int? seq)>[];
+    // The piece lists of the large files in it, by the file's hash.
+    final lists = <String, String>{};
     var batchAt = DateTime.now().millisecondsSinceEpoch;
     var batchId = 0;
     Future<void> flush() async {
@@ -193,7 +196,9 @@ Future<void> _work(List a) async {
       final done = Completer<void>();
       acks[id] = done;
       var t = ms();
-      to.send(['batch', id, [for (final p in pending) [p.$1, p.$3, p.$5]]]);
+      to.send(['batch', id, [for (final p in pending) [p.$1, p.$3, p.$5]],
+        {for (final p in pending) if (lists[p.$5] case final ph?) p.$1: ph}]);
+      lists.clear();
       try {
         await done.future;
       } catch (_) {
@@ -499,7 +504,10 @@ Future<void> _work(List a) async {
             [zx, after]);
         if (page.isEmpty) break;
         // One file read: listed with the next batch when it has a hash.
-        Future<void> read(Map<String, Object?> r, String? sha, {int bytesRead = 0}) async {
+        Future<void> read(Map<String, Object?> r, String? read, {int bytesRead = 0}) async {
+          // `<sha256>` or, for a large file, `<sha256>|<piece list>`.
+          final (sha, ph) = TorrentLists.take(read, '${File(a[1] as String).parent.path}/pieces');
+          if (sha != null && ph != null) lists[sha] = ph;
           after = r['seq'] as int;
           current = r['path'] as String;
           bytesDone += bytesRead;
@@ -676,12 +684,14 @@ Future<String?> _hash(String disk, void Function(int) bytes, void Function(Strin
     raf = File(disk).openSync();
     final sink = _Sink();
     final h = sha256.startChunkedConversion(sink);
+    final pieces = TorrentLists.cutterFor(raf.lengthSync());
     final buf = _buf;
     var since = 0;
     while (true) {
       final n = raf.readIntoSync(buf);
       if (n <= 0) break;
       h.add(n == buf.length ? buf : Uint8List.sublistView(buf, 0, n));
+      pieces?.add(buf, n);
       bytes(n);
       since += n;
       if (since >= 64 << 20) {
@@ -690,7 +700,7 @@ Future<String?> _hash(String disk, void Function(int) bytes, void Function(Strin
       }
     }
     h.close();
-    return sink.value.toString();
+    return TorrentLists.join(sink.value.toString(), pieces?.close());
   } catch (e) {
     fail('$disk: $e');
     return null;

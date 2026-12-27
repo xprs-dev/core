@@ -69,6 +69,16 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// news for the mesh (the last one is announced when the time is up).
   static Duration announceEvery = const Duration(minutes: 10);
 
+  /// Whether the collection at a `.zx` path is still being listed (the
+  /// shelf's job): only then its versions wait for [announceEvery]. A new
+  /// one, or one that is done, is said at once.
+  static bool Function(String zxPath)? working;
+
+  /// Whether this device has files of the collection at a `.zx` path, not
+  /// only the list of them (a follower's catalog): who holds nothing does
+  /// not announce itself. Null: it does.
+  static bool Function(String zxPath)? holdsFiles;
+
   /// An unchanged collection is announced again after this long: an
   /// archiver keeps a holder only while it confirms (XprsHolderIndex.maxAge,
   /// a week), like a tracker's announce interval.
@@ -146,6 +156,16 @@ class XprsServedCollection implements AsyncRangedFileSource {
     }
   }
 
+  static final Set<String> _saidHolding = {};
+
+  /// [c] is held here from now on (a follower got its first bytes): said to
+  /// the archives once a run, not with every file.
+  static Future<void> sayHolding(XprsServedCollection c) async {
+    final myId = c.id;
+    if (myId == null || c._stopped || !_saidHolding.add(myId)) return;
+    await c._announce(myId, await File(c.path).length());
+  }
+
   /// Is a collection at [generation] to be announced, its last
   /// announcement being [was] (`{"g": version, "at": ms}`, or a bare
   /// version from before, read as long ago)? A new version is; the same one
@@ -194,6 +214,9 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   /// The collections served here, by id: who answers `cmd:history file:`.
   static final Map<String, XprsServedCollection> _byId = {};
+
+  /// Its key (x-only, hex): what its seals name as admin.
+  String? key;
 
   /// The collection's `X6` (plan-collections §2b.1), from its admin key.
   String? x6;
@@ -283,6 +306,10 @@ class XprsServedCollection implements AsyncRangedFileSource {
     // A private one says nothing per version: only who to ask, again now
     // and then.
     final closed = private;
+    // Nothing to have yet (the folder is still being read): said when its
+    // files are listed, or whoever looks finds an empty torrent.
+    if (!closed && _count == 0) return;
+    if (!closed && holdsFiles?.call(path) == false) return;
     if (!announceDue(done[myId], closed ? 0 : generation, nowMs, force: force)) return;
     final self = dev.ready
         ? dev.callsign
@@ -546,7 +573,10 @@ class XprsServedCollection implements AsyncRangedFileSource {
       _count = await b.count();
       if (x6 == null) {
         final admin = await b.admin();
-        if (admin != null) x6 = collectionCallsignOf(NostrCrypto.decodeNpub(admin));
+        if (admin != null) {
+          key = NostrCrypto.decodeNpub(admin);
+          x6 = collectionCallsignOf(key!);
+        }
       }
       return all;
     });
@@ -592,12 +622,13 @@ class XprsServedCollection implements AsyncRangedFileSource {
           name: path.split('/').last,
           ext: 'zx'));
       final since = _announcedAt == null ? null : DateTime.now().difference(_announcedAt!);
-      if (since == null || since >= announceEvery) {
+      if (_count > 0 &&
+          (since == null || since >= announceEvery || working?.call(path) != true)) {
         _announceLater?.cancel();
         _announceLater = null;
         _announcedAt = DateTime.now();
         await _announce(myId, size);
-      } else {
+      } else if (_count > 0 && since != null) {
         // A one-shot deadline: the newest version is announced once the
         // time is up (a later refresh moves nothing, the timer stands).
         _announceLater ??= Timer(announceEvery - since, () {
@@ -779,6 +810,13 @@ class XprsServedCollection implements AsyncRangedFileSource {
     return _hex(Uint8List.fromList(base64Url.decode('$b64$pad')));
   }
 
+  /// Whether [sha] names this collection's own file: its id, or the
+  /// torrent's key, which stays the same for as long as it exists.
+  bool _isCatalog(String sha) {
+    final myId = id;
+    return sha == key || (myId != null && sha == _idHex(myId));
+  }
+
   /// Raw bytes of the collection file (its id's reads).
   Future<Uint8List?> _rawRange(int offset, int length) async {
     final raf = await File(path).open();
@@ -807,9 +845,8 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   Future<Uint8List?> _rangeAsync(Uint8List fileHash, int offset, int length) async {
     if (private) return null; // anonymous ranges: never a private byte
-    final myId = id;
-    if (myId != null && _hex(fileHash) == _idHex(myId)) return _rawRange(offset, length);
     final sha = _hex(fileHash);
+    if (_isCatalog(sha)) return _rawRange(offset, length);
     final at = _bySha[sha];
     if (at == null) {
       final r = byRef?.call(sha);
@@ -861,11 +898,10 @@ class XprsServedCollection implements AsyncRangedFileSource {
   @override
   Future<PieceMask?> pieceMaskAsync(Uint8List fileHash, int pieceSize) async {
     if (private) return null;
-    final myId = id;
-    if (myId != null && _hex(fileHash) == _idHex(myId)) {
+    final sha = _hex(fileHash);
+    if (_isCatalog(sha)) {
       return PieceMask.full(await File(path).length(), pieceSize);
     }
-    final sha = _hex(fileHash);
     final size = _bySha[sha]?.size ?? byRef?.call(sha)?.size;
     if (size == null) return null;
     return PieceMask.full(size, pieceSize);
