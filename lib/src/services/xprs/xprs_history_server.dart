@@ -110,6 +110,13 @@ class XprsHistoryServer {
   Future<List<XprsPacket>?> Function(String x6, String who, int? sinceMs, {String invite})?
       memberCollectionHistory;
 
+  /// The listing of a public collection whose catalog this archive keeps
+  /// as the index of who holds what (12.9.2), for when its holder is away:
+  /// the lines [collectionHistory] gives and what the described files are.
+  /// Null when no such catalog is kept. Set by the collections.
+  Future<({List<XprsPacket> lines, Map<String, XprsPacket> about})?> Function(String x6)?
+      keptCollection;
+
   /// What the described files of collection [x6] are (XPRS.md 7.7.1): by
   /// file hash (hex), a `t:file` with the title and description in `m:`
   /// and its tags. What the station API adds to a torrent's rows, so a

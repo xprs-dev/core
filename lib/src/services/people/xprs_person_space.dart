@@ -13,9 +13,11 @@
  * never as this station, and what may be read is decided by who they are.
  */
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 
 import '../log_service.dart';
@@ -24,6 +26,7 @@ import '../web_chat_api.dart';
 import '../web_chat_forum.dart';
 import '../web_chat_rns.dart';
 import '../xprs/xprs_archive.dart';
+import '../xprs/xprs_files.dart' show xprsFileSha;
 import '../xprs/xprs_id.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_profiles.dart';
@@ -47,6 +50,49 @@ class SpaceRoom {
   const SpaceRoom(this.call, this.name, this.about, this.kind, this.canPost, this.station);
   final String call, name, about, kind, station;
   final bool canPost;
+}
+
+/// One file of a torrent: where it is in it, its reference, its bytes, and
+/// what its owner says of it.
+class SpaceFile {
+  const SpaceFile(this.path, this.ref, this.size, this.about);
+  final String path, ref, about;
+  final int size;
+}
+
+/// A torrent a person shows on their page (XPRS.md 10.11): what is in it, and
+/// where that was read. [kept]: from an archive that has its list, not from a
+/// device that has its files.
+class SpaceFiles {
+  SpaceFiles(this.x6, this.name, this.files, this.from, {this.kept = false})
+      : bytes = files.fold(0, (n, f) => n + f.size),
+        readMs = DateTime.now().millisecondsSinceEpoch;
+  final String x6, name, from;
+  final bool kept;
+  final int bytes, readMs;
+  List<SpaceFile> files;
+
+  /// Let go to make room: read again when it is looked at.
+  bool gone = false;
+
+  /// All that is held in this process, the oldest first, and how many files.
+  static final LinkedHashSet<SpaceFiles> _all = LinkedHashSet.identity();
+  static int _held = 0;
+  static const int heldMax = 40000;
+
+  void _hold() {
+    if (_all.add(this)) _held += files.length;
+    while (_held > heldMax && _all.length > 1) {
+      _all.first._drop();
+    }
+  }
+
+  void _drop() {
+    if (!_all.remove(this)) return;
+    _held -= files.length;
+    files = const [];
+    gone = true;
+  }
 }
 
 class XprsPersonSpace {
@@ -94,14 +140,18 @@ class XprsPersonSpace {
     if (holders.isEmpty) {
       await archives.copies.askWhere(call).timeout(const Duration(seconds: 8), onTimeout: () {});
     }
+    var bare = '';
     from = await _firstOf(holders, (v) async {
           final r = await v.history({'call': call, 'kind': 'status,blog,identity', 'limit': '200'});
           final rows = r?.json['rows'];
           if (r == null || !r.ok || rows is! List) return false;
           _take([for (final x in rows) if (x is Map<String, dynamic>) x]);
-          return true;
+          // One that has nothing of them yet (a new device) is no answer
+          // while another may have it.
+          if (rows.isEmpty && bare.isEmpty) bare = v.station;
+          return rows.isNotEmpty;
         }) ??
-        '';
+        bare;
   }
 
   /// The first of [stations] for which [ask] is true: one after the other, the
@@ -302,6 +352,159 @@ class XprsPersonSpace {
   List<String> get recommends {
     _readHome();
     return shows('recommends') ? _people('recommend') : const [];
+  }
+
+  // ---- files ----
+
+  /// The kinds of files a page has, as its owner sorted them.
+  static const List<String> fileKinds = ['photos', 'music', 'documents'];
+
+  static final RegExp _x6 = RegExp(r'^X6[A-Z0-9]{2,5}$');
+
+  /// The torrents they show as [kind], by callsign.
+  List<String> torrents(String kind) {
+    _readHome();
+    if (!shows('files')) return const [];
+    return {
+      for (final c in _lay[kind] ?? const <String>[])
+        if (_x6.hasMatch(c.toUpperCase())) c.toUpperCase()
+    }.take(40).toList();
+  }
+
+  final Map<String, SpaceFiles> _files = {};
+  final Map<String, Future<SpaceFiles?>> _listing = {};
+
+  /// How long the list an archive kept waits for a device that has the files
+  /// themselves.
+  static Duration holderFirst = const Duration(seconds: 3);
+
+  /// What is in torrent [x6]: from a device its own key names as holding it,
+  /// else from an archive that keeps the list (12.9.2). Null when nobody in
+  /// reach has it, or when it is not for this reader.
+  Future<SpaceFiles?> files(String x6) async {
+    final had = _files[x6];
+    if (had != null && !had.gone &&
+        DateTime.now().millisecondsSinceEpoch - had.readMs < fresh.inMilliseconds) {
+      return had;
+    }
+    final f = await (_listing[x6] ??= _list(x6).whenComplete(() {
+      _listing.remove(x6);
+    }));
+    if (f != null) _put(f);
+    return f;
+  }
+
+  void _put(SpaceFiles f) {
+    if (identical(_files[f.x6], f)) return;
+    _files[f.x6]?._drop();
+    _files[f.x6] = f;
+    f._hold();
+  }
+
+  Future<SpaceFiles?> _list(String x6) async {
+    SpaceFiles? own, copy;
+    // A device that has nothing under this name for this reader: that is the
+    // answer, whatever a list says that was kept before.
+    var refused = false;
+    final asked = () async {
+      await _firstOf(await _holdersOf(x6), (v) async {
+        final r = await v.history({'room': x6});
+        if (r == null) return false;
+        if (r.status == 404) refused = true;
+        return (own ??= _listed(x6, r, v.station)) != null;
+      });
+    }();
+    final kept = _firstOf({if (from.isNotEmpty) from, ...holders}.toList(), (v) async {
+      final r = await v.history({'room': x6, 'kept': '1'});
+      return r != null && (copy ??= _listed(x6, r, v.station)) != null;
+    });
+    await Future.any([asked, Future<void>.delayed(holderFirst)]);
+    if (own != null || refused) return own;
+    await Future.any([asked, kept]);
+    if (own == null && copy == null) await Future.wait([asked, kept]);
+    if (own != null || refused) return own;
+    // The device comes after all: the next look has it.
+    unawaited(asked.then((_) {
+      if (own case final f?) _put(f);
+    }));
+    return copy;
+  }
+
+  /// The devices the key of [x6] names as holding it.
+  Future<List<String>> _holdersOf(String x6) async {
+    final here = archives.copies.holdersOf(x6).map(_base).toList();
+    if (here.isNotEmpty) return here;
+    var told = const <String>[];
+    await _firstOf(holders, (v) async {
+      final r = await v.call('GET', '/api/xprs/groups', {'g': x6});
+      final l = r?.json['holders'];
+      if (r == null || !r.ok || l is! List) return false;
+      told = [for (final c in l) if (xprsAddressesStation(_base('$c'))) _base('$c')];
+      return told.isNotEmpty;
+    });
+    return told;
+  }
+
+  static SpaceFiles? _listed(String x6, StationReply r, String station) {
+    final rows = r.json['rows'];
+    if (!r.ok || rows is! List) return null;
+    var name = '';
+    final files = <SpaceFile>[];
+    for (final x in rows) {
+      if (x is! Map) continue;
+      final p = XprsPacket.parse('${x['wire'] ?? ''}');
+      if (p == null || p.type != 'file') continue;
+      final m = (p['m'] ?? '').trim(), ref = p['file'] ?? '';
+      if ((p['tag'] ?? '').split(',').contains('collection')) {
+        name = m;
+        continue;
+      }
+      if (xprsFileSha(ref) == null || m.isEmpty) continue;
+      if (m.split('/').any((s) => s.trim().isEmpty || s == '.' || s == '..')) continue;
+      files.add(SpaceFile(m, ref, int.tryParse(p['size'] ?? '') ?? 0,
+          XprsPacket.parse('${x['about'] ?? ''}')?['m'] ?? ''));
+    }
+    files.sort((a, b) => a.path.toLowerCase().compareTo(b.path.toLowerCase()));
+    return SpaceFiles(x6, name, files, station, kept: r.json['kept'] == true);
+  }
+
+  /// The bytes of [f] of [t], at most [max], checked against its hash: from a
+  /// device that holds the torrent, else from one an archive names for that
+  /// file. Null when none gives it.
+  Future<Uint8List?> bytes(SpaceFiles t, SpaceFile f, {required int max}) async {
+    final sha = xprsFileSha(f.ref);
+    if (sha == null || f.size > max) return null;
+    Uint8List? got;
+    Future<bool> read(StationVisit v) async {
+      final b = BytesBuilder();
+      final st = await v.fileParts(f.ref, (part, offset, size) async {
+        if (size > max || offset != b.length || offset + part.length > max) {
+          throw const FormatException('larger than it said');
+        }
+        b.add(part);
+      }).timeout(patience, onTimeout: () => 0);
+      if (st != 200 || got != null) return got != null;
+      final all = b.takeBytes();
+      if (crypto.sha256.convert(all).toString() != sha) return false;
+      got = all;
+      return true;
+    }
+
+    final asked = {if (!t.kept) t.from, ...await _holdersOf(t.x6)};
+    await _firstOf(asked.toList(), read);
+    if (got != null) return got;
+    // Who else has it: the archives know (12.9.2).
+    final others = <String>{};
+    await _firstOf(holders, (v) async {
+      final r = await v.call(
+          'GET', '/api/xprs/file/${f.ref}', const {}, null, const {'Range': 'bytes=0-0'});
+      final l = r?.json['try'];
+      if (l is List) others.addAll([for (final c in l) _base('$c')]);
+      return others.isNotEmpty;
+    });
+    await _firstOf(
+        others.difference(asked).where(xprsAddressesStation).take(4).toList(), read);
+    return got;
   }
 
   // ---- rooms ----

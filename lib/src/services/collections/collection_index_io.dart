@@ -9,8 +9,9 @@
  * collection listed by reference holds names, sizes and hashes, never the
  * files) by fetching what it lacks from the holder, the way a keeper fetches
  * a tail. Each version it has not indexed yet adds its files to the index,
- * a version at a time. Nothing is served from that copy and nothing is
- * asked on a clock: the next announcement is the reason to look again.
+ * a version at a time. No file is served from that copy, only what there is
+ * and who holds it ([listing]), and nothing is asked on a clock: the next
+ * announcement is the reason to look again.
  *
  * Learns of change by: an announcement arriving (XprsFileIndex.offer, the
  * archive's funnel) and the copy growing (XprsCollectionFollows.changes).
@@ -19,21 +20,25 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, PieceMask;
+import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, NostrCrypto, PieceMask;
 
 import '../log_service.dart';
 import '../media/media_fetch.dart';
 import '../preferences_service.dart';
 import '../reticulum/rns_service.dart';
 import '../../profile/storage_paths.dart' show activeProfileRoot;
+import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_file_index.dart';
 import '../xprs/xprs_files.dart' show xprsFileSha;
+import '../xprs/xprs_history_server.dart';
 import '../xprs/xprs_holder_index.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_presence.dart' show XprsKind, xprsKindOf;
-import '../xprs/xprs_vocab.dart' show xprsVia;
+import '../xprs/xprs_sig.dart';
+import '../xprs/xprs_vocab.dart' show xprsParseTs, xprsVia;
 import 'collection_follow_io.dart';
 import 'collection_pool_io.dart';
+import 'collection_served_io.dart' show XprsServedCollection, collectionCallsignOf;
 
 class XprsCollectionIndexer implements AsyncRangedFileSource {
   XprsCollectionIndexer._();
@@ -107,6 +112,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
       }
     }
     XprsFileIndex.instance.onRecord = _record;
+    XprsHistoryServer.instance.keptCollection = listing;
     // The catalogs kept here are served by ref on the files lane, as their
     // holders serve them: index data (names, sizes, hashes), never files.
     RnsService.instance.addFileSource(this);
@@ -131,6 +137,11 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     _retry.clear();
     _tries.clear();
     if (XprsFileIndex.instance.onRecord == _record) XprsFileIndex.instance.onRecord = null;
+    if (XprsHistoryServer.instance.keptCollection == listing) {
+      XprsHistoryServer.instance.keptCollection = null;
+    }
+    _byX6.clear();
+    _listed.clear();
     RnsService.instance.removeFileSource(this);
   }
 
@@ -184,6 +195,75 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     } catch (_) {
       return null;
     }
+  }
+
+  // ── What a catalog kept here lists, for a reader ──────────────────────
+
+  /// The catalog of each collection indexed here, and whose key signs it (hex).
+  final Map<String, ({String ref, String key})> _byX6 = {};
+
+  /// The answers given last, by catalog, for the version they were read from.
+  final Map<String, ({int generation, List<XprsPacket> lines, Map<String, XprsPacket> about})>
+      _listed = {};
+
+  /// A collection of more files than this is listed by its holder alone.
+  static const int listMax = 5000;
+
+  /// The files of public collection [x6] as its catalog here lists them
+  /// (XprsHistoryServer.keptCollection). Null when none is kept, when its key
+  /// is not the one [x6] is known by, and when the collection says it is
+  /// private now: its identity then names nothing (plan-collections §2e).
+  Future<({List<XprsPacket> lines, Map<String, XprsPacket> about})?> listing(String x6) async {
+    final c = x6.toUpperCase(), had = _byX6[c];
+    if (had == null || !enabled()) return null;
+    final key = XprsArchive.instance.keyResolver?.call(c);
+    if (key == null || _hex(key) != had.key) return null;
+    final who = _identityOf(c, key);
+    if (who == null || !who.has('nick')) return null;
+    final f = XprsCollectionFollows.instance.indexed.where((f) => f.id == had.ref).firstOrNull;
+    final path = f?.keepPath;
+    final known = XprsHolderIndex.instance?.collection(had.ref);
+    if (path == null || known == null || known.files > listMax || !await File(path).exists()) {
+      return null;
+    }
+    try {
+      return await CollectionBookPool.instance.use(path, (b) async {
+        await b.catchUp();
+        final was = _listed[had.ref];
+        if (was != null && was.generation == b.generation) {
+          return (lines: [who, ...was.lines], about: was.about);
+        }
+        final name = (await b.name()).name.trim().replaceAll(RegExp(r'\s+'), ' ');
+        final lines = [
+          XprsServedCollection.archiveLine(had.ref, name),
+          for (final e in await b.entries())
+            XprsServedCollection.lineOf(e.path, e.shaHex, e.size),
+        ];
+        final about = await XprsServedCollection.aboutIn(b);
+        _listed.remove(had.ref);
+        if (_listed.length >= 8) _listed.remove(_listed.keys.first);
+        _listed[had.ref] = (generation: b.generation, lines: lines, about: about);
+        return (lines: [who, ...lines], about: about);
+      });
+    } catch (e) {
+      LogService.instance.add('collections index: $c not listed: ${e.runtimeType}');
+      return null;
+    }
+  }
+
+  /// The newest thing [x6] signed about itself.
+  static XprsPacket? _identityOf(String x6, Uint8List key) {
+    XprsPacket? best;
+    var at = 0;
+    for (final r in XprsArchive.instance.query(from: x6, types: const ['identity'], limit: 20)) {
+      final p = XprsPacket.parse('${r['wire'] ?? ''}');
+      final ts = xprsParseTs(p?['ts']) ?? 0;
+      if (p == null || p.has('idtype') || ts <= at) continue;
+      if (xprsVerify(p, key) != XprsSigState.verified) continue;
+      best = p;
+      at = ts;
+    }
+    return best;
   }
 
   int _prunedMs = 0;
@@ -300,6 +380,10 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
             return;
           }
           catalogs++;
+        }
+        if (await b.admin() case final npub?) {
+          final key = NostrCrypto.decodeNpub(npub).toLowerCase();
+          _byX6[collectionCallsignOf(key)] = (ref: f.id, key: key);
         }
         for (var g = done + 1; g <= b.generation; g++) {
           final ms = await b.membersAt(g);

@@ -427,26 +427,47 @@ class XprsServedCollection implements AsyncRangedFileSource {
     await _startingAll;
     final c = _byX6[x6.toUpperCase()];
     if (c == null || c._stopped) return const {};
-    return CollectionBookPool.instance.use(c.path, (b) async {
-      final out = <String, XprsPacket>{};
-      for (final d in await b.described()) {
-        final f = d.meta;
-        final about = [
-          if ((f.title ?? '').trim().isNotEmpty) f.title!.trim(),
-          if ((f.description ?? '').trim().isNotEmpty) f.description!.trim(),
-        ].join(': ');
-        if (about.isEmpty) continue;
-        final tags = [for (final t in f.tags) _label(t)].where((t) => t.isNotEmpty);
-        out[d.shaHex] = XprsPacket.of({
-          't': 'file',
-          'file': xprsFileRefOf(d.shaHex, _ext(d.path)),
-          if (tags.isNotEmpty) 'tag': tags.join(','),
-          'm': about.replaceAll(RegExp(r'\s+'), ' '),
-        });
-      }
-      return out;
-    });
+    return CollectionBookPool.instance.use(c.path, aboutIn);
   }
+
+  /// The described files of catalog [b], each as its `t:file` (7.7.1).
+  static Future<Map<String, XprsPacket>> aboutIn(XprsCollectionBook b) async {
+    final out = <String, XprsPacket>{};
+    for (final d in await b.described()) {
+      final f = d.meta;
+      final about = [
+        if ((f.title ?? '').trim().isNotEmpty) f.title!.trim(),
+        if ((f.description ?? '').trim().isNotEmpty) f.description!.trim(),
+      ].join(': ');
+      if (about.isEmpty) continue;
+      final tags = [for (final t in f.tags) _label(t)].where((t) => t.isNotEmpty);
+      out[d.shaHex] = XprsPacket.of({
+        't': 'file',
+        'file': xprsFileRefOf(d.shaHex, _ext(d.path)),
+        if (tags.isNotEmpty) 'tag': tags.join(','),
+        'm': about.replaceAll(RegExp(r'\s+'), ' '),
+      });
+    }
+    return out;
+  }
+
+  /// The line of one file of a listing: its content, size, name and path.
+  static XprsPacket lineOf(String path, String shaHex, int size, {String? ts}) => XprsPacket.of({
+        't': 'file',
+        'ts': ?ts,
+        'file': xprsFileRefOf(shaHex, _ext(path)),
+        'size': '$size',
+        'name': _name(path),
+        'm': path,
+      });
+
+  /// The line of the archive itself, named.
+  static XprsPacket archiveLine(String id, String name) => XprsPacket.of({
+        't': 'file',
+        'file': id,
+        'tag': 'collection',
+        'm': name.isEmpty ? 'collection' : name,
+      });
 
   Future<void> start() async {
     XprsHistoryServer.instance.collectionHistory ??= historyAnswer;
@@ -652,14 +673,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
       final lines = [
         for (final ch in last.values)
           if (ch.shaHex != null)
-            XprsPacket.of({
-              't': 'file',
-              'ts': _tsOf(ch.time),
-              'file': xprsFileRefOf(ch.shaHex!, _ext(ch.path)),
-              'size': '${ch.size ?? 0}',
-              'name': _name(ch.path),
-              'm': ch.path,
-            }),
+            lineOf(ch.path, ch.shaHex!, ch.size ?? 0, ts: _tsOf(ch.time)),
       ];
       if (lines.isEmpty && !whole) return lines;
       // First what the collection is: the X6's own signed identity (its key,
@@ -676,12 +690,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
       final signed = who == null ? null : XprsPacket.parse(who);
       return [
         if (signed != null) signed,
-        XprsPacket.of({
-          't': 'file',
-          'file': served.id ?? fileRef,
-          'tag': 'collection',
-          'm': name.isEmpty ? 'collection' : name,
-        }),
+        archiveLine(served.id ?? fileRef, name),
         ...lines,
       ];
     });

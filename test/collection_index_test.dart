@@ -12,10 +12,13 @@ import 'package:xprs_core/src/profile/device_identity.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_index_io.dart';
+import 'package:xprs_core/src/services/collections/collection_served_io.dart' show collectionCallsignOf;
+import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_files.dart';
 import 'package:xprs_core/src/services/xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'package:xprs_core/src/services/xprs/xprs_holder_index.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
 import 'package:zx/zx.dart' show nsecEncode;
 
 void main() {
@@ -93,11 +96,45 @@ void main() {
     expect(fol.follows, isEmpty);
     expect(fol.indexed.single.id, ref);
 
+    // Its list is read here, once the collection said who it is.
+    final d = BigInt.parse([for (var i = 0; i < 32; i++) (i + 7).toRadixString(16).padLeft(2, '0')].join(), radix: 16);
+    final key = XprsCrypto.publicKeyXOnly(d);
+    final hex = [for (final v in key) v.toRadixString(16).padLeft(2, '0')].join();
+    final x6 = collectionCallsignOf(hex);
+    final spool = XprsArchive.instance..init('${dir.path}/spool.zx');
+    addTearDown(() {
+      spool.keyResolver = null;
+      spool.close();
+    });
+    Future<void> says(String ts, String more) async {
+      final p = xprsSign(XprsPacket.parse('t:identity f:$x6 ts:$ts k:${NostrCrypto.encodeNpub(hex)}$more')!, d);
+      spool.admit(p, bearer: 'rns', tier: Tier.followed);
+      await spool.flushNow();
+    }
+
+    spool.keyResolver = (c) => c == x6 ? key : null;
+    expect(await ix.listing(x6), isNull, reason: 'nothing says it is public');
+    await says('2026-12-07_10:00:00', ' nick:Films');
+    final got = (await ix.listing(x6))!;
+    expect(got.lines.first.type, 'identity');
+    expect(got.lines[1]['m'], 'Films');
+    expect(got.lines.length, 302);
+    expect(got.lines[2]['m'], 'Films/f0.mkv');
+    expect(got.lines[2]['file'], xprsFileRefOf(sha(0), 'mkv'));
+    spool.keyResolver = (c) => Uint8List(32);
+    expect(await ix.listing(x6), isNull, reason: 'another key under the same callsign');
+    spool.keyResolver = (c) => c == x6 ? key : null;
+    await says('2026-12-07_11:00:00', '');
+    expect(await ix.listing(x6), isNull, reason: 'private now: its identity has no name');
+    await says('2026-12-07_12:00:00', ' nick:Films');
+    expect(await ix.listing(x6), isNotNull);
+
     // A new version: only what it wrote is indexed.
     await b.addRefs([(path: 'Films/new.mkv', size: 5, shaHex: sha(999))], signKey: admin);
     ix.offer(announce('X1HOLD', File(p).lengthSync()));
     await settle(() => x.holdersOf(sha(999)).isNotEmpty);
     expect(x.collection(ref)!.files, 301);
+    expect((await ix.listing(x6))!.lines.length, 303);
 
     // A second holder of the same collection: one more holder, the same rows.
     ix.offer(announce('X1TWOO', File(p).lengthSync()));

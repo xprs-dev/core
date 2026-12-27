@@ -98,6 +98,23 @@ void main() {
     expect(none.status, 404);
   });
 
+  test('the list an archive keeps is given to who asks for it, never as if it had the files', () async {
+    XprsHistoryServer.instance.keptCollection = (x6) async => x6 != 'X6KEPT'
+        ? null
+        : (lines: [XprsPacket.parse('t:file size:9 file:GhI m:Notes/plan.txt')!], about: const <String, XprsPacket>{});
+    addTearDown(() => XprsHistoryServer.instance.keptCollection = null);
+    final a = make();
+    Future<WebChatReply> ask(Map<String, String> q) => a.handle('GET', '/api/xprs/history', q, '');
+    expect((await ask({'room': 'X6KEPT'})).status, 404);
+    final r = await ask({'room': 'x6kept', 'kept': '1'});
+    expect(r.status, 200);
+    expect(r.json['kept'], true);
+    expect(r.json['holders'], isEmpty);
+    expect('${r.json['rows']}', contains('Notes/plan.txt'));
+    expect((await ask({'room': 'X6M9Q8', 'kept': '1'})).json.containsKey('kept'), isFalse);
+    expect((await ask({'room': 'X6ZZZZ', 'kept': '1'})).status, 404);
+  });
+
   test('one not held here is a 404', () async {
     final r = await make().handle('GET', '/api/xprs/history', {'room': 'X6ZZZZ'}, '');
     expect(r.status, 404);

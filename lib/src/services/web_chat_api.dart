@@ -1340,13 +1340,20 @@ class WebChatApi {
     if (lines == null && who != null && member != null) {
       lines = await member(x6, who, null, invite: (q['invite'] ?? '').trim());
     }
+    // Its catalog may be kept here as the index (12.9.2): a reader who asks
+    // for it (`kept=1`) sees what there is and who holds it, the holder away.
+    final kept = lines == null && q['kept'] == '1'
+        ? await XprsHistoryServer.instance.keptCollection?.call(x6)
+        : null;
+    lines ??= kept?.lines;
     if (lines == null) {
       return const WebChatReply(404, {'ok': false, 'error': 'that torrent is not here'});
     }
     // A described file's row also carries what it is (7.7.1): `about`, a
     // `t:file` with its title and description in `m:`; only on rows this
     // reader was given.
-    final about = await XprsHistoryServer.instance.collectionAbout?.call(x6) ?? const {};
+    final about = kept?.about ??
+        await XprsHistoryServer.instance.collectionAbout?.call(x6) ?? const {};
     final thumbed = await XprsHistoryServer.instance.collectionThumbed?.call(x6) ?? const <String>{};
     final rows = [
       for (final p in lines.take(torrentLinesMax))
@@ -1363,6 +1370,7 @@ class WebChatApi {
       'count': rows.length,
       'rows': rows,
       if (lines.length > torrentLinesMax) 'more': true,
+      if (kept != null) ...{'kept': true, 'holders': [...?holdersOf?.call(x6)]},
     });
   }
 

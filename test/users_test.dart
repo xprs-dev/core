@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
@@ -23,6 +24,7 @@ import 'package:xprs_core/src/services/terminal/xprs_home.dart';
 import 'package:xprs_core/src/services/terminal/xprs_users.dart';
 import 'package:xprs_core/src/services/web_chat_api.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
+import 'package:xprs_core/src/services/xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'package:xprs_core/src/services/xprs/xprs_group_act.dart';
 import 'package:xprs_core/src/services/xprs/xprs_groups.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
@@ -85,6 +87,46 @@ class Station {
   final List<(String, List<String>)> said = [];
   bool away = false;
 
+  /// The torrents it holds: files by their place; and those it only lists.
+  final Map<String, (String, Map<String, List<int>>)> torrents = {}, lists = {};
+  final List<String> asked = [];
+  static String sha(List<int> b) => crypto.sha256.convert(b).toString();
+  static String ref(String path, List<int> b) => xprsFileRefOf(sha(b), path.split('.').last);
+
+  /// What it gives in place of the bytes it should.
+  List<int>? forged;
+
+  StationReply? _files(String path, Map<String, String> q) {
+    final x6 = q['room'] ?? '';
+    if (path == '/api/xprs/history' && x6.startsWith('X6')) {
+      asked.add('$x6 ${q['kept'] ?? ''}');
+      final t = torrents[x6] ?? (q['kept'] == '1' ? lists[x6] : null);
+      if (t == null) return const StationReply(404, json: {'ok': false});
+      return StationReply(200, json: {
+        'ok': true,
+        if (torrents[x6] == null) 'kept': true,
+        'rows': [
+          {'type': 'file', 'wire': 't:file file:${'A' * 43}.zx tag:collection m:${t.$1}'},
+          for (final MapEntry(key: p, value: b) in t.$2.entries)
+            {'type': 'file', 'wire': 't:file file:${ref(p, b)} size:${b.length} m:$p',
+              if (p.endsWith('.jpg')) 'about': 't:file file:${ref(p, b)} m:Morning at the antenna'},
+        ],
+      });
+    }
+    if (!path.startsWith('/api/xprs/file/')) return null;
+    asked.add(path);
+    for (final t in torrents.values) {
+      for (final MapEntry(key: p, value: b) in t.$2.entries) {
+        if (path.endsWith(ref(p, b))) {
+          return StationReply(200, bytes: Uint8List.fromList(forged ?? b));
+        }
+      }
+    }
+    return StationReply(404, json: {'ok': false, 'try': tries});
+  }
+
+  List<String> tries = const [];
+
   void file(String w) {
     final p = XprsPacket.parse(w)!, id = xprsIdentifier(p);
     if (rows.any((r) => r['id'] == id)) return;
@@ -97,6 +139,8 @@ class Station {
   StationVisit visit(StationVisitor who) => StationVisit(call,
       (method, path, query, body, {headers = const {}}) async {
         if (away) return null;
+        final f = _files(path, query);
+        if (f != null) return f;
         final r = await api.handle(method, path, query, body == null ? '' : utf8.decode(body),
             peer: 'rns:1');
         return StationReply(r.status, json: r.json);
@@ -120,6 +164,7 @@ void main() {
 
   setUp(() {
     XprsPersonSpace.nextAfter = const Duration(milliseconds: 50);
+    XprsPersonSpace.holderFirst = const Duration(milliseconds: 100);
     XprsPerson.debugForgetPace();
     XprsUsers.debugForget();
     XprsUsers.reachable = () => {for (final s in net.values) if (!s.away) s.call};
@@ -314,6 +359,69 @@ void main() {
     expect(await type('cd which-antenna'), contains('Ask here.'));
     expect(await type('A long wire works.'), contains('A long wire works.'));
     expect(net.values.where((s) => s.rows.any((r) => '${r['wire']}'.contains('long wire'))), hasLength(1));
+  });
+
+  test('files: the folders of a person, their texts read, and the list without the device', () async {
+    final phone = net['X3BENP']!;
+    final text = utf8.encode('Solder the coil first.\nThen test it.');
+    final all = {
+      'Plans/coil.txt': text,
+      'Plans/Old ones/mast.md': utf8.encode('# Mast'),
+      'antenna.jpg': [1, 2, 3],
+      'odd.txt': [65, 0, 66],
+    };
+    phone.torrents['X6DOCS'] = ('Radio notes', all);
+    net['X3ARC4']!.lists['X6DOCS'] = ('Radio notes', all);
+    net['X3ARC4']!.file(_signed('t:identity f:X1BENN ts:${ago(const Duration(days: 9))} nick:Benny', 'X1BENN'));
+    net['X3ARC4']!.file(_signed('t:blog f:X1BENN ts:${ago(const Duration(days: 3))} title:home '
+        'm:documents: X6DOCS\u2028photos: X6GONE\u2028Welcome', 'X1BENN'));
+    for (final a in ['X3ARC1', 'X3ARC2', 'X3ARC3']) {
+      net[a]!.away = true;
+    }
+    holds['X6DOCS'] = ['X3BENP'];
+    await type('cd /users/x1benn');
+    expect(await type('ls'), matches(RegExp(r'files/ .*photos, documents')));
+    expect(await type('ls files'), allOf(contains('photos/'), contains('documents/'), isNot(contains('music'))));
+    expect(await type('ls files/photos'), allOf(contains('x6gone'), contains('Nobody who has these files')));
+    expect(await type('ls files/documents'), allOf(contains('Radio notes'), contains('4 files')));
+    await type("cd 'files/documents/radio notes'");
+    final l = await type('ls');
+    expect(l, matches(RegExp(r'Plans/ .*2 files')));
+    expect(l, matches(RegExp(r'antenna.jpg +picture +3 B  Morning at the antenna')));
+    expect(await type('ls plans'), allOf(contains('coil.txt'), contains("'Old ones'/")));
+    expect(await type('cat plans/coil.txt'), contains('Solder the coil first.\nThen test it.'));
+    expect(await type("cat 'plans/old ones/mast.md'"), contains('# Mast'));
+    expect(await type('cat antenna.jpg'), allOf(contains('text only'), contains('https://xprs.dev/x6docs')));
+    expect(await type('cat odd.txt'), contains('text only'));
+    expect(await type('cat plans/nothing.txt'), contains('No such file'));
+    phone.forged = utf8.encode('Something else');
+    expect(await type('cat plans/coil.txt'), contains('Nobody who has this file'),
+        reason: 'what does not match its hash is not shown');
+    phone.forged = null;
+
+    // The phone off: the list from an archive, the bytes from who kept a copy.
+    phone.away = true;
+    XprsUsers.debugForget();
+    final late = XprsHome(anna, (_) => const []);
+    late.sh = TermShell(user: 'x1anna', host: 'x3here', tree: late, out: out.write, exit: () {}, entered: late.entered)
+      ..width = 100;
+    home.close();
+    home = late;
+    expect(await type('ls /users/x1benn/files/documents'),
+        allOf(contains('Radio notes'), contains('does not answer now')));
+    const coil = "cat '/users/x1benn/files/documents/Radio notes/Plans/coil.txt'";
+    expect(await type(coil), contains('Nobody who has this file'));
+    net['X3ARC4']!.tries = ['X3KEEP'];
+    net['X3KEEP'] = Station('X3KEEP', (_) => const [])..torrents['X6DOCS'] = ('Radio notes', all);
+    expect(await type(coil), contains('Solder the coil first.'));
+  });
+
+  test('a torrent its device no longer shows this reader is not shown from an old list', () async {
+    net['X3ARC4']!.lists['X6DOCS'] = ('Private now', {'a.txt': [65]});
+    net['X3ARC4']!.file(_signed('t:blog f:X1BENN ts:${ago(const Duration(days: 3))} title:home m:documents: X6DOCS', 'X1BENN'));
+    holds['X6DOCS'] = ['X3BENP'];
+    expect(await type('ls /users/x1benn/files/documents'),
+        allOf(contains('x6docs'), isNot(contains('Private now'))));
   });
 
   test('a closed room is let go, and nobody else hands rooms over', () async {
