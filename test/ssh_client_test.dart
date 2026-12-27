@@ -1,0 +1,213 @@
+@TestOn('vm')
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:test/test.dart';
+import 'package:xprs_core/src/services/station/ssh/ssh_client.dart';
+import 'package:xprs_core/src/services/station/ssh/ssh_client_io.dart';
+import 'package:xprs_core/src/services/station/ssh/ssh_connection.dart';
+import 'package:xprs_core/src/services/station/ssh/ssh_server_io.dart';
+
+/// Our client against our server, on loopback.
+void main() {
+  late Directory dir;
+  late SshServer server;
+  final sessions = <SshSession>[];
+  final said = <String>[];
+
+  setUpAll(() async {
+    dir = await Directory.systemTemp.createTemp('xprs_sshc_');
+    server = await SshServer.withKeyFile(
+        SshDoor(
+          guest: (user) => user == 'newcomer',
+          password: (user, password, _, say) async {
+            say('Looking for $user...');
+            return password == '12345678'
+                ? const SshPasswordVerdict(true)
+                : const SshPasswordVerdict(false, 'Try again later.');
+          },
+          banner: 'XPRS test door',
+          session: (s) {
+            sessions.add(s);
+            s.writeText('welcome ${s.user} by ${s.loggedInBy} '
+                '${s.term} ${s.cols}x${s.rows}\r\n');
+            s.resized.listen((_) => s.writeText('size ${s.cols}x${s.rows}\r\n'));
+            s.input.listen((b) {
+              final t = utf8.decode(b, allowMalformed: true);
+              if (t.contains('big')) {
+                s.writeText('${'x' * 3000000}\r\nend of big\r\n');
+              } else if (t.contains('quit')) {
+                s.close(3);
+              } else {
+                s.write(b);
+              }
+            });
+          },
+        ),
+        '${dir.path}/host_key');
+    await server.listen(0, address: InternetAddress.loopbackIPv4);
+  });
+
+  tearDownAll(() async {
+    await server.close();
+    await dir.delete(recursive: true);
+  });
+
+  Future<SshClient> connect(String user,
+      {List<String?> passwords = const [],
+      bool trust = true,
+      int rekeyBytes = 1 << 30,
+      List<String>? seen}) {
+    final left = List.of(passwords);
+    return SshClientIo.connect('127.0.0.1', server.port,
+        user: user,
+        cols: 100,
+        rows: 30,
+        term: 'xterm-256color',
+        rekeyBytes: rekeyBytes,
+        ask: SshClientAsk(
+          hostKey: (pub, fp) async {
+            seen?.add(fp);
+            return trust;
+          },
+          password: (u, again) async => left.isEmpty ? null : left.removeAt(0),
+          say: said.add,
+        ));
+  }
+
+  /// Everything the station writes, as text; [until] completes on a marker.
+  ({StringBuffer text, Future<void> Function(String) until}) reading(
+      SshClient c) {
+    final text = StringBuffer();
+    final waits = <String, Completer<void>>{};
+    c.output.listen((b) {
+      text.write(utf8.decode(b, allowMalformed: true));
+      for (final e in waits.entries.toList()) {
+        if (text.toString().contains(e.key)) {
+          waits.remove(e.key);
+          e.value.complete();
+        }
+      }
+    });
+    Future<void> until(String marker) {
+      if (text.toString().contains(marker)) return Future.value();
+      return (waits[marker] = Completer<void>())
+          .future
+          .timeout(const Duration(seconds: 20));
+    }
+
+    return (text: text, until: until);
+  }
+
+  test('a password logs in, the shell echoes, the exit status comes back',
+      () async {
+    said.clear();
+    final seen = <String>[];
+    final c = await connect('X1TEST', passwords: ['12345678'], seen: seen);
+    final r = reading(c);
+    await c.shellOpen;
+    expect(c.loggedInBy, 'password');
+    expect(seen, [server.fingerprint]);
+    await r.until('welcome X1TEST by password xterm-256color 100x30');
+    c.write(utf8.encode('hello'));
+    await r.until('hello');
+    c.resize(120, 40);
+    await r.until('size 120x40');
+    c.write(utf8.encode('quit'));
+    final end = await c.done.timeout(const Duration(seconds: 20));
+    expect(end.exitStatus, 3);
+    expect(end.clean, isTrue);
+    expect(said.join(), allOf(contains('XPRS test door'),
+        contains('Looking for X1TEST...')));
+  });
+
+  test('a newcomer is asked nothing', () async {
+    final c = await connect('newcomer');
+    final r = reading(c);
+    await c.shellOpen;
+    expect(c.loggedInBy, 'none');
+    await r.until('welcome newcomer by guest');
+    c.leave();
+    final end = await c.done.timeout(const Duration(seconds: 20));
+    expect(end.exitStatus, isNull);
+  });
+
+  test('a wrong password is asked again, and giving up ends it', () async {
+    said.clear();
+    final c = await connect('X1TEST', passwords: ['00000000', null]);
+    final end = await c.done.timeout(const Duration(seconds: 20));
+    expect(end.exitStatus, isNull);
+    expect(end.why, 'not logged in');
+    expect(said.join(), contains('Try again later.'));
+    await expectLater(c.shellOpen, throwsStateError);
+  });
+
+  test('the second try may be the right one', () async {
+    final c = await connect('X1TEST', passwords: ['00000000', '12345678']);
+    await c.shellOpen;
+    c.leave();
+    await c.done;
+  });
+
+  test('a station whose key is refused is told nothing', () async {
+    final before = sessions.length;
+    final c = await connect('X1TEST', passwords: ['12345678'], trust: false);
+    final end = await c.done.timeout(const Duration(seconds: 20));
+    expect(end.why, 'the key of the station was refused');
+    expect(sessions.length, before);
+  });
+
+  test('three megabytes cross the window whole', () async {
+    final c = await connect('X1TEST', passwords: ['12345678']);
+    final r = reading(c);
+    await c.shellOpen;
+    c.write(utf8.encode('big'));
+    await r.until('end of big');
+    expect(r.text.length, greaterThan(3000000));
+    c.leave();
+    await c.done;
+  });
+
+  test('new keys are exchanged in the middle and nothing is lost', () async {
+    final c = await connect('X1TEST',
+        passwords: ['12345678'], rekeyBytes: 200 * 1024);
+    final r = reading(c);
+    await c.shellOpen;
+    c.write(utf8.encode('big'));
+    await r.until('end of big');
+    // One unbroken run: not a byte lost or doubled across the new keys.
+    expect(RegExp(r'[^x]x{3000000}[^x]').hasMatch(r.text.toString()), isTrue);
+    c.write(utf8.encode('after'));
+    await r.until('after');
+    c.write(utf8.encode('quit'));
+    expect((await c.done.timeout(const Duration(seconds: 20))).exitStatus, 3);
+  });
+
+  test('a station that goes away ends the connection', () async {
+    final c = await connect('X1TEST', passwords: ['12345678']);
+    await c.shellOpen;
+    sessions.last.close(0);
+    final end = await c.done.timeout(const Duration(seconds: 20));
+    expect(end.exitStatus, 0);
+  });
+
+  test('a door that is not SSH is refused', () async {
+    final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    s.listen((c) {
+      c.add(Uint8List.fromList(utf8.encode('SSH-1.5-old\r\n')));
+    });
+    final c = await SshClientIo.connect('127.0.0.1', s.port,
+        user: 'X1TEST',
+        ask: SshClientAsk(
+            hostKey: (_, _) async => true,
+            password: (_, _) async => null,
+            say: (_) {}));
+    final end = await c.done.timeout(const Duration(seconds: 20));
+    expect(end.why, 'SSH 2 only');
+    await s.close();
+  });
+}
