@@ -730,7 +730,11 @@ class XprsPerson {
   /// ([listen]); what their archives add later comes as it arrives.
   Future<void> readMail({required Object who, bool Function()? while_}) async {
     await _readHere();
-    int ts(Map<String, dynamic> r) => (r['ts'] as num?)?.toInt() ?? 0;
+    // A message says its time as a number, a like or a receipt as its packet does.
+    int ts(Map<String, dynamic> r) => switch (r['ts']) {
+          final num n => n.toInt(),
+          final Object? t => xprsParseTs('${t ?? ''}') ?? 0,
+        };
     final rows = _mail.values.toList()..sort((x, y) => ts(x.$2).compareTo(ts(y.$2)));
     for (final (topic, row) in rows) {
       if (while_ != null && !while_()) return;
