@@ -2414,6 +2414,8 @@ class RnsService {
       'noPath': datagramsNoPath,
       'tooBig': datagramsTooBig,
       'opened': singlePacketsOpened,
+      'proved': _lxmf?.singlePacketsProved ?? 0,
+      'retriesProved': lxmfRetriesProved,
     },
     // The station lane, both ways: raw XPRS wires in single packets on the
     // xprs/wapp destination, the only addressed form an ESP32 station speaks.
@@ -2438,6 +2440,12 @@ class RnsService {
     'wappLxmfIn': _wappLxmfIn,
     'provided': _files?.providedCount ?? 0,
     'dhtStored': _files?.dhtStoredKeys ?? 0,
+    // What this node left alone while on battery.
+    'dhtResting': {
+      'callersRefused': _files?.callersRefused ?? 0,
+      'publishesKept': _files?.dht?.publishesKept ?? 0,
+      'lookupsSpared': _files?.dht?.lookupsSpared ?? 0,
+    },
     'dhtReplicas': _files?.dhtReplicasStored ?? 0,
     'dhtDemoted': _files?.dhtProvidersDemoted ?? 0,
     'dhtRejected': _files?.dhtStoresRejected ?? 0,
@@ -4873,10 +4881,9 @@ class RnsService {
           ..nextHopForDest = ((h) => _transport?.pathFor(h)?.nextHop)
           // Nobody's hub in between: nearby, or connected to our own hub from
           // wherever they are.
-          ..pathIsLocal = ((h) {
-            final via = _transport?.pathFor(h)?.via ?? '';
-            return via.startsWith('lanhub#') || rnsIfaceIsLocal(rnsIfaceKind(via));
-          })
+          ..pathIsLocal = _pathIsLocal
+          // It arrived: whatever still waited to be sent again is done.
+          ..onProved = _lxmfProved
           // One connectionless packet to a delivery dest — how a message
           // crosses Bluetooth, where a link handshake mostly times out.
           ..sendDataTo = ((h, d) => _transport?.sendDataTo(h, d))
@@ -5267,8 +5274,19 @@ class RnsService {
 
         // A progress bar redraws when a fetch's bytes move, not on a timer.
         _files?.onFetchProgress = (h) => onFileFetchProgress?.call(h);
-        // Other people's file records are a station's to keep.
-        _files?.dht?.keepsForOthers = () => PowerState.instance.worksForOthers;
+        // The shared file directory is a station's work: on battery this
+        // node keeps no records for others, publishes to nobody and answers
+        // no caller, until the charger is in (applyPowerProfile publishes
+        // what waited). A lookup is somebody's wish: with nobody looking, a
+        // wanted file is asked of the holders the archives named, and no
+        // further (performance.md 8.58).
+        _files?.dht
+          ?..takesPart = (() => PowerState.instance.worksForOthers)
+          ..asksAround = (() =>
+              PowerState.instance.worksForOthers || CoreHost.anyoneLooking());
+        // Who was told "I have it" comes to fetch it, whatever the battery.
+        XprsFileServer.instance.onAccepted =
+            () => _files?.expectCallers(const Duration(minutes: 5));
 
         // Auto-configure the serving budget + advertised capacity from the device
         // situation (charger + Wi-Fi => unlimited; cellular => off/sparing; etc.).
@@ -6112,8 +6130,13 @@ class RnsService {
   /// answer, and "nothing went out" the failure. Read as a failure, every
   /// directed history page from n5 stopped after its 202 (212 of 252 in
   /// three hours, 2026-12-10).
+  ///
+  /// [proofWithin]: how long to wait for the peer's proof of such a packet
+  /// before calling it unacknowledged, for a sender that would otherwise try
+  /// another lane with the same words.
   Future<bool> wappSendTo(String tag, String destHex, Uint8List payload,
-      {bool sentIsEnough = false}) async {
+      {bool sentIsEnough = false,
+      Duration proofWithin = Duration.zero}) async {
     if (!_up || _id == null) return false;
     return sendLxmf(
       destHex: destHex,
@@ -6121,6 +6144,7 @@ class RnsService {
         _kWappLxmfField: [tag, payload],
       },
       sentIsEnough: sentIsEnough,
+      proofWithin: proofWithin,
     );
   }
 
@@ -8359,6 +8383,33 @@ class RnsService {
     _armLxmfPump();
   }
 
+  /// Does the path to [dest] stay clear of the internet: nobody's hub in
+  /// between, nearby or connected to our own hub from wherever they are?
+  bool _pathIsLocal(Uint8List dest) {
+    final via = _transport?.pathFor(dest)?.via ?? '';
+    return via.startsWith('lanhub#') || rnsIfaceIsLocal(rnsIfaceKind(via));
+  }
+
+  /// [_pathIsLocal] for an LXMF address in hex; false without a path.
+  bool lxmfPathIsLocal(String destHex) {
+    final dh = _bytesFromHex(destHex);
+    return dh != null && _pathIsLocal(dh);
+  }
+
+  /// Retries ended by the recipient's proof, for status.
+  int lxmfRetriesProved = 0;
+
+  /// The recipient proved [m]: it has it, so nothing is sent again.
+  void _lxmfProved(LxmfMessage m) {
+    final key = _txKey(_hex(m.destinationHash), m.packed);
+    final i = _lxmfRetries.indexWhere((e) => e['key'] == key);
+    if (i < 0) return;
+    _lxmfRetries.removeAt(i);
+    MeshStore.instance.txDrop(key);
+    lxmfRetriesProved++;
+    _notifyLxmf();
+  }
+
   /// Wake when the next retry is due, and not before. This was a one-second
   /// scan for as long as anything was queued: a phone holding one message
   /// for a peer who left (parked for [_lxmfParkMs]) woke 3,600 times an hour
@@ -8453,6 +8504,8 @@ class RnsService {
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final e in List<Map<String, Object?>>.from(_lxmfRetries)) {
       if ((e['at'] as int) > now) continue;
+      // Proved while an earlier entry was being sent.
+      if (!_lxmfRetries.contains(e)) continue;
       final destHex = e['dest'] as String;
       final dh = _bytesFromHex(destHex);
       if (dh == null) {
@@ -8492,6 +8545,7 @@ class RnsService {
       // not drop the path everything else to this peer is using.
       final outcome = await r.deliver(msg,
           timeout: const Duration(seconds: 12), dropPathOnFailure: false);
+      if (!_lxmfRetries.contains(e)) continue; // proved meanwhile
       // Only a CONFIRMED delivery retires a retry. An unacknowledged single
       // packet keeps its place in the ladder, which is the whole point.
       final ok = outcome == LxmfDelivery.confirmed;
@@ -8541,6 +8595,8 @@ class RnsService {
     /// Return true for a message handed to the radio unacknowledged, too
     /// (see [wappSendTo]). The retry ladder is the same either way.
     bool sentIsEnough = false,
+    /// See [wappSendTo].
+    Duration proofWithin = Duration.zero,
     /// Told the LXMF message hash once the message is made (the bridge
     /// matches a later reply or reaction to it).
     void Function(Uint8List hash)? onCreated,
@@ -8619,7 +8675,8 @@ class RnsService {
     // well under a second, and the fast retry ladder (first rung 2s) plus the
     // router's own broadcast failover recover the rest. Waiting 30s only
     // delayed the retry that would actually deliver.
-    final outcome = await r.deliver(msg, timeout: const Duration(seconds: 10));
+    final outcome = await r.deliver(msg,
+        timeout: const Duration(seconds: 10), proofWithin: proofWithin);
     final ok = outcome == LxmfDelivery.confirmed;
     final who = destHex.length >= 8 ? destHex.substring(0, 8) : destHex;
     LogService.instance.add(switch (outcome) {
@@ -8942,6 +8999,8 @@ class RnsService {
       npdRateLimited++; // anti-amplification: no peer can make us fire at will
       return;
     }
+    // "I have it, but not in one packet": the asker opens a link for it.
+    if (answer.type == NpdType.have) _files?.expectCallers();
     _npdLastReplyMs[peer] = nowMs;
     // Only the last gap matters, so an entry older than it is forgotten; a
     // stranger with a fresh key per probe cannot grow this (perf §8.18).

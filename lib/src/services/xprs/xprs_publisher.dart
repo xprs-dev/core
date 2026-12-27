@@ -364,17 +364,25 @@ class _ReticulumBearer implements XprsBearer {
             : XprsSendResult.refused;
       }
       if (hex.isNotEmpty) {
-        // Belt and braces, because these two lanes fail differently. The wapp
-        // datagram is cheap and usually right; LXMF rides a LINK, and links
-        // are what the public hubs actually forward between their own clients
-        // (12.12.1). Measured on the bench: two phones on different networks
+        final lxmf = RnsService.instance
+            .sendLxmf(
+                destHex: hex, title: 'xprs', content: wire, arm: !verbatim)
+            .catchError((_) => false);
+        // With no hub in between the LXMF copy alone is enough: it is sent
+        // again until the recipient proves it (LxmfRouter.onProved). The
+        // second copy cost each end a key exchange and a signature for every
+        // packet on the home network (performance.md 8.58).
+        if (RnsService.instance.lxmfPathIsLocal(hex)) {
+          return await lxmf ? XprsSendResult.sent : XprsSendResult.queued;
+        }
+        unawaited(lxmf);
+        // Over a hub, both: belt and braces, because these two lanes fail
+        // differently. The wapp datagram is cheap and usually right; LXMF
+        // rides a LINK, and links are what the public hubs actually forward
+        // between their own clients (12.12.1). Measured on the bench: two phones on different networks
         // exchanged LXMF happily while the datagram lane stayed silent, so a
         // cmd:history ask sent only on the datagram was never answered. Both
         // copies carry the same section 5 identifier and collapse on arrival.
-        unawaited(RnsService.instance
-            .sendLxmf(
-                destHex: hex, title: 'xprs', content: wire, arm: !verbatim)
-            .catchError((_) => false));
         // `wappSendTo` true means delivered on a link. False does NOT mean
         // nothing went: the LXMF copy above is still in flight, and on the
         // bench it is the one that arrives when the datagram lane is silent.

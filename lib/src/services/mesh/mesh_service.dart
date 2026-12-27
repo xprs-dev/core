@@ -816,6 +816,7 @@ class MeshService {
         // the session scheduler for BLE peers, a verbatim re-air for
         // bearers with no session (LAN, rns).
         XprsIngest.onDirectHeard = _onDirectHeard;
+        XprsMonitor.instance.onBack = MeshStore.instance.releaseAfresh;
         // Mail for a third party off the rns lane: park it exactly as the
         // radio lanes do (custody, 12.7), then let 12.8.1 move it toward
         // the recipient's declared mailbox or freshest gossip gateway.
@@ -1575,7 +1576,9 @@ class MeshService {
             final hex = RnsService.instance.lxmfDestForCallsign(call);
             if (hex.isNotEmpty &&
                 await RnsService.instance.wappSendTo(
-                    'xprs', hex, Uint8List.fromList(utf8.encode(wire)))) {
+                    'xprs', hex, Uint8List.fromList(utf8.encode(wire)),
+                    // Without it the same words went out again below, twice.
+                    proofWithin: const Duration(seconds: 3))) {
               return true;
             }
             // A server or a board is often known only on the station lane

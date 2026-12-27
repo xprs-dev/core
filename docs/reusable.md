@@ -828,6 +828,13 @@ settings directly.
   up). Call it at the moment a transfer or a directed wire needs the shared
   transport (`cmd:file` answered 202, an internet fetch, a wire for the
   Reticulum bearer), idempotently, never checking first.
+- **`XprsMonitor.onBack`** (`services/xprs/xprs_monitor.dart`): a station is
+  heard from itself, on any lane, after ten minutes of silence or for the
+  first time. For whoever holds something for it; not a clock.
+- **`RnsService.lxmfPathIsLocal(destHex)`**: no hub between us and that
+  address, so one copy is enough. `sendLxmf` / `wappSendTo` take
+  `proofWithin:` to wait for the peer's proof of a single packet before
+  another lane is tried with the same words.
 - **`XprsHubAsk`** (`services/xprs/xprs_hub_ask.dart`): whether a packet of
   our own opens that hub on battery. A receipt never does, words to somebody
   near only when they did not confirm in 30 s. A new kind of packet that
