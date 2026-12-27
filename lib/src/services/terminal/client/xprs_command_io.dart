@@ -217,8 +217,18 @@ class XprsCommand {
 
   // ---- the run ----
 
-  /// Runs the command; the result is the exit code of the program.
+  /// Runs the command; the result is the exit code of the program. What it
+  /// said is written out by then, so the caller may end at once.
   Future<int> run(List<String> args) async {
+    try {
+      return await _run(args);
+    } finally {
+      await _out.flush();
+      await _err.flush();
+    }
+  }
+
+  Future<int> _run(List<String> args) async {
     final cl = XprsCommandLine.parse(args);
     if (cl.showVersion) {
       _out.writeln('xprs $programVersion'.trim());
@@ -239,7 +249,6 @@ class XprsCommand {
       return await _session(target, cl.only == null ? target.ways : [cl.only!]);
     } finally {
       await _keyboardOff();
-      await _out.flush();
     }
   }
 
@@ -267,9 +276,12 @@ class XprsCommand {
       } on XprsRnsFault catch (e) {
         why = e.why;
       }
-      if (_ending) return null;
+      // Said also when the input ended meanwhile (a script, `</dev/null`):
+      // the one who started it still wants to know why it failed.
+      final last = _ending || way == ways.last;
       _err.write('xprs: $why.'
-          '${way == ways.last ? '' : ' Trying ${way == XprsWay.ssh ? 'Reticulum' : 'SSH'}.'}\r\n');
+          '${last ? '' : ' Trying ${way == XprsWay.ssh ? 'Reticulum' : 'SSH'}.'}\r\n');
+      if (last) return null;
     }
     return null;
   }
