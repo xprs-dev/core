@@ -116,6 +116,7 @@ class XprsUsers implements TextWapp {
 
   /// Everybody with something to read or a name of their own, newest first, for
   /// all who are logged in; read again after a minute.
+  static final Map<String, List<String>> _holders = {};
   static List<({String call, int ts, int said})> _all = const [];
   static int _allMs = 0;
   static void debugForget() => _allMs = 0;
@@ -131,7 +132,13 @@ class XprsUsers implements TextWapp {
       if (t > (ts[c] ?? 0)) ts[c] = t;
     }
 
-    for (final r in a.query(types: const ['status', 'blog'], fromKind: XprsKind.user, limit: 1000)) {
+    // The newest said to everybody of each type: a range of an index. Asked by
+    // the kind of the author it read every packet anybody ever sent, and the
+    // station stood still (2026-12-27).
+    for (final r in [
+      for (final t in const ['status', 'blog'])
+        ...a.query(types: [t], to: const [''], limit: 250)
+    ]) {
       final p = XprsPacket.parse('${r['wire'] ?? ''}');
       if (p == null || p.has('d') || p.has('remove')) continue;
       final c = (p['f'] ?? '').split('-').first.toUpperCase();
@@ -141,6 +148,7 @@ class XprsUsers implements TextWapp {
     for (final n in a.names(limit: 500)) {
       if (n.nick.isNotEmpty || said.containsKey(n.call)) seen(n.call, n.tsMs ~/ 1000);
     }
+    _holders.clear();
     return _all = [
       for (final e in ts.entries) (call: e.key, ts: e.value, said: said[e.key] ?? 0)
     ]..sort((x, y) => y.ts.compareTo(x.ts));
@@ -177,7 +185,7 @@ class XprsUsers implements TextWapp {
   bool _isHere(String call, Set<String> up) {
     final read = _spaces[call]?.from ?? '';
     return read.isNotEmpty ||
-        me.archives.copies.holdersOf(call).any((a) =>
+        (_holders[call] ??= me.archives.copies.holdersOf(call)).any((a) =>
             me.archives.copies.isHere(a) || up.contains(a.toUpperCase().split('-').first));
   }
 
