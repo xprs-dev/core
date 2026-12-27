@@ -23,6 +23,7 @@ import '../station/station_api.dart';
 import '../station/station_visits.dart';
 import '../people/person_kv_lock.dart';
 import '../xprs/xprs_primary.dart';
+import '../xprs/xprs_send.dart';
 import '../xprs/xprs_sig.dart' show xprsProfileScalar;
 
 class StationTextClient {
@@ -35,11 +36,13 @@ class StationTextClient {
     String Function()? station,
     String Function()? lock,
     Stream<void> Function()? uplinkUps,
+    void Function(Map<String, dynamic> post)? say,
   })  : _visit = visit ?? StationVisits.instance.to,
         _leave = leave ?? StationVisits.instance.leave,
         _station = station ?? mainStation,
         _lock = lock ?? ownLock,
-        _uplinkUps = uplinkUps ?? (() => RnsService.instance.uplinkUps);
+        _uplinkUps = uplinkUps ?? (() => RnsService.instance.uplinkUps),
+        _post = say ?? sayAsMe;
 
   /// The folder of the wapp at the station: its title in small letters.
   final String wapp;
@@ -55,6 +58,22 @@ class StationTextClient {
   final String Function() _station;
   final String Function() _lock;
   final Stream<void> Function() _uplinkUps;
+  final void Function(Map<String, dynamic> post) _post;
+
+  /// What the wapp on the station asked to say as this person (a letter of a
+  /// game): said here, through the one door everything they say goes through
+  /// (XprsSend.post), so it is composed, sealed and signed with their key as
+  /// a message written in Chat is. [post] has the fields of `hal_xprs_post`.
+  /// Only words to one callsign are taken: a station does not post in rooms,
+  /// like, withdraw or ask to join a group in somebody's name.
+  static void sayAsMe(Map<String, dynamic> post) {
+    String f(String k) => (post[k] ?? '').toString();
+    final to = f('to').trim().toUpperCase(), text = f('text');
+    if (!RegExp(r'^X[12][A-Z0-9]{4,8}$').hasMatch(to)) return;
+    if (text.isEmpty || text.length > 2000) return;
+    final want = (post['want'] as num?)?.toInt() ?? 0;
+    XprsSend.instance.post(to: to, text: text, private: (want & 1) != 0, holdForKey: (want & 2) != 0);
+  }
 
   /// The folder name a station gives a wapp of this [title].
   static String folderOf(String title) =>
@@ -203,6 +222,11 @@ class StationTextClient {
     _id = '${r.json['id'] ?? ''}';
     final out = '${r.json['out'] ?? ''}';
     if (out.isNotEmpty) onOut(out);
+    if (r.json['post'] case final List posts) {
+      for (final p in posts.take(4)) {
+        if (p is Map) _post(p.cast<String, dynamic>());
+      }
+    }
     _empty = out.isEmpty ? _empty + 1 : 0;
     if (r.json['ended'] == true) {
       _id = '';

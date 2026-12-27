@@ -82,6 +82,11 @@ class XprsPerson {
   /// What opens what their wapps keep here ([personKvLock]), given by a
   /// visitor in place of the key it is made from; null: made from [key].
   final Uint8List? kvLock;
+
+  /// A visitor's device, while it is there to say what they say here
+  /// (station_text.dart hands it over with the next answer). Null: nothing
+  /// is said for a visitor.
+  void Function(Map<String, dynamic> post)? onDevicePost;
   final String pubHex;
 
   /// The station door; tests give their own.
@@ -404,7 +409,7 @@ class XprsPerson {
   /// beside this station and the archives they are for anyway.
   XprsSendOutcome post(Map<String, dynamic> j, {void Function(List<String> wires)? also}) {
     String f(String k) => (j[k] ?? '').toString();
-    if (!hasKey) {
+    if (!hasKey && onDevicePost == null) {
       // A visitor signs on their own device; nothing is said for them here.
       onNotice?.call('Writing to others works from your own device, or after a login with your key.');
       return XprsSendOutcome.malformed;
@@ -417,6 +422,14 @@ class XprsPerson {
     if (words && wait > 0) {
       onNotice?.call('You can send one message per minute. Please wait $wait seconds.');
       return XprsSendOutcome.malformed;
+    }
+    if (!hasKey) {
+      // Their key is on their device: it gets what was asked and says it
+      // there, composed and signed as everything they say is (XprsSend.post).
+      // Here it is on its way, as a message held for a key is.
+      onDevicePost!(j);
+      if (words) noteSaid();
+      return const XprsSendOutcome(form: 'h', id: '', parts: 1);
     }
     final want = (j['want'] as num?)?.toInt() ?? 0;
     final r = XprsSend.instance.post(

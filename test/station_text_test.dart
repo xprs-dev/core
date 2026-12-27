@@ -160,6 +160,38 @@ void main() {
     expect(wapps.single.closed, isTrue);
   });
 
+  test('what the wapp says as a visitor goes to their device, which signs it', () async {
+    final st = station();
+    final (_, a) = await st.ask('X1WRIT', {'wapp': 'games'});
+    final me = seen.last;
+    // As hal_xprs_post answers a wapp: on its way (4), not refused.
+    final r = me.post({'to': 'X1OTHER', 'want': 3, 'text': 'well fought'});
+    expect(r.ok, isTrue);
+    expect(r.code, 4);
+    final (_, b) = await st.ask('X1WRIT', {'wapp': 'games', 'id': a['id']});
+    expect(b['post'], [
+      {'to': 'X1OTHER', 'want': 3, 'text': 'well fought'}
+    ]);
+    // Handed over once.
+    final (_, c) = await st.ask('X1WRIT', {'wapp': 'games', 'id': a['id']});
+    expect(c.containsKey('post'), isFalse);
+    // A call that waits is answered when there is something to say.
+    final held = st.ask('X1WRIT', {'wapp': 'games', 'id': a['id'], 'wait': 5000});
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final t0 = DateTime.now();
+    me.post({'to': 'X1OTHER', 'react': 'like', 'r': 'abc'});
+    final (_, d) = await held;
+    expect(DateTime.now().difference(t0), lessThan(const Duration(seconds: 2)));
+    expect((d['post'] as List).single['react'], 'like');
+    st.closeAll();
+    // With no device there (a visitor of the page), it is refused as before.
+    final alone = XprsPerson.visitor('X1WRIT', '00' * 32);
+    final notices = <String>[];
+    alone.onNotice = notices.add;
+    expect(alone.post({'to': 'X1OTHER', 'text': 'x'}).ok, isFalse);
+    expect(notices, hasLength(1));
+  });
+
   test('the lock is the one the station makes from the key', () {
     final hex = '00' * 31 + '01';
     expect(personKvLock(hex), personKvLock('1'));
@@ -199,6 +231,7 @@ void main() {
     test('opens, types, reads; the lock goes with every call', () async {
       final screen = TermScreen(cols: 60, rows: 20);
       final states = <String>[];
+      final said = <Map<String, dynamic>>[];
       final ups = StreamController<void>.broadcast();
       final c = StationTextClient('games',
           onOut: screen.write,
@@ -207,12 +240,17 @@ void main() {
           leave: (_) {},
           station: () => 'X3TEST',
           lock: () => 'cd' * 32,
-          uplinkUps: () => ups.stream);
+          uplinkUps: () => ups.stream,
+          say: said.add);
       c.open(60, 20);
       await pumpUntil(() => screen.text.contains('/games\$'));
       expect(states, ['connecting', 'open']);
       c.type('pwd\r');
       await pumpUntil(() => screen.text.contains('/games\n'));
+      // A letter the wapp wrote for them comes down and is said here.
+      seen.last.post({'to': 'X1OTHER', 'want': 3, 'text': 'see you in the tavern'});
+      await pumpUntil(() => said.isNotEmpty);
+      expect(said.single['text'], 'see you in the tavern');
       expect(calls.every((j) => j['lock'] == 'cd' * 32 && j['wapp'] == 'games'), isTrue);
       expect(seen.last.kvLock![0], 0xcd);
       c.type('exit\r');

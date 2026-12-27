@@ -2405,7 +2405,10 @@ proven by signature, and one route.
   may wait for news (no poll); idle screens close by a deadline each call
   pushes back.
 - `XprsPerson.visitor(call, pubHex, kvLock:)`: somebody whose key is not
-  here. `hasKey` is false, `post` refuses with a notice. Use it for anything
+  here. `hasKey` is false; `post` hands what was asked to `onDevicePost`
+  (their device says it through `XprsSend.post`, signed with their key:
+  `StationTextClient.sayAsMe`), and refuses with a notice when no device is
+  there. Use it for anything
   a proven visitor does on a station.
 - `services/people/person_kv_lock.dart` `personKvLock(keyHex)`: the one
   lock of what a wapp keeps per person on a station; the device makes it and
