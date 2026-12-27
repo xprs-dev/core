@@ -6,6 +6,9 @@
  */
 import 'dart:convert';
 
+/// How the terminal gets to the station.
+enum XprsWay { reticulum, ssh }
+
 /// Where the command goes and as whom.
 class XprsTarget {
   /// The meeting point when no station is named.
@@ -23,8 +26,40 @@ class XprsTarget {
   /// True when no station was named and [defaultHost] stands in.
   final bool hostDefaulted;
 
+  /// True when the port was typed.
+  final bool portNamed;
+
   const XprsTarget(this.user, this.host, this.port,
-      {this.hostDefaulted = false});
+      {this.hostDefaulted = false, this.portNamed = false});
+
+  static final RegExp _station = RegExp(r'^[xX]3[A-Za-z0-9]{4}$');
+
+  /// The station named by its callsign (`X3ABCD`), which Reticulum finds
+  /// wherever it is; empty when an address was given.
+  String get station => _station.hasMatch(host) ? host.toUpperCase() : '';
+
+  /// The ways to try, in turn: Reticulum first to the meeting point, SSH
+  /// first to an address, and for either the other one when it does not
+  /// answer. A callsign is no address, and a port typed is a port.
+  List<XprsWay> get ways => station.isNotEmpty
+      ? const [XprsWay.reticulum]
+      : portNamed
+          ? const [XprsWay.ssh]
+          : hostDefaulted
+              ? const [XprsWay.reticulum, XprsWay.ssh]
+              : const [XprsWay.ssh, XprsWay.reticulum];
+
+  /// Where Reticulum is entered: the station itself, or for a callsign the
+  /// meeting point. A machine of one's own may have no certificate.
+  Uri get hub {
+    if (station.isNotEmpty) return Uri.parse('wss://$defaultHost/rns');
+    final near = host == 'localhost' || host.startsWith('127.') || host == '::1';
+    return Uri(
+        scheme: near ? 'ws' : 'wss',
+        host: host,
+        port: portNamed ? port : null,
+        path: '/rns');
+  }
 
   /// The name sent to the station.
   String get login => user.isEmpty ? newcomer : user;
@@ -37,9 +72,10 @@ class XprsTarget {
   String get stationKey => '${host.toLowerCase()}:$port';
 
   /// `x1watt@xprs.chat`, `x1watt` (at the meeting point), `xprs.chat` (no
-  /// callsign: a newcomer), `x1watt@host:2222`, `[::1]:2222`. Null: not a
-  /// target. A word without `@` is a station when it has a dot or a colon
-  /// or is `localhost`; otherwise it is a callsign.
+  /// callsign: a newcomer), `x1watt@host:2222`, `[::1]:2222`,
+  /// `x1watt@x3abcd`. Null: not a target. A word without `@` is a station
+  /// when it has a dot or a colon, is `localhost` or the callsign of a
+  /// station; otherwise it is the callsign of a person.
   static XprsTarget? parse(String word, {int? port}) {
     final w = word.trim();
     if (w.isEmpty || w.startsWith('-') || w.contains(RegExp(r'\s'))) {
@@ -80,16 +116,19 @@ class XprsTarget {
     }
     final defaulted = host.isEmpty;
     if (defaulted) host = defaultHost;
+    final named = p != null;
     p ??= defaultPort;
     if (p < 1 || p > 65535) return null;
     if (!RegExp(r'^[A-Za-z0-9._:%-]{1,253}$').hasMatch(host)) return null;
-    return XprsTarget(_callsignCase(user), host, p, hostDefaulted: defaulted);
+    return XprsTarget(_callsignCase(user), host, p,
+        hostDefaulted: defaulted, portNamed: named);
   }
 
   static bool _looksLikeHost(String w) =>
       w.contains('.') ||
       w.contains(':') ||
       w.startsWith('[') ||
+      _station.hasMatch(w) ||
       w.toLowerCase() == 'localhost';
 
   /// A callsign is written in capitals; any other name is left as typed.
@@ -105,20 +144,33 @@ class XprsCommandLine {
   final bool help;
   final bool showVersion;
 
+  /// The one way asked for; null: [XprsTarget.ways].
+  final XprsWay? only;
+
   /// Not understood: said to the person with the usage.
   final String error;
   const XprsCommandLine(
-      {this.target, this.help = false, this.showVersion = false, this.error = ''});
+      {this.target,
+      this.only,
+      this.help = false,
+      this.showVersion = false,
+      this.error = ''});
 
   static const String usage = '''
 Usage: xprs [CALLSIGN][@STATION] [-p PORT]
 
   xprs x1watt                 your account at xprs.chat
   xprs x1watt@xprs.chat       the same, the station named
+  xprs x1watt@x3abcd          a station by its callsign, wherever it is
   xprs xprs.chat              the identity of this computer, or a new one
   xprs x1watt@example.org -p 2222
 
+Without a station it goes over Reticulum to xprs.chat, and over SSH when that
+does not answer. To an address it goes over SSH first.
+
 Options:
+  --rns        only over Reticulum
+  --ssh        only over SSH
   -p PORT      the port of the station (22)
   -h, --help   this text
   --version    the version of this program
@@ -133,10 +185,19 @@ Inside a session, Enter then ~. closes a connection that hangs.
   static XprsCommandLine parse(List<String> args) {
     String? word;
     int? port;
+    XprsWay? only;
     for (var i = 0; i < args.length; i++) {
       final a = args[i];
       if (a == '-h' || a == '--help') return const XprsCommandLine(help: true);
       if (a == '--version') return const XprsCommandLine(showVersion: true);
+      if (a == '--rns' || a == '--ssh') {
+        final way = a == '--rns' ? XprsWay.reticulum : XprsWay.ssh;
+        if (only != null && only != way) {
+          return const XprsCommandLine(error: 'Either --rns or --ssh.');
+        }
+        only = way;
+        continue;
+      }
       if (a == '-p' || a == '--port') {
         port = i + 1 < args.length ? int.tryParse(args[++i]) : null;
         if (port == null || port < 1 || port > 65535) {
@@ -157,7 +218,11 @@ Inside a session, Enter then ~. closes a connection that hangs.
     if (t == null) {
       return XprsCommandLine(error: 'Not a callsign or a station: $word');
     }
-    return XprsCommandLine(target: t);
+    if (only == XprsWay.ssh && t.station.isNotEmpty) {
+      return XprsCommandLine(
+          error: '${t.station} is a callsign: only Reticulum finds it.');
+    }
+    return XprsCommandLine(target: t, only: only);
   }
 
   /// Whether a launch of the desktop program with these words is for the

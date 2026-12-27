@@ -6423,6 +6423,11 @@ class RnsService {
     _requests?.register(path, handler);
   }
 
+  /// The channel of [link], one of the links [serveRequests] answers on: for
+  /// a handler that starts a conversation (RnsRequestServer.channelOf).
+  RnsChannel? requestChannel(RnsLink link) => _requests?.channelOf(link);
+  void closeRequestLink(RnsLink link) => _requests?.closeLink(link);
+
   /// The identity [_requests] was made for.
   RnsIdentity? _requestsFor;
 
@@ -6440,6 +6445,9 @@ class RnsService {
       identity: me,
       destHash: dest,
       send: (raw) => _transport?.sendLinkAware(raw),
+      // Terminals stay for as long as somebody sits there (at most
+      // TerminalRns.maxSessions); visitors keep the 16 they had.
+      maxLinks: 40,
       log: (m) => LogService.instance.add('RNS/api: $m'),
     );
     _requestHandlers.forEach(r.register);

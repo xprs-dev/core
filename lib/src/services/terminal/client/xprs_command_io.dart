@@ -16,6 +16,7 @@ import 'dart:io';
 import '../../station/ssh/ssh_client.dart';
 import '../../station/ssh/ssh_client_io.dart';
 import 'xprs_command.dart';
+import 'xprs_rns_line_io.dart';
 
 class XprsCommand {
   final String programVersion;
@@ -235,14 +236,45 @@ class XprsCommand {
     }
     _keyboardOn();
     try {
-      return await _session(target);
+      return await _session(target, cl.only == null ? target.ways : [cl.only!]);
     } finally {
       await _keyboardOff();
       await _out.flush();
     }
   }
 
-  Future<int> _session(XprsTarget target) async {
+  /// Where a callsign is looked for: the meeting point, or the hub in the
+  /// environment (`XPRS_HUB=wss://example.org/rns`), for a network of one's
+  /// own.
+  static Uri _hub(XprsTarget t) {
+    if (t.station.isEmpty) return t.hub;
+    final own = Uri.tryParse(Platform.environment['XPRS_HUB'] ?? '');
+    return own != null && own.scheme.startsWith('ws') ? own : t.hub;
+  }
+
+  /// The first of [ways] that answers, or null after saying why none did.
+  /// The person is told when it is not the one they expect.
+  Future<SshLine?> _reach(XprsTarget target, List<XprsWay> ways) async {
+    for (final way in ways) {
+      final String why;
+      try {
+        return way == XprsWay.ssh
+            ? await SshClientIo.dial(target.host, target.port)
+            : await XprsRnsLine.open(_hub(target), call: target.station);
+      } on SocketException catch (e) {
+        why = '${target.host} does not answer on port ${target.port} '
+            '(${e.osError?.message ?? e.message})';
+      } on XprsRnsFault catch (e) {
+        why = e.why;
+      }
+      if (_ending) return null;
+      _err.write('xprs: $why.'
+          '${way == ways.last ? '' : ' Trying ${way == XprsWay.ssh ? 'Reticulum' : 'SSH'}.'}\r\n');
+    }
+    return null;
+  }
+
+  Future<int> _session(XprsTarget target, List<XprsWay> ways) async {
     final known = KnownStations(
         await _knownFile.exists() ? await _knownFile.readAsString() : '');
     final out = _out;
@@ -251,11 +283,10 @@ class XprsCommand {
     // until it was sent; never shown, never written.
     String? localKey;
     var localTried = false;
-    SshClient client;
-    try {
-      client = await SshClientIo.connect(
-        target.host,
-        target.port,
+    final line = await _reach(target, ways);
+    if (line == null) return 255;
+    final client = SshClientIo.start(
+        line,
         user: target.login,
         term: Platform.environment['TERM'] ?? 'xterm',
         cols: term?.terminalColumns ?? 80,
@@ -308,11 +339,6 @@ class XprsCommand {
               .replaceAll('\n', '\r\n')),
         ),
       );
-    } on SocketException catch (e) {
-      _err.writeln('xprs: ${target.host} does not answer on port '
-          '${target.port} (${e.osError?.message ?? e.message}).');
-      return 255;
-    }
     _closed = client.leave;
     if (_ending) client.leave();
     final shown = client.output.listen(_out.add);

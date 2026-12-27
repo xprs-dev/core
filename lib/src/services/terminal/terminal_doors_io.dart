@@ -19,11 +19,13 @@ import '../../profile/storage_paths.dart';
 import '../../util/observable.dart';
 import '../../storage/store_db.dart';
 import '../log_service.dart';
+import '../reticulum/rns_service.dart';
 import '../station/ssh/ssh_server_io.dart';
 import '../xprs/xprs_sig.dart' show xprsProfileScalar;
 import 'terminal_door.dart';
 import 'terminal_logins_io.dart';
 import 'terminal_passwords.dart';
+import 'terminal_rns.dart';
 import 'terminal_stats.dart';
 
 class TerminalDoors {
@@ -89,6 +91,7 @@ class TerminalDoors {
         await s.listen(port);
         _ssh = s;
         sshError = '';
+        _overReticulum();
         LogService.instance
             .add('terminal: SSH on port ${s.port}, ${s.fingerprint}');
       } on SocketException catch (e) {
@@ -105,6 +108,19 @@ class TerminalDoors {
     }
     revision.value++;
   }
+
+  /// The same door for whoever reaches this device over Reticulum. Answered
+  /// for as long as the program runs: `closed` while the door is.
+  void _overReticulum() {
+    if (_rns != null || !identical(this, instance)) return;
+    final r = _rns = TerminalRns(
+        seats: () => _ssh?.seats,
+        channelOf: RnsService.instance.requestChannel,
+        closeLink: RnsService.instance.closeRequestLink);
+    RnsService.instance.serveRequests(TerminalRns.path, r.answer);
+  }
+
+  TerminalRns? _rns;
 
   ZxSqlDb? _db;
   TerminalLogins? _logins;

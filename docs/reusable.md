@@ -2368,3 +2368,13 @@ the one rule for a packet's chat room, read through the codec.
 - Candidate for reuse later: further channels beside the terminal (files,
   music) belong in `SshClient` and `SshConnection` as one generic stream
   kind, not one channel type per feature.
+
+## A terminal over any line (2026-12-27)
+
+- **`DoorSeats`** (`services/terminal/door_connection.dart`): seats, login
+  deadline and idle end for one door, whatever carries it. A new way in calls
+  `take(place, peer, send:, hangUp:)`, feeds the connection and says `lost`.
+  Users: `DoorListener` (TCP), `TerminalRns` (Reticulum).
+- **`SshLine`** (`station/ssh/ssh_client_io.dart`): what carries an
+  `SshClient`. `SshClientIo.dial` is the socket, `XprsRnsLine.open` a
+  Reticulum link found by a hub and a callsign.

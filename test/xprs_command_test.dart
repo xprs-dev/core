@@ -5,6 +5,22 @@ import 'package:xprs_core/src/services/terminal/client/xprs_command.dart';
 void main() {
   XprsTarget t(String w, {int? port}) => XprsTarget.parse(w, port: port)!;
 
+  test('which way it goes', () {
+    const rns = XprsWay.reticulum, ssh = XprsWay.ssh;
+    expect(t('x1watt').ways, [rns, ssh]);
+    expect(t('x1watt@xprs.chat').ways, [ssh, rns]);
+    expect(t('x1watt@xprs.chat:2222').ways, [ssh]);
+    expect(t('x1watt', port: 2222).ways, [ssh]);
+    // A station by its callsign, with a person or without one.
+    expect(t('x1watt@x3abcd').station, 'X3ABCD');
+    expect(t('x1watt@x3abcd').ways, [rns]);
+    expect((t('x3abcd').user, t('x3abcd').station), ('', 'X3ABCD'));
+    expect('${t('x1watt@x3abcd').hub}', 'wss://xprs.chat/rns');
+    expect('${t('x1watt').hub}', 'wss://xprs.chat/rns');
+    expect('${t('x1watt@127.0.0.1:8080').hub}', 'ws://127.0.0.1:8080/rns');
+    expect('${t('x1watt@example.org').hub}', 'wss://example.org/rns');
+  });
+
   test('a callsign and a station', () {
     final a = t('x1watt@xprs.chat');
     expect([a.user, a.host, a.port, a.hostDefaulted],
@@ -55,6 +71,12 @@ void main() {
     expect(XprsCommandLine.parse(['-p', '2222', 'x1watt']).target!.port, 2222);
     expect(XprsCommandLine.parse(['x1watt', '-p']).error, isNotEmpty);
     expect(XprsCommandLine.parse(['x1watt', 'x1other']).error, isNotEmpty);
+    expect(XprsCommandLine.parse(['x1watt', '--rns']).only, XprsWay.reticulum);
+    expect(XprsCommandLine.parse(['--ssh', 'x1watt']).only, XprsWay.ssh);
+    expect(XprsCommandLine.parse(['x1watt', '--ssh', '--rns']).error,
+        isNotEmpty);
+    expect(XprsCommandLine.parse(['x1watt@x3abcd', '--ssh']).error,
+        contains('X3ABCD'));
     expect(XprsCommandLine.parse(['--nope']).error, contains('--nope'));
   });
 
