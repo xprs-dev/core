@@ -232,6 +232,8 @@ void main() {
       final screen = TermScreen(cols: 60, rows: 20);
       final states = <String>[];
       final said = <Map<String, dynamic>>[];
+      final told = <String>[];
+      StationTextClient.forgetSaid();
       final ups = StreamController<void>.broadcast();
       final c = StationTextClient('games',
           onOut: screen.write,
@@ -241,7 +243,8 @@ void main() {
           station: () => 'X3TEST',
           lock: () => 'cd' * 32,
           uplinkUps: () => ups.stream,
-          say: said.add);
+          say: said.add,
+          onSaid: told.add);
       c.open(60, 20);
       await pumpUntil(() => screen.text.contains('/games\$'));
       expect(states, ['connecting', 'open']);
@@ -251,6 +254,14 @@ void main() {
       seen.last.post({'to': 'X1OTHER', 'want': 3, 'text': 'see you in the tavern'});
       await pumpUntil(() => said.isNotEmpty);
       expect(said.single['text'], 'see you in the tavern');
+      expect(told, ['X1OTHER']);
+      // The device keeps its own measure: a second one in the same minute,
+      // or one that is not words to a person, is not said.
+      seen.last.post({'to': 'X1THIRD', 'want': 3, 'text': 'again'});
+      seen.last.post({'scope': 'global', 'text': 'to everybody'});
+      c.type('pwd\r');
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(said, hasLength(1));
       expect(calls.every((j) => j['lock'] == 'cd' * 32 && j['wapp'] == 'games'), isTrue);
       expect(seen.last.kvLock![0], 0xcd);
       c.type('exit\r');

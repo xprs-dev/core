@@ -37,12 +37,15 @@ class StationTextClient {
     String Function()? lock,
     Stream<void> Function()? uplinkUps,
     void Function(Map<String, dynamic> post)? say,
+    this.onSaid,
+    int Function()? nowMs,
   })  : _visit = visit ?? StationVisits.instance.to,
         _leave = leave ?? StationVisits.instance.leave,
         _station = station ?? mainStation,
         _lock = lock ?? ownLock,
         _uplinkUps = uplinkUps ?? (() => RnsService.instance.uplinkUps),
-        _post = say ?? sayAsMe;
+        _post = say ?? sayAsMe,
+        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   /// The folder of the wapp at the station: its title in small letters.
   final String wapp;
@@ -59,6 +62,40 @@ class StationTextClient {
   final String Function() _lock;
   final Stream<void> Function() _uplinkUps;
   final void Function(Map<String, dynamic> post) _post;
+  final int Function() _nowMs;
+
+  /// A message went out in the name of the person, to [to]: the screen says
+  /// so, whatever the station drew.
+  final void Function(String to)? onSaid;
+
+  /// The device keeps its own measure of what a station may have it say: the
+  /// station's pace is the station's word, and a station with a fault, or
+  /// one taken over, would otherwise write to anybody as fast as it answers.
+  /// One a minute and [mostADay] a day, for all screens of this program.
+  static const int mostADay = 20;
+  static final List<int> _saidAt = [];
+
+  /// Takes [post] if it is words to one callsign and within the measure.
+  bool _mayHaveSaid(Map<String, dynamic> post) {
+    if (_closed || state != 'open') return false;
+    final to = '${post['to'] ?? ''}'.trim().toUpperCase(), text = '${post['text'] ?? ''}';
+    if (!RegExp(r'^X[12][A-Z0-9]{4,8}$').hasMatch(to) || text.isEmpty || text.length > 2000) {
+      return false;
+    }
+    final now = _nowMs();
+    _saidAt.removeWhere((t) => now - t > const Duration(days: 1).inMilliseconds);
+    if (_saidAt.length >= mostADay) return false;
+    if (_saidAt.isNotEmpty && now - _saidAt.last < const Duration(minutes: 1).inMilliseconds) {
+      return false;
+    }
+    _saidAt.add(now);
+    _post(post);
+    onSaid?.call(to);
+    return true;
+  }
+
+  /// For a test: the measure starts again.
+  static void forgetSaid() => _saidAt.clear();
 
   /// What the wapp on the station asked to say as this person (a letter of a
   /// game): said here, through the one door everything they say goes through
@@ -224,7 +261,7 @@ class StationTextClient {
     if (out.isNotEmpty) onOut(out);
     if (r.json['post'] case final List posts) {
       for (final p in posts.take(4)) {
-        if (p is Map) _post(p.cast<String, dynamic>());
+        if (p is Map) _mayHaveSaid(p.cast<String, dynamic>());
       }
     }
     _empty = out.isEmpty ? _empty + 1 : 0;
