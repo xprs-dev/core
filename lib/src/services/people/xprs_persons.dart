@@ -581,6 +581,8 @@ class XprsPerson {
     final from = name(p['f']);
     final to = name(p['d']);
     final mine = from == call;
+    // Sealed for them, or the notice of an e-mail: their own device opens it.
+    if (!hasKey && (p.has('x') || from.contains('@') || to.contains('@'))) return;
     // E-mail is sealed between the person and the gateway: the address at the
     // other end has no key (XPRS.md 9.11.5).
     final byMail = from.contains('@') || to.contains('@');
@@ -790,6 +792,7 @@ class XprsPerson {
   /// What is known of their mail, for [who], a wapp just opened that listens
   /// ([listen]); what their archives add later comes as it arrives.
   Future<void> readMail({required Object who, bool Function()? while_}) async {
+    if (!hasKey) onNotice?.call('Private messages are sealed for you. Your own device opens them, in Chat.');
     await _readHere();
     final rows = _mail.values.toList()..sort((x, y) => timeOf(x.$2).compareTo(timeOf(y.$2)));
     for (final (topic, row) in rows) {

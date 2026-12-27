@@ -79,7 +79,6 @@ class XprsHome implements TermTree, TermFiles {
   /// They looked at their private key, to keep it.
   bool keySeen = false;
 
-  /// What happened to them.
   /// What happened to them. Not read for somebody who came for one wapp
   /// alone ([only]): what was seen is locked with their key.
   final TerminalNotices notices;
