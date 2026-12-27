@@ -23,6 +23,7 @@ import '../station/station_api.dart';
 import '../station/station_visits.dart';
 import '../people/person_kv_lock.dart';
 import '../xprs/xprs_primary.dart';
+import '../xprs/xprs_send.dart';
 import '../xprs/xprs_sig.dart' show xprsProfileScalar;
 
 class StationTextClient {
@@ -35,11 +36,16 @@ class StationTextClient {
     String Function()? station,
     String Function()? lock,
     Stream<void> Function()? uplinkUps,
+    Object? Function(Map<String, dynamic> post)? say,
+    this.onSaid,
+    int Function()? nowMs,
   })  : _visit = visit ?? StationVisits.instance.to,
         _leave = leave ?? StationVisits.instance.leave,
         _station = station ?? mainStation,
         _lock = lock ?? ownLock,
-        _uplinkUps = uplinkUps ?? (() => RnsService.instance.uplinkUps);
+        _uplinkUps = uplinkUps ?? (() => RnsService.instance.uplinkUps),
+        _post = say ?? sayAsMe,
+        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   /// The folder of the wapp at the station: its title in small letters.
   final String wapp;
@@ -55,6 +61,61 @@ class StationTextClient {
   final String Function() _station;
   final String Function() _lock;
   final Stream<void> Function() _uplinkUps;
+  final Object? Function(Map<String, dynamic> post) _post;
+  final int Function() _nowMs;
+
+  /// A message went out in the name of the person, to [to]: the screen says
+  /// so, whatever the station drew.
+  final void Function(String to, String how)? onSaid;
+
+  /// The device keeps its own measure of what a station may have it say: the
+  /// station's pace is the station's word, and a station with a fault, or
+  /// one taken over, would otherwise write to anybody as fast as it answers.
+  /// One a minute and [mostADay] a day, for all screens of this program.
+  static const int mostADay = 20;
+  static final List<int> _saidAt = [];
+
+  /// Takes [post] if it is words to one callsign and within the measure.
+  bool _mayHaveSaid(Map<String, dynamic> post) {
+    if (_closed || state != 'open') return false;
+    final to = '${post['to'] ?? ''}'.trim().toUpperCase(), text = '${post['text'] ?? ''}';
+    if (!RegExp(r'^X[12][A-Z0-9]{4,8}$').hasMatch(to) || text.isEmpty || text.length > 2000) {
+      return false;
+    }
+    final now = _nowMs();
+    _saidAt.removeWhere((t) => now - t > const Duration(days: 1).inMilliseconds);
+    if (_saidAt.length >= mostADay) return false;
+    if (_saidAt.isNotEmpty && now - _saidAt.last < const Duration(minutes: 1).inMilliseconds) {
+      return false;
+    }
+    _saidAt.add(now);
+    // 'x' sealed, 'm' plain, 'h' waits for the key of [to], '' not taken.
+    final how = _post(post);
+    if (how == '') {
+      _saidAt.removeLast(); // refused by the door: nothing was said
+      return false;
+    }
+    onSaid?.call(to, how is String ? how : 'x');
+    return true;
+  }
+
+  /// For a test: the measure starts again.
+  static void forgetSaid() => _saidAt.clear();
+
+  /// What the wapp on the station asked to say as this person (a letter of a
+  /// game): said here, through the one door everything they say goes through
+  /// (XprsSend.post), so it is composed, sealed and signed with their key as
+  /// a message written in Chat is. [post] has the fields of `hal_xprs_post`.
+  /// Only words to one callsign are taken: a station does not post in rooms,
+  /// like, withdraw or ask to join a group in somebody's name.
+  static String sayAsMe(Map<String, dynamic> post) {
+    String f(String k) => (post[k] ?? '').toString();
+    final to = f('to').trim().toUpperCase(), text = f('text');
+    if (!RegExp(r'^X[12][A-Z0-9]{4,8}$').hasMatch(to)) return '';
+    if (text.isEmpty || text.length > 2000) return '';
+    final want = (post['want'] as num?)?.toInt() ?? 0;
+    return XprsSend.instance.post(to: to, text: text, private: (want & 1) != 0, holdForKey: (want & 2) != 0).form;
+  }
 
   /// The folder name a station gives a wapp of this [title].
   static String folderOf(String title) =>
@@ -203,6 +264,11 @@ class StationTextClient {
     _id = '${r.json['id'] ?? ''}';
     final out = '${r.json['out'] ?? ''}';
     if (out.isNotEmpty) onOut(out);
+    if (r.json['post'] case final List posts) {
+      for (final p in posts.take(4)) {
+        if (p is Map) _mayHaveSaid(p.cast<String, dynamic>());
+      }
+    }
     _empty = out.isEmpty ? _empty + 1 : 0;
     if (r.json['ended'] == true) {
       _id = '';

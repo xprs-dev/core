@@ -733,7 +733,11 @@ class RnsService {
       }
       // Whoever held something for this key (a sealed message that came
       // before it) opens it now, whichever way the key arrived.
-      if (fresh) XprsIngest.onKeyLearned?.call(c);
+      if (fresh) {
+        final beacon = _lxWaiting.remove(_bareUpper(c));
+        if (beacon != null) noteSignedLx(beacon);
+        XprsIngest.onKeyLearned?.call(c);
+      }
       // Learning a followed callsign's key may unblock fetching its profile.
       _maybeFetchFollowedProfile(c);
       // ...and it is what a message waiting in the outbox for this person
@@ -3140,17 +3144,29 @@ class RnsService {
     _lxmfAlias[call] = dest;
   }
 
-  /// A station's own signed wire that came over LXMF says where to write to
-  /// that station: the LXMF envelope authenticates the source address, the
+  /// A station's own answer that came over LXMF says where to write to that
+  /// station: the LXMF envelope authenticates the source address, the
   /// signature the station name. This is how an internet-only asker learns
   /// the address of a phone's X3, the archiver, which no announce names.
-  /// Only the originator's own packet (no `via:`), and the signature is
-  /// checked only when the pairing would change (docs/performance.md 8.15).
-  void _noteStationSender(String sourceHex, String wire) {
+  ///
+  /// Only a fresh `t:result` to this device counts. Any other packet may be
+  /// a replay: an archive hands on what others signed unchanged and without
+  /// a `via:`, so every station it told of got the archive's own address,
+  /// and what was meant for them ended there (2026-12-27: a torrent's
+  /// holders, on three desktops and TANK2). A result is never archived
+  /// ([kXprsNeverArchived]). The signature is checked only when the pairing
+  /// would change (docs/performance.md 8.15).
+  @visibleForTesting
+  void noteStationSender(String sourceHex, String wire) {
     final src = sourceHex.trim().toLowerCase();
     if (src.length != 32) return;
     final p = XprsPacket.parse(wire);
-    if (p == null || p.has('via') || !p.has('sig')) return;
+    if (p == null || p.type != 'result' || p.has('via') || !p.has('sig')) {
+      return;
+    }
+    final sent = xprsTsEpoch(p['ts']) ?? 0;
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if ((nowSec - sent).abs() > 300) return;
     final f = _bareUpper(p['f'] ?? '');
     if (!_isStationCall(f) || _lxmfAlias[f] == src) return;
     // A station whose announce names it is found that way already.
@@ -3192,7 +3208,17 @@ class RnsService {
         held != null && held.lx == lx && at - held.at < _lxSaidStepSec;
     if (paired && current) return;
     final key = XprsArchive.instance.keyResolver?.call(f);
-    if (key == null || xprsVerify(p, key) != XprsSigState.verified) return;
+    if (key == null) {
+      // Replayed before the station's key (newest first): read again when
+      // the key is learned.
+      _lxWaiting.remove(f);
+      if (_lxWaiting.length >= 256) {
+        _lxWaiting.remove(_lxWaiting.keys.first);
+      }
+      _lxWaiting[f] = p;
+      return;
+    }
+    if (xprsVerify(p, key) != XprsSigState.verified) return;
     // A time ahead of ours would shut out every true statement after it.
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     if (at > 0 && at <= nowSec + 300) {
@@ -3207,6 +3233,9 @@ class RnsService {
     XprsPeople.instance
         .noteForCall(f, XprsIdType.lxmf, lx, evidence: XprsIdEvidence.signed);
   }
+
+  /// Beacons whose sender's key is not held yet ([noteSignedLx]).
+  final Map<String, XprsPacket> _lxWaiting = {};
 
   /// Callsign -> the LXMF address its newest verified beacon named, and when
   /// that beacon was written. A callsign can have several addresses on
@@ -3395,6 +3424,16 @@ class RnsService {
     // phone's X3, the archiver): no announce names it, its signed `lx:` does.
     final alias = _lxmfAlias[want];
     if (alias != null) return alias;
+
+    // Known by the Reticulum identity it stated and signed (6.3.3): its
+    // address is worked out from that alone, as every destination of a node
+    // is. An archive that names a station hands this statement over with it.
+    for (final h in XprsPeople.instance.reachCall(want, XprsIdType.reticulum,
+        min: XprsIdEvidence.signed)) {
+      if (_notStation.contains('$want|$h')) continue;
+      final d = destOfIdentityHash(h, kLxmfApp, kLxmfDeliveryAspects);
+      if (d != null) return d;
+    }
 
     // Off the air right now, or announced with no app-data we could parse.
     // The on-disk directory is the last resort and is NOT authoritative over a
@@ -4749,7 +4788,7 @@ class RnsService {
                 PacketGateway.instance.receiveInternet(
                     _hex(m.sourceHash),
                     Uint8List.fromList(utf8.encode(xprsWire)));
-                _noteStationSender(_hex(m.sourceHash), xprsWire);
+                noteStationSender(_hex(m.sourceHash), xprsWire);
               } catch (_) {}
               // A wire the funnel cannot parse is still not correspondence, so
               // it stops here either way. Count it and say so ONCE per run of
@@ -6609,7 +6648,7 @@ class RnsService {
     // a station's own wire says where to write to that station.
     if (tag == 'xprs') {
       try {
-        _noteStationSender(
+        noteStationSender(
             _hex(m.sourceHash), utf8.decode(bytes, allowMalformed: true));
       } catch (_) {}
     }
@@ -7088,6 +7127,39 @@ class RnsService {
       return null;
     }
   }
+
+  /// [readRangeFromCallsign] from a holder known by its identity.
+  Future<({Uint8List bytes, int size})?> readRangeOf(
+      RnsIdentity id, Uint8List fileHash, int offset, int length) async {
+    final f = _files;
+    if (!_up || f == null) return null;
+    return f.readRange(id, fileHash, offset, length);
+  }
+
+  /// A download in pieces over this node (FileTransferNode.pieceSwarm), or
+  /// null while Reticulum is down.
+  PieceSwarm? torrentSwarm({
+    required Uint8List fileHash,
+    required int size,
+    required int pieceSize,
+    required Uint8List hashes,
+    required Future<bool> Function(int piece, Uint8List bytes) verify,
+    Iterable<int> already = const [],
+    PieceOrder order = PieceOrder.any,
+    void Function()? onProgress,
+  }) =>
+      !_up
+          ? null
+          : _files?.pieceSwarm(
+              fileHash: fileHash,
+              size: size,
+              pieceSize: pieceSize,
+              hashes: hashes,
+              verify: verify,
+              accept: (_, _) async {},
+              already: already,
+              order: order,
+              onProgress: onProgress);
 
   /// The Reticulum identity of [callsign], from whatever taught it: its chat
   /// or station announce, or any other announce, beacon or signed word that

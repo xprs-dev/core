@@ -153,8 +153,8 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     final hex = _hex(fileHash);
     for (final f in XprsCollectionFollows.instance.indexed) {
       final p = f.keepPath;
-      final sha = xprsFileSha(f.id);
-      if (p != null && sha == hex) return p;
+      // By the hash of its first version, or by the torrent's key.
+      if (p != null && (f.admin == hex || xprsFileSha(f.id) == hex)) return p;
     }
     return null;
   }

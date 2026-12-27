@@ -120,9 +120,8 @@ void main() {
     final send = fol.sendOverride!;
     // The first archiver is a board that cannot answer for an X6: a bare
     // 404. The second names the holder.
-    // The archiver names two holders, best first; the first is gone (it
-    // never answers), so the follow asks the next one when its deadline
-    // passes.
+    // The archiver names two holders; the first is gone (it never answers),
+    // the second one's answer makes it the holder.
     fol.archivers = () => ['X3BORD', 'X3ARCH'];
     fol.answerWithin = const Duration(milliseconds: 300);
     final toGone = <String>[];
@@ -141,10 +140,8 @@ void main() {
     await settle(() => fw.holder.isNotEmpty);
     expect(toArchiver, hasLength(2), reason: 'both archivers asked at once');
     expect(toArchiver.every((w) => w.contains('only:$id')), isTrue);
-    expect(fw.holder, 'X3GONE', reason: 'the first named is asked first');
-    expect(fw.alt, [holder]);
     await settle(() => fw.holder == holder);
-    expect(toGone, hasLength(1), reason: 'asked once, then the next holder');
+    expect(toGone, hasLength(1), reason: 'both named holders are asked at once');
     expect(fw.alt, ['X3GONE'], reason: 'kept, behind the one that answered');
     await settle(() => fetched.isNotEmpty);
     expect([for (final n in fw.news) n.path], ['Talks/a.mp4']);
@@ -262,6 +259,78 @@ void main() {
     expect(File(copy).lengthSync(), len);
     expect(k.check, 'broken');
     expect(File('$copy.tail').existsSync(), isFalse);
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('the list of a torrent is read by its key: no question is sent to '
+      'the holder, and nobody has to answer one', () async {
+    XprsGroupKeys.instance.init('${dir.path}/groups.zx');
+    final g = XprsGroupKeys.instance.create(nick: 'Films', prefix: 'X6')!;
+    final id = g.callsign;
+    final admin = XprsGroupKeys.instance.nsecFor(id)!;
+    final keyHex = NostrCrypto.decodeNpub(XprsGroupKeys.instance.npubFor(id)!);
+    final p = '${dir.path}/films.zx';
+    File('${dir.path}/a.mp4').writeAsStringSync('a film');
+    final b = await XprsCollectionBook.create(p, name: 'Films', signKey: admin);
+    await b.add([('${dir.path}/a.mp4', 'Old/a.mp4')], signKey: admin);
+    await b.close();
+    final served = XprsServedCollection(p);
+    await served.start();
+    addTearDown(served.stop);
+    // The holder's side: its own file is named by the torrent's key.
+    final key = Uint8List.fromList(HEX.decode(keyHex));
+    expect((await served.pieceMaskAsync(key, 65536))!.size,
+        File(p).lengthSync());
+
+    final fol = XprsCollectionFollows.instance;
+    fol.self = () => 'X1FOLW';
+    fol.archivers = () => ['X3ARCH'];
+    fol.catalogPath = (id) => '${dir.path}/copy-$id.zx';
+    final got = <String>[];
+    fol.onCatalog = (f) => got.add(f.id);
+    final learned = <String>[], reached = <String>[];
+    fol.learnKey = (x6, from) async {
+      learned.add('$x6 $from');
+      XprsIngest.dispatchHeard(XprsPacket.parse(
+          await XprsServedCollection.historyAnswer(x6, '', null).then((l) =>
+              l!.firstWhere((p) => p.type == 'identity').encode()))!);
+    };
+    fol.reachHolder = (h, by) async => reached.add('$h $by');
+    fol.rangeOverride = (h, ref, off, len) async {
+      if (h != 'X3HOLD') return null; // the archive keeps no copy yet
+      final sha = Uint8List.fromList(base64Url.decode('${ref.split('.').first}='));
+      expect(sha, key);
+      final bytes = await served.readRangeAsync(sha, off, len);
+      return bytes == null ? null : (bytes, File(p).lengthSync());
+    };
+    final sent = <XprsPacket>[];
+    fol.sendOverride = (wire) async {
+      final q = XprsPacket.parse(wire)!;
+      sent.add(q);
+      if (q['d'] != 'X3ARCH') return; // the holder's answer never arrives
+      XprsIngest.dispatchResult(XprsPacket.of({
+        't': 'result', 'f': 'X3ARCH', 'd': 'X1FOLW', 'ts': xprsNowTs(),
+        'r': xprsIdentifier(q), 'code': '404', 'm': 'try X3HOLD',
+      }));
+    };
+    addTearDown(() => fol
+      ..catalogPath = null
+      ..onCatalog = null
+      ..learnKey = null
+      ..reachHolder = null
+      ..rangeOverride = null);
+    await fol.start(path: '${dir.path}/follows.json');
+    final f = await fol.follow(id, '');
+    for (var i = 0; i < 100 && got.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(got, isNotEmpty);
+    expect(learned.first, '$id X3ARCH');
+    expect(reached, contains('X3HOLD X3ARCH'));
+    expect(f.name, 'Films');
+    expect(f.check, 'ok');
+    final copy = await XprsCollectionBook.open(f.keepPath!);
+    expect([for (final e in await copy.filesUnder('')) e.path], ['Old/a.mp4']);
+    await copy.close();
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('a private collection is followed through its door alone: never asked '

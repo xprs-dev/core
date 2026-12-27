@@ -1052,6 +1052,11 @@ class XprsHistoryServer {
       // Not held here: an X6 says who to ask (its `t:mailbox hold:`, 9.12),
       // so a link that names only the X6 still reaches its holder.
       final tries = askedX6 ? tryFor(p['only']!, selfBase: selfBase, asker: from) : const <String>[];
+      // Nothing to say of it yet: the next ask is not one too many (a torrent
+      // just shared is asked for before its announcement is here).
+      if (tries.isEmpty) {
+        _collectionAskAt.remove('$from|${p['file']}|${p['only'] ?? ''}');
+      }
       _airControl(selfBase, from, cmdId, 404, m: tries.isEmpty ? null : 'try ${tries.join(',')}');
       return;
     }
@@ -1529,6 +1534,14 @@ class XprsHistoryServer {
   List<String> serveInline(XprsPacket cmd,
       {required String selfBase, String bearer = 'lan'}) {
     if (cmd.type != 'command' || (cmd['cmd'] ?? '') != 'history') return [];
+    // A question about a torrent is answered from the torrent
+    // ([_answerCollection], which the same line reached first), not from the
+    // spool: the spool's empty 404 went out beside the real answer and the
+    // asker took it as final (2026-12-27).
+    if (collectionHistory != null &&
+        (cmd.has('file') || (cmd['only'] ?? '').startsWith('X6'))) {
+      return [];
+    }
     // Where an answer's time goes, said when it is felt (the stall watch
     // named this handler holding the Pi's server for seconds, 2026-11-23).
     final sw = Stopwatch()..start();
@@ -2058,10 +2071,15 @@ class XprsHistoryServer {
     final torrent = a.startsWith('X6');
     final want = torrent ? max + 4 : max;
     final out = <String>[];
+    final declared = XprsArchive.instance.holdersFor(a);
     for (final c in [
-      ...XprsArchive.instance.holdersFor(a),
-      ...XprsGossip.instance.keepersOf(a, max: max + 2),
-      ...XprsGossip.instance.tryCandidates(a, selfBase: self, max: max + 2),
+      ...declared,
+      // Whose directory lists a torrent's name, or who heard it, does not
+      // hold its files: named only when nobody declared that they do.
+      if (!torrent || declared.isEmpty) ...[
+        ...XprsGossip.instance.keepersOf(a, max: max + 2),
+        ...XprsGossip.instance.tryCandidates(a, selfBase: self, max: max + 2),
+      ],
     ]) {
       final b = _base(c);
       if (b.isEmpty || b == self || b == who || b == a || out.contains(b)) {

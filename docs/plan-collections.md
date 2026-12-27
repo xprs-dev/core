@@ -591,6 +591,32 @@ a file lives beside the catalog.
 - **Making a torrent public keeps its access list**, unused, for when it is
   made private again.
 
+## 2g. A torrent is a torrent (owner, 2026-12-27)
+
+What was built of §2d.7 and §2f, and the rule behind it: a reader starts from
+a hash (or the torrent's key), never from a device. XPRS messages carry the
+small things (who holds a hash, that a torrent has a new version); every byte
+of a file moves over Reticulum. The packet lane's small files are not used by
+Torrents.
+
+- **The list** of a torrent's files is read by the torrent's key on the files
+  lane, from its holders or an archive that keeps it, and checked by its
+  seals. Every open torrent followed has it (§2d.4).
+- **Holders** of a file: `q:have` to three archives, `404 m:try`. A holder
+  without a known key: `kind:identity only:<it>` to the archive that named it.
+- **Piece lists** from 4 MiB up, cut in the pass that hashes the file, their
+  hash in `xprs_refs.ph`, so the X6's seal covers them.
+- **Everybody seeds**: verified pieces are served while the rest is fetched,
+  and a follower announces itself with its first bytes.
+- **Best source first**: tiers from 13.0.4 (mobile data and capped plans last,
+  then battery); within a tier the faster link gets more by itself.
+- **Order** per download: any (rarest first) or in sequence.
+- **A hub forgets links**: a silent link is opened again after 12 s. Measured
+  over hub1: 1 GB from two seeders, one stopped at 404 MB, 24 links lost, whole.
+
+Not yet: playing while it loads, a direct lane between two devices (WebRTC
+under Reticulum, hub as the fallback), private torrents by pieces.
+
 ## 3. On the wire: existing XPRS words only
 
 No new word and no new value is needed (owner, 2026-11-30). Each need below

@@ -1,0 +1,123 @@
+/*
+ * Who has a file, known by its hash alone (XPRS.md 8.1, 12.9.2): the
+ * archives are asked `q:have file:<hash>`, and each answers with the holders
+ * its index names (`404 m:try`) or that it has the file itself. The archives
+ * are the tracker of a torrent; they never carry its bytes.
+ *
+ * A name in an answer becomes a source once its Reticulum identity is known:
+ * the station states it, signed (6.3.3 `idtype:reticulum`), and the archive
+ * that named it has that statement, so it is asked for the station's keys
+ * when they are not here. No address is looked up or remembered.
+ */
+import 'dart:async';
+
+import 'package:reticulum/reticulum.dart';
+
+import '../../profile/device_identity.dart';
+import '../media/media_fetch.dart';
+import '../reticulum/rns_service.dart';
+import '../xprs/xprs_archive.dart';
+import '../xprs/xprs_archivers_known.dart';
+import '../xprs/xprs_fetch.dart';
+import '../xprs/xprs_id.dart';
+import '../xprs/xprs_ingest.dart';
+import '../xprs/xprs_packet.dart';
+import '../xprs/xprs_publisher.dart';
+import '../xprs/xprs_vocab.dart';
+
+class TorrentTracker {
+  TorrentTracker._();
+  static final TorrentTracker instance = TorrentTracker._();
+  static TorrentTracker debugFresh() => TorrentTracker._();
+
+  /// How many archives are asked at once, and how long one has to answer.
+  static int asks = 3;
+  static Duration within = const Duration(seconds: 12);
+
+  final Map<String, void Function(XprsPacket p)> _waiting = {};
+  bool _listening = false;
+
+  // Seams for a test.
+  String Function() self = () => DeviceIdentity.instance.ready
+      ? DeviceIdentity.instance.callsign
+      : XprsArchive.instance.archiverName;
+  List<String> Function() archives =
+      () => MediaFetch.instance.archivers?.call() ?? const [];
+  Future<void> Function(String wire) send =
+      (w) => XprsPublisher.instance.publishWire(w);
+  Future<RnsIdentity?> Function(String call, String namedBy) reach = _reach;
+  int Function(String call) tierOf = tierOfStation;
+
+  /// The holders of the file [ref] (`<hash>.<ext>`), each told to [found]
+  /// as soon as an archive names it (with the archive that did). Completes
+  /// when every archive asked has answered, or [within] is over.
+  Future<void> holders(
+      String ref, void Function(String call, String namedBy) found) async {
+    if (!_listening) {
+      _listening = true;
+      XprsIngest.resultListeners.add(_onResult);
+    }
+    final me = self().split('-').first.toUpperCase();
+    final to = <String>{
+      for (final a in archives()) a.split('-').first.trim().toUpperCase()
+    }.where((a) => a.isNotEmpty && a != me).take(asks).toList();
+    if (me.isEmpty || to.isEmpty) return;
+    final seen = <String>{};
+    await Future.wait([
+      for (final a in to)
+        () async {
+          final ask = XprsPacket.of({
+            't': 'request',
+            'f': me,
+            'd': a,
+            'ts': xprsNowTs(),
+            'q': 'have',
+            'file': ref,
+          });
+          final id = xprsIdentifier(ask);
+          final done = Completer<void>();
+          _waiting[id] = (p) {
+            void name(String c) {
+              final b = c.split('-').first.trim().toUpperCase();
+              if (b.isNotEmpty && b != me && seen.add(b)) found(b, a);
+            }
+
+            if (p['s'] == 'have') name(p['f'] ?? '');
+            xprsTryCallsigns(p['m']).forEach(name);
+            if (!done.isCompleted) done.complete();
+          };
+          await send(ask.encode());
+          await done.future.timeout(within, onTimeout: () {});
+          _waiting.remove(id);
+        }()
+    ]);
+  }
+
+  void _onResult(XprsPacket p) => _waiting[p['r'] ?? '']?.call(p);
+
+  /// [call]'s Reticulum identity: held, or stated by it and handed over by
+  /// the archive that named it.
+  static Future<RnsIdentity?> _reach(String call, String namedBy) async {
+    final rns = RnsService.instance;
+    const files = ['files'];
+    final now = await rns.reachIdentity(call, aspects: files);
+    if (now != null) return now;
+    await XprsFetch.instance.requestKeys(call,
+        reason: 'holder of a torrent file',
+        first: [if (namedBy.isNotEmpty) namedBy]);
+    return rns.reachIdentity(call, aspects: files);
+  }
+
+  /// What it costs to ask [call], from what it last said of itself
+  /// (13.0.4): 2 on mobile data or a capped plan, 1 on a battery with no
+  /// grid behind it, 0 otherwise (or when it never said).
+  static int tierOfStation(String call) {
+    if (xprsArchiverMetered(call)) return 2;
+    final a = XprsArchive.instance;
+    if (!a.ready) return 0;
+    final o = a.query(from: call, types: const ['observation'], limit: 1);
+    final p =
+        o.isEmpty ? null : XprsPacket.parse(o.first['wire'] as String? ?? '');
+    return (p?['source'] ?? '').trim().toLowerCase() == 'battery' ? 1 : 0;
+  }
+}

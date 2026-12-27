@@ -2405,7 +2405,10 @@ proven by signature, and one route.
   may wait for news (no poll); idle screens close by a deadline each call
   pushes back.
 - `XprsPerson.visitor(call, pubHex, kvLock:)`: somebody whose key is not
-  here. `hasKey` is false, `post` refuses with a notice. Use it for anything
+  here. `hasKey` is false; `post` hands what was asked to `onDevicePost`
+  (their device says it through `XprsSend.post`, signed with their key:
+  `StationTextClient.sayAsMe`), and refuses with a notice when no device is
+  there. Use it for anything
   a proven visitor does on a station.
 - `services/people/person_kv_lock.dart` `personKvLock(keyHex)`: the one
   lock of what a wapp keeps per person on a station; the device makes it and
@@ -2418,3 +2421,32 @@ proven by signature, and one route.
 - `services/terminal/term_screen.dart` `TermScreen`: a pure model of what a
   terminal shows (rows, colours, cursor, scroll back) for a screen that
   draws the text itself. `write(text)`, `runsOf(row)`, `text`.
+
+## Torrents: files by hash, from everybody who has them (2026-12-27)
+
+XPRS says who has what; the bytes move over Reticulum, in pieces.
+
+- `services/collections/torrent_downloads_io.dart`, `TorrentDownloads`: the
+  one download queue. `add(x6:, name:, path:, shaHex:, size:, pieceList:,
+  order:, now:)`, `pause`, `resume`, `remove`, `setOrder`, `changes`. Pieces
+  from every holder at once to `<file>.part`, resumed after a break or a
+  restart, served to others while the rest comes.
+- `torrent_tracker.dart`, `TorrentTracker.holders(ref, found)`: asks the
+  archives `q:have file:<hash>` and gives each holder they name; `reach`
+  makes it a Reticulum identity; `tierOf` what it costs to ask it (mobile
+  data and battery last).
+- `torrent_part_io.dart`, `TorrentPart`: a partial file whose pieces are
+  hashed and written on a worker, `<part>.have` appended four bytes a piece.
+- `torrent_lists_io.dart`, `TorrentLists` / `PieceCutter`: the piece list
+  (`.xpl`, XPRS.md 7.7.2) cut while a file is hashed.
+- `XprsCollectionFollows.catalogNow`: the list of a torrent's files, read by
+  the torrent's KEY as a file is by its hash; no question to its holder.
+- reticulum-dart `files/piece_swarm.dart`, `PieceSwarm`: the scheduler alone
+  (sources join and leave, tiers, `PieceOrder.any` / `.sequential` with
+  `head`), tested without a network.
+- `tool/scratch`-style bench: two seeders and a reader over a public hub is
+  the only test that finds a hub dropping links; do not trust the LAN.
+
+A station's address comes from its own fresh `t:result`, its signed `lx:` or
+its stated `idtype:reticulum`, never from who handed its packet over: an
+archive replays other people's packets unchanged.

@@ -24,7 +24,7 @@ import 'dart:typed_data';
 
 import '../../platform/core_host.dart';
 import '../../platform/off_thread.dart';
-import 'package:reticulum/reticulum.dart' show NostrCrypto, NostrKeyGenerator;
+import 'package:reticulum/reticulum.dart' show NostrCrypto, NostrKeyGenerator, PieceOrder;
 import '../people/xprs_people.dart';
 import '../xprs/xprs_groups.dart';
 
@@ -52,6 +52,8 @@ import 'package:reticulum/reticulum.dart' show MediaRef;
 import 'collection.dart';
 import 'package:crypto/crypto.dart' show Digest, sha256;
 
+import '../files/capacity_governor.dart';
+import 'torrent_downloads_io.dart';
 import 'collection_book_io.dart';
 import 'collection_door_io.dart';
 import 'collection_follow_io.dart';
@@ -428,6 +430,19 @@ class XprsCollectionShelf {
     XprsFileServer.instance.addResolver(_heldByRef);
     XprsServedCollection.byRef = _byRef;
     XprsServedCollection.isPrivate = isPrivate;
+    XprsServedCollection.working = (p) => _jobs.containsKey(File(p).absolute.path);
+    follows
+      ..catalogPath = ((id) => '${this.dir}/${id.replaceAll('.zx', '')}.zx')
+      ..onCatalog = _onCatalog;
+    // A follower announces itself once it has something of the torrent.
+    XprsServedCollection.holdsFiles = (p) =>
+        _own.any((o) => File(o).absolute.path == p) ||
+        downloads.holdsAny(_x6At(p));
+    downloads
+      ..knownHolders = _knownHolders
+      ..onHolding = _onHolding;
+    _subs.add(downloads.changes.listen(_onDownload));
+    await downloads.start(this.dir);
     CollectionDoor.serve(_atDoor, keyOf: (c) => keyFor(c));
     // A browser reads a private collection through the station API with the
     // callsign its session proves, by the same rule as the door.
@@ -531,6 +546,10 @@ class XprsCollectionShelf {
 
   Future<void> stopForTest() async {
     CollectionStats.instance.flush();
+    await downloads.stop();
+    XprsServedCollection.holdsFiles = null;
+    XprsServedCollection.working = null;
+    XprsCollectionFollows.instance.onCatalog = null;
     PowerState.instance.powered.removeListener(_onPower);
     PowerState.instance.removeForegroundListener(_onForeground);
     _worker?.send('stop');
@@ -641,7 +660,7 @@ class XprsCollectionShelf {
       final s = kp == null ? null : _seen[File(kp).absolute.path];
       out.add(ShelfRow(
           id: f.id,
-          role: kp != null ? 'kept' : 'followed',
+          role: f.keepFiles && kp != null ? 'kept' : 'followed',
           name: s?.name ?? f.name,
           holder: f.holder,
           prefix: f.prefix,
@@ -655,7 +674,7 @@ class XprsCollectionShelf {
           check: f.check,
           moderating: _moderating.containsKey(f.id),
           private: f.private,
-          keeping: want != null && kp == null,
+          keeping: f.keepFiles && kp == null,
           asked: _asked.containsKey(f.id)));
     }
     return out;
@@ -964,10 +983,12 @@ class XprsCollectionShelf {
           for (final r in m[2] as List)
             (path: (r as List)[0] as String, size: r[1] as int, shaHex: r[2] as String),
         ];
+        final lists = Map<String, String>.from(m[3] as Map);
         unawaited(() async {
           try {
             final t = DateTime.now().millisecondsSinceEpoch;
-            await CollectionBookPool.instance.use(zxPath, (b) => b.addRefs(refs, signKey: key));
+            await CollectionBookPool.instance.use(
+                zxPath, (b) => b.addRefs(refs, signKey: key, pieceLists: lists));
             _perf['writeMs'] = (_perf['writeMs'] ?? 0) + DateTime.now().millisecondsSinceEpoch - t;
             _worker?.send(['ack', id]);
           } catch (e) {
@@ -1148,6 +1169,10 @@ class XprsCollectionShelf {
         // job's last word comes after: whoever waits on either sees it done.
         await _look(zxPath);
         _jobs.remove(zxPath);
+        // Its last version may have waited while the job ran: said now.
+        for (final c in XprsServedCollection.served) {
+          if (c.path == File(zxPath).absolute.path) unawaited(c.refresh());
+        }
         _told(zxPath, job, force: true);
         _listChanged();
         if (!_jobs.values.any((j) => j.state == 'running')) {
@@ -1348,7 +1373,16 @@ class XprsCollectionShelf {
   /// in a torrent (collection_names.dart: somebody else's, or made before
   /// the rule) flagged with `"refused": why`. Never written to disk as it
   /// is ([open] uses [torrentSafeName]).
-  static Map<String, Object?> _flagged(Map<String, Object?> level) {
+  Map<String, Object?> _flagged(Map<String, Object?> level) {
+    // Each file being fetched, or fetched, says how far it is.
+    if (downloads.all.isNotEmpty) {
+      for (final e in (level['files'] as List? ?? const [])) {
+        if (e is! Map) continue;
+        final sha = xprsFileShaOf('${e['ref'] ?? ''}');
+        final d = sha == null ? null : downloads.byHash(sha);
+        if (d != null) e['dl'] = d.brief();
+      }
+    }
     for (final (key, folder) in [('folders', true), ('files', false)]) {
       for (final e in (level[key] as List? ?? const [])) {
         if (e is! Map) continue;
@@ -1432,6 +1466,7 @@ class XprsCollectionShelf {
             _answer(req, {
               'file': {..._entryJson(d.file), if (v != null) 'version': v},
               'companions': [for (final c in d.companions) _entryJson(c)],
+              if (downloads.byHash(d.file.shaHex) case final x?) 'dl': x.brief(),
             });
           });
         } catch (e) {
@@ -1567,7 +1602,17 @@ class XprsCollectionShelf {
             return to;
           });
           final e = elsewhere;
-          if (e != null) out = await _fetchToOpen(id, filePath, e);
+          if (e != null && _privateFollow(id)) {
+            out = await _fetchToOpen(id, filePath, e);
+          } else if (e != null) {
+            // Known by its hash, taken from whoever has it.
+            final d = await _download(id, e, now: true, order: PieceOrder.sequential);
+            if (d.state != TorrentState.done) {
+              _answer(req, {'opened': false, 'download': d.view()});
+              return;
+            }
+            out = d.file;
+          }
           _answer(req, {'opened': await CoreHost.openFile(out)});
         } catch (e) {
           _fail(req, e);
@@ -1575,6 +1620,171 @@ class XprsCollectionShelf {
       }());
 
   static String _sha256Hex(List<int> b) => sha256.convert(b).toString();
+
+  // ── Downloads (torrent_downloads_io.dart) ──
+
+  /// The files of open torrents being fetched here, and those fetched.
+  TorrentDownloads downloads = TorrentDownloads.instance;
+
+  bool _privateFollow(String id) => XprsCollectionFollows.instance.follows
+      .any((f) => f.id == id && f.private);
+
+  String _x6At(String path) => _seen[File(path).absolute.path]?.id ?? '';
+
+  String _nameOf(String id) =>
+      list().where((r) => r.id == id && r.name.isNotEmpty).firstOrNull?.name ?? id;
+
+  List<String> _knownHolders(String x6) => [
+        for (final f in XprsCollectionFollows.instance.follows)
+          if (f.id == x6 && !f.private) ...[f.holder, ...f.alt]
+      ];
+
+  Future<TorrentDownload> _download(String id, CollectionEntry e,
+      {bool now = false, PieceOrder order = PieceOrder.any}) async {
+    final ph = await CollectionBookPool.instance
+        .use(_localPath(id), (b) => b.pieceListOf(e.path));
+    return downloads.add(
+        x6: id,
+        name: _nameOf(id),
+        path: e.path,
+        shaHex: e.shaHex,
+        size: e.size,
+        ext: e.ext,
+        pieceList: ph,
+        order: order,
+        now: now);
+  }
+
+  /// Downloads the file [path] of torrent [id], or every file under a folder
+  /// ('' the whole torrent). Answers `{"files": n, "bytes": n}`: what was
+  /// added.
+  void download(String req, String id, String path, {String order = '', bool now = false}) =>
+      unawaited(() async {
+        try {
+          if (_privateFollow(id)) {
+            throw StateError('files of a private torrent are opened from its holder');
+          }
+          final want = order == 'sequential' ? PieceOrder.sequential : PieceOrder.any;
+          final one = path.isEmpty
+              ? null
+              : await CollectionBookPool.instance
+                  .use(_localPath(id), (b) async => (await b.describe(path))?.file);
+          if (one != null) {
+            final d = await _download(id, one, now: now, order: want);
+            _answer(req, {'files': 1, 'bytes': d.size, 'download': d.view()});
+            return;
+          }
+          final n = await _downloadUnder(id, path, want);
+          if (n.files == 0) throw StateError('$path is not in the torrent');
+          _answer(req, {'files': n.files, 'bytes': n.bytes});
+        } catch (e) {
+          _fail(req, e);
+        }
+      }());
+
+  /// The most files one tap adds; a torrent of more is added again when
+  /// those are done.
+  static const int downloadMax = 5000;
+
+  Future<({int files, int bytes})> _downloadUnder(
+      String id, String prefix, PieceOrder order) async {
+    var files = 0, bytes = 0, after = '';
+    while (files < downloadMax) {
+      final page = await CollectionBookPool.instance
+          .use(_localPath(id), (b) => b.filesUnder(prefix, after: after));
+      if (page.isEmpty) break;
+      after = page.last.path;
+      for (final e in page) {
+        if (_byRef(e.shaHex) != null) continue; // this device's own file
+        final had = downloads.byHash(e.shaHex);
+        if (had?.state == TorrentState.done) continue;
+        final d = await _download(id, e, order: order);
+        files++;
+        bytes += d.size;
+      }
+    }
+    return (files: files, bytes: bytes);
+  }
+
+  /// The list of a followed torrent is here, or grew: what its follow
+  /// downloads by itself is added. "Keep": everything; else the news, on
+  /// Wi-Fi or on any network as its switch says.
+  void _onCatalog(CollectionFollow f) => unawaited(() async {
+        final path = f.keepPath;
+        if (path == null || f.private) return;
+        await _look(path);
+        try {
+          await _newsOf(f, path);
+          _listChanged();
+          if (f.keepFiles) {
+            await _downloadUnder(f.id, '', PieceOrder.any);
+            return;
+          }
+          if (f.mode == CollectionFetchMode.notify || f.check == 'broken') return;
+          if (f.mode == CollectionFetchMode.wifi) {
+            final k = await CapacityGovernor.instance.detectNetwork();
+            if (k != NetKind.wifi && k != NetKind.ethernet) return;
+          }
+          for (final n in f.news.toList()) {
+            final e = await CollectionBookPool.instance
+                .use(path, (b) async => (await b.describe(n.path))?.file);
+            if (e != null) await _download(f.id, e);
+          }
+        } catch (e) {
+          LogService.instance.add('collections: ${f.id}: not downloaded: $e');
+        }
+      }());
+
+  /// What the catalog lists since the version its news was read up to.
+  Future<void> _newsOf(CollectionFollow f, String path) async {
+    final (now, fresh) = await CollectionBookPool.instance.use(path, (b) async {
+      final out = <CollectionEntry>[];
+      if (b.generation > f.version) {
+        for (var after = ''; out.length < XprsCollectionFollows.newsMax;) {
+          final page = await b.filesUnder(f.prefix, after: after);
+          if (page.isEmpty) break;
+          after = page.last.path;
+          out.addAll(page.where((e) => e.sinceGeneration > f.version));
+        }
+      }
+      return (b.generation, out);
+    });
+    if (now <= f.version) return;
+    final have = {for (final n in f.news) n.path};
+    for (final e in fresh.take(XprsCollectionFollows.newsMax)) {
+      if (!have.add(e.path)) continue;
+      f.news.add(CollectionNews(
+          ref: xprsFileRefOf(e.shaHex, e.ext), size: e.size, path: e.path, ts: xprsNowTs()));
+    }
+    f.version = now;
+    await XprsCollectionFollows.instance.save();
+  }
+
+  /// This device has bytes of torrent [x6]: it serves its list too and says
+  /// so to the archives, as every holder does.
+  void _onHolding(String x6) => unawaited(() async {
+        final path = pathOf(x6);
+        if (path == null) return;
+        final served = XprsServedCollection.ofX6(x6);
+        if (served == null) {
+          await XprsServedCollection.startAll([path]);
+        } else {
+          await XprsServedCollection.sayHolding(served);
+        }
+      }()
+          .catchError((Object e) {
+        LogService.instance.add('collections: $x6 not said as held: $e');
+      }));
+
+  void _onDownload(TorrentDownload d) =>
+      publish(changedTopic, jsonEncode({
+        'download': d.shaHex,
+        'id': d.x6,
+        'path': d.path,
+        'state': d.state.name,
+        'have': d.have,
+        'size': d.size,
+      }));
 
   /// A file of a kept collection that its holder lists by reference (where
   /// it lies on their device, plan-collections §2c): fetched from the
@@ -1991,6 +2201,12 @@ class XprsCollectionShelf {
   Future<void> keep(String id, String holder) async {
     await Directory(dir).create(recursive: true);
     await XprsCollectionFollows.instance.keep(id, holder, '$dir/${id.replaceAll('.zx', '')}.zx');
+    // Its list may be here already.
+    for (final f in XprsCollectionFollows.instance.follows) {
+      if (f.id == id && f.keepFiles && _seen.containsKey(File(f.keepPath ?? '').absolute.path)) {
+        _onCatalog(f);
+      }
+    }
   }
 
   /// Removes own collection [id] from the shelf (the file stays).

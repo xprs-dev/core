@@ -114,7 +114,14 @@ class StationText {
     final out = s.take();
     final ended = s.ended;
     if (ended) _drop(s);
-    return (200, {'ok': true, 'id': s.id, 'out': out, 'ended': ended});
+    final posts = s.takePosts();
+    return (200, {
+      'ok': true,
+      'id': s.id,
+      'out': out,
+      'ended': ended,
+      if (posts.isNotEmpty) 'post': posts,
+    });
   }
 
   static Map<String, dynamic> _no(String why) => {'ok': false, 'error': why};
@@ -154,6 +161,7 @@ class StationText {
     }
     final s = _Text('${++_next}-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}',
         who, wapp, cols, rows);
+    me.onDevicePost = s.say;
     final home = XprsHome(me, wapps, only: wapp);
     final visit = TerminalStats.instance.enter(who);
     s.onClose = () {
@@ -233,6 +241,20 @@ class _Text implements TextSession {
     final n = _news;
     _news = null;
     if (n != null && !n.isCompleted) n.complete();
+  }
+
+  /// What the wapp asked to say as this person: their device says it (the
+  /// key is there), with the next answer. A few at most wait.
+  final List<Map<String, dynamic>> _posts = [];
+  void say(Map<String, dynamic> post) {
+    if (_posts.length < 8) _posts.add(post);
+    wake();
+  }
+
+  List<Map<String, dynamic>> takePosts() {
+    final p = List.of(_posts);
+    _posts.clear();
+    return p;
   }
 
   String take() {

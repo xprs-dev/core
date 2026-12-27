@@ -9,7 +9,8 @@ import 'dart:io';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'package:xprs_core/src/services/media/media_fetch.dart';
-import 'package:reticulum/reticulum.dart' show MediaArchive;
+import 'package:reticulum/reticulum.dart' show MediaArchive, RnsIdentity;
+import 'package:xprs_core/src/services/collections/torrent_tracker.dart';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart' show collectionCallsignOf;
@@ -346,7 +347,8 @@ void main() {
     final fol = XprsCollectionFollows.instance;
     fol.sendOverride = (_) async {};
     fol.rangeOverride = (h, ref, off, len) async => null; // the holder is not in reach
-    await fol.follow(x6, 'X3HOLD');
+    final f = await fol.follow(x6, 'X3HOLD');
+    expect(f.keepPath, '${dir.path}/collections/$x6.zx', reason: 'every follow has its list here');
     await shelf.keep(x6, 'X3HOLD');
     final row = shelf.list().single;
     expect(row.role, 'followed', reason: 'no copy here yet');
@@ -427,12 +429,27 @@ void main() {
     await shelf.start(dir: '${dir.path}/elsewhere');
     expect(shelf.list().single.role, 'kept');
 
-    final asked = <String>[];
-    var send = List<int>.filled(200 << 10, 7);
-    shelf.fetchFile = (ref, from, size) async {
-      asked.add(from);
-      return send;
-    };
+    // Opened: known by its hash, read from whoever has it (the holder its
+    // follow knows), kept on this device, and opened from there.
+    var send = Uint8List.fromList(List<int>.filled(200 << 10, 7));
+    final reached = <String>[];
+    final him = await RnsIdentity.generate();
+    final dl = shelf.downloads;
+    final wasTracker = dl.tracker, wasRange = dl.rangeOf;
+    dl
+      ..tracker = (TorrentTracker.debugFresh()
+        ..self = (() => 'X3MEEEE')
+        ..archives = (() => const [])
+        ..tierOf = ((_) => 0)
+        ..reach = (c, by) async {
+          reached.add(c);
+          return him;
+        })
+      ..rangeOf = (i, h, o, n) async =>
+          (bytes: Uint8List.sublistView(send, o, o + n), size: send.length);
+    addTearDown(() => dl
+      ..tracker = wasTracker
+      ..rangeOf = wasRange);
     final opened = <String>[];
     final was = CoreHost.openFile;
     CoreHost.openFile = (p) async {
@@ -441,14 +458,26 @@ void main() {
     };
     addTearDown(() => CoreHost.openFile = was);
     shelf.open('o1', id, 'clip7.mp4');
-    expect((await result('o1'))['opened'], isTrue);
-    expect(asked, ['X3HOLD']);
+    expect((await result('o1'))['opened'], isFalse, reason: 'on its way');
+    bool done(int i) => events.any((e) =>
+        e['download'] is String &&
+        e['path'] == 'clip$i.mp4' &&
+        e['state'] == 'done');
+    for (var i = 0; i < 200 && !done(7); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    expect(reached.toSet(), {'X3HOLD'});
+    shelf.open('o3', id, 'clip7.mp4');
+    expect((await result('o3'))['opened'], isTrue);
     expect(File(opened.single).readAsBytesSync(), List.filled(200 << 10, 7));
 
-    // Bytes that are not the file listed are refused.
-    send = List<int>.filled(200 << 10, 9);
+    // Bytes that are not the file listed are never taken for it.
+    send = Uint8List.fromList(List<int>.filled(200 << 10, 9));
     shelf.open('o2', id, 'clip8.mp4');
-    expect('${(await result('o2'))['error']}', contains('not the file listed'));
+    await result('o2');
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(done(8), isFalse);
+    expect(opened, hasLength(1));
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('the default fetch gives the bytes the archive holds', () async {
