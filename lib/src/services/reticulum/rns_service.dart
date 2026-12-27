@@ -4585,6 +4585,8 @@ class RnsService {
                 // Pin an outbound file link to its dest's path interface (the LAN) up
                 // front, so our GET_FILE/resource traffic can't be flipped onto a slow
                 // hub by a proof copy arriving there.
+                pathFailed: (h) =>
+                    _transport?.pathFailed(h, reason: 'file link'),
                 onLinkOpened: (linkId, destHash) {
                   final via = _transport?.pathFor(destHash)?.via;
                   if (via != null) _transport?.noteLinkIface(linkId, via);

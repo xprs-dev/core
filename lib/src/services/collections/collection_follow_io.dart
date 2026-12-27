@@ -905,6 +905,13 @@ class XprsCollectionFollows {
               '${why.isEmpty ? '' : ' ($why)'}');
           continue;
         }
+        // A list has its signed first version: nothing is no list. Taken for
+        // one, "as long as the copy here" (nothing too) ended the search on
+        // a phone that had just followed a torrent (2026-12-27).
+        if (head.$2 <= 0) {
+          LogService.instance.add('collections: $c answered with an empty ${f.id}');
+          continue;
+        }
         if (head.$2 < have) {
           LogService.instance.add('collections: $c has less of ${f.id} than kept here');
           continue;

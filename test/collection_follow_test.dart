@@ -235,6 +235,16 @@ void main() {
     expect(await fol.keepNow(k.key), isFalse);
     expect(File(copy).existsSync() && File(copy).lengthSync() > 0, isFalse);
     k.admin = adminHex;
+    // A station that answers with nothing has no list: the next is read, and
+    // alone it is no success.
+    final real = fol.rangeOverride!;
+    var none = true;
+    fol.rangeOverride = (h, ref, off, len) async =>
+        h == 'X3HOLD' || none ? (Uint8List(0), 0) : await real(h, ref, off, len);
+    expect(await fol.keepNow(k.key), isFalse);
+    none = false;
+    expect(await fol.keepNow(k.key, also: ['X3NEXT']), isTrue);
+    fol.rangeOverride = real;
     expect(await fol.keepNow(k.key), isTrue);
     expect(File(copy).readAsBytesSync(), File(p).readAsBytesSync());
 
