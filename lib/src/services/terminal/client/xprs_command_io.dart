@@ -1,0 +1,303 @@
+/*
+ * The `xprs` command, the part with a keyboard and a screen: it connects to
+ * a station's terminal door, asks what the connection needs to know (is
+ * this the station, the password), and then is the terminal: every key
+ * goes to the station, everything it writes goes to the screen
+ * (app/docs/plan-ssh.md, F).
+ *
+ * dart:io only, no library of the operating system. The keyboard is read in
+ * one place for the whole run: a question and the session take the keys in
+ * turn, so nothing typed is lost between them.
+ */
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import '../../station/ssh/ssh_client.dart';
+import '../../station/ssh/ssh_client_io.dart';
+import 'xprs_command.dart';
+
+class XprsCommand {
+  final String programVersion;
+
+  /// Where the list of known stations is kept; null: the folder of the
+  /// desktop program's own data.
+  final String? dataDir;
+  final Stdin _in;
+  final IOSink _out;
+  final IOSink _err;
+
+  XprsCommand({this.programVersion = '', this.dataDir, Stdin? input,
+      IOSink? output, IOSink? errors})
+      : _in = input ?? stdin,
+        _out = output ?? stdout,
+        _err = errors ?? stderr;
+
+  /// The folder the desktop program keeps its data in.
+  static String defaultDataDir() {
+    final e = Platform.environment;
+    if (Platform.isWindows) {
+      return '${e['APPDATA'] ?? e['USERPROFILE'] ?? '.'}\\xprs';
+    }
+    final home = e['HOME'] ?? '.';
+    if (Platform.isMacOS) return '$home/Library/Application Support/xprs';
+    final x = e['XDG_DATA_HOME'];
+    return '${x != null && x.isNotEmpty ? x : '$home/.local/share'}/xprs';
+  }
+
+  File get _knownFile => File(
+      '${dataDir ?? defaultDataDir()}${Platform.pathSeparator}known_stations');
+
+  // ---- the keyboard ----
+
+  StreamSubscription<List<int>>? _keys;
+  bool _raw = false;
+  void Function(List<int> bytes)? _toSession;
+  TypedLine? _line;
+  Completer<String?>? _answer;
+  bool _echo = false;
+  final List<StreamSubscription<ProcessSignal>> _signals = [];
+
+  void _keyboardOn() {
+    if (_in.hasTerminal) {
+      try {
+        _in.echoMode = false;
+        _in.lineMode = false;
+        _raw = true;
+      } on StdinException {
+        // Not a terminal after all: lines arrive whole.
+      }
+    }
+    _keys = _in.listen(_onKeys, onDone: _onKeysDone, onError: (Object _) {
+      _onKeysDone();
+    });
+    // The terminal turns these keys into signals before we read them; they
+    // belong to the session like every other key.
+    void pass(ProcessSignal s, int key) {
+      try {
+        _signals.add(s.watch().listen((_) => _onKeys([key])));
+      } on Object {
+        // This system has no such signal.
+      }
+    }
+
+    pass(ProcessSignal.sigint, 3);
+    if (!Platform.isWindows) {
+      pass(ProcessSignal.sigquit, 28);
+      pass(ProcessSignal.sigtstp, 26);
+    }
+    // Told to end (the terminal window closed, a kill): leave in order, so
+    // the terminal gets its own way of reading keys back.
+    void end(ProcessSignal s) {
+      try {
+        _signals.add(s.watch().listen((_) => _onKeysDone()));
+      } on Object {
+        // This system has no such signal.
+      }
+    }
+
+    end(ProcessSignal.sigterm);
+    if (!Platform.isWindows) end(ProcessSignal.sighup);
+  }
+
+  Future<void> _keyboardOff() async {
+    for (final s in _signals) {
+      await s.cancel();
+    }
+    _signals.clear();
+    if (_raw) {
+      try {
+        _in.lineMode = true;
+        _in.echoMode = true;
+      } on StdinException {
+        // The terminal is gone; nothing to give back.
+      }
+      _raw = false;
+    }
+    // Not awaited: a cancel of stdin completes only with the next key.
+    unawaited(_keys?.cancel());
+    _keys = null;
+  }
+
+  bool _ending = false;
+
+  void _onKeysDone() {
+    _ending = true;
+    final a = _answer;
+    if (a != null && !a.isCompleted) a.complete(null);
+    _closed?.call();
+  }
+
+  void Function()? _closed;
+  int _tilde = 1; // 1: at the start of a line, 2: after ~ there
+
+  void _onKeys(List<int> bytes) {
+    final line = _line;
+    if (line != null) {
+      for (final b in bytes) {
+        if (b == 3 || b == 4) {
+          line.clear();
+          _line = null;
+          _out.write('\r\n');
+          _answer?.complete(null);
+          return;
+        }
+        final before = line.bytes.length;
+        if (line.key(b)) {
+          final text = utf8.decode(line.bytes, allowMalformed: true);
+          line.clear();
+          _line = null;
+          _out.write('\r\n');
+          _answer?.complete(text);
+          return;
+        }
+        if (_echo && _raw) {
+          if (line.bytes.length > before) {
+            _out.add([b]);
+          } else if (line.bytes.length < before) {
+            _out.write('\b \b');
+          }
+        }
+      }
+      return;
+    }
+    final to = _toSession;
+    if (to == null) return;
+    // Enter, then ~. closes a connection that no longer answers.
+    for (final b in bytes) {
+      if (_tilde == 2 && b == 0x2e) {
+        _closed?.call();
+        return;
+      }
+      _tilde = (_tilde == 1 && b == 0x7e) ? 2 : ((b == 13 || b == 10) ? 1 : 0);
+    }
+    to(bytes);
+  }
+
+  /// A question, answered with a line. [secret]: nothing typed is shown.
+  /// Null: the person gave up (Ctrl-C), or there is no keyboard.
+  Future<String?> _ask(String question, {bool secret = false}) {
+    _out.write(question);
+    _echo = !secret;
+    _line = TypedLine();
+    final c = _answer = Completer<String?>();
+    return c.future;
+  }
+
+  // ---- the run ----
+
+  /// Runs the command; the result is the exit code of the program.
+  Future<int> run(List<String> args) async {
+    final cl = XprsCommandLine.parse(args);
+    if (cl.showVersion) {
+      _out.writeln('xprs $programVersion'.trim());
+      return 0;
+    }
+    if (cl.help) {
+      _out.write(XprsCommandLine.usage);
+      return 0;
+    }
+    final target = cl.target;
+    if (target == null) {
+      _err.writeln(cl.error);
+      _err.write(XprsCommandLine.usage);
+      return 2;
+    }
+    _keyboardOn();
+    try {
+      return await _session(target);
+    } finally {
+      await _keyboardOff();
+      await _out.flush();
+    }
+  }
+
+  Future<int> _session(XprsTarget target) async {
+    final known = KnownStations(
+        await _knownFile.exists() ? await _knownFile.readAsString() : '');
+    final out = _out;
+    final term = out is Stdout && out.hasTerminal ? out : null;
+    SshClient client;
+    try {
+      client = await SshClientIo.connect(
+        target.host,
+        target.port,
+        user: target.login,
+        term: Platform.environment['TERM'] ?? 'xterm',
+        cols: term?.terminalColumns ?? 80,
+        rows: term?.terminalLines ?? 24,
+        ask: SshClientAsk(
+          hostKey: (pub, fp) => _hostKey(target, known, fp),
+          password: (user, again) => _ask(
+              again
+                  ? 'Not accepted. Password or private key (nsec) of $user: '
+                  : 'Password or private key (nsec) of $user: ',
+              secret: true),
+          say: (text) => _out.write(text.replaceAll('\r\n', '\n')
+              .replaceAll('\n', '\r\n')),
+        ),
+      );
+    } on SocketException catch (e) {
+      _err.writeln('xprs: ${target.host} does not answer on port '
+          '${target.port} (${e.osError?.message ?? e.message}).');
+      return 255;
+    }
+    _closed = client.leave;
+    if (_ending) client.leave();
+    final shown = client.output.listen(_out.add);
+    StreamSubscription<ProcessSignal>? resized;
+    try {
+      await client.shellOpen;
+      _toSession = client.write;
+      if (term != null && !Platform.isWindows) {
+        resized = ProcessSignal.sigwinch.watch().listen(
+            (_) => client.resize(term.terminalColumns, term.terminalLines));
+      }
+    } on StateError {
+      // Never opened: [done] says why.
+    }
+    final end = await client.done;
+    _toSession = null;
+    await resized?.cancel();
+    await shown.cancel();
+    if (end.why.isNotEmpty) {
+      _err.writeln('\r\nxprs: ${end.why}.');
+      return 255;
+    }
+    return end.exitStatus ?? 0;
+  }
+
+  Future<bool> _hostKey(
+      XprsTarget target, KnownStations known, String fp) async {
+    switch (known.verdict(target.stationKey, fp)) {
+      case 'known':
+        return true;
+      case 'changed':
+        _err.writeln('xprs: the key of ${target.host} is not the one '
+            'accepted before.\r\n'
+            '  before: ${known.fingerprintOf(target.stationKey)}\r\n'
+            '  now:    $fp\r\n'
+            'Somebody may be between you and the station, or it was set up '
+            'again.\r\nNothing was sent. To accept the new key, remove the '
+            'line of ${target.stationKey} from\r\n  ${_knownFile.path}');
+        return false;
+    }
+    final a = await _ask('First connection to ${target.host}.\r\n'
+        'Its key: $fp\r\n'
+        'Is this the station you meant? (yes/no) ');
+    if (a == null || !const ['yes', 'y'].contains(a.trim().toLowerCase())) {
+      return false;
+    }
+    known.accept(target.stationKey, fp);
+    try {
+      await _knownFile.parent.create(recursive: true);
+      final part = File('${_knownFile.path}.new');
+      await part.writeAsString(known.text, flush: true);
+      await part.rename(_knownFile.path);
+    } on FileSystemException catch (e) {
+      _err.writeln('xprs: the key could not be kept (${e.message}); '
+          'it is asked again next time.');
+    }
+    return true;
+  }
+}

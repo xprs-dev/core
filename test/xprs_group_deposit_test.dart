@@ -132,9 +132,9 @@ void main() {
     expect(sent.skip(8).every((s) => s.$2.contains('X5ROOT')), isTrue);
   });
 
-  test('group traffic is addressed to three archivers at most', () {
+  test('group traffic is addressed to every archive the person named', () {
     d.archivers = () => ['a', 'b', ' ', 'c', 'd'];
-    expect(d.targets(), ['A', 'B', 'C']);
+    expect(d.targets(), ['A', 'B', 'C', 'D']);
   });
 
   // C61, 2026-12-14: its one chosen archiver was a Bluetooth-only board, and

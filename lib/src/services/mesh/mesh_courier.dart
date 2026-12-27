@@ -64,7 +64,8 @@ import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_body.dart';
 import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_send.dart' show XprsSend;
-import '../xprs/xprs_presence.dart' show xprsNetworkOf, xprsIsEmailDest, xprsIsEmailNotice;
+import '../xprs/xprs_own_devices.dart';
+import '../xprs/xprs_presence.dart' show xprsDestOf, xprsNetworkOf, xprsIsEmailDest, xprsIsEmailNotice;
 import '../bridges/email/xprs_email_bridge.dart';
 import '../xprs/xprs_group_read.dart';
 import '../xprs/xprs_key_handover.dart';
@@ -242,6 +243,12 @@ class MeshCourier {
   /// through the ordinary door, so it is marked, acknowledged and counted
   /// exactly as a live arrival is.
   Future<void> _retryUndelivered() async {
+    final letters = List.of(_ownLetters);
+    _ownLetters.clear();
+    // Through the door they came by, which keeps them once they are taken.
+    for (final l in letters) {
+      XprsOwnDevices.instance.heard(l.p, bearer: l.via);
+    }
     if (_undelivered.isEmpty) return;
     final pending = List.of(_undelivered);
     _undelivered.clear();
@@ -271,6 +278,42 @@ class MeshCourier {
     LogService.instance.add(
         'Courier: a wapp subscribed — re-offered ${pending.length} message(s) '
         'nobody was there for');
+  }
+
+  final List<({XprsPacket p, String via})> _ownLetters = [];
+
+  /// An e-mail this person wrote on another of their devices or in a terminal
+  /// ([XprsOwnDevices]): their words, handed to the wapp as `own`, filed under
+  /// the address they went to. False when no wapp was there; it is offered
+  /// again when one subscribes.
+  bool deliverOwnLetter(XprsPacket p, String via) {
+    final bridge = XprsEmailBridge.instance;
+    if (!bridge.mayReceive) return false;
+    final gateway = (p['relay'] ?? '').split(',').first.trim().toUpperCase();
+    final id = xprsIdentifier(p);
+    // Sealed between this person and the gateway, so the gateway key opens it.
+    final read = xprsReadBody(p, senderKeyHex: bridge.keyOf(gateway));
+    WappDelivery.instance
+      ..asOwn(id)
+      ..asHistory(id);
+    final verdict = WappDelivery.instance.deliverMessage(
+        call: xprsDestOf(p['d'] ?? ''),
+        content: read.clear ?? '',
+        bearer: via,
+        id: id,
+        sig: XprsSigState.verified.name,
+        file: p['file'] ?? '',
+        size: p['size'] ?? '',
+        name: p['name'] ?? '',
+        sealed: p.has('x'),
+        r: p['r'] ?? '',
+        gateway: gateway,
+        ts: xprsParseTs(p['ts']));
+    if (verdict == XprsDelivery.noSubscriber) {
+      if (_ownLetters.length >= _undeliveredMax) _ownLetters.removeAt(0);
+      _ownLetters.add((p: p, via: via));
+    }
+    return verdict.ok;
   }
 
   /// One line a minute, whatever the rate: a backlog that reaches nobody would

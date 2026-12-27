@@ -37,16 +37,13 @@ import 'dart:typed_data';
 
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
+import 'xprs_presence.dart' show xprsIsEmailLetter;
 import 'xprs_sig.dart';
 import 'xprs_vocab.dart';
 
 class XprsOwnDevices {
   XprsOwnDevices._();
   static final XprsOwnDevices instance = XprsOwnDevices._();
-
-  /// The longest list a declaration carries: own `X3`s and chosen archivers.
-  /// A signed declaration must fit one packet (9.12).
-  static const int listMax = 8;
 
   /// Is the §5 identifier already in this archive? (Our echo, or a copy we
   /// already kept.)
@@ -60,6 +57,11 @@ class XprsOwnDevices {
 
   /// Keep a publication on our own shelf.
   void Function(XprsPacket p, String bearer) keep = (_, _) {};
+
+  /// Show a letter to an e-mail address, written elsewhere, to the wapp that
+  /// shows e-mail. False: nobody was there to take it, so it is not kept
+  /// either, and is taken when it is offered or asked for again.
+  bool Function(XprsPacket p, String bearer) letter = (_, _) => true;
 
   /// The archivers the person chose (the list without this device's `X3`),
   /// and when they chose it (epoch seconds, 0 for never).
@@ -147,6 +149,10 @@ class XprsOwnDevices {
       _list(p);
       return;
     }
+    if (xprsIsEmailLetter(p) && !letter(p, bearer)) {
+      _decided.remove(id);
+      return;
+    }
     kept++;
     keep(p, bearer);
     log('XPRS: kept a $type $id from another of my devices ($bearer)');
@@ -180,7 +186,6 @@ class XprsOwnDevices {
       next = [...before, ...theirs.where((c) => !before.contains(c))];
       if (next.length != before.length) listsMerged++;
     }
-    if (next.length > listMax) next = next.sublist(0, listMax);
     final changed = next.join(',') != before.join(',');
     if (changed || at != null) setList(before, next, at);
     // A device that does not know us yet hears us now. When the list

@@ -572,6 +572,7 @@ class XprsCatchup {
   /// gateway. It becomes the mark when the window is closed: a page that
   /// was lost on the way is asked again.
   int _mailNewestMs = 0;
+  static const Duration letterSettles = Duration(minutes: 10);
 
   /// The first ask of a run, and one a day, reach back at least this far: a
   /// notice lost inside an answered page is older than the mark, and nothing
@@ -1814,6 +1815,16 @@ class XprsCatchup {
           _base(p['d'] ?? '') == _mailSelf) {
         followRows++;
         if (ts > _mailNewestMs) _mailNewestMs = ts;
+      } else if (ts != null &&
+          xprsIsEmailLetter(p) &&
+          _base(p['f'] ?? '') == _mailSelf) {
+        // A letter of ours is dated by the clock it was written with. It
+        // moves the mark once it is old enough for a wrong clock not to hide
+        // mail that came in meanwhile.
+        followRows++;
+        if (now - ts > letterSettles.inMilliseconds && ts > _mailNewestMs) {
+          _mailNewestMs = ts;
+        }
       }
       return;
     }

@@ -2716,21 +2716,26 @@ class XprsArchive {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final base = _base(baseCallsign);
     final rows = db.select(
-        'SELECT wire FROM mailbox_decl WHERE fromc=? '
+        'SELECT wire, ts, until FROM mailbox_decl WHERE fromc=? '
         'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
-        'ORDER BY (until IS NULL) ASC, ts DESC LIMIT 1',
+        'ORDER BY (until IS NULL) ASC, ts DESC LIMIT 32',
         [base, now, now]);
     if (rows.isEmpty) {
       final me = archiverName;
       return _served.contains(base) && me.isNotEmpty ? [me] : const [];
     }
-    final p = XprsPacket.parse(rows.first['wire'] as String);
-    if (p == null) return const [];
-    return (p['hold'] ?? '')
-        .split(',')
-        .map(_base)
-        .where((c) => c.isNotEmpty)
-        .toList();
+    // A list too long for one packet is said in several of the same moment
+    // (XprsMailbox.pieces), the fuller ones first.
+    final parts = [
+      for (final r in rows)
+        if (r['ts'] == rows.first['ts'] && r['until'] == rows.first['until'])
+          XprsPacket.parse(r['wire'] as String)?['hold'] ?? ''
+    ]..sort((a, b) => b.length.compareTo(a.length));
+    return {
+      for (final h in parts)
+        for (final c in h.split(','))
+          if (_base(c).isNotEmpty) _base(c)
+    }.toList();
   }
 
   /// Whether [baseCallsign] currently has an active declaration naming us —
@@ -2779,7 +2784,8 @@ class XprsArchive {
     final access = XprsArchiverAccess.instance;
     final out = <String, Set<String>>{};
     final seen = <String>{};
-    // Newest active declaration per person, as holdersFor reads it.
+    // Newest active declaration per person, as holdersFor reads it: by its
+    // index, all the packets of a long list, the ones not naming us too.
     for (final r in db.select(
         'SELECT fromc, wire FROM mailbox_decl WHERE pos>=0 '
         'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
@@ -2787,11 +2793,8 @@ class XprsArchive {
         [now, now])) {
       final person = r['fromc'] as String;
       if (!seen.add(person) || !access.admits(person)) continue;
-      final p = XprsPacket.parse(r['wire'] as String);
-      if (p == null) continue;
-      for (final h in (p['hold'] ?? '').split(',')) {
-        final c = _base(h);
-        if (c.isEmpty || me.contains(c) || c == person) continue;
+      for (final c in holdersFor(person, nowMs: now)) {
+        if (me.contains(c) || c == person) continue;
         (out[c] ??= <String>{}).add(person);
       }
     }
@@ -3150,6 +3153,7 @@ class XprsArchive {
     /// addressee and "never offered to a third party".
     String? mailFor,
     bool fromEmail = false,
+    bool toEmail = false,
     /// Only what these people said or were sent (12.9.9): rows whose author
     /// or addressee is one of them. What a person's other holder is served.
     /// At most 500 callsigns; more selects nothing.
@@ -3189,6 +3193,7 @@ class XprsArchive {
         fromKind: fromKind,
         mailFor: mailFor,
         fromEmail: fromEmail,
+        toEmail: toEmail,
         about: about,
         room: room,
         id: id,
@@ -3225,6 +3230,7 @@ class XprsArchive {
     XprsKind? fromKind,
     String? mailFor,
     bool fromEmail = false,
+    bool toEmail = false,
     Set<String>? about,
     String? room,
     String? id,
@@ -3250,6 +3256,7 @@ class XprsArchive {
         fromKind == null &&
         mailFor == null &&
         !fromEmail &&
+        !toEmail &&
         about == null &&
         (from == null || from.trim().isEmpty) &&
         to != null &&
@@ -3312,6 +3319,12 @@ class XprsArchive {
     // `d:` (the column holds a callsign, cut at a dash).
     if (fromEmail) {
       where.write(" AND instr(substr(wire, 1, instr(wire, ' d:')), '@') > 0");
+    }
+    // Written to one: the `@` in the word after ` d:`.
+    if (toEmail) {
+      where.write(" AND instr(wire, ' d:') > 0 AND "
+          "instr(substr(wire, instr(wire, ' d:') + 3, "
+          "instr(substr(wire, instr(wire, ' d:') + 3) || ' ', ' ')), '@') > 0");
     }
     if (from != null && from.trim().isNotEmpty) {
       where.write(' AND fromc = ?');
@@ -3573,6 +3586,7 @@ class XprsArchive {
         rankFor == null &&
         !ownOnly &&
         !fromEmail &&
+        !toEmail &&
         about == null &&
         fromKind == null &&
         (mailFor == null || mailFor.trim().isEmpty) &&

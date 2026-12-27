@@ -2344,3 +2344,27 @@ the one rule for a packet's chat room, read through the codec.
 - `XprsPacket.maxReadBytes` (8 KB): the longest text any door reads as one
   packet (TCP, HTTP, a Reticulum link, LXMF, a radio frame). A new door that
   takes a packet from a stranger checks it before `XprsPacket.parse`.
+
+## The `xprs` command: an SSH client of our own (core, 2026-12-27)
+
+`xprs x1watt@xprs.chat` (app/docs/plan-ssh.md F). Reuse, do not write again:
+
+- `SshPackets` / `SshKeys` (`services/station/ssh/ssh_packets.dart`): one
+  SSH packet sealed and opened under AES-GCM, and the key material of an
+  exchange. The server half and the client half both use it; a new cipher
+  goes here once.
+- `SshClient` (`ssh_client.dart`): the client half, pure like
+  `SshConnection` (bytes in through `feed`, out through `send`). It asks its
+  host three things through `SshClientAsk` (is this the station, the
+  password, a line to show) and says how it went through `shellOpen` and
+  `done`. `SshClientIo.connect` is its socket. A test of anything on the
+  terminal door can use it in place of the OpenSSH program.
+- `XprsTarget.parse` (`services/terminal/client/xprs_command.dart`): what
+  `x1watt@host:2222`, `x1watt` or `xprs.chat` means; `KnownStations`: the
+  accepted keys as text, the file is the caller's; `TypedLine`: a line typed
+  key by key, backspace taking a whole character.
+- `XprsCommand` (`xprs_command_io.dart`): the keyboard read in one place,
+  questions and the session taking keys in turn; `dart:io` only.
+- Candidate for reuse later: further channels beside the terminal (files,
+  music) belong in `SshClient` and `SshConnection` as one generic stream
+  kind, not one channel type per feature.

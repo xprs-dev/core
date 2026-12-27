@@ -25,6 +25,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:pointycastle/export.dart' as pc;
 
 import '../../terminal/door_connection.dart';
+import 'ssh_packets.dart';
 import 'ssh_wire.dart';
 
 /// Message numbers (RFC 4250 4.1.2, 8308).
@@ -179,38 +180,9 @@ class _Channel {
       this.localWindow);
 }
 
-class _Keys {
-  final Uint8List key;
-  final Uint8List fixed; // first 4 bytes of the IV
-  int counter; // last 8 bytes of the IV, as a number
-  _Keys(this.key, Uint8List iv)
-      : fixed = Uint8List.fromList(iv.sublist(0, 4)),
-        counter = _u64(iv, 4);
-
-  static int _u64(Uint8List b, int o) {
-    var v = 0;
-    for (var i = 0; i < 8; i++) {
-      v = (v << 8) | b[o + i];
-    }
-    return v;
-  }
-
-  Uint8List nonce() {
-    final n = Uint8List(12)..setRange(0, 4, fixed);
-    var c = counter;
-    for (var i = 11; i >= 4; i--) {
-      n[i] = c & 0xff;
-      c >>= 8;
-    }
-    return n;
-  }
-
-  void step() => counter++;
-}
-
 class SshConnection implements DoorConnection {
   static const String version = 'SSH-2.0-XPRS_1.0';
-  static const int maxPacket = 35000;
+  static const int maxPacket = SshPackets.maxPacket;
   static const int localWindowSize = 2 * 1024 * 1024;
   static const int localMaxPacket = 32768;
 
@@ -249,7 +221,7 @@ class SshConnection implements DoorConnection {
   String? _clientVersion;
   Uint8List? _clientKexinit, _serverKexinit;
   Uint8List? _sessionId;
-  _Keys? _rx, _tx, _rxNext, _txNext;
+  SshKeys? _rx, _tx, _rxNext, _txNext;
   int _rxSeq = 0, _txSeq = 0;
   bool _strict = false, _firstKex = true, _kexing = false;
   bool _extInfo = false;
@@ -346,39 +318,17 @@ class SshConnection implements DoorConnection {
   }
 
   Uint8List? _takePacket() {
-    if (_buf.length < 4) return null;
-    final len = (_buf[0] << 24) | (_buf[1] << 16) | (_buf[2] << 8) | _buf[3];
-    if (len > maxPacket || len < 5) {
-      _disconnect(2, 'bad packet length');
+    SshTaken? t;
+    try {
+      t = SshPackets.take(_buf, _rx);
+    } on SshPacketException catch (e) {
+      _disconnect(2, e.what);
       return null;
     }
-    final k = _rx;
-    final total = 4 + len + (k == null ? 0 : 16);
-    if (_buf.length < total) return null;
-    Uint8List body;
-    if (k == null) {
-      body = Uint8List.fromList(_buf.sublist(4, 4 + len));
-    } else {
-      final aad = Uint8List.fromList(_buf.sublist(0, 4));
-      final g = pc.GCMBlockCipher(pc.AESEngine())
-        ..init(false,
-            pc.AEADParameters(pc.KeyParameter(k.key), 128, k.nonce(), aad));
-      try {
-        body = g.process(Uint8List.fromList(_buf.sublist(4, total)));
-      } catch (_) {
-        _disconnect(2, 'bad packet');
-        return null;
-      }
-      k.step();
-    }
-    _buf = Uint8List.sublistView(_buf, total);
+    if (t == null) return null;
+    _buf = Uint8List.sublistView(_buf, t.used);
     _rxSeq = (_rxSeq + 1) & 0xffffffff;
-    final pad = body[0];
-    if (pad + 1 > body.length) {
-      _disconnect(2, 'bad padding');
-      return null;
-    }
-    return Uint8List.sublistView(body, 1, body.length - pad);
+    return t.payload;
   }
 
   void _sendPacket(Uint8List payload, {bool urgent = false}) {
@@ -388,45 +338,12 @@ class SshConnection implements DoorConnection {
       _heldOut.add(payload);
       return;
     }
-    final k = _tx;
-    final block = k == null ? 8 : 16;
-    final lead = k == null ? 4 : 0; // the length counts in the clear only
-    var pad = block - ((lead + 1 + payload.length) % block);
-    if (pad < 4) pad += block;
-    final body = Uint8List(1 + payload.length + pad);
-    body[0] = pad;
-    body.setRange(1, 1 + payload.length, payload);
-    final rnd = _random(pad);
-    body.setRange(1 + payload.length, body.length, rnd);
-    final len = body.length;
-    final head = Uint8List(4)
-      ..[0] = (len >> 24) & 0xff
-      ..[1] = (len >> 16) & 0xff
-      ..[2] = (len >> 8) & 0xff
-      ..[3] = len & 0xff;
-    Uint8List out;
-    if (k == null) {
-      out = Uint8List(4 + len)
-        ..setRange(0, 4, head)
-        ..setRange(4, 4 + len, body);
-    } else {
-      final g = pc.GCMBlockCipher(pc.AESEngine())
-        ..init(true,
-            pc.AEADParameters(pc.KeyParameter(k.key), 128, k.nonce(), head));
-      final enc = g.process(body);
-      k.step();
-      out = Uint8List(4 + enc.length)
-        ..setRange(0, 4, head)
-        ..setRange(4, 4 + enc.length, enc);
-    }
+    final out = SshPackets.seal(payload, _tx);
     _txSeq = (_txSeq + 1) & 0xffffffff;
     send(out);
   }
 
-  static Uint8List _random(int n) {
-    final r = SecretKeyData.random(length: n).bytes;
-    return Uint8List.fromList(r);
-  }
+  static Uint8List _random(int n) => SshPackets.random(n);
 
   void _disconnect(int reason, String why) {
     if (_closed) return;
@@ -561,21 +478,11 @@ class SshConnection implements DoorConnection {
       ..string(sigBlob);
     _sendPacket(reply.bytes(), urgent: true);
 
-    Uint8List derive(String letter, int n) {
-      var out = crypto.sha256
-          .convert([...kMp, ...hash, letter.codeUnitAt(0), ..._sessionId!])
-          .bytes;
-      while (out.length < n) {
-        out = [
-          ...out,
-          ...crypto.sha256.convert([...kMp, ...hash, ...out]).bytes
-        ];
-      }
-      return Uint8List.fromList(out.sublist(0, n));
-    }
+    Uint8List derive(String letter, int n) =>
+        SshPackets.derive(letter, n, kMp, hash, _sessionId!);
 
-    _rxNext = _Keys(derive('C', _keyLen), derive('A', 12));
-    _txNext = _Keys(derive('D', _keyLen), derive('B', 12));
+    _rxNext = SshKeys(derive('C', _keyLen), derive('A', 12));
+    _txNext = SshKeys(derive('D', _keyLen), derive('B', 12));
     _sendPacket(Uint8List.fromList([SshMsg.newkeys]), urgent: true);
     _tx = _txNext;
     _txNext = null;

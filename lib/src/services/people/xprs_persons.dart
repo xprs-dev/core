@@ -67,6 +67,7 @@ class XprsPerson {
   /// The station door; tests give their own.
   final WebChatApi? api;
   WebChatApi? get _api => api ?? StationHost.instance.api;
+  WebChatApi? get station => _api;
 
   /// What the wapps they have open hear: each the topics it asked for
   /// (`xprs.message`, `xprs.reaction`, `xprs.status`).
@@ -372,8 +373,16 @@ class XprsPerson {
   /// How long a page may take before the words go without it.
   static const Duration cardWait = Duration(seconds: 12);
 
-  /// What `hal_xprs_post` does, as this person.
-  XprsSendOutcome post(Map<String, dynamic> j) {
+  /// They said something at another station: the pace is one for all.
+  void noteSaid() {
+    final now = _nowMs();
+    _said.removeWhere((_, t) => now - t > pace.inMilliseconds);
+    _said[call] = now;
+  }
+
+  /// What `hal_xprs_post` does, as this person. [also]: who gets the signed wires
+  /// beside this station and the archives they are for anyway.
+  XprsSendOutcome post(Map<String, dynamic> j, {void Function(List<String> wires)? also}) {
     String f(String k) => (j[k] ?? '').toString();
     if (j['hide'] == true) {
       onNotice?.call('Hiding part of a message does not work in a terminal yet.');
@@ -399,13 +408,12 @@ class XprsPerson {
         as: XprsAuthor(
             call: call,
             key: key,
-            air: (w) => unawaited(_air(w)),
+            air: (w) {
+              unawaited(_air(w));
+              also?.call(w);
+            },
             mail: _sendMail));
-    if (r.ok && words) {
-      final now = _nowMs();
-      _said.removeWhere((_, t) => now - t > pace.inMilliseconds);
-      _said[call] = now;
-    }
+    if (r.ok && words) noteSaid();
     return r;
   }
 
@@ -480,7 +488,7 @@ class XprsPerson {
   }
 
   bool mayReadGroup(String g) {
-    final hosted = _api?.roomServable(g, call);
+    final hosted = _api?.roomReadable(g, call);
     if (hosted != null) return hosted;
     final role = XprsGroups.instance.rosterOf(g).roles[call] ?? XprsRole.none;
     return role == XprsRole.member ||

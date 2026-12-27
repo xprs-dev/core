@@ -51,6 +51,7 @@ import 'xprs_carried.dart';
 import 'xprs_bot_archive.dart';
 import 'xprs_body.dart';
 import 'xprs_id.dart';
+import 'xprs_mailbox.dart' show XprsMailbox;
 import 'xprs_packet.dart';
 import 'xprs_parts.dart';
 import 'xprs_presence.dart' show xprsNetworkOf;
@@ -581,25 +582,25 @@ class XprsBots {
   }
 
   /// The bot's `t:mailbox` (9.12): the stations that keep its mail while
-  /// its host is away. Null when the host named none.
-  String? mailboxWire(String call) {
+  /// its host is away. None when the host named none.
+  List<String> mailboxWires(String call) {
     final c = _norm(call);
     final d = _scalar[c];
     final list = [
       for (final h in holds?.call() ?? const <String>[])
         if (_norm(h).isNotEmpty && _norm(h) != c) _norm(h),
     ];
-    if (d == null || list.isEmpty) return null;
+    if (d == null) return const [];
     final b = _bots[c];
-    final p = XprsPacket.of({
-      't': 'mailbox',
-      'f': c,
-      'ts': xprsNowTs(nowMs()),
-      'hold': list.join(','),
-      'scope': b == null ? null : _scopeOf(b),
-    });
-    final signed = xprsSign(p, d);
-    return signed.fits ? signed.encode() : null;
+    final scope = b == null ? null : _scopeOf(b), ts = xprsNowTs(nowMs());
+    return [
+      for (final l in XprsMailbox.pieces(list, self: c, since: scope))
+        xprsSign(
+            XprsPacket.of({
+              't': 'mailbox', 'f': c, 'ts': ts, 'hold': l.join(','), 'scope': scope,
+            }),
+            d).encode()
+    ];
   }
 
   /// Air a running bot's key binding and where its mail is kept, and leave
@@ -615,7 +616,7 @@ class XprsBots {
     final now = nowMs();
     if (!force && last != null && now - last < 60 * 1000) return;
     _announcedAt[c] = now;
-    final wires = [identityWire(call), mailboxWire(call), ...statedWires(call)]
+    final wires = [identityWire(call), ...mailboxWires(call), ...statedWires(call)]
         .whereType<String>();
     for (final w in wires) {
       await air?.call(w);

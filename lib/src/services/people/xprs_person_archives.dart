@@ -61,6 +61,9 @@ class XprsPersonArchives {
   final Future<StationVisit?> Function(String archive, StationVisitor who) _visit;
   final Future<void> Function(String call) _ask;
 
+  /// A visit to [station] as this person.
+  Future<StationVisit?> visit(String station) => _visit(station, visitor);
+
   /// How long the look-up may hold up what waits for it.
   static Duration patience = const Duration(seconds: 20);
 

@@ -8,6 +8,7 @@
  *   /settings/about    a line about them
  *   /settings/nsec     their private key, to save it
  *   /settings/listed   whether they are named in the statistics
+ *   /users             the people of the network, each a folder (xprs_users.dart)
  *   /stats             who comes here and who wins (terminal_stats.dart)
  *   /settings/wapps    which wapps run here, for an owner of the station
  *
@@ -29,6 +30,7 @@ import '../xprs/xprs_profiles.dart';
 import '../xprs/xprs_vocab.dart' show xprsNickValue;
 import 'term_shell.dart';
 import 'terminal_stats.dart';
+import 'xprs_users.dart';
 
 class XprsHome implements TermTree, TermFiles {
   XprsHome(this.me, this._wapps, {this.shelf}) {
@@ -73,7 +75,11 @@ class XprsHome implements TermTree, TermFiles {
   /// The wapps as they are now: one may have been loaded or unloaded since the
   /// login. One that is gone is closed, and its folder with it.
   void _look() {
-    _offers = {for (final o in _wapps(me)) o.name: o};
+    _offers = {
+      for (final o in _wapps(me)) o.name: o,
+      XprsUsers.folder:
+          TextWappOffer(XprsUsers.folder, XprsUsers.info, () async => XprsUsers(me), enter: 'read what people write'),
+    };
     for (final n in _open.keys.toList()) {
       if (_offers.containsKey(n)) continue;
       _open.remove(n);
@@ -177,13 +183,21 @@ class XprsHome implements TermTree, TermFiles {
     'name': true, 'about': true, 'callsign': false, 'key': false, 'nsec': false, 'listed': true, //
   };
 
+  /// [path] where it really is: a wapp may show a folder of the terminal in its own.
+  List<String> _real(List<String> path) {
+    final to = path.length < 2 ? null : _ready[path[0]]?.links[path[1]];
+    return to == null ? path : [...to, ...path.sublist(2)];
+  }
+
   @override
   Future<List<TermEntry>?> list(List<String> path) async {
     _look();
+    path = _real(path);
     if (path.isEmpty) {
       return [
         for (final o in _offers.values)
-          TermEntry(o.name, dir: true, type: 'app', info: o.info),
+          TermEntry(o.name,
+              dir: true, type: o.name == XprsUsers.folder ? 'folder' : 'app', info: o.info),
         const TermEntry('stats',
             dir: true, type: 'folder', info: 'who was here, who plays best'),
         const TermEntry('settings',
@@ -242,7 +256,9 @@ class XprsHome implements TermTree, TermFiles {
           : null;
 
   @override
-  Future<String?> readFile(List<String> path) async => path.length < 2
+  Future<String?> readFile(List<String> path) => _readFile(_real(path));
+
+  Future<String?> _readFile(List<String> path) async => path.length < 2
       ? null
       : path.first == 'stats'
           ? (path.length == 2 ? TerminalStats.instance.read(path[1], sh, me.call)?.trimRight() : null)
@@ -291,7 +307,8 @@ class XprsHome implements TermTree, TermFiles {
           : (await _wapp(path.first))?.choices(path.sublist(1)) ?? const [];
 
   Future<void> entered(TermShell sh) async {
-    final at = sh.cwd.firstOrNull;
+    final cwd = _real(sh.cwd);
+    final at = cwd.firstOrNull;
     for (final e in _ready.entries.toList()) {
       if (e.key != at) await e.value.entered(null);
     }
@@ -305,10 +322,10 @@ class XprsHome implements TermTree, TermFiles {
       ..talk = null
       ..posts = null
       ..bare = w?.bare ?? const [];
-    if (at == 'stats' && sh.cwd.length == 1) {
+    if (at == 'stats' && cwd.length == 1) {
       sh.say(TerminalStats.instance.overview(sh, me.call));
     }
-    await w?.entered(sh.cwd.sublist(1));
+    await w?.entered(cwd.sublist(1));
     sh.posts = w?.posts;
     sh.talk = w?.talk?.also({for (final o in _offers.values) ...o.forms});
   }
