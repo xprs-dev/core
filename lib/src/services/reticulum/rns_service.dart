@@ -59,6 +59,7 @@ import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_monitor.dart';
 import '../xprs/xprs_qos.dart' show xprsTsEpoch;
 import '../xprs/xprs_presence.dart';
+import '../xprs/xprs_primary.dart' show kXprsPrimaryHost;
 import '../xprs/xprs_tcp.dart';
 import '../xprs/xprs_vocab.dart';
 import 'package:reticulum/reticulum.dart';
@@ -4617,78 +4618,7 @@ class RnsService {
                   }
                 },
                 // Store-and-forward Blossom hosting: a peer asks us to keep a blob.
-                onDepositOffer: (sha, size, ext, pubHex, sigHex, linkIdHex) {
-                  if (!hostingActive) {
-                    return const DepositVerdict.reject('not hosting');
-                  }
-                  final src = fileServeSource;
-                  if (src is! MediaFileSource) {
-                    return const DepositVerdict.reject('no archive');
-                  }
-                  // Verify the compact NOSTR auth binds this depositor to this blob.
-                  final shaHex = _hex(sha);
-                  final msg = depositAuthMessageHex(shaHex);
-                  if (!NostrCrypto.schnorrVerify(msg, sigHex, pubHex)) {
-                    return const DepositVerdict.reject('bad deposit auth');
-                  }
-                  final tier = tierOf(
-                    pubHex,
-                    selfPubHex: selfPubHex,
-                    followsHex: _mirroredAuthors,
-                  );
-                  final totals = src.archive.hostedTotals();
-                  final u = _relayStore?.hostUsage();
-                  final d = admit(
-                    tier,
-                    size,
-                    isMedia: true,
-                    totalHostedBytes: totals.totalHostedBytes,
-                    strangerHostedBytes: totals.strangerBytes,
-                    strangerNotesThisMonth: u?.strangerNotesThisMonth ?? 0,
-                    q: hostQuota(),
-                  );
-                  if (!d.ok) return DepositVerdict.reject(d.reason);
-
-                  // The Archiver's own contract with its owner, on top of the host
-                  // quota. The LINK matters here: a peer that reached us over the LAN,
-                  // Bluetooth or LoRa has no route to anywhere else, and its data dies
-                  // if we refuse it — so those links get in on the strength of the
-                  // link alone, if the owner offered them. Everything else has to be
-                  // something the owner actually volunteered for (docs/NOSTR.md).
-                  final policy = ArchiverService.instance.policy;
-                  if (policy.isArchiving) {
-                    // The link IS the policy. We recorded the arrival interface when
-                    // the packet came in (_noteLinkVia), so a peer that reached us
-                    // over the LAN, Bluetooth or LoRa is recognised as what it is: a
-                    // peer with no route to anywhere else, whose data dies if we
-                    // refuse it. An unknown link is read as "the internet" — the
-                    // conservative default, because the direct-link exception is
-                    // generous and must never be granted by accident.
-                    final via = ArchiverService.arrivedOver(
-                      linkIdHex.isEmpty ? null : interfaceOfLink(linkIdHex),
-                    );
-                    final verdict = admitToArchive(
-                      policy: policy,
-                      tier: tier,
-                      bytes: size,
-                      usedBytes: totals.totalHostedBytes,
-                      via: via,
-                      // A station that chose this archiver (its
-                      // `t:mailbox hold:` names us) hands it the files of
-                      // its public posts once, for the others to copy
-                      // (archiver.md, "Attachments of public messages").
-                      authorFollowed: tier == Tier.followed ||
-                          XprsArchive.instance
-                              .hasActiveDecl(_derivedCallsign(pubHex)),
-                    );
-                    if (!verdict.accept) {
-                      // A refusal always says why: a node that goes silent when it is
-                      // full teaches its neighbours nothing, and they keep trying.
-                      return DepositVerdict.reject(verdict.reason);
-                    }
-                  }
-                  return DepositVerdict.accept(tier.index, pubHex, ext);
-                },
+                onDepositOffer: _depositOffer,
                 onDepositStore: (sha, bytes, originPubHex, tier, ext) {
                   final src = fileServeSource;
                   if (src is! MediaFileSource) return;
@@ -4712,6 +4642,7 @@ class RnsService {
               // of them — so the caller wakes the box on mains rather than a phone
               // on a metered plan (docs/NOSTR.md).
               ..holderHint = _holderHintFor;
+        _files!.plane = await _startFilePlane(_files!);
         _lxmf = LxmfRouter(
           identity: _id!,
           send: (raw) => _transport?.sendLinkAware(raw),
@@ -5857,6 +5788,120 @@ class RnsService {
   /// Announce our FILES and DHT destinations so transport nodes (rnsd) learn a
   /// route to them and peers can open file/DHT links to us across the network.
   /// (The chat dest is announced separately by [announce] with the callsign.)
+  /// Store-and-forward hosting: a peer asks us to keep a blob.
+  DepositVerdict _depositOffer(Uint8List sha, int size, String ext,
+      String pubHex, String sigHex, String linkIdHex) {
+    if (!hostingActive) {
+      return const DepositVerdict.reject('not hosting');
+    }
+    final src = fileServeSource;
+    if (src is! MediaFileSource) {
+      return const DepositVerdict.reject('no archive');
+    }
+    // Verify the compact NOSTR auth binds this depositor to this blob.
+    final shaHex = _hex(sha);
+    final msg = depositAuthMessageHex(shaHex);
+    if (!NostrCrypto.schnorrVerify(msg, sigHex, pubHex)) {
+      return const DepositVerdict.reject('bad deposit auth');
+    }
+    final tier = tierOf(
+      pubHex,
+      selfPubHex: selfPubHex,
+      followsHex: _mirroredAuthors,
+    );
+    final totals = src.archive.hostedTotals();
+    final u = _relayStore?.hostUsage();
+    final d = admit(
+      tier,
+      size,
+      isMedia: true,
+      totalHostedBytes: totals.totalHostedBytes,
+      strangerHostedBytes: totals.strangerBytes,
+      strangerNotesThisMonth: u?.strangerNotesThisMonth ?? 0,
+      q: hostQuota(),
+    );
+    if (!d.ok) return DepositVerdict.reject(d.reason);
+
+    // The Archiver's own contract with its owner, on top of the host
+    // quota. The LINK matters here: a peer that reached us over the LAN,
+    // Bluetooth or LoRa has no route to anywhere else, and its data dies
+    // if we refuse it — so those links get in on the strength of the
+    // link alone, if the owner offered them. Everything else has to be
+    // something the owner actually volunteered for (docs/NOSTR.md).
+    final policy = ArchiverService.instance.policy;
+    if (policy.isArchiving) {
+      // The link IS the policy. We recorded the arrival interface when
+      // the packet came in (_noteLinkVia), so a peer that reached us
+      // over the LAN, Bluetooth or LoRa is recognised as what it is: a
+      // peer with no route to anywhere else, whose data dies if we
+      // refuse it. An unknown link is read as "the internet" — the
+      // conservative default, because the direct-link exception is
+      // generous and must never be granted by accident.
+      final via = ArchiverService.arrivedOver(
+        linkIdHex.isEmpty ? null : interfaceOfLink(linkIdHex),
+      );
+      final verdict = admitToArchive(
+        policy: policy,
+        tier: tier,
+        bytes: size,
+        usedBytes: totals.totalHostedBytes,
+        via: via,
+        // A station that chose this archiver (its
+        // `t:mailbox hold:` names us) hands it the files of
+        // its public posts once, for the others to copy
+        // (archiver.md, "Attachments of public messages").
+        authorFollowed: tier == Tier.followed ||
+            XprsArchive.instance
+                .hasActiveDecl(_derivedCallsign(pubHex)),
+      );
+      if (!verdict.accept) {
+        // A refusal always says why: a node that goes silent when it is
+        // full teaches its neighbours nothing, and they keep trying.
+        return DepositVerdict.reject(verdict.reason);
+      }
+    }
+    return DepositVerdict.accept(tier.index, pubHex, ext);
+  }
+
+  /// The port a server answers "from where do you see me?" on
+  /// (stun_server_io.dart), the usual one.
+  static const int stunPort = 3478;
+
+  /// Who tells a device how it is seen from outside: our own hub.
+  static const List<String> directStun = ['$kXprsPrimaryHost:$stunPort'];
+
+  /// The owner's switch for direct lanes ([PreferencesService.directLanes]).
+  /// Off closes what is open.
+  void setDirectLanes(bool on) {
+    PreferencesService.instanceSync?.directLanes = on;
+    _files?.plane?.direct = on;
+  }
+
+  /// Everything that carries file bytes in an isolate of its own
+  /// (reticulum-dart file_plane.dart, docs/performance.md 8.45): this one
+  /// draws. Null in a browser, where the node does it here.
+  Future<FilePlane?> _startFilePlane(FileTransferNode node) => FilePlane.spawn(
+        FilePlaneHost(
+          identity: node.identity,
+          transport: _transport!,
+          source: node.source,
+          quota: node.serveQuota,
+          onPacket: _onInbound,
+          requestPath: node.requestPath,
+          onServed: node.onServed,
+          onDepositOffer: _depositOffer,
+          onDepositStore: node.onDepositStore,
+          onProgress: node.noteProgress,
+          partialDir: partialStoreDir,
+          direct: PreferencesService.instanceSync?.directLanes ?? true,
+          stun: directStun,
+          log: (m) => LogService.instance.add('RNS/$m'),
+          onLoad: (l) => LogService.instance.add('perf: rns-files '
+              'busy=${l.busyMs}ms in=${l.inBytes} pieces=${l.ranges} '
+              'served=${l.served} (its own isolate)'),
+        ),
+      );
+
   Future<void> _announceServiceDests() async {
     if (!_up || _id == null) return;
     // No xprs/dht announce: DHT RPC rides the chat dest now (the dht dest is
@@ -14206,6 +14251,7 @@ class RnsService {
     _server = null;
     _gateway = null;
     _lan = null;
+    _files?.plane?.close();
     _files = null;
     _ifaces.clear();
     _transport?.close(); // kill the transport engine isolate

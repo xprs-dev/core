@@ -2450,3 +2450,24 @@ XPRS says who has what; the bytes move over Reticulum, in pieces.
 A station's address comes from its own fresh `t:result`, its signed `lx:` or
 its stated `idtype:reticulum`, never from who handed its packet over: an
 archive replays other people's packets unchanged.
+
+## Direct lanes and STUN (2026-12-27)
+
+- reticulum-dart `reticulum/direct_lanes.dart`, `DirectLanes`: a WebRTC data
+  channel between two devices as a Reticulum interface; `offer` / `answer` /
+  `accept` with one small signal each way over any link they already have.
+  The file plane owns it, `RnsService.setDirectLanes` is the owner's switch,
+  `FileDirect` tells the file node when it is worth it. Anything that moves much between two devices behind a
+  hub can offer one the same way.
+- `reticulum/stun_server_io.dart`, `StunServer.start(port)` and the pure
+  `stunAnswer`: "from which address do you see me?", without a third party.
+
+## File bytes off the main isolate (2026-12-28)
+
+- reticulum-dart `files/file_plane.dart`, `FilePlane`: links that carry files,
+  their encryption, pieces and hashes in the isolate `rns-files`. Use
+  `FileTransferNode` as before (`fetch`, `readRange`, `pieceSwarm`,
+  `deposit`); with its `plane` set nothing heavy runs here.
+- `RnsTransportClient.attach(port)`: another isolate sends, asks for paths and
+  registers interfaces at the same transport engine without passing main.
+- `RnsCrypto.fullHashOf([a, b])`: SHA-256 over parts, nothing joined.

@@ -103,6 +103,13 @@ class PreferencesService {
   int get remoteApiPort => _prefs.getInt('remoteApi.port') ?? 3456;
   set remoteApiPort(int v) => _prefs.setInt('remoteApi.port', v);
 
+  /// Files between two devices behind a hub go over a direct lane when the
+  /// two can reach each other (reticulum-dart direct_lanes.dart). On by
+  /// default: it is faster and spares the hub. Off, nobody a file is shared
+  /// with learns this device's IP address from it.
+  bool get directLanes => _prefs.getBool('rns.directLanes') ?? true;
+  set directLanes(bool v) => _prefs.setBool('rns.directLanes', v);
+
   // Run the pure-Dart I2P node as a background process (device-to-device sharing
   // across NATs). Off by default — it reseeds + builds tunnels (network/CPU), so
   // it's opt-in. Governed by the task monitor + PowerGovernor (auto-paused on
