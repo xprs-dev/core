@@ -192,6 +192,15 @@ void main() {
     expect(entered.single, contains('f:$call'));
     expect(entered.single, isNot(contains(nsec)));
     expect(keys.isOpen(call), isTrue);
+    // The key is there to be saved, and who leaves without it is told once.
+    await until('see your key again and save it');
+    p.stdin.add('ls settings\r'.codeUnits);
+    await until('not set. Type');
+    expect(out.toString(), isNot(contains(nsec)));
+    p.stdin.add('exit\r'.codeUnits);
+    await until('Did you save your key?');
+    p.stdin.add('cat /settings/nsec\r'.codeUnits);
+    await until(nsec);
     p.stdin.add('exit\r'.codeUnits);
     expect(await p.exitCode, 0);
     for (var i = 0; i < 50 && keys.isOpen(call); i++) {

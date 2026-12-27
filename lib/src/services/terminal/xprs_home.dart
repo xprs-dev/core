@@ -29,11 +29,12 @@ import '../people/xprs_persons.dart';
 import '../xprs/xprs_profiles.dart';
 import '../xprs/xprs_vocab.dart' show xprsNickValue;
 import 'term_shell.dart';
+import 'terminal_notices.dart';
 import 'terminal_stats.dart';
 import 'xprs_users.dart';
 
 class XprsHome implements TermTree, TermFiles {
-  XprsHome(this.me, this._wapps, {this.shelf}) {
+  XprsHome(this.me, this._wapps, {this.shelf, int sinceMs = 0, this.hasPassword}) : notices = TerminalNotices(me, sinceMs: sinceMs) {
     _look();
     me.onNotice = (why) => sh.line.interject('${sh.paint(TermShell.red, '* ${sh.wrap(TermShell.safe(why), 2)}')}\n');
   }
@@ -56,14 +57,29 @@ class XprsHome implements TermTree, TermFiles {
     sh.elsewhere = _elsewhere;
     me.onArchive = (archive, n) => sh.line.interject('${sh.paint(TermShell.cyan, '*')} '
         '${sh.wrap('$n ${n == 1 ? 'message' : 'messages'} of yours came from the archive $archive.', 2)}\n');
-    unawaited(me.begin().then((_) {
-      if (_closed || me.archives.declared) return;
+    unawaited(me.begin().then((_) async {
+      await notices.ready();
+      if (_closed) return;
+      if (notices.late() case final n when n > 0) {
+        sh.line.interject('${sh.paint(TermShell.magenta, '*')} '
+            '${sh.wrap('$n more ${n == 1 ? 'notification' : 'notifications'} from your archives. Type cd /${TerminalNotices.folder} to see ${n == 1 ? 'it' : 'them'}.', 2)}\n');
+      }
+      if (me.archives.declared) return;
       sh.line.interject('${sh.paint(TermShell.yellow, '*')} '
           '${sh.wrap('No archive was found for your account. What you write here is kept on this station.', 2)}\n');
     }));
   }
 
   final XprsPerson me;
+
+  /// Whether they log in with a password too; null where there are none.
+  final bool Function()? hasPassword;
+
+  /// They looked at their private key, to keep it.
+  bool keySeen = false;
+
+  /// What happened to them.
+  final TerminalNotices notices;
   final List<TextWappOffer> Function(XprsPerson who) _wapps;
 
   /// Loads and unloads the wapps of this station; null for somebody who does
@@ -100,6 +116,9 @@ class XprsHome implements TermTree, TermFiles {
   /// The wapp e-mail is read in: the one that asked for it in its permissions.
   String? get _letters => _offers.values.where((o) => o.email).firstOrNull?.name;
 
+  /// The wapp short public posts are read in: the one that publishes them.
+  String? get _posts => _offers.values.where((o) => o.commands.containsKey('post')).firstOrNull?.name;
+
   /// Where the command [word] works, when it is a wapp's: said to somebody who
   /// types it in another folder.
   String? _elsewhere(String word) => _offers.values
@@ -125,7 +144,12 @@ class XprsHome implements TermTree, TermFiles {
         final t = WappText(w, sh,
             nameOf: (c) => XprsProfiles.instance.nickFor(c) ?? '',
             pace: () => me.wait,
-            compose: me.compose);
+            compose: me.compose,
+            newIn: notices.newFrom,
+            onRoom: (room, {required inside}) async {
+              if (inside) await me.readWith(room);
+              notices.opened(room);
+            });
         if (_closed) t.close();
         w.onEnd = (why) => unawaited(_lost(name));
         return _ready[name] = t;
@@ -198,11 +222,21 @@ class XprsHome implements TermTree, TermFiles {
         for (final o in _offers.values)
           TermEntry(o.name,
               dir: true, type: o.name == XprsUsers.folder ? 'folder' : 'app', info: o.info),
+        TermEntry(TerminalNotices.folder,
+            dir: true,
+            type: 'folder',
+            news: notices.fresh > 0,
+            info: notices.fresh > 0 ? '${notices.fresh} new' : 'what happened to you'),
         const TermEntry('stats',
             dir: true, type: 'folder', info: 'who was here, who plays best'),
         const TermEntry('settings',
             dir: true, type: 'folder', info: 'your name and account'),
       ];
+    }
+    if (path.first == TerminalNotices.folder) {
+      if (path.length > 1) return null;
+      await notices.ready();
+      return notices.entries();
     }
     if (path.first == 'stats') {
       return path.length > 1
@@ -227,12 +261,15 @@ class XprsHome implements TermTree, TermFiles {
                 TermEntry(e.key,
                     type: e.key == 'listed' ? 'on/off' : e.value ? 'text' : 'fixed',
                     editable: e.value,
+                    whole: e.key == 'nsec',
                     // Not shown by a look at the folder: somebody may see the screen.
                     info: e.key == 'nsec'
-                        ? 'your private key. Type cat nsec to see it'
+                        ? 'your private key. Type cat nsec to see it and save it'
                         : e.key == 'listed'
                             ? '${_value('listed')}  show my name in the statistics'
                             : _value(e.key)),
+              if (hasPassword != null)
+                TermEntry('password', type: 'fixed', info: _password, whole: true),
               if (shelf != null)
                 const TermEntry('wapps',
                     dir: true, type: 'folder', info: 'load and unload the wapps of this station'),
@@ -240,6 +277,10 @@ class XprsHome implements TermTree, TermFiles {
     }
     return (await _wapp(path.first))?.list(path.sublist(1));
   }
+
+  String get _password => hasPassword!()
+      ? 'set. Type password set to change it'
+      : 'not set. Type password set to log in with one';
 
   String _value(String name) => TermShell.safe(switch (name) {
         'name' => me.nick,
@@ -258,19 +299,32 @@ class XprsHome implements TermTree, TermFiles {
   @override
   Future<String?> readFile(List<String> path) => _readFile(_real(path));
 
-  Future<String?> _readFile(List<String> path) async => path.length < 2
+  Future<String?> _readFile(List<String> path) async {
+    if (path.length == 2 && path[0] == 'settings' && path[1] == 'nsec') keySeen = true;
+    return _fileAt(path);
+  }
+
+  Future<String?> _fileAt(List<String> path) async => path.length < 2
       ? null
+      : path.first == TerminalNotices.folder
+          ? (path.length == 2 ? notices.read(path[1], sh, chat: _mail, mail: _letters, posts: _posts) : null)
       : path.first == 'stats'
           ? (path.length == 2 ? TerminalStats.instance.read(path[1], sh, me.call)?.trimRight() : null)
       : path.first == 'settings'
           ? _shelved(path) != null
               ? (_shelved(path)!.on ? 'on' : 'off')
-              : (path.length == 2 && _settings.containsKey(path[1]) ? _value(path[1]) : null)
+              : path.length != 2
+                  ? null
+                  : path[1] == 'password' && hasPassword != null
+                      ? _password
+                      : _settings.containsKey(path[1])
+                          ? _value(path[1])
+                          : null
           : (await _wapp(path.first))?.read(path.sublist(1));
 
   @override
   Future<String?> writeFile(List<String> path, String value) async {
-    if (path.first == 'stats') return 'this is only for reading';
+    if (path.first == 'stats' || path.first == TerminalNotices.folder) return 'this is only for reading';
     if (path.first != 'settings') {
       final w = await _wapp(path.first);
       return w == null ? 'No such file' : w.write(path.sublist(1), value);
@@ -280,6 +334,8 @@ class XprsHome implements TermTree, TermFiles {
       if (!on && value.toLowerCase() != 'off') return 'please use on or off';
       return shelf!.turn(w.name, on);
     }
+    // Never as a word of a command: it would stand on the screen.
+    if (path[1] == 'password') return 'please type password set. It is asked for then and not shown';
     if (path[1] == 'listed') {
       final on = value.toLowerCase() == 'on';
       if (!on && value.toLowerCase() != 'off') return 'please use on or off';
@@ -300,7 +356,7 @@ class XprsHome implements TermTree, TermFiles {
 
   @override
   Future<List<String>> choices(List<String> path) async =>
-      path.length < 2 || path.first == 'settings' || path.first == 'stats'
+      path.length < 2 || path.first == 'settings' || path.first == 'stats' || path.first == TerminalNotices.folder
           ? (_shelved(path) == null && !(path.length == 2 && path[1] == 'listed')
               ? const []
               : const ['on', 'off'])
@@ -325,8 +381,10 @@ class XprsHome implements TermTree, TermFiles {
     if (at == 'stats' && cwd.length == 1) {
       sh.say(TerminalStats.instance.overview(sh, me.call));
     }
+    final bell = cwd.length == 1 && at == TerminalNotices.folder;
+    if (bell) notices.list(sh, const []);
     await w?.entered(cwd.sublist(1));
-    sh.posts = w?.posts;
+    sh.posts = bell ? (args) async => notices.list(sh, args) : w?.posts;
     sh.talk = w?.talk?.also({for (final o in _offers.values) ...o.forms});
   }
 }
