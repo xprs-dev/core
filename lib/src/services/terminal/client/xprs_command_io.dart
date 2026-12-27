@@ -28,7 +28,12 @@ class XprsCommand {
   final IOSink _out;
   final IOSink _err;
 
-  XprsCommand({this.programVersion = '', this.dataDir, Stdin? input,
+  /// How long the station may be silent after a login was sent. It says
+  /// something within this also when it has to look for the password first.
+  final Duration answerWithin;
+
+  XprsCommand({this.programVersion = '', this.dataDir,
+      this.answerWithin = const Duration(seconds: 60), Stdin? input,
       IOSink? output, IOSink? errors})
       : _in = input ?? stdin,
         _out = output ?? stdout,
@@ -160,6 +165,74 @@ class XprsCommand {
   }
 
   void Function()? _closed;
+
+  /// Ctrl-C while nothing was asked and no session is open.
+  final Completer<void> _gaveUp = Completer();
+
+  // ---- while the station works ----
+
+  String _waitingFor = '';
+  void Function()? _tooLong;
+  final Stopwatch _since = Stopwatch(), _silent = Stopwatch();
+  Timer? _tick;
+
+  /// Shows [what] with the seconds counting until [_waited]; [tooLong] is
+  /// called once when nothing was heard for [answerWithin].
+  void _wait(String what, {void Function()? tooLong}) {
+    _waited();
+    _waitingFor = what;
+    _tooLong = tooLong;
+    _since
+      ..reset()
+      ..start();
+    _silent
+      ..reset()
+      ..start();
+    _showWaiting();
+  }
+
+  bool get _onScreen {
+    final o = _out;
+    return o is Stdout && o.hasTerminal;
+  }
+
+  /// One second at a time, and only while somebody waits.
+  void _showWaiting() {
+    final late = _tooLong;
+    if (late != null && _silent.elapsed >= answerWithin) {
+      _waited();
+      late();
+      return;
+    }
+    if (_onScreen) {
+      final s = _since.elapsed.inSeconds;
+      _out.write('\r\x1b[K$_waitingFor...${s > 0 ? ' $s s' : ''}');
+    }
+    _tick = Timer(const Duration(seconds: 1), _showWaiting);
+  }
+
+  /// The wait is over: its line goes.
+  void _waited() {
+    if (_tick == null) return;
+    _tick?.cancel();
+    _tick = null;
+    _tooLong = null;
+    if (_onScreen) _out.write('\r\x1b[K');
+  }
+
+  /// A line of the station while somebody waits: above the count, which goes
+  /// on.
+  void _say(String text) {
+    final waits = _tick != null;
+    if (waits && _onScreen) _out.write('\r\x1b[K');
+    _out.write(text.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n'));
+    if (waits) {
+      _tick?.cancel();
+      _silent.reset();
+      _showWaiting();
+    }
+  }
+
   int _tilde = 1; // 1: at the start of a line, 2: after ~ there
 
   void _onKeys(List<int> bytes) {
@@ -193,7 +266,14 @@ class XprsCommand {
       return;
     }
     final to = _toSession;
-    if (to == null) return;
+    if (to == null) {
+      // Nothing asked, no session: only leaving means something.
+      if (bytes.contains(3) || bytes.contains(4)) {
+        if (!_gaveUp.isCompleted) _gaveUp.complete();
+        _closed?.call();
+      }
+      return;
+    }
     // Enter, then ~. closes a connection that no longer answers.
     for (final b in bytes) {
       if (_tilde == 2 && b == 0x2e) {
@@ -208,6 +288,7 @@ class XprsCommand {
   /// A question, answered with a line. [secret]: nothing typed is shown.
   /// Null: the person gave up (Ctrl-C), or there is no keyboard.
   Future<String?> _ask(String question, {bool secret = false}) {
+    _waited();
     _out.write(question);
     _echo = !secret;
     _line = TypedLine();
@@ -248,6 +329,7 @@ class XprsCommand {
     try {
       return await _session(target, cl.only == null ? target.ways : [cl.only!]);
     } finally {
+      _waited();
       await _keyboardOff();
     }
   }
@@ -266,6 +348,7 @@ class XprsCommand {
   Future<SshLine?> _reach(XprsTarget target, List<XprsWay> ways) async {
     for (final way in ways) {
       final String why;
+      _wait('Connecting to ${target.host}');
       try {
         return way == XprsWay.ssh
             ? await SshClientIo.dial(target.host, target.port)
@@ -276,6 +359,8 @@ class XprsCommand {
       } on XprsRnsFault catch (e) {
         why = e.why;
       }
+      _waited();
+      if (_gaveUp.isCompleted) return null;
       // Said also when the input ended meanwhile (a script, `</dev/null`):
       // the one who started it still wants to know why it failed.
       final last = _ending || way == ways.last;
@@ -295,16 +380,31 @@ class XprsCommand {
     // until it was sent; never shown, never written.
     String? localKey;
     var localTried = false;
-    final line = await _reach(target, ways);
+    final line = await Future.any(
+        [_reach(target, ways), _gaveUp.future.then((_) => null)]);
+    _waited();
     if (line == null) return 255;
-    final client = SshClientIo.start(
+    late final SshClient client;
+    // The station has the word: say so until it answers, and not for ever.
+    void busy(String what) => _wait(what,
+        tooLong: () => client.leave(
+            '${target.host} did not answer for ${answerWithin.inSeconds} '
+            'seconds${line is XprsRnsLine && target.station.isEmpty ? '. '
+                'With xprs --ssh ${target.label} you go the other way' : ''}'));
+
+    client = SshClientIo.start(
         line,
         user: target.login,
         term: Platform.environment['TERM'] ?? 'xterm',
         cols: term?.terminalColumns ?? 80,
         rows: term?.terminalLines ?? 24,
         ask: SshClientAsk(
-          hostKey: (pub, fp) => _hostKey(target, known, fp),
+          hostKey: (pub, fp) async {
+            _waited();
+            final yes = await _hostKey(target, known, fp);
+            if (yes) busy('Connecting to ${target.host}');
+            return yes;
+          },
           login: () async {
             final id = await _localIdentity(target.user);
             if (id == null) return null;
@@ -323,6 +423,7 @@ class XprsCommand {
               }
               known.allowLogin(target.stationKey, id.callsign);
               await _keepKnown(known);
+              busy('Logging in');
             }
             localKey = id.nsec;
             return target.user.isEmpty ? id.callsign : null;
@@ -332,6 +433,7 @@ class XprsCommand {
             if (k != null) {
               localKey = null;
               localTried = true;
+              busy('Logging in');
               return Future.value(k);
             }
             final was = localTried;
@@ -345,18 +447,26 @@ class XprsCommand {
                         ? 'Not accepted. Password or private key (nsec) of '
                             '$user: '
                         : 'Password or private key (nsec) of $user: ',
-                secret: true);
+                    secret: true)
+                .then((a) {
+              if (a != null) busy('Checking your password');
+              return a;
+            });
           },
-          say: (text) => _out.write(text.replaceAll('\r\n', '\n')
-              .replaceAll('\n', '\r\n')),
+          say: _say,
         ),
       );
+    busy('Connecting to ${target.host}');
     _closed = client.leave;
     if (_ending) client.leave();
-    final shown = client.output.listen(_out.add);
+    final shown = client.output.listen((b) {
+      _waited();
+      _out.add(b);
+    });
     StreamSubscription<ProcessSignal>? resized;
     try {
       await client.shellOpen;
+      _waited();
       _toSession = client.write;
       if (term != null && !Platform.isWindows) {
         resized = ProcessSignal.sigwinch.watch().listen(
@@ -366,14 +476,16 @@ class XprsCommand {
       // Never opened: [done] says why.
     }
     final end = await client.done;
+    _waited();
     _toSession = null;
     await resized?.cancel();
     await shown.cancel();
     if (end.why.isNotEmpty) {
-      _err.writeln('\r\nxprs: ${end.why}.');
+      final why = end.why;
+      _err.writeln('\r\nxprs: $why${why.endsWith('.') ? '' : '.'}');
       return 255;
     }
-    return end.exitStatus ?? 0;
+    return end.exitStatus ?? (_gaveUp.isCompleted ? 255 : 0);
   }
 
   Future<bool> _hostKey(

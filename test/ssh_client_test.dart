@@ -237,4 +237,30 @@ void main() {
     expect(end.why, 'SSH 2 only');
     await s.close();
   });
+
+  test('a station that closes while the password is typed is heard at once',
+      () async {
+    final asked = Completer<void>();
+    late final SshClient c;
+    final seat = server.seats.take('test', 'test',
+        send: (b) => c.feed(b), hangUp: () {})!;
+    c = SshClient(
+        user: 'x1abcd',
+        send: seat.feed,
+        hangUp: () {},
+        ask: SshClientAsk(
+          hostKey: (_, __) async => true,
+          password: (_, __) {
+            asked.complete();
+            return Completer<String?>().future; // still typing
+          },
+          say: (_) {},
+        ));
+    seat.start();
+    c.start();
+    await asked.future;
+    seat.sendAway('Login took too long.');
+    final end = await c.done.timeout(const Duration(seconds: 5));
+    expect(end.why, 'Login took too long.');
+  });
 }

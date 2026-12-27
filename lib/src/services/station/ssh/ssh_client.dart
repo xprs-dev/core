@@ -167,8 +167,9 @@ class SshClient {
   /// The station went away.
   void lost() => _close('the connection was lost');
 
-  /// The person leaves: say so and close.
-  void leave() => _disconnectWith(11, 'bye', '');
+  /// The person leaves, or the program gives up and says [why]: tell the
+  /// station and close.
+  void leave([String why = '']) => _disconnectWith(11, 'bye', why);
 
   /// What the person typed.
   void write(List<int> bytes) {
@@ -580,7 +581,7 @@ class SshClient {
     _sendPacket(w.bytes());
   }
 
-  Future<void> _onAuthFailure(Uint8List p) async {
+  void _onAuthFailure(Uint8List p) {
     final methods = SshReader(p, 1).names();
     if (!_triedNone) return;
     if (!methods.contains('password')) {
@@ -589,6 +590,12 @@ class SshClient {
     }
     final again = _askedOnce;
     _askedOnce = true;
+    // Not awaited by the packets that follow: a station that closes the
+    // connection while the person types is heard at once.
+    unawaited(_askPassword(again));
+  }
+
+  Future<void> _askPassword(bool again) async {
     final pw = await ask.password(user, again);
     if (_closed) return;
     if (pw == null) return _disconnectWith(14, 'bye', 'not logged in');

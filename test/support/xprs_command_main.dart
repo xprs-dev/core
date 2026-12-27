@@ -4,4 +4,10 @@ import 'dart:io';
 import 'package:xprs_core/src/services/terminal/client/xprs_command_io.dart';
 
 Future<void> main(List<String> args) async =>
-    exit(await XprsCommand(dataDir: Directory.systemTemp.path).run(args));
+    exit(await XprsCommand(
+            dataDir: Platform.environment['XPRS_TEST_DIR'] ??
+                Directory.systemTemp.path,
+            answerWithin: Duration(
+                milliseconds: int.parse(
+                    Platform.environment['XPRS_TEST_WITHIN'] ?? '60000')))
+        .run(args));

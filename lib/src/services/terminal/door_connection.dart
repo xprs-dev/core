@@ -33,8 +33,9 @@ typedef DoorMake = DoorConnection Function(void Function(Uint8List bytes) send,
 /// and an end for whoever left the keyboard. A way in (a TCP port, a
 /// Reticulum link) asks for a seat and carries the bytes.
 class DoorSeats {
-  /// The login must be done within this. One deadline per connection.
-  static const Duration loginDeadline = Duration(minutes: 1);
+  /// The login must be done within this. One deadline per connection. Long
+  /// enough to fetch a password from another program on a phone.
+  static const Duration loginDeadline = Duration(minutes: 3);
 
   /// At most this many connections at once, and per place.
   static const int maxConnections = 64;
