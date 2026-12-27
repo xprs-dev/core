@@ -2368,3 +2368,16 @@ the one rule for a packet's chat room, read through the codec.
 - Candidate for reuse later: further channels beside the terminal (files,
   music) belong in `SshClient` and `SshConnection` as one generic stream
   kind, not one channel type per feature.
+
+## What happened to a person: `XprsNotices` (core, 2026-12-27)
+
+`services/people/xprs_notices.dart`. Likes, answers and mentions of the callsigns the
+host asks for (`wanted`), noted as they are heard, with a signature check; `of(call)` the
+newest first, `add` for what the host saw itself (a place lost in a game), `seen` and
+`setSeen` locked with the key of the person. `TerminalNotices`
+(`services/terminal/terminal_notices.dart`) puts them together with the mail of somebody
+logged in, groups them and says each in one sentence (`say`). A page or a bell elsewhere
+uses these two, not a search of the archive.
+
+`XprsPersonArchives.keep(rows, of:, only:, tier:)`: files what another station answered,
+signed and not here yet, and says how much of it was new.

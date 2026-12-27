@@ -57,7 +57,7 @@ class _Room {
 }
 
 class WappText {
-  WappText(this.wapp, this.sh, {String Function(String call)? nameOf, this.pace, this.compose})
+  WappText(this.wapp, this.sh, {String Function(String call)? nameOf, this.pace, this.compose, this.newIn, this.onRoom})
       : _nameOf = nameOf ?? ((_) => '') {
     for (final s in wapp.screens) {
       void walk(GeoUiBlock b, GeoUiBlock screen) {
@@ -96,6 +96,18 @@ class WappText {
   /// as the writing box on a phone does.
   /// [to] is the one person they are for, null in a room.
   final Future<String> Function(String words, {String? to})? compose;
+
+  /// How many messages of a conversation came while the person was away: the
+  /// wapp, opened a moment ago, reads them back as old ones.
+  final int Function(String room)? newIn;
+
+  /// They go into a conversation, or leave it. Going in waits for it.
+  final Future<void> Function(String room, {required bool inside})? onRoom;
+
+  int _unread(_Room r) {
+    final n = newIn?.call(r.id) ?? 0;
+    return r.unread > n ? r.unread : n;
+  }
 
   String? _rooms, _feed;
 
@@ -562,10 +574,10 @@ class WappText {
         for (final e in _in(parent).entries)
           TermEntry(e.key,
               dir: true,
-              news: e.value.unread > 0,
+              news: _unread(e.value) > 0,
               type: e.value.id.startsWith('#') ? 'room' : 'person',
               info: [
-                if (e.value.unread > 0) '${e.value.unread} new',
+                if (_unread(e.value) case final n when n > 0) '$n new',
                 if (_lastOf(e.value) case final l when l.isNotEmpty) l,
               ].join('  '))
       ];
@@ -633,8 +645,10 @@ class WappText {
     if (_open.isNotEmpty && _rooms != null) {
       await _command('${_rooms}_left', {'${_rooms}_convo': _open}, quiet: true);
     }
+    if (_open.isNotEmpty) await onRoom?.call(_open, inside: false);
     _open = r?.id ?? '';
     if (r == null) return;
+    await onRoom?.call(r.id, inside: true);
     await _work(() async {
       if (_rooms != null) await _command('${_rooms}_open', {'${_rooms}_convo': r.id}, quiet: true);
       _read(r, 20);
@@ -923,6 +937,9 @@ class WappText {
 
   /// Words as a terminal can show them: line breaks, what a link card quotes
   /// under a bar, and a word where a phone shows a picture or a file.
+  /// The words of a message for a terminal: safe, a file named in its place.
+  static String plain(String text) => _said(text);
+
   static String _said(String text) => TermShell.safe(text
           .replaceAll(_breaks, '\n')
           .replaceAllMapped(

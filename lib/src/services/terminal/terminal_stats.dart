@@ -127,6 +127,11 @@ class TerminalStats {
     _kv?.putString(call, jsonEncode(p));
   }
 
+  /// When [call] did something here last, epoch ms; 0: never.
+  int lastMs(String call) => _n(_people[call] ?? const {}, 'l') * 1000;
+
+  bool knows(String call) => _people.containsKey(call);
+
   static int _n(Map p, String k) => (p[k] as num?)?.toInt() ?? 0;
 
   /// (logins, seconds) of [p] in the last [days] days, today included.

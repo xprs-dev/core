@@ -25,6 +25,8 @@ import 'term_shell.dart';
 import 'term_welcome.dart';
 import 'xprs_home.dart';
 import 'terminal_keys.dart';
+import '../log_service.dart';
+import 'terminal_notices.dart';
 import 'terminal_stats.dart';
 import 'terminal_passwords.dart';
 
@@ -255,7 +257,8 @@ class TerminalDoor {
     // An identity made here has no archive yet, and one that names none is
     // found by nobody who was not listening (XPRS.md 12.8.3, step zero).
     if (isNew) unawaited(me.keepAt(host().toUpperCase()));
-    final home = XprsHome(me, wapps, shelf: shelf(user));
+    final home = XprsHome(me, wapps, shelf: shelf(user), sinceMs: TerminalStats.instance.lastMs(user),
+        hasPassword: command == null ? () => passwords.has(user) : null);
     // Somebody at a terminal is a visitor; one command from a script is not.
     final visit = command == null ? TerminalStats.instance.enter(user) : null;
     void end([int status = 0]) {
@@ -266,12 +269,27 @@ class TerminalDoor {
       s.close(status);
     }
 
+    // An account made a moment ago is lost with its key: said once to who leaves
+    // without having looked at it here or set a password.
+    var warned = false;
+    void leave([int status = 0]) {
+      if (isNew && !warned && !home.keySeen && !passwords.has(user)) {
+        warned = true;
+        final h = home.sh;
+        return h.line.interject('${h.paint(TermShell.yellow, h.wrap('Did you save your key? Without it nobody can bring this account back.', 0))}\n'
+            '  ${h.paint(TermShell.green, 'cat /settings/nsec')}  shows it\n'
+            '  ${h.paint(TermShell.green, 'password set')}        lets you come back with a password\n'
+            '  ${h.paint(TermShell.green, 'exit')}                leaves now\n');
+      }
+      end(status);
+    }
+
     final sh = home.sh = TermShell(
       user: user,
       host: host(),
       tree: home,
       out: s.writeText,
-      exit: end,
+      exit: leave,
       entered: home.entered,
     )
       ..width = s.cols
@@ -299,20 +317,36 @@ class TerminalDoor {
       return sh;
     }
     if (input) s.input.listen(sh.line.feed, onDone: end);
-    sh.line.pressed = visit!.touch;
+    sh.line.pressed = () {
+      visit!.touch();
+      home.notices.touched();
+    };
     sh.say(_look(s).inside(
         name: home.me.nick.isEmpty ? user : home.me.nick,
         back: input,
         board: TerminalStats.instance.billboard(sh, user),
         start: {
           ...home.firstSteps,
+          'cd ${TerminalNotices.folder}': 'see what happened to you',
           'cd stats': 'see who was here and who plays best',
+          if (isNew) 'cat /settings/nsec': 'see your key again and save it',
           if (!passwords.has(user))
             'password set': 'log in with a password next time',
         }));
-    sh.line.start();
+    // Last, where it is read: what happened while they were away. Their mail is
+    // opened for it, and somebody with a lot of it does not wait for all.
+    unawaited(home.notices
+        .ready()
+        .timeout(noticesWait, onTimeout: () {})
+        .then((_) => ended ? null : sh.say(home.notices.summary(sh)))
+        .catchError((Object e) => LogService.instance.add('terminal: no notifications: ${e.runtimeType}'))
+        .whenComplete(() {
+      if (!ended) sh.line.start();
+    }));
     return sh;
   }
+
+  static const Duration noticesWait = Duration(seconds: 3);
 
   /// `password`, `password set`, `password remove`: the person's own, typed
   /// where nobody reads along and never as a word of the command.

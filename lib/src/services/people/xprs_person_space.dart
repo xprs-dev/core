@@ -27,6 +27,7 @@ import '../web_chat_forum.dart';
 import '../web_chat_rns.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_files.dart' show xprsFileSha;
+import '../xprs/xprs_group_read.dart';
 import '../xprs/xprs_id.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_profiles.dart';
@@ -221,6 +222,8 @@ class XprsPersonSpace {
       if (!p.has('n') && !_theirs(p)) continue;
       // Their name, for wherever it is shown.
       if (p.type == 'identity' && !p.has('k')) XprsProfiles.instance.offer(call, p);
+      // Read at another archive: kept here too, for whoever looks next.
+      XprsPersonArchives.keep([r]);
       _rows[id] = {...r, 'id': id, 'ts': (xprsParseTs(p['ts']) ?? 0) ~/ 1000};
     }
   }
@@ -600,6 +603,9 @@ class XprsPersonSpace {
     final rows = a?.json['rows'];
     if (a == null || !a.ok || rows is! List) return null;
     final list = [for (final x in rows) if (x is Map<String, dynamic>) x];
+    // Kept here too when everybody may read it. Of a room its own station shows
+    // to its members only, nothing is copied: here others would see it.
+    if (XprsGroupRead.instance.isPublic(r.call)) XprsPersonArchives.keep(list);
     final out = <SpaceLine>[];
     if (root.isNotEmpty) {
       for (final p in forumPosts(list)) {

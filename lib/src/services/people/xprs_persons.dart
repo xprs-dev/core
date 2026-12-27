@@ -13,8 +13,8 @@
  * declared as well as from this one, and what they do goes to those archives
  * ([XprsPersonArchives], XprsPersonCopies).
  *
- * Their private words are opened in memory for them alone. Nothing of theirs
- * is written to disk here in the clear, and nothing enters the message topics of the wapps
+ * Their private words are filed here sealed, as everybody's, and opened in
+ * memory for them alone. Nothing of theirs is written to disk in the clear, and nothing enters the message topics of the wapps
  * of this device: mail for its owner would count as delivered when a stranger
  * is the only one listening.
  */
@@ -51,6 +51,7 @@ import '../xprs/xprs_send.dart';
 import '../xprs/xprs_sig.dart';
 import '../xprs/xprs_vocab.dart';
 import '../xprs/xprs_wapp_answers.dart';
+import 'xprs_notices.dart';
 import 'xprs_person_archives.dart';
 
 class XprsPerson {
@@ -161,7 +162,7 @@ class XprsPerson {
         }
         if (n > 0 && first && !_gone) onArchive?.call(archive, n);
       }());
-    }, sinceMs: sinceMs);
+    }, sinceMs: sinceMs, talk: (l) => l.forEach(XprsNotices.instance.note));
     await Future.wait(work);
   }
 
@@ -606,9 +607,11 @@ class XprsPerson {
         ..['inRange'] = true;
       // One about a message between two is wanted by a wapp opened later.
       if (to.isNotEmpty && !to.startsWith('X5') && !xprsIsOpenGroupName(to)) {
-        _hold('xprs.${whole.type}', xprsIdentifier(whole), row);
+        // Their own like, read back: Chat draws it where it was given. Heard now,
+        // it was drawn as they gave it.
+        _hold('xprs.${whole.type}', xprsIdentifier(whole), mine ? {...row, 'own': true} : row);
       }
-      _tell('xprs.${whole.type}', row);
+      _tell('xprs.${whole.type}', mine && replay ? {...row, 'own': true} : row);
       return;
     }
     if (mine && !replay) _raw(p);
@@ -693,8 +696,29 @@ class XprsPerson {
   /// The packets a wapp in a terminal shows as they are heard.
   static const Set<String> _shown = {'message', 'reaction', 'status'};
 
-  /// How much of their mail is read back at login.
-  static const int mailRows = 60;
+  /// How much of their mail is opened at login, and of a conversation when they
+  /// go into it. The rest stays on disk.
+  static const int mailRows = 60, talkRows = 200;
+
+  /// The newest of what [other] and they said to each other, from the disk, for
+  /// the wapps that listen: what is shown already is not opened again.
+  Future<void> readWith(String other) async {
+    final a = XprsArchive.instance;
+    if (_gone || other.isEmpty || other.startsWith('#') || other.contains('@')) return;
+    await a.flushNow();
+    const types = ['message', 'reaction'];
+    final rows = [
+      ...a.query(types: types, from: other, to: [call], limit: talkRows),
+      ...a.query(types: types, from: call, to: [other], limit: talkRows),
+    ]..sort((x, y) => (x['ts'] as int).compareTo(y['ts'] as int));
+    for (final r in rows) {
+      if (_gone) return;
+      final p = XprsPacket.parse('${r['wire'] ?? ''}');
+      if (p == null || !_raw(p)) continue;
+      hear(p, bearer: '${r['bearer'] ?? ''}', replay: true);
+      await Future<void>(() {});
+    }
+  }
 
   Future<void>? _here;
 
@@ -726,16 +750,24 @@ class XprsPerson {
         }
       }();
 
+  /// When [row] was said, epoch ms: a message says it as a number, a like as its
+  /// packet does.
+  static int timeOf(Map<String, dynamic> row) => switch (row['ts']) {
+        final num n => n.toInt(),
+        final Object? t => xprsParseTs('${t ?? ''}') ?? 0,
+      };
+
+  /// Their mail as far as it was opened: (topic, row), theirs and to them.
+  Iterable<(String, Map<String, dynamic>)> get mail => _mail.values;
+
+  /// Done when what this station holds of it is opened.
+  Future<void> mailHere() => _readHere();
+
   /// What is known of their mail, for [who], a wapp just opened that listens
   /// ([listen]); what their archives add later comes as it arrives.
   Future<void> readMail({required Object who, bool Function()? while_}) async {
     await _readHere();
-    // A message says its time as a number, a like or a receipt as its packet does.
-    int ts(Map<String, dynamic> r) => switch (r['ts']) {
-          final num n => n.toInt(),
-          final Object? t => xprsParseTs('${t ?? ''}') ?? 0,
-        };
-    final rows = _mail.values.toList()..sort((x, y) => ts(x.$2).compareTo(ts(y.$2)));
+    final rows = _mail.values.toList()..sort((x, y) => timeOf(x.$2).compareTo(timeOf(y.$2)));
     for (final (topic, row) in rows) {
       if (while_ != null && !while_()) return;
       final ear = _ears[who];
@@ -762,6 +794,7 @@ class XprsPersons {
   /// crypto worker first, once for everybody; handed over in a turn of its
   /// own, because the caller may be inside a wapp's host call.
   void offer(XprsPacket p, {required String bearer}) {
+    XprsNotices.instance.note(p);
     if (_here.isEmpty || !XprsPerson._shown.contains(p.type)) return;
     final key = p.has('sig')
         ? XprsArchive.instance.keyResolver

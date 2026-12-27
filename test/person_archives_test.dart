@@ -9,6 +9,9 @@ import 'dart:io';
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/platform/key_value_store.dart';
+import 'package:xprs_core/src/services/people/xprs_notices.dart';
+import 'package:xprs_core/src/services/xprs/xprs_vocab.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/people/xprs_person_archives.dart';
 import 'package:xprs_core/src/services/people/xprs_person_copies.dart';
 import 'package:xprs_core/src/services/station/station_api.dart';
@@ -206,6 +209,65 @@ void main() {
       expect([
         for (final r in await read('X1ANNA', _anna)) XprsPacket.parse('${r['wire']}')!['x']
       ], ['toanna', 'fromanna', 'mail']);
+    });
+
+    test('all of their mail is copied to the disk here, page by page, as it was '
+        'signed and sealed; the next time only what is new is asked for', () async {
+      XprsNotices.instance.init('${dir.path}/n.zx');
+      addTearDown(XprsNotices.instance.close);
+      String two(int n) => n.toString().padLeft(2, '0');
+      String at(int i) => '2026-12-22_${two(i ~/ 3600)}:${two(i ~/ 60 % 60)}:${two(i % 60)}';
+      final held = [
+        for (var i = 0; i < 450; i++)
+          i.isEven
+              ? _signed('t:message f:X1BENN d:X1ANNA ts:${at(i)} x:sealed$i', _ben)
+              : _signed('t:message f:X1ANNA d:X1BENN ts:${at(i)} m:in the open $i', _anna),
+      ];
+      final bad = [
+        't:message f:X1BENN d:X1ANNA ts:${at(500)} m:unsigned',
+        _signed('t:message f:X1BENN d:X1CARL ts:${at(501)} m:not hers', _ben),
+        _signed('t:message f:X1BENN d:X1ANNA ts:${at(502)} m:forged', _anna),
+      ];
+      final asked = <Map<String, String>>[];
+      Map<String, Object> row(String w) {
+        final p = XprsPacket.parse(w)!;
+        return {'id': xprsIdentifier(p), 'wire': w, 'to': p['d'] ?? '',
+          'ts': xprsParseTs(p['ts'])! ~/ 1000};
+      }
+
+      final archive = XprsPersonArchives('X1ANNA',
+          StationVisitor(call: 'X1ANNA', identityWire: () => null, sign: (w) => _signed(w, _anna)),
+          copies: XprsPersonCopies(
+              hand: (_, _) async => true, holdersOf: (_) => const ['X3AAAA'],
+              askWhere: (_) async {}, isHere: (_) => false, store: () => null),
+          ask: (_) async {},
+          visit: (a, who) async => StationVisit('X3AAAA', (method, path, query, body, {headers = const {}}) async {
+                if (path != '/api/xprs/mail') {
+                  final r = await remote.handle(method, path, query, body == null ? '' : utf8.decode(body), peer: 'rns:1');
+                  return StationReply(r.status, json: r.json);
+                }
+                asked.add(query);
+                final until = int.tryParse(query['until'] ?? ''), since = int.tryParse(query['since'] ?? '') ?? 0;
+                final l = [for (final w in [...held, ...bad]) row(w)]
+                  ..removeWhere((r) => (until != null && (r['ts'] as int) > until) || (r['ts'] as int) < since)
+                  ..sort((x, y) => (y['ts'] as int).compareTo(x['ts'] as int));
+                return StationReply(200, json: {'ok': true, 'both': true, 'rows': l.take(200).toList()});
+              }, visitor: who));
+      final shown = <Object>[];
+      await archive.read((_, rows) => shown.addAll(rows));
+      await XprsArchive.instance.flushNow();
+      expect(shown, hasLength(200), reason: 'one page to look at, the rest on disk');
+      expect(asked.length, greaterThanOrEqualTo(3));
+      for (final w in held) {
+        expect(XprsArchive.instance.wireById(xprsIdentifier(XprsPacket.parse(w)!)), w);
+      }
+      for (final w in bad) {
+        expect(XprsArchive.instance.wireById(xprsIdentifier(XprsPacket.parse(w)!)), isNull, reason: w);
+      }
+      asked.clear();
+      await archive.read((_, rows) {});
+      expect(asked.first['since'], isNotNull);
+      expect(asked, hasLength(2), reason: 'a page with nothing new ends it');
     });
 
     test('somebody else is not let in under that name', () async {

@@ -24,6 +24,7 @@ import '../xprs/xprs_sig.dart' show xprsProfileScalar;
 import 'terminal_door.dart';
 import 'terminal_logins_io.dart';
 import 'terminal_passwords.dart';
+import '../people/xprs_notices.dart';
 import 'terminal_stats.dart';
 
 class TerminalDoors {
@@ -81,6 +82,9 @@ class TerminalDoors {
         final d = door();
         await _keepPasswords(dir, d.passwords);
         TerminalStats.instance.init('$dir/stats.zx');
+        XprsNotices.instance
+          ..wanted = TerminalStats.instance.knows
+          ..init('$dir/notices.zx');
         _logins ??= TerminalLogins(
             passwords: d.passwords, scalar: stationScalar, dir: '$dir/in')
           ..start();
@@ -169,5 +173,6 @@ class TerminalDoors {
     _db?.dispose();
     _db = null;
     TerminalStats.instance.close();
+    XprsNotices.instance.close();
   }
 }
