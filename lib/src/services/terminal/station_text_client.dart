@@ -36,7 +36,7 @@ class StationTextClient {
     String Function()? station,
     String Function()? lock,
     Stream<void> Function()? uplinkUps,
-    void Function(Map<String, dynamic> post)? say,
+    Object? Function(Map<String, dynamic> post)? say,
     this.onSaid,
     int Function()? nowMs,
   })  : _visit = visit ?? StationVisits.instance.to,
@@ -61,12 +61,12 @@ class StationTextClient {
   final String Function() _station;
   final String Function() _lock;
   final Stream<void> Function() _uplinkUps;
-  final void Function(Map<String, dynamic> post) _post;
+  final Object? Function(Map<String, dynamic> post) _post;
   final int Function() _nowMs;
 
   /// A message went out in the name of the person, to [to]: the screen says
   /// so, whatever the station drew.
-  final void Function(String to)? onSaid;
+  final void Function(String to, String how)? onSaid;
 
   /// The device keeps its own measure of what a station may have it say: the
   /// station's pace is the station's word, and a station with a fault, or
@@ -89,8 +89,13 @@ class StationTextClient {
       return false;
     }
     _saidAt.add(now);
-    _post(post);
-    onSaid?.call(to);
+    // 'x' sealed, 'm' plain, 'h' waits for the key of [to], '' not taken.
+    final how = _post(post);
+    if (how == '') {
+      _saidAt.removeLast(); // refused by the door: nothing was said
+      return false;
+    }
+    onSaid?.call(to, how is String ? how : 'x');
     return true;
   }
 
@@ -103,13 +108,13 @@ class StationTextClient {
   /// a message written in Chat is. [post] has the fields of `hal_xprs_post`.
   /// Only words to one callsign are taken: a station does not post in rooms,
   /// like, withdraw or ask to join a group in somebody's name.
-  static void sayAsMe(Map<String, dynamic> post) {
+  static String sayAsMe(Map<String, dynamic> post) {
     String f(String k) => (post[k] ?? '').toString();
     final to = f('to').trim().toUpperCase(), text = f('text');
-    if (!RegExp(r'^X[12][A-Z0-9]{4,8}$').hasMatch(to)) return;
-    if (text.isEmpty || text.length > 2000) return;
+    if (!RegExp(r'^X[12][A-Z0-9]{4,8}$').hasMatch(to)) return '';
+    if (text.isEmpty || text.length > 2000) return '';
     final want = (post['want'] as num?)?.toInt() ?? 0;
-    XprsSend.instance.post(to: to, text: text, private: (want & 1) != 0, holdForKey: (want & 2) != 0);
+    return XprsSend.instance.post(to: to, text: text, private: (want & 1) != 0, holdForKey: (want & 2) != 0).form;
   }
 
   /// The folder name a station gives a wapp of this [title].

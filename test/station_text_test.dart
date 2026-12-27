@@ -243,8 +243,11 @@ void main() {
           station: () => 'X3TEST',
           lock: () => 'cd' * 32,
           uplinkUps: () => ups.stream,
-          say: said.add,
-          onSaid: told.add);
+          say: (p) {
+            said.add(p);
+            return 'h';
+          },
+          onSaid: (to, how) => told.add('$to $how'));
       c.open(60, 20);
       await pumpUntil(() => screen.text.contains('/games\$'));
       expect(states, ['connecting', 'open']);
@@ -254,7 +257,7 @@ void main() {
       seen.last.post({'to': 'X1OTHER', 'want': 3, 'text': 'see you in the tavern'});
       await pumpUntil(() => said.isNotEmpty);
       expect(said.single['text'], 'see you in the tavern');
-      expect(told, ['X1OTHER']);
+      expect(told, ['X1OTHER h']);
       // The device keeps its own measure: a second one in the same minute,
       // or one that is not words to a person, is not said.
       seen.last.post({'to': 'X1THIRD', 'want': 3, 'text': 'again'});
