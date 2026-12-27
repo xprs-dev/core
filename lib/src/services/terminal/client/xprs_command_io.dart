@@ -20,8 +20,8 @@ import 'xprs_command.dart';
 class XprsCommand {
   final String programVersion;
 
-  /// Where the list of known stations is kept; null: the folder of the
-  /// desktop program's own data.
+  /// Where the list of known stations is kept and the identities of the
+  /// desktop program are read; null: the folder of that program's own data.
   final String? dataDir;
   final Stdin _in;
   final IOSink _out;
@@ -33,20 +33,50 @@ class XprsCommand {
         _out = output ?? stdout,
         _err = errors ?? stderr;
 
-  /// The folder the desktop program keeps its data in.
+  /// The folder the desktop program keeps its data in: the same on every
+  /// system (profile/storage_paths.dart).
   static String defaultDataDir() {
     final e = Platform.environment;
-    if (Platform.isWindows) {
-      return '${e['APPDATA'] ?? e['USERPROFILE'] ?? '.'}\\xprs';
-    }
-    final home = e['HOME'] ?? '.';
-    if (Platform.isMacOS) return '$home/Library/Application Support/xprs';
-    final x = e['XDG_DATA_HOME'];
-    return '${x != null && x.isNotEmpty ? x : '$home/.local/share'}/xprs';
+    final sep = Platform.pathSeparator;
+    return [e['HOME'] ?? e['USERPROFILE'] ?? '.', '.local', 'share', 'xprs']
+        .join(sep);
   }
 
-  File get _knownFile => File(
-      '${dataDir ?? defaultDataDir()}${Platform.pathSeparator}known_stations');
+  File _file(String name) =>
+      File('${dataDir ?? defaultDataDir()}${Platform.pathSeparator}$name');
+
+  File get _knownFile => _file('known_stations');
+
+  /// The identity of this computer for a login as [user], with its key;
+  /// null: none, or its key is locked.
+  Future<LocalIdentity?> _localIdentity(String user) async {
+    try {
+      final list = _file(LocalIdentities.listFile);
+      if (!await list.exists()) return null;
+      final id = LocalIdentities.parse(await list.readAsString()).choose(user);
+      if (id == null || id.nsec.isNotEmpty) return id;
+      final keys = _file(LocalIdentities.keyFile(id.id));
+      if (!await keys.exists()) return null;
+      final nsec = LocalIdentities.keyOf(await keys.readAsString());
+      return nsec.isEmpty
+          ? null
+          : LocalIdentity(id.id, id.callsign, id.names, nsec);
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  Future<void> _keepKnown(KnownStations known) async {
+    try {
+      await _knownFile.parent.create(recursive: true);
+      final part = File('${_knownFile.path}.new');
+      await part.writeAsString(known.text, flush: true);
+      await part.rename(_knownFile.path);
+    } on FileSystemException catch (e) {
+      _err.writeln('xprs: the answer could not be kept (${e.message}); '
+          'it is asked again next time.');
+    }
+  }
 
   // ---- the keyboard ----
 
@@ -217,6 +247,10 @@ class XprsCommand {
         await _knownFile.exists() ? await _knownFile.readAsString() : '');
     final out = _out;
     final term = out is Stdout && out.hasTerminal ? out : null;
+    // The key of the identity of this computer, from the yes to its use
+    // until it was sent; never shown, never written.
+    String? localKey;
+    var localTried = false;
     SshClient client;
     try {
       client = await SshClientIo.connect(
@@ -228,11 +262,48 @@ class XprsCommand {
         rows: term?.terminalLines ?? 24,
         ask: SshClientAsk(
           hostKey: (pub, fp) => _hostKey(target, known, fp),
-          password: (user, again) => _ask(
-              again
-                  ? 'Not accepted. Password or private key (nsec) of $user: '
-                  : 'Password or private key (nsec) of $user: ',
-              secret: true),
+          login: () async {
+            final id = await _localIdentity(target.user);
+            if (id == null) return null;
+            if (!known.mayLogin(target.stationKey, id.callsign)) {
+              final a = await _ask(
+                  'Log in as ${id.callsign} with the identity kept on this '
+                  'computer?\r\nIts private key is sent to ${target.host}, '
+                  'which holds it in memory while you are connected. '
+                  '(yes/no) ');
+              if (a == null) {
+                _closed?.call();
+                return null;
+              }
+              if (!const ['yes', 'y'].contains(a.trim().toLowerCase())) {
+                return null;
+              }
+              known.allowLogin(target.stationKey, id.callsign);
+              await _keepKnown(known);
+            }
+            localKey = id.nsec;
+            return target.user.isEmpty ? id.callsign : null;
+          },
+          password: (user, again) {
+            final k = localKey;
+            if (k != null) {
+              localKey = null;
+              localTried = true;
+              return Future.value(k);
+            }
+            final was = localTried;
+            localTried = false;
+            return _ask(
+                was
+                    ? '${target.host} did not accept the identity of this '
+                        'computer.\r\nPassword or private key (nsec) of '
+                        '$user: '
+                    : again
+                        ? 'Not accepted. Password or private key (nsec) of '
+                            '$user: '
+                        : 'Password or private key (nsec) of $user: ',
+                secret: true);
+          },
           say: (text) => _out.write(text.replaceAll('\r\n', '\n')
               .replaceAll('\n', '\r\n')),
         ),
@@ -289,15 +360,7 @@ class XprsCommand {
       return false;
     }
     known.accept(target.stationKey, fp);
-    try {
-      await _knownFile.parent.create(recursive: true);
-      final part = File('${_knownFile.path}.new');
-      await part.writeAsString(known.text, flush: true);
-      await part.rename(_knownFile.path);
-    } on FileSystemException catch (e) {
-      _err.writeln('xprs: the key could not be kept (${e.message}); '
-          'it is asked again next time.');
-    }
+    await _keepKnown(known);
     return true;
   }
 }

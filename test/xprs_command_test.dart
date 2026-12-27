@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/terminal/client/xprs_command.dart';
 
@@ -73,6 +74,65 @@ void main() {
     k.accept('other:22', 'SHA256:ccc');
     expect(KnownStations(k.text).verdict('other:22', 'SHA256:ccc'), 'known');
     expect(k.text, 'xprs.chat:22 SHA256:aaa\nother:22 SHA256:ccc\n');
+  });
+
+  test('known stations: the callsigns agreed for the identity of this computer',
+      () {
+    final k = KnownStations('xprs.chat:22 SHA256:aaa X1WATT\n');
+    expect(k.mayLogin('xprs.chat:22', 'x1watt'), isTrue);
+    expect(k.mayLogin('xprs.chat:22', 'X1OTHER'), isFalse);
+    expect(k.mayLogin('other:22', 'X1WATT'), isFalse);
+    // Nothing is agreed with a station whose key was never accepted.
+    k.allowLogin('other:22', 'X1WATT');
+    expect(k.mayLogin('other:22', 'X1WATT'), isFalse);
+    k.allowLogin('xprs.chat:22', 'x1abcd');
+    expect(k.text, 'xprs.chat:22 SHA256:aaa X1WATT X1ABCD\n');
+    expect(KnownStations(k.text).mayLogin('xprs.chat:22', 'X1ABCD'), isTrue);
+    // The same key again keeps the yes; another key is another station.
+    k.accept('xprs.chat:22', 'SHA256:aaa');
+    expect(k.mayLogin('xprs.chat:22', 'X1WATT'), isTrue);
+    k.accept('xprs.chat:22', 'SHA256:bbb');
+    expect(k.mayLogin('xprs.chat:22', 'X1WATT'), isFalse);
+    expect(k.text, 'xprs.chat:22 SHA256:bbb\n');
+  });
+
+  test('the identities of this computer', () {
+    final key = 'nsec1${'q' * 58}';
+    final l = LocalIdentities.parse(jsonEncode({
+      'profiles': [
+        {'id': 'X1AAAA', 'callsign': 'X1AAAA', 'nsec_enc': {'ct': 'x'}},
+        {
+          'id': 'X1BBBB',
+          'callsign': 'X1BBBB',
+          'nsec': key,
+          'licenceCallsign': 'ct1abc',
+          'licenceCallsigns': ['CT1ABC', 'EA1XYZ'],
+        },
+        {'id': '../../etc', 'callsign': 'X1EVIL', 'nsec': key},
+        'junk',
+      ],
+      'active': 'X1AAAA',
+    }));
+    expect(l.all.map((p) => p.id), ['X1AAAA', 'X1BBBB']);
+    // No name: the one in use in the desktop program.
+    expect(l.choose('')!.id, 'X1AAAA');
+    expect(l.choose('')!.nsec, isEmpty);
+    expect(l.choose('x1bbbb')!.nsec, key);
+    expect(l.choose('ea1xyz')!.callsign, 'X1BBBB');
+    expect(l.choose('X1NONE'), isNull);
+    expect(l.choose('new'), isNull);
+    expect(LocalIdentities.keyFile('X1AAAA'), 'keycache-X1AAAA.json');
+    expect(LocalIdentities.keyOf(jsonEncode({'pmk': 'AAAA', 'nsec': key})), key);
+    expect(LocalIdentities.keyOf('{"nsec":"12345678"}'), isEmpty);
+    expect(LocalIdentities.keyOf('not json'), isEmpty);
+    expect(LocalIdentities.parse('not json').all, isEmpty);
+    expect(LocalIdentities.parse('[]').choose(''), isNull);
+    // One profile and no active one written: that one.
+    expect(
+        LocalIdentities.parse('{"profiles":[{"id":"X1CC","callsign":"X1CC"}]}')
+            .choose('')!
+            .id,
+        'X1CC');
   });
 
   test('a typed line: backspace takes a whole character', () {

@@ -41,10 +41,16 @@ class SshClientAsk {
   /// A line the station says before or during the login.
   final void Function(String text) say;
 
+  /// As whom to log in, asked once after the station proved its key and
+  /// before any name is sent; null (the function or its answer): the name
+  /// the client was made with.
+  final Future<String?> Function()? login;
+
   const SshClientAsk({
     required this.hostKey,
     required this.password,
     required this.say,
+    this.login,
   });
 }
 
@@ -71,7 +77,8 @@ class SshClient {
   static const _ciphers = ['aes256-gcm@openssh.com', 'aes128-gcm@openssh.com'];
   static const _macs = ['hmac-sha2-256', 'hmac-sha2-512'];
 
-  final String user;
+  /// The name sent at login; [SshClientAsk.login] may change it before.
+  String user;
   final SshClientAsk ask;
   final void Function(Uint8List bytes) send;
   final void Function() hangUp;
@@ -461,8 +468,7 @@ class SshClient {
       case SshMsg.extInfo:
         return;
       case SshMsg.serviceAccept:
-        _triedNone = true;
-        return _sendAuth('none');
+        return _beginLogin();
       case SshMsg.userauthBanner:
         ask.say(SshReader(p, 1).text());
         return;
@@ -550,6 +556,15 @@ class SshClient {
   }
 
   // ---- login ----
+
+  Future<void> _beginLogin() async {
+    if (_triedNone) return;
+    _triedNone = true;
+    final name = await ask.login?.call();
+    if (_closed) return;
+    if (name != null && name.isNotEmpty) user = name;
+    _sendAuth('none');
+  }
 
   void _sendAuth(String method, [String? password]) {
     final w = SshWriter()

@@ -2351,13 +2351,17 @@ the one rule for a packet's chat room, read through the codec.
   goes here once.
 - `SshClient` (`ssh_client.dart`): the client half, pure like
   `SshConnection` (bytes in through `feed`, out through `send`). It asks its
-  host three things through `SshClientAsk` (is this the station, the
-  password, a line to show) and says how it went through `shellOpen` and
+  host through `SshClientAsk` (is this the station, as whom to log in once
+  the station proved its key, the password, a line to show) and says how it went through `shellOpen` and
   `done`. `SshClientIo.connect` is its socket. A test of anything on the
   terminal door can use it in place of the OpenSSH program.
 - `XprsTarget.parse` (`services/terminal/client/xprs_command.dart`): what
   `x1watt@host:2222`, `x1watt` or `xprs.chat` means; `KnownStations`: the
-  accepted keys as text, the file is the caller's; `TypedLine`: a line typed
+  accepted keys as text, with the callsigns agreed for a login with the
+  identity of the computer, the file is the caller's; `LocalIdentities`: the
+  profiles of the desktop program read from the text of `profiles.json`
+  (`choose(name)`, `keyFile(id)`, `keyOf(text)`), for any program beside the
+  app that acts as the person of this computer; `TypedLine`: a line typed
   key by key, backspace taking a whole character.
 - `XprsCommand` (`xprs_command_io.dart`): the keyboard read in one place,
   questions and the session taking keys in turn; `dart:io` only.

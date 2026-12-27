@@ -4,6 +4,7 @@
  * key the person accepted before (app/docs/plan-ssh.md, F). The keyboard,
  * the screen and the socket are in xprs_command_io.dart.
  */
+import 'dart:convert';
 
 /// Where the command goes and as whom.
 class XprsTarget {
@@ -114,13 +115,17 @@ Usage: xprs [CALLSIGN][@STATION] [-p PORT]
 
   xprs x1watt                 your account at xprs.chat
   xprs x1watt@xprs.chat       the same, the station named
-  xprs xprs.chat              no callsign yet: a new identity
+  xprs xprs.chat              the identity of this computer, or a new one
   xprs x1watt@example.org -p 2222
 
 Options:
   -p PORT      the port of the station (22)
   -h, --help   this text
   --version    the version of this program
+
+The identity the XPRS program keeps on this computer logs in without a
+password, after a yes the first time at each station. Without one, type the
+password you set or your private key (nsec).
 
 Inside a session, Enter then ~. closes a connection that hangs.
 ''';
@@ -166,17 +171,23 @@ Inside a session, Enter then ~. closes a connection that hangs.
 }
 
 /// The stations whose key the person accepted, one line each:
-/// `host:port SHA256:fingerprint`. Pure: the file is the caller's.
+/// `host:port SHA256:fingerprint`, then the callsigns the person agreed to
+/// log in as there with the identity of this computer. Pure: the file is the
+/// caller's.
 class KnownStations {
   final Map<String, String> _byStation = {};
+  final Map<String, Set<String>> _logins = {};
 
   KnownStations([String text = '']) {
     for (final line in text.split('\n')) {
       final l = line.trim();
       if (l.isEmpty || l.startsWith('#')) continue;
-      final i = l.indexOf(' ');
-      if (i <= 0) continue;
-      _byStation[l.substring(0, i)] = l.substring(i + 1).trim();
+      final words = l.split(RegExp(r'\s+'));
+      if (words.length < 2) continue;
+      _byStation[words[0]] = words[1];
+      if (words.length > 2) {
+        _logins[words[0]] = {for (final w in words.skip(2)) w.toUpperCase()};
+      }
     }
   }
 
@@ -189,11 +200,113 @@ class KnownStations {
 
   String? fingerprintOf(String stationKey) => _byStation[stationKey];
 
-  void accept(String stationKey, String fingerprint) =>
-      _byStation[stationKey] = fingerprint;
+  /// A station with another key is another station: what was agreed for the
+  /// old one does not pass to it.
+  void accept(String stationKey, String fingerprint) {
+    if (_byStation[stationKey] != fingerprint) _logins.remove(stationKey);
+    _byStation[stationKey] = fingerprint;
+  }
 
-  String get text =>
-      [for (final e in _byStation.entries) '${e.key} ${e.value}\n'].join();
+  /// Did the person agree to log in as [callsign] at this station with the
+  /// identity of this computer?
+  bool mayLogin(String stationKey, String callsign) =>
+      _logins[stationKey]?.contains(callsign.toUpperCase()) ?? false;
+
+  void allowLogin(String stationKey, String callsign) {
+    if (!_byStation.containsKey(stationKey)) return;
+    _logins.putIfAbsent(stationKey, () => {}).add(callsign.toUpperCase());
+  }
+
+  String get text => [
+        for (final e in _byStation.entries)
+          '${[e.key, e.value, ...?_logins[e.key]].join(' ')}\n'
+      ].join();
+}
+
+/// One identity of the desktop program on this computer.
+class LocalIdentity {
+  /// Its profile, which names its files.
+  final String id;
+
+  /// The callsign its key derives.
+  final String callsign;
+
+  /// Every name it may be asked for by, upper case.
+  final Set<String> names;
+
+  /// Its private key when the list of profiles holds it; empty: it is in
+  /// the key file of the profile ([LocalIdentities.keyFile]).
+  final String nsec;
+  const LocalIdentity(this.id, this.callsign, this.names, this.nsec);
+}
+
+/// The identities the desktop program keeps on this computer, read from its
+/// `profiles.json`. Pure: the files are the caller's.
+class LocalIdentities {
+  final List<LocalIdentity> all;
+  final String active;
+  const LocalIdentities(this.all, this.active);
+  static const LocalIdentities none = LocalIdentities([], '');
+
+  /// The file of the list, and of the key of profile [id], in the data
+  /// folder of the desktop program.
+  static const String listFile = 'profiles.json';
+  static String keyFile(String id) => 'keycache-$id.json';
+
+  static LocalIdentities parse(String profilesJson) {
+    try {
+      final j = jsonDecode(profilesJson);
+      if (j is! Map) return none;
+      final all = <LocalIdentity>[];
+      for (final p in (j['profiles'] as List?) ?? const []) {
+        if (p is! Map) continue;
+        final id = p['id'], call = p['callsign'];
+        if (id is! String || call is! String || id.isEmpty) continue;
+        // The id names a file: nothing that could leave the folder.
+        if (!RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(id)) continue;
+        final names = <String>{id.toUpperCase(), call.toUpperCase()};
+        void add(Object? n) {
+          if (n is String && n.trim().isNotEmpty) {
+            names.add(n.trim().toUpperCase());
+          }
+        }
+
+        add(p['licenceCallsign']);
+        ((p['licenceCallsigns'] as List?) ?? const []).forEach(add);
+        final nsec = p['nsec'];
+        all.add(LocalIdentity(id, call.toUpperCase(), names,
+            nsec is String && isKey(nsec) ? nsec.trim() : ''));
+      }
+      final active = j['active'];
+      return LocalIdentities(all, active is String ? active : '');
+    } catch (_) {
+      return none;
+    }
+  }
+
+  /// The identity for a login as [user]; with no name, the one in use in
+  /// the desktop program. Null: this computer has none for it.
+  LocalIdentity? choose(String user) {
+    final u = user.trim().toUpperCase();
+    for (final p in all) {
+      if (u.isEmpty ? p.id == active : p.names.contains(u)) return p;
+    }
+    return u.isEmpty && all.length == 1 ? all.first : null;
+  }
+
+  /// The private key in the text of a key file; empty: none.
+  static String keyOf(String keyFileText) {
+    try {
+      final j = jsonDecode(keyFileText);
+      final n = j is Map ? j['nsec'] : null;
+      return n is String && isKey(n) ? n.trim() : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static bool isKey(String s) =>
+      RegExp(r'^nsec1[a-z0-9]{20,}$').hasMatch(s.trim());
 }
 
 /// A line being typed while the keyboard hands over single keys: what the

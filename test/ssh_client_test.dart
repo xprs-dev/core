@@ -61,6 +61,7 @@ void main() {
       {List<String?> passwords = const [],
       bool trust = true,
       int rekeyBytes = 1 << 30,
+      Future<String?> Function()? login,
       List<String>? seen}) {
     final left = List.of(passwords);
     return SshClientIo.connect('127.0.0.1', server.port,
@@ -76,6 +77,7 @@ void main() {
           },
           password: (u, again) async => left.isEmpty ? null : left.removeAt(0),
           say: said.add,
+          login: login,
         ));
   }
 
@@ -123,6 +125,31 @@ void main() {
     expect(end.clean, isTrue);
     expect(said.join(), allOf(contains('XPRS test door'),
         contains('Looking for X1TEST...')));
+  });
+
+  test('the name is asked once the station proved its key', () async {
+    final order = <String>[];
+    final seen = <String>[];
+    final c = await connect('newcomer',
+        passwords: ['12345678'], seen: seen, login: () async {
+      order.add('login after ${seen.length} key');
+      return 'X1LOCAL';
+    });
+    final r = reading(c);
+    await c.shellOpen;
+    expect(order, ['login after 1 key']);
+    expect(c.user, 'X1LOCAL');
+    expect(c.loggedInBy, 'password');
+    await r.until('welcome X1LOCAL by password');
+    c.leave();
+    await c.done.timeout(const Duration(seconds: 20));
+    // No answer: the name the client was made with.
+    final d = await connect('newcomer', login: () async => null);
+    await d.shellOpen;
+    expect(d.user, 'newcomer');
+    expect(d.loggedInBy, 'none');
+    d.leave();
+    await d.done.timeout(const Duration(seconds: 20));
   });
 
   test('a newcomer is asked nothing', () async {
