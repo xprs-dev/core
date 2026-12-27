@@ -597,6 +597,14 @@ class PreferencesService {
 
   // ── The line lane (XPRS.md 13.0.2) ───────────────────────────────────────
 
+  /// The main station: where the wapps that are played with everybody are
+  /// played (the text screen of Games), by callsign. Empty: hub1, the
+  /// station behind xprs.chat (kXprsPrimaryCallsign).
+  String get xprsMainStation =>
+      (_prefs.getString('xprs.mainStation') ?? '').trim().toUpperCase();
+  set xprsMainStation(String v) =>
+      _prefs.setString('xprs.mainStation', v.trim().toUpperCase());
+
   /// Our own `dial:`: where THIS station answers a TCP connection under the
   /// one-port rule, announced on the observation beacons while it is a
   /// public archiver. Empty = not reachable that way (a phone, a box behind
