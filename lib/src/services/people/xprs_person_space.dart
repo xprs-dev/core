@@ -140,6 +140,15 @@ class XprsPersonSpace {
     if (holders.isEmpty) {
       await archives.copies.askWhere(call).timeout(const Duration(seconds: 8), onTimeout: () {});
     }
+    // What is here already does not wait long for archives that are away; what
+    // they say later is there at the next look.
+    final ask = _askArchives();
+    await (_rows.isEmpty ? ask : Future.any([ask, Future<void>.delayed(hereFirst)]));
+  }
+
+  static Duration hereFirst = const Duration(seconds: 5);
+
+  Future<void> _askArchives() async {
     var bare = '';
     from = await _firstOf(holders, (v) async {
           final r = await v.history({'call': call, 'kind': 'status,blog,identity', 'limit': '200'});
@@ -568,7 +577,7 @@ class XprsPersonSpace {
     await Future.any([
       all,
       one.future.then((_) => Future<void>.delayed(roomsMore)),
-      Future<void>.delayed(roomsWait),
+      Future<void>.delayed(from.isEmpty ? roomsMore * 3 : roomsWait),
     ]);
     _roomsMs = DateTime.now().millisecondsSinceEpoch;
     return told();

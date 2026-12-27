@@ -361,9 +361,9 @@ class XprsUsers implements TextWapp {
       return [
         for (final MapEntry(key: name, value: (_, f)) in all.entries)
           _dir(name, f == null
-              ? 'Nobody who has these files answers now'
+              ? 'not in reach now'
               : '${_count(f.files.length)}  ${_size(f.bytes)}'
-                  '${f.kept ? '  the device that has them does not answer now' : ''}')
+                  '${f.kept ? '  not in reach now' : ''}')
       ];
     }
     final t = _called(all.entries, path[1], (e) => e.key)?.value.$2;

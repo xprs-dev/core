@@ -368,6 +368,7 @@ void main() {
       'Plans/coil.txt': text,
       'Plans/Old ones/mast.md': utf8.encode('# Mast'),
       'antenna.jpg': [1, 2, 3],
+      'Long/a name that is much longer than a phone is wide.txt': [65],
       'odd.txt': [65, 0, 66],
     };
     phone.torrents['X6DOCS'] = ('Radio notes', all);
@@ -382,14 +383,15 @@ void main() {
     await type('cd /users/x1benn');
     expect(await type('ls'), matches(RegExp(r'files/ .*photos, documents')));
     expect(await type('ls files'), allOf(contains('photos/'), contains('documents/'), isNot(contains('music'))));
-    expect(await type('ls files/photos'), allOf(contains('x6gone'), contains('Nobody who has these files')));
-    expect(await type('ls files/documents'), allOf(contains('Radio notes'), contains('4 files')));
+    expect(await type('ls files/photos'), allOf(contains('x6gone'), contains('not in reach now')));
+    expect(await type('ls files/documents'), allOf(contains('Radio notes'), contains('5 files')));
     await type("cd 'files/documents/radio notes'");
     final l = await type('ls');
     expect(l, matches(RegExp(r'Plans/ .*2 files')));
     expect(l, matches(RegExp(r'antenna.jpg +picture +3 B  Morning at the antenna')));
     expect(await type('ls plans'), allOf(contains('coil.txt'), contains("'Old ones'/")));
     expect(await type('cat plans/coil.txt'), contains('Solder the coil first.\nThen test it.'));
+    expect(await type('ls long'), matches(RegExp(r"wide.txt'\n  +text  1 B")));
     expect(await type("cat 'plans/old ones/mast.md'"), contains('# Mast'));
     expect(await type('cat antenna.jpg'), allOf(contains('text only'), contains('https://xprs.dev/x6docs')));
     expect(await type('cat odd.txt'), contains('text only'));
@@ -408,7 +410,7 @@ void main() {
     home.close();
     home = late;
     expect(await type('ls /users/x1benn/files/documents'),
-        allOf(contains('Radio notes'), contains('does not answer now')));
+        allOf(contains('Radio notes'), contains('not in reach now')));
     const coil = "cat '/users/x1benn/files/documents/Radio notes/Plans/coil.txt'";
     expect(await type(coil), contains('Nobody who has this file'));
     net['X3ARC4']!.tries = ['X3KEEP'];
