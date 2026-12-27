@@ -264,6 +264,7 @@ void main() {
     for (final s in net.values) {
       s.away = true;
     }
+    await Future<void>.delayed(const Duration(milliseconds: 5100));
     XprsUsers.debugForget();
     await type('cd /users/cached/x1benn');
     expect(await type('ls'), allOf(contains('No archive of theirs answers now'), contains('status')));

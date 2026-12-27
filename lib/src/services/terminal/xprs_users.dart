@@ -154,6 +154,19 @@ class XprsUsers implements TextWapp {
           if (!k.stale) k.callsign.toUpperCase(),
       };
 
+  Set<String> _up = const {};
+  int _upMs = 0;
+
+  /// One `cd` looks at every folder on its way.
+  Set<String> _reachable() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _upMs > 5000 || _upMs == 0) {
+      _up = reachable();
+      _upMs = now;
+    }
+    return _up;
+  }
+
   final Map<String, XprsPersonSpace> _spaces = {};
   XprsPersonSpace _space(String call) {
     final s = _spaces.remove(call) ?? XprsPersonSpace(call, me.archives, api: me.station);
@@ -197,7 +210,7 @@ class XprsUsers implements TextWapp {
   static const int topMax = 40;
 
   Future<List<Map<String, dynamic>>?> _ls(List<String> path) async {
-    final up = path.isEmpty || path.length == 1 ? reachable() : const <String>{};
+    final up = path.length < 2 ? _reachable() : const <String>{};
     if (path.isEmpty) {
       final all = _people();
       final here = all.where((p) => _isHere(p.call, up)).length;
