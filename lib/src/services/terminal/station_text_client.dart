@@ -114,7 +114,7 @@ class StationTextClient {
     if (!RegExp(r'^X[12][A-Z0-9]{4,8}$').hasMatch(to)) return '';
     if (text.isEmpty || text.length > 2000) return '';
     final want = (post['want'] as num?)?.toInt() ?? 0;
-    return XprsSend.instance.post(to: to, text: text, private: (want & 1) != 0, holdForKey: (want & 2) != 0).form;
+    return XprsSend.instance.post(to: to, text: text, private: (want & 1) != 0, holdForKey: (want & 2) != 0, tag: f('tag')).form;
   }
 
   /// The folder name a station gives a wapp of this [title].

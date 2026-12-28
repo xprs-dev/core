@@ -45,7 +45,7 @@ import '../log_service.dart';
 
 /// One message waiting for its recipient's key.
 class KeyWaitRow {
-  KeyWaitRow(this.id, this.dest, this.text, this.ms, {this.replyTo = ''});
+  KeyWaitRow(this.id, this.dest, this.text, this.ms, {this.replyTo = '', this.tag = ''});
 
   /// The held id the wapp keys its bubble on (6 hex, the §5 shape).
   final String id;
@@ -61,6 +61,9 @@ class KeyWaitRow {
 
   /// The §5 identifier it answers (7.4), empty for none: it leaves in `r:`.
   final String replyTo;
+
+  /// Its labels (4.5), as `tag:` writes them; empty for none.
+  final String tag;
 }
 
 class XprsKeyWait {
@@ -86,7 +89,7 @@ class XprsKeyWait {
 
   /// Seal and send now that the key is known. Returns the §5 identifier of
   /// what went out, or '' when it still could not be sealed.
-  String Function(String dest, String text, String replyTo)? seal;
+  String Function(String dest, String text, String replyTo, String tag)? seal;
 
   /// What became of a held message: `sent` with the real [newId], or
   /// `expired`. The wapp's bubble follows this.
@@ -107,7 +110,7 @@ class XprsKeyWait {
   void init(String path) {
     close();
     try {
-      // KV `wait`: the held id as key, {dest, text, ts, r} as JSON.
+      // KV `wait`: the held id as key, {dest, text, ts, r, tag} as JSON.
       final db = openStoreDb(path);
       _db = db;
       final kv = _kv = db.kv('wait');
@@ -116,7 +119,8 @@ class XprsKeyWait {
         final m = jsonDecode(e.valueString) as Map;
         rows.add(KeyWaitRow(e.keyString, m['dest'] as String,
             m['text'] as String, m['ts'] as int,
-            replyTo: (m['r'] as String?) ?? ''));
+            replyTo: (m['r'] as String?) ?? '',
+            tag: (m['tag'] as String?) ?? ''));
       }
       rows.sort((a, b) => a.ms.compareTo(b.ms));
       for (final row in rows.take(maxRows)) {
@@ -157,7 +161,7 @@ class XprsKeyWait {
 
   /// Keep [text] for [dest] until its key arrives, and start looking for the
   /// key. Returns the held id.
-  String hold(String dest, String text, {String replyTo = ''}) {
+  String hold(String dest, String text, {String replyTo = '', String tag = ''}) {
     sweep();
     final d = dest.trim().toUpperCase();
     final now = nowMs();
@@ -168,7 +172,7 @@ class XprsKeyWait {
       expired++;
       report?.call(oldest.id, oldest.dest, 'expired');
     }
-    final row = KeyWaitRow(id, d, text, now, replyTo: replyTo);
+    final row = KeyWaitRow(id, d, text, now, replyTo: replyTo, tag: tag);
     _rows[id] = row;
     heldTotal++;
     try {
@@ -177,6 +181,7 @@ class XprsKeyWait {
         'text': text,
         'ts': now,
         if (replyTo.isNotEmpty) 'r': replyTo,
+        if (tag.isNotEmpty) 'tag': tag,
       }));
     } catch (_) {}
     LogService.instance.add('XPRS: message to $d waits for its key');
@@ -207,7 +212,7 @@ class XprsKeyWait {
     if (b.isEmpty || send == null) return;
     for (final r in List.of(_rows.values)) {
       if (_base(r.dest) != b) continue;
-      final newId = send(r.dest, r.text, r.replyTo);
+      final newId = send(r.dest, r.text, r.replyTo, r.tag);
       if (newId.isEmpty) continue; // still not sealable; keep it
       if (newId == notMember) {
         // A group post written before its record arrived, by somebody the

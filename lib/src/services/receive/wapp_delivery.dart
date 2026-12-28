@@ -270,6 +270,7 @@ class WappDelivery {
       name: p['name'] ?? '',
       edit: p['edit'] ?? '',
       r: p['r'] ?? '',
+      tag: p['tag'] ?? '',
     );
     return 1;
   }
@@ -632,6 +633,7 @@ class WappDelivery {
     String edit = '',
     String remove = '',
     String r = '',
+    String tag = '',
     String gateway = '',
   }) {
     // An XPRS wire is protocol, not correspondence: a `t:...`/`x:...` body
@@ -705,6 +707,8 @@ class WappDelivery {
         // sealed message carries in its envelope like a plain one (6.2).
         // Empty for a withdrawal, whose `r:` is in [remove].
         'r': remove.isEmpty ? r.trim().toLowerCase() : '',
+        // 4.5: the labels its sender chose, by which a wapp knows its own.
+        'tag': tag,
         if (history) 'history': true,
         if (own) 'own': true,
         if (replaces != null) 'replaces': replaces,

@@ -443,6 +443,7 @@ class XprsPerson {
         private: (want & 1) != 0,
         joinRequest: (want & 4) != 0,
         kind: f('kind').trim().toLowerCase(),
+        tag: f('tag'),
         as: XprsAuthor(
             call: call,
             key: key,
@@ -680,6 +681,7 @@ class XprsPerson {
       'edit': p['edit'] ?? '',
       'remove': (p['remove'] ?? '') == 'message' ? (p['r'] ?? '') : '',
       'r': p.has('remove') ? '' : (p['r'] ?? ''),
+      'tag': whole['tag'] ?? p['tag'] ?? '',
       if (byMail) 'network': 'email',
       if (byMail) 'gateway': gateway,
       if (replay) 'history': true,
