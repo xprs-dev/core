@@ -4,6 +4,7 @@
  * key the person accepted before (app/docs/plan-ssh.md, F). The keyboard,
  * the screen and the socket are in xprs_command_io.dart.
  */
+import '../../collections/collection_ref.dart';
 import 'dart:convert';
 
 /// How the terminal gets to the station.
@@ -171,6 +172,7 @@ class XprsCommandLine {
   static const String usage = '''
 Usage: xprs [CALLSIGN][@STATION] [-p PORT]
        xprs get TORRENT [PATH] [--to FOLDER] [--keep]
+       xprs find WORDS
 
   xprs x1watt                 your account at xprs.chat
   xprs x1watt@xprs.chat       the same, the station named
@@ -181,7 +183,9 @@ Usage: xprs [CALLSIGN][@STATION] [-p PORT]
 Without a station it goes over Reticulum to xprs.chat, and over SSH when that
 does not answer. To an address it goes over SSH first.
 
-Torrents, named by callsign (X6ABCD) or link:
+Torrents, by the address the app copies: X6 and 58 more characters. Its first
+four (X6ABCD) are read too, but somebody else can have the same four:
+  xprs find field day         torrents and files called like that
   xprs files X6ABCD           what is in it
   xprs get X6ABCD             all of it, into a folder of its name here
   xprs get X6ABCD Films       one folder of it, or one file
@@ -275,24 +279,32 @@ Inside a session, Enter then ~. closes a connection that hangs.
       });
 }
 
-/// `get`, `files` and `share`, understood.
+/// `get`, `files`, `share` and `find`, understood.
 class TorrentWords {
   const TorrentWords(this.verb,
       {this.x6 = '',
+      this.key = '',
       this.names = const [],
+      this.version = '',
       this.path = '',
       this.folder = '',
       this.keep = false,
       this.error = ''});
 
-  static const Set<String> verbs = {'get', 'files', 'share'};
+  static const Set<String> verbs = {'get', 'files', 'share', 'find'};
   final String verb;
 
   /// The torrent, and the place in it a reference gave (`@X6ABCD/FILMS`).
   final String x6;
+
+  /// Its whole key (hex), when the address names it.
+  final String key;
   final List<String> names;
 
-  /// A path as it is written in the torrent.
+  /// One version of a file, by the start of its hash.
+  final String version;
+
+  /// A path as it is written in the torrent; for `find` the words.
   final String path;
 
   /// Where files go (`get`), or what is shared.
@@ -320,6 +332,12 @@ class TorrentWords {
         words.add(a);
       }
     }
+    if (verb == 'find') {
+      final q = words.join(' ').trim();
+      return q.length < 2
+          ? TorrentWords(verb, error: 'find takes the words to look for.')
+          : TorrentWords(verb, path: q);
+    }
     if (verb == 'share') {
       return words.length == 1
           ? TorrentWords(verb, folder: words.single, keep: true)
@@ -328,20 +346,21 @@ class TorrentWords {
     if (words.isEmpty || words.length > 2) {
       return TorrentWords(verb, error: '$verb takes a torrent, and a path in it if you like.');
     }
-    // X6ABCD, @X6ABCD/FILMS/OLD, https://xprs.dev/X6ABCD/FILMS, xprs://...
-    final m = RegExp(r'(?:^|[@/=])(X6[A-Z0-9]{4})((?:/[A-Za-z0-9-]+)*)/?$',
-            caseSensitive: false)
-        .firstMatch(words.first.trim());
+    // The address as the app copies it (X6 and the whole key, then a place in
+    // it), with or without a domain in front; the short name is read too.
+    final said = words.first.trim();
+    final m = parseTorrentRef(said) ??
+        parseTorrentRef(
+            '@${said.replaceFirst(RegExp(r'^(xprs://|@)', caseSensitive: false), '').toUpperCase()}');
     if (m == null) {
       return TorrentWords(verb,
-          error: 'Not a torrent: ${words.first}. Its callsign begins with X6.');
+          error: 'Not a torrent: ${words.first}. Its address begins with X6.');
     }
     return TorrentWords(verb,
-        x6: m[1]!.toUpperCase(),
-        names: [
-          for (final n in m[2]!.split('/'))
-            if (n.isNotEmpty) n.toUpperCase()
-        ],
+        x6: m.x6,
+        key: m.key,
+        version: m.version,
+        names: m.names,
         path: words.length > 1
             ? words[1].replaceAll(RegExp(r'^/+|/+$'), '')
             : '',

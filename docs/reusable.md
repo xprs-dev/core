@@ -2488,8 +2488,18 @@ archive replays other people's packets unchanged.
   the calls of the shelf (written for wapps, answered by a request name) as a
   future; what went wrong is a `StateError` in words a person can read.
 - `XprsCollectionShelf.listChanges`, `nameOf`, `sharedFrom(folder)`, `jobOf`.
-- `TorrentWords.parse`: a torrent by callsign, mention or link, with the place
+- `TorrentWords.parse`: a torrent by address, callsign or link, with the place
   in it.
+- `torrentAddressOf(key)`, `TorrentRef.address`, `parseTorrentRef(text)`
+  (`collections/collection_ref.dart`): the address of a torrent, `X6` and the
+  whole key. Never write or read one by hand; `parseTorrentRef` finds it in a
+  sentence or after a domain and refuses a mistyped one.
+- `TorrentFinder` (`collections/torrent_search_io.dart`): the same question to
+  several archives and the own index, answers handed on as they come.
+- `TorrentTracker.known(archive, ref)`: did an announcement arrive. Anything
+  said once to an archive and never acknowledged can be checked this way.
+- `XprsFetch` asks an archive that said `429 busy` again by itself; a caller
+  only awaits.
 
 ## Something waits for a path: ask first (2026-12-28)
 

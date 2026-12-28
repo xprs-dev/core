@@ -13,6 +13,24 @@
  *                                        hex of its SHA-256; it opens that
  *                                        content and nothing else
  *
+ * That X6 is SHORT: four characters of the torrent's key, so one key in a
+ * million makes the same one, and somebody who wants to can make such a key.
+ * It is a name for people to read, no proof of anything. The ADDRESS of a
+ * torrent (owner, 2026-12-28) is the same callsign carrying the whole key:
+ * `X6` and the 58 characters that follow `npub1` in its npub.
+ *
+ *   X6SCGPL038WDLYJZCA5LTXTNXHHG96YV7PUCLP8UCU4ZLEFLX9RFAQFUH7A7
+ *                                        the torrent of exactly this key
+ *   X6SCGP...UH7A7/FIELD-DAY/PHOTOS      a folder or a file in it, as it is now
+ *   X6SCGP...UH7A7-<64 hex>              one content of a file, by its whole
+ *                                        SHA-256
+ *
+ * It stands alone, in any text, and belongs to no domain and no protocol;
+ * with one in front (`xprs.dev/X6...`) it is a link there. Its last letters
+ * are check digits, so a mistyped one is no address. Only the holder of the
+ * key can change what the first two lead to; nobody can change what the
+ * third does.
+ *
  * After the X6, '/' starts a place and '-' a version: '-' inside a place is
  * always inside a name. A mention is capitals, digits, '-' and '/', so a name
  * loses its case and every other character ("Field day", "field_day" and
@@ -23,6 +41,7 @@
  *
  * Pure Dart: the app, the server and the web build share it.
  */
+import 'package:reticulum/reticulum.dart' show NostrCrypto;
 
 /// [name] as a reference writes it: letters (accents taken off) and digits
 /// in capitals, any other run of characters (space, '-', '_', '.') one '-',
@@ -45,14 +64,39 @@ String torrentRefName(String name) {
   return out.toString();
 }
 
+/// The address of the torrent with [key] (hex): `X6` and its npub without
+/// the `npub1`, in capitals.
+String torrentAddressOf(String key) =>
+    'X6${NostrCrypto.encodeNpub(key).substring(5).toUpperCase()}';
+
+/// The short name of the torrent with [key] (hex): `X6` and the first
+/// characters of the key. Two keys can have the same.
+String torrentX6Of(String key) => 'X6${NostrCrypto.deriveCallsign(key)}';
+
 /// One parsed reference: [x6], and either the place in it ([names], each
 /// as [torrentRefName] writes it; empty for the torrent itself) or one
-/// version of a file ([version]: hex, capitals).
+/// version of a file ([version]: hex, capitals). [key]: the torrent's whole
+/// key (hex), '' when only the X6 was given.
 class TorrentRef {
   final String x6;
+  final String key;
   final List<String> names;
   final String version;
-  const TorrentRef(this.x6, {this.names = const [], this.version = ''});
+  const TorrentRef(this.x6, {this.key = '', this.names = const [], this.version = ''});
+
+  /// The torrent of [key] (hex).
+  TorrentRef.ofKey(String key, {List<String> names = const [], String version = ''})
+      : this(torrentX6Of(key), key: key.toLowerCase(), names: names, version: version);
+
+  /// The address that leads here and nowhere else (above); the short one
+  /// when the key is not known.
+  String get address {
+    if (key.isEmpty) return toString();
+    final place = version.isNotEmpty
+        ? '-${version.toUpperCase()}'
+        : [for (final n in names) '/$n'].join();
+    return '${torrentAddressOf(key)}$place';
+  }
 
   @override
   String toString() =>
@@ -64,6 +108,23 @@ class TorrentRef {
 /// app's `xprs://in/x6…` (any case). Null when there is none, or
 /// when what follows '-' is not a version (8 to 64 hex, whole bytes).
 TorrentRef? parseTorrentRef(String text) {
+  // The whole one, wherever it stands: alone, after a domain, in a sentence.
+  final whole = RegExp(r'(?<![A-Za-z0-9])x6([02-9ac-hj-np-z]{58})(?![a-z0-9])',
+          caseSensitive: false)
+      .firstMatch(text);
+  if (whole != null) {
+    final String key;
+    try {
+      key = NostrCrypto.decodeNpub('npub1${whole[1]!.toLowerCase()}');
+    } catch (_) {
+      return null; // mistyped: its own check digits say so
+    }
+    final rest = RegExp(r'^[A-Za-z0-9/-]*').stringMatch(text.substring(whole.end))!;
+    final r = _place(torrentX6Of(key), rest.toUpperCase());
+    return r == null
+        ? null
+        : TorrentRef.ofKey(key, names: r.names, version: r.version);
+  }
   final m = RegExp(r'(?:^|[^A-Za-z0-9_@])@(X6[A-Z0-9][A-Z0-9/-]*[A-Z0-9])|(?:/in/|xprs\.dev/)([xX]6[A-Za-z0-9/-]+)')
       .firstMatch(text);
   if (m == null) return null;
@@ -74,18 +135,27 @@ TorrentRef? parseTorrentRef(String text) {
   final cut = run.indexOf(RegExp(r'[-/]'));
   final x6 = cut < 0 ? run : run.substring(0, cut);
   if (!RegExp(r'^X6[A-Z0-9]{2,5}$').hasMatch(x6)) return null;
-  if (cut < 0) return TorrentRef(x6);
-  final rest = run.substring(cut + 1);
-  if (run[cut] == '-') {
+  return _place(x6, cut < 0 ? '' : run.substring(cut));
+}
+
+/// What follows the torrent in a reference: [run] is '', `/NAMES` or
+/// `-VERSION`, in capitals.
+TorrentRef? _place(String x6, String run) {
+  while (run.endsWith('-') || run.endsWith('/')) {
+    run = run.substring(0, run.length - 1);
+  }
+  if (run.isEmpty) return TorrentRef(x6);
+  final rest = run.substring(1);
+  if (run[0] == '-') {
     final ok = rest.length >= 8 && rest.length <= 64 && rest.length.isEven &&
         RegExp(r'^[0-9A-F]+$').hasMatch(rest);
     return ok ? TorrentRef(x6, version: rest) : null;
   }
-  final names = [
+  if (run[0] != '/') return null;
+  return TorrentRef(x6, names: [
     for (final n in rest.split('/'))
       if (n.isNotEmpty) n,
-  ];
-  return TorrentRef(x6, names: names);
+  ]);
 }
 
 /// Latin letters with a mark, as the letter (é -> e, Ç -> C, ß -> s); any

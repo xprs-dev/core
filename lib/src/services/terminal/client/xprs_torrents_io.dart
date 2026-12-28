@@ -17,8 +17,10 @@ import '../../../profile/device_identity.dart';
 import '../../../profile/profile_service.dart';
 import '../../../profile/storage_paths.dart';
 import '../../collections/collection_follow_io.dart';
+import '../../collections/collection_ref.dart';
 import '../../collections/collection_shelf_io.dart';
 import '../../collections/torrent_downloads_io.dart';
+import '../../collections/torrent_search_io.dart';
 import '../../log_service.dart';
 import '../../mesh/mesh_service.dart';
 import '../../preferences_service.dart';
@@ -67,6 +69,7 @@ class XprsTorrents {
       return await switch (w.verb) {
         'share' => _share(w.folder),
         'files' => _files(w),
+        'find' => _look(w.path),
         _ => _get(w),
       };
     } on StateError catch (e) {
@@ -178,12 +181,19 @@ class XprsTorrents {
   final XprsCollectionShelf _shelf = XprsCollectionShelf.instance;
 
   /// The list of torrent [x6], from here or from whoever has it.
-  Future<void> _find(String x6) async {
+  Future<void> _find(String x6, {String key = ''}) async {
     final follows = XprsCollectionFollows.instance;
     bool here() => _shelf.pathOf(x6) != null;
     final had = here();
-    if (!follows.follows.any((f) => f.id == x6)) {
-      await follows.follow(x6, '');
+    CollectionFollow? row() =>
+        follows.follows.where((f) => f.id == x6).firstOrNull;
+    // Another one of the same short name was fetched here before: this
+    // program keeps no list for a person, so the one asked for now takes over.
+    if (key.isNotEmpty && row()?.admin != null && row()!.admin != key) {
+      await _shelf.unfollow(row()!.key);
+    }
+    if (row() == null || (key.isNotEmpty && !row()!.pinned)) {
+      await follows.follow(x6, '', key: key);
     } else {
       unawaited(follows.askNow('$x6|'));
     }
@@ -210,6 +220,12 @@ class XprsTorrents {
           ? 'stopped'
           : 'nobody who has $x6 was found in ${findWithin.inMinutes} minutes');
     }
+    final f = row();
+    if (f != null && f.disputed) {
+      throw StateError('two torrents go by the short name $x6. Give the whole '
+          'address of the one you want:\n  ${torrentAddressOf(f.admin!)}  '
+          '(${_shelf.nameOf(x6)})\n  ${torrentAddressOf(f.rival!)}\n');
+    }
   }
 
   Completer<void> _woken = Completer<void>();
@@ -221,18 +237,50 @@ class XprsTorrents {
 
   /// The path in the torrent that was asked for.
   Future<String> _place(TorrentWords w) async {
-    if (w.path.isNotEmpty || w.names.isEmpty) return w.path;
-    final r = await _shelf.answerTo(
-        (q) => _shelf.resolve(q, w.x6, '@${w.x6}/${w.names.join('/')}'));
+    if (w.path.isNotEmpty || (w.names.isEmpty && w.version.isEmpty)) {
+      return w.path;
+    }
+    final ref = TorrentRef(w.x6, names: w.names, version: w.version);
+    final r = await _shelf.answerTo((q) => _shelf.resolve(q, w.x6, '$ref'));
+    if (r['whole'] == false) {
+      throw StateError('$ref is not in ${_shelf.nameOf(w.x6)}: only '
+          '"${r['path']}" of it was found');
+    }
     return '${r['path'] ?? ''}';
   }
 
+  /// Torrents and files by words, at the archives; each line ends with the
+  /// address `get` takes.
+  Future<int> _look(String q) async {
+    _busy('Searching for "$q"');
+    // Just started: a moment until the archives can be reached.
+    var last = const <TorrentFound>[];
+    var r = (asked: 0, answered: 0);
+    for (var i = 0; i < 3 && r.answered == 0 && !_enough.isCompleted; i++) {
+      r = await TorrentFinder.instance.find(q, (all) => last = all);
+    }
+    for (final f in last) {
+      _say(f.path.isEmpty
+          ? '${_size(f.bytes).padLeft(9)}  ${f.name}/  (${f.files} files)\n             ${f.address}'
+          : '${_size(f.size).padLeft(9)}  ${f.path}  in ${f.name}\n             ${f.address}');
+    }
+    if (last.isEmpty) {
+      _say(r.answered == 0
+          ? 'No archive answered.'
+          : 'Nothing found. ${r.answered} of ${r.asked} archives answered.');
+      return 1;
+    }
+    return 0;
+  }
+
   Future<int> _files(TorrentWords w) async {
-    await _find(w.x6);
+    await _find(w.x6, key: w.key);
     final at = await _place(w);
     final l = await _shelf.answerTo((q) => _shelf.browse(q, w.x6, at));
     final name = _shelf.nameOf(w.x6);
     _say('$name  (${w.x6}${at.isEmpty ? '' : '/$at'})');
+    final key = _shelf.publicKeyOf(w.x6);
+    if (key != null) _say(torrentAddressOf(key));
     for (final f in (l['folders'] as List? ?? const [])) {
       if (f is! Map) continue;
       _say('${_size(f['bytes'] ?? f['size']).padLeft(9)}  ${f['name']}/'
@@ -260,7 +308,7 @@ class XprsTorrents {
   // ── Fetching ─────────────────────────────────────────────────────────────
 
   Future<int> _get(TorrentWords w) async {
-    await _find(w.x6);
+    await _find(w.x6, key: w.key);
     final at = await _place(w);
     final d = TorrentDownloads.instance;
     // What was broken off here before goes on; what is whole stays.
@@ -370,7 +418,9 @@ class XprsTorrents {
       await sub.cancel();
     }
     _say('Sharing $name as $id');
-    _say('Others get it with:  xprs get $id');
+    final key = _shelf.publicKeyOf(id);
+    _say('Others get it with:');
+    _say('  xprs get ${key == null ? id : torrentAddressOf(key)}');
     _say('or in the Torrents of XPRS. Ctrl+C ends it.');
     if (!_enough.isCompleted) await _enough.future;
     return 0;

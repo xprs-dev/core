@@ -71,6 +71,11 @@ void main() {
       dir.deleteSync(recursive: true);
     });
 
+    Future<({String ref, bool exact})> said(String x6, String path, {bool version = false}) async {
+      final r = await b.refOf(x6, path, version: version);
+      return (ref: r.ref, exact: r.exact);
+    }
+
     Future<String?> at(String ref) async => (await b.resolveRef(parseTorrentRef(ref)!))?.path;
 
     test("'-' is inside a name, '/' between names", () async {
@@ -88,12 +93,12 @@ void main() {
       expect(await at('@X6M9Q8/PHOTOS/NOTES-TXT'), 'Photos/.notes.txt');
       expect(await at('@X6M9Q8-040404040404'), 'Saturday-Sunday/d.jpg');
       expect(await at('@X6M9Q8-EEEEEEEEEEEE'), isNull, reason: 'that content is not in it');
-      expect((await b.refOf('X6M9Q8', 'Field/Notes/c.txt')).ref, '@X6M9Q8/FIELD/NOTES/C-TXT');
-      expect((await b.refOf('X6M9Q8', 'Field/Notes/c.txt', version: true)).ref,
+      expect((await said('X6M9Q8', 'Field/Notes/c.txt')).ref, '@X6M9Q8/FIELD/NOTES/C-TXT');
+      expect((await said('X6M9Q8', 'Field/Notes/c.txt', version: true)).ref,
           '@X6M9Q8-030303030303');
-      expect(await b.refOf('X6M9Q8', 'Photos/✦.txt'), (ref: '@X6M9Q8/PHOTOS/TXT', exact: true));
+      expect(await said('X6M9Q8', 'Photos/✦.txt'), (ref: '@X6M9Q8/PHOTOS/TXT', exact: true));
       // A name with no letter or digit: the file is given by its version.
-      expect((await b.refOf('X6M9Q8', 'Photos/✦')).ref, '@X6M9Q8-0D0D0D0D0D0D');
+      expect((await said('X6M9Q8', 'Photos/✦')).ref, '@X6M9Q8-0D0D0D0D0D0D');
     });
 
     test('once the file changes, its place leads to the new content, its version nowhere', () async {
@@ -102,23 +107,49 @@ void main() {
       final f = await b.resolveRef(parseTorrentRef('@X6M9Q8/FIELD/NOTES/C-TXT')!);
       expect((f?.path, f?.file), ('Field/Notes/c.txt', true));
       expect(await at('@X6M9Q8-030303030303'), isNull);
-      expect((await b.refOf('X6M9Q8', 'Field/Notes/c.txt', version: true)).ref, '@X6M9Q8-333333333333');
+      expect((await said('X6M9Q8', 'Field/Notes/c.txt', version: true)).ref, '@X6M9Q8-333333333333');
     });
 
     test('names side by side that read alike are said to be so', () async {
       expect(await at('@X6M9Q8/FIELD-DAY'), 'Field day/', reason: 'the first by name');
-      expect(await b.refOf('X6M9Q8', 'Field day/'), (ref: '@X6M9Q8/FIELD-DAY', exact: true));
-      expect(await b.refOf('X6M9Q8', 'field_day/'), (ref: '@X6M9Q8/FIELD-DAY', exact: false));
-      expect(await b.refOf('X6M9Q8', 'Field/Day/'), (ref: '@X6M9Q8/FIELD/DAY', exact: true));
+      expect(await said('X6M9Q8', 'Field day/'), (ref: '@X6M9Q8/FIELD-DAY', exact: true));
+      expect(await said('X6M9Q8', 'field_day/'), (ref: '@X6M9Q8/FIELD-DAY', exact: false));
+      expect(await said('X6M9Q8', 'Field/Day/'), (ref: '@X6M9Q8/FIELD/DAY', exact: true));
       expect(await at('@X6M9Q8/PHOTOS/IMG-1-JPG'), 'Photos/IMG_1.jpg');
-      expect((await b.refOf('X6M9Q8', 'Photos/img-1.jpg')).exact, isFalse);
+      expect((await said('X6M9Q8', 'Photos/img-1.jpg')).exact, isFalse);
+    });
+
+    test('what is handed out names the whole key, and a version the whole hash', () async {
+      final place = parseTorrentRef((await b.refOf('X6M9Q8', 'Field/Notes/c.txt')).address)!;
+      expect(place.key, hasLength(64));
+      expect(place.x6, torrentX6Of(place.key));
+      expect(place.names, ['FIELD', 'NOTES', 'C-TXT']);
+      final one = parseTorrentRef(
+          (await b.refOf('X6M9Q8', 'Field/Notes/c.txt', version: true)).address)!;
+      expect((one.key, one.version), (place.key, '03' * 32));
+      expect((await b.resolveRef(one))?.path, 'Field/Notes/c.txt');
+      // It stands alone: in a sentence, after any domain, and says X6.
+      expect(place.address, startsWith(place.x6));
+      expect(place.address.split('/').first, hasLength(60));
+      for (final t in [
+        'Look: ${place.address}, all of it',
+        'https://xprs.dev/${place.address}',
+        'example.org/${place.address.toLowerCase()}?x=1',
+        '@${place.address}',
+      ]) {
+        expect(parseTorrentRef(t)?.address, place.address, reason: t);
+      }
+      final wrong = place.address.replaceRange(20, 21, place.address[20] == 'Q' ? 'P' : 'Q');
+      expect(parseTorrentRef(wrong), isNull, reason: 'one letter mistyped');
+      expect(parseTorrentRef('Z${place.address}'), isNull, reason: 'part of another word');
+      expect(parseTorrentRef(place.address.toLowerCase())?.key, place.key, reason: 'any case');
     });
 
     test('what is not there: the nearest folder', () async {
       final near = await b.resolveRef(parseTorrentRef('@X6M9Q8/FIELD/NOTES/OLD')!);
       expect((near?.path, near?.whole), ('Field/Notes/', false));
       expect(await b.resolveRef(parseTorrentRef('@X6M9Q8/NOWHERE')!), isNull);
-      expect(await b.refOf('X6M9Q8', '★/'), (ref: '@X6M9Q8', exact: false));
+      expect(await said('X6M9Q8', '★/'), (ref: '@X6M9Q8', exact: false));
     });
   });
 }

@@ -55,6 +55,7 @@ import 'package:crypto/crypto.dart' show Digest, sha256;
 
 import '../files/capacity_governor.dart';
 import 'torrent_downloads_io.dart';
+import 'torrent_search_io.dart';
 import 'torrent_play_io.dart' show playTypeOf;
 import 'collection_book_io.dart';
 import 'collection_door_io.dart';
@@ -682,7 +683,7 @@ class XprsCollectionShelf {
           bytes: s?.bytes,
           news: f.news.length,
           mode: f.mode.name,
-          check: f.check,
+          check: f.disputed ? 'disputed' : f.check,
           moderating: _moderating.containsKey(f.id),
           private: f.private,
           keeping: f.keepFiles && kp == null,
@@ -743,7 +744,7 @@ class XprsCollectionShelf {
   }
 
   /// A result asked with [req], once: JSON, or null when not ready.
-  String? takeResult(String req) => _results.remove(req);
+  String? takeResult(String req) => _results.remove(req) ?? _partly[req];
 
   final Map<String, Completer<Map<String, Object?>>> _inDart = {};
   int _asks = 0;
@@ -1432,12 +1433,49 @@ class XprsCollectionShelf {
           // [id] is the collection's X6, as the list names it.
           await CollectionBookPool.instance.use(_localPath(id), (b) async {
             final r = await b.refOf(id, path, version: version);
-            _answer(req, {'ref': r.ref, if (!r.exact) 'exact': false});
+            _answer(req, {'ref': r.ref, 'address': r.address, if (!r.exact) 'exact': false});
           });
         } catch (e) {
           _fail(req, e);
         }
       }());
+
+  /// What address [text] names, before anything is opened: `{"x6","whole",
+  /// "place" (as it follows the X6: '', '/NAMES', '-VERSION'), "here"}` or
+  /// null. `here`: `own` or `followed` when it is on this device already,
+  /// `other` when a torrent of another key goes by the same X6 here.
+  Map<String, Object?>? readRef(String text) {
+    final r = parseTorrentRef(text);
+    if (r == null) return null;
+    var here = '';
+    for (final row in list()) {
+      if (row.id != r.x6) continue;
+      final key = publicKeyOf(r.x6);
+      here = r.key.isNotEmpty && key != null && key != r.key
+          ? 'other'
+          : row.role == 'own' ? 'own' : 'followed';
+    }
+    return {
+      'x6': r.x6,
+      // The address of the torrent itself, when the whole key was given.
+      if (r.key.isNotEmpty) 'whole': torrentAddressOf(r.key),
+      'place': '${TorrentRef(r.x6, names: r.names, version: r.version)}'.substring(r.x6.length + 1),
+      'here': here,
+    };
+  }
+
+  /// The whole public key (hex) of torrent [x6] on this device; null: not
+  /// known (yet).
+  String? publicKeyOf(String x6) {
+    final nsec = _own.any((p) => _seen[File(p).absolute.path]?.id == x6) ? keyOf(x6) : '';
+    if (nsec.isNotEmpty) {
+      return NostrCrypto.derivePublicKey(NostrCrypto.decodeNsec(nsec)).toLowerCase();
+    }
+    return XprsCollectionFollows.instance.follows
+        .where((f) => f.id == x6 && f.prefix.isEmpty)
+        .firstOrNull
+        ?.admin;
+  }
 
   /// Where reference [ref] leads in collection [id]
   /// (XprsCollectionBook.resolveRef): `{"path":..,"whole":bool}` for a
@@ -1445,7 +1483,7 @@ class XprsCollectionShelf {
   /// or the version named is not in it any more.
   void resolve(String req, String id, String ref) => unawaited(() async {
         try {
-          final r = parseTorrentRef(ref.startsWith('@') || ref.contains('/in/') ? ref : '@$ref');
+          final r = parseTorrentRef(ref) ?? parseTorrentRef('@$ref');
           if (r == null) throw StateError('not a reference');
           await CollectionBookPool.instance.use(_localPath(id), (b) async {
             final at = await b.resolveRef(r);
@@ -1538,6 +1576,35 @@ class XprsCollectionShelf {
 
   /// Files of collection [id] (on this device) matching [query]. Answers
   /// `{"files":[..]}`.
+  /// Looks for torrents and files called like [query] at the archives
+  /// (TorrentFinder): answers `{"rows":[{address,x6,name,files,bytes,path?,size?
+  /// }],"asked":n,"answered":n}` when all have answered or run out of time.
+  /// What the first ones know is said meanwhile on the topic as
+  /// `{"found":req,"rows":[..]}`.
+  void find(String req, String query) => unawaited(() async {
+        try {
+          final q = query.trim();
+          if (q.length < 2) throw StateError('two letters at least');
+          var last = const <TorrentFound>[];
+          final r = await TorrentFinder.instance.find(q, (all) {
+            last = all;
+            publish(changedTopic, jsonEncode({'found': req, 'n': all.length}));
+            _partly[req] = jsonEncode(
+                {'rows': [for (final f in all.take(pageMax)) f.toJson()], 'more': true});
+          });
+          _partly.remove(req);
+          _answer(req, {
+            'rows': [for (final f in last.take(pageMax)) f.toJson()],
+            'asked': r.asked,
+            'answered': r.answered,
+          });
+        } catch (e) {
+          _partly.remove(req);
+          _fail(req, e);
+        }
+      }());
+  final Map<String, String> _partly = {};
+
   void search(String req, String id, String query) => unawaited(() async {
         try {
           await CollectionBookPool.instance.use(_localPath(id), (b) async {

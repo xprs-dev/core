@@ -23,6 +23,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:reticulum/reticulum.dart' show NostrCrypto;
 import 'package:crypto/crypto.dart' show Digest, sha256;
 import 'package:zx/zx.dart';
 import 'package:zx/zxdb.dart';
@@ -1025,13 +1026,26 @@ class XprsCollectionBook {
   /// same, so the reference may open that one; a name with no letter or
   /// digit ends the reference at its parent (also not [exact]), and a file
   /// so named is given by its version.
-  Future<({String ref, bool exact})> refOf(String x6, String path, {bool version = false}) async {
+  ///
+  /// `address` is what is handed out: it carries the whole key, and for a
+  /// version the whole hash.
+  Future<({String ref, String address, bool exact})> refOf(String x6, String path, {bool version = false}) async {
     final id = x6.toUpperCase();
+    final npub = await admin();
+    final key = npub == null ? '' : NostrCrypto.decodeNpub(npub).toLowerCase();
+    String address(TorrentRef r) => key.isEmpty
+        ? '$r'
+        : TorrentRef.ofKey(key, names: r.names, version: r.version).address;
     final file = path.isNotEmpty && !path.endsWith('/');
     if (file && version) {
       final f = (await _range(path, '$path\u{0}')).firstOrNull;
       if (f != null && f.shaHex.length >= 12) {
-        return (ref: '${TorrentRef(id, version: f.shaHex.substring(0, 12).toUpperCase())}', exact: true);
+        final whole = f.shaHex.toUpperCase();
+        return (
+          ref: '${TorrentRef(id, version: whole.substring(0, 12))}',
+          address: address(TorrentRef(id, version: whole)),
+          exact: true
+        );
       }
     }
     final parts = [for (final s in path.split('/')) if (s.isNotEmpty) s];
@@ -1043,9 +1057,9 @@ class XprsCollectionBook {
     }
     if (file && names.length < parts.length) return refOf(x6, path, version: true);
     final ref = TorrentRef(id, names: names);
-    if (names.length < parts.length) return (ref: '$ref', exact: false);
+    if (names.length < parts.length) return (ref: '$ref', address: address(ref), exact: false);
     final to = await resolveRef(ref);
-    return (ref: '$ref', exact: to != null && to.whole && to.path == path);
+    return (ref: '$ref', address: address(ref), exact: to != null && to.whole && to.path == path);
   }
 
   /// The file at [filePath] with what the collection knows about it, and

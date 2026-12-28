@@ -13,6 +13,7 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/profile/device_identity.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
+import 'package:xprs_core/src/services/collections/collection_ref.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart';
 import 'package:xprs_core/src/services/reticulum/rns_service.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
@@ -20,7 +21,7 @@ import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart' show xprsIdentifier;
-import 'package:xprs_core/src/services/xprs/xprs_sig.dart' show xprsVerify, XprsSigState;
+import 'package:xprs_core/src/services/xprs/xprs_sig.dart' show xprsSign, xprsVerify, XprsSigState;
 import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsParseTs, xprsNowTs;
 import 'package:zx/zx.dart' show nsecEncode, ZxArchive, ZxSource;
 
@@ -493,5 +494,50 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     expect(read.first, startsWith('X3HOLD '));
+  });
+
+  test('two keys with one short name: a link with the key is never led astray, '
+      'the short name says that it is in doubt', () async {
+    // Made by trying keys, as somebody who wants to imitate would: here with
+    // names of two characters, a thousand tries, not a million.
+    String hexOf(BigInt d) => HEX.encode(XprsCrypto.publicKeyXOnly(d));
+    final mine = BigInt.from(4242);
+    final x6 = torrentX6Of(hexOf(mine));
+    XprsPacket says(BigInt d, String nick) => xprsSign(
+        XprsPacket.parse('t:identity f:$x6 ts:${xprsNowTs()} '
+            'k:${NostrCrypto.encodeNpub(hexOf(d))} nick:$nick')!,
+        d);
+    final fol = XprsCollectionFollows.instance;
+    final was = (fol.self, fol.archivers);
+    fol
+      ..self = (() => 'X1FOLW')
+      ..archivers = (() => const [])
+      ..learnKey = ((x6, from) async {})
+      ..reachHolder = ((h, by) async {})
+      ..sendOverride = ((_) async {});
+    addTearDown(() => fol
+      ..self = was.$1
+      ..archivers = was.$2
+      ..learnKey = null
+      ..reachHolder = null
+      ..sendOverride = null);
+    await fol.start(path: '${dir.path}/follows.json');
+
+    await expectLater(fol.follow(x6, '', key: hexOf(BigInt.from(5))),
+        throwsArgumentError, reason: 'not of this key at all');
+    final f = await fol.follow(x6, '', key: hexOf(mine));
+    expect((f.admin, f.pinned), (hexOf(mine), true));
+    // An identity of a key the name does not come from changes nothing.
+    XprsIngest.dispatchHeard(says(BigInt.from(5), 'Fake'));
+    expect((f.admin, f.disputed, f.name), (hexOf(mine), false, ''));
+    XprsIngest.dispatchHeard(says(mine, 'Films'));
+    expect(f.name, 'Films');
+    f.rival = hexOf(BigInt.from(5));
+    expect(f.disputed, isFalse, reason: 'the link named the key');
+    f.pinned = false;
+    expect(f.disputed, isTrue, reason: 'by the short name nobody can know');
+    // Kept over a restart.
+    final again = CollectionFollow.fromJson(jsonDecode(jsonEncode(f.toJson())))!;
+    expect((again.rival, again.disputed), (f.rival, true));
   });
 }

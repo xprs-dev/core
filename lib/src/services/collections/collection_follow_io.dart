@@ -50,6 +50,8 @@ import '../preferences_service.dart';
 import 'collection_stats_io.dart';
 import 'collection_door_io.dart';
 import 'collection_pool_io.dart';
+import 'collection_ref.dart';
+import 'torrent_tracker.dart';
 import 'collection_served_io.dart' show XprsServedCollection, collectionCallsignOf;
 import 'collection_state_io.dart';
 import '../xprs/xprs_sig.dart';
@@ -107,6 +109,8 @@ class CollectionFollow {
       this.indexOnly = false,
       this.private = false,
       this.unsure = false,
+      this.pinned = false,
+      this.rival,
       List<CollectionNews>? news})
       : news = news ?? [],
         alt = alt ?? [];
@@ -183,6 +187,17 @@ class CollectionFollow {
   /// answer settles it (let in: private; refused: asked on the open lanes).
   bool unsure;
 
+  /// The address carried the whole key ([admin] is that one): nothing any station
+  /// says changes whose torrent this is.
+  bool pinned;
+
+  /// Another key (hex) that signs as this X6. Followed by its short name
+  /// alone, whose torrent was meant cannot be known then: said to the person.
+  String? rival;
+
+  /// Followed by a short name that two keys claim.
+  bool get disputed => rival != null && !pinned;
+
   String get key => '$id|$prefix';
 
   Map<String, Object?> toJson() => {
@@ -205,6 +220,8 @@ class CollectionFollow {
         if (indexOnly) 'index': true,
         if (private) 'private': true,
         if (unsure) 'unsure': true,
+        if (pinned) 'pinned': true,
+        if (rival != null) 'rival': rival,
         'news': [for (final n in news) n.toJson()],
       };
 
@@ -231,6 +248,8 @@ class CollectionFollow {
       indexOnly: j['index'] == true,
       private: j['private'] == true,
       unsure: j['unsure'] == true,
+      pinned: j['pinned'] == true,
+      rival: j['rival'] as String?,
       news: [
         for (final n in (j['news'] as List? ?? const []))
           if (CollectionNews.fromJson(n) case final x?) x,
@@ -360,12 +379,28 @@ class XprsCollectionFollows {
       CollectionFetchMode mode = CollectionFetchMode.notify,
       String name = '',
       bool private = false,
-      bool unsure = false}) async {
+      bool unsure = false,
+      String key = ''}) async {
+    // The whole key was named: this one and no other goes by the X6 here.
+    if (key.isNotEmpty) {
+      if (torrentX6Of(key) != id) throw ArgumentError('$id is not of this key');
+      final had = _follows['$id|$prefix'];
+      if (had != null && had.admin != null && had.admin != key) {
+        throw StateError('another torrent goes by the short name $id on this device. '
+            'Stop following that one first');
+      }
+    }
     final f = _follows.putIfAbsent('$id|$prefix',
         () => CollectionFollow(id: id, holder: holder, prefix: prefix, mode: mode));
     // An X6 alone (a link names nothing else) keeps the holder found.
     if (holder.isNotEmpty || f.holder.isEmpty) f.holder = holder;
     f.mode = mode;
+    if (key.isNotEmpty) {
+      f
+        ..admin = key
+        ..pinned = true;
+      unawaited(_holdersByKey(f));
+    }
     if (private) f.private = true;
     // A follow already settled stays settled; a new one from a reference
     // asks the door first.
@@ -376,6 +411,22 @@ class XprsCollectionFollows {
     _changes.add(f);
     unawaited(askNow(f.key));
     return f;
+  }
+
+  /// Who holds the torrent of [f]'s key, asked by the key as a file is by its
+  /// hash: right also where somebody else goes by the same X6.
+  Future<void> _holdersByKey(CollectionFollow f) async {
+    await TorrentTracker.instance.holders(xprsFileRefOf(f.admin!, 'zx'), (call, _) {
+      if (f.holder.isEmpty) {
+        f.holder = call;
+      } else if (f.holder != call && !f.alt.contains(call)) {
+        f.alt.add(call);
+      } else {
+        return;
+      }
+      unawaited(_save());
+      if (f.root == null) unawaited(catalogNow(f));
+    });
   }
 
   /// Keeps a whole copy of collection [id] from [holder] at [path] (a
@@ -542,9 +593,10 @@ class XprsCollectionFollows {
     if (f.root == null) _whereLater(f);
     final arch = archivers().map((a) => a.trim()).where((a) => a.isNotEmpty).toList();
     if (f.admin == null) {
-      // Heard on some lane before: the callsign is made from the key, so a
-      // known one proves itself. The signed packet, for whoever asks this
-      // device later, still comes.
+      // Heard on some lane before: the key this device knows the X6 by. That
+      // is who was first here, not proof (the X6 is four characters of it);
+      // an address with the whole key does not come this way ([pinned]). The
+      // signed packet, for whoever asks this device later, still comes.
       final known = RnsService.instance.pubkeyForCallsign(f.id);
       if (known != null && known.length == 64 && collectionCallsignOf(known) == f.id) {
         f.admin = known;
@@ -552,8 +604,9 @@ class XprsCollectionFollows {
       }
     }
     if (f.admin == null) {
-      // Its `t:identity`, from an archive: the X6 follows from the key, so
-      // it proves itself ([_onIdentity]).
+      // Its `t:identity`, from an archive: signed, and of a key the X6 can
+      // come from ([_onIdentity]). Whose torrent was MEANT only the
+      // whole address says.
       // It may also come with the answer that named the holder, sooner.
       final came = _keyCame[f.id] ??= Completer<void>();
       await Future.any([
@@ -868,7 +921,15 @@ class XprsCollectionFollows {
     if (xprsVerify(p, _bytes(hex)) != XprsSigState.verified) return;
     final nick = (p['nick'] ?? '').replaceAll('_', ' ').trim();
     for (final f in mine) {
-      if (f.admin != null && f.admin != hex) continue;
+      if (f.admin != null && f.admin != hex) {
+        if (f.rival == null) {
+          f.rival = hex;
+          LogService.instance.add('collections: ${f.id}: a second key signs as this'
+              '${f.pinned ? '; the address named the other one' : ''}');
+          _changes.add(f);
+        }
+        continue;
+      }
       f
         ..admin = hex
         ..identity = p.encode();

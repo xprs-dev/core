@@ -1199,7 +1199,7 @@ class MeshService {
                 // The archiver's index first (12.9.2: who holds it, from
                 // their own records and the collections they announced),
                 // then what this store learned from answers.
-                for (final h in XprsHolderIndex.instance?.holdersOf(shaHex) ??
+                for (final h in XprsHolderIndex.instance?.holdersOfAny(shaHex) ??
                     const <XprsHolding>[])
                   h.holder,
                 ...xprsKnownHolders(mediaArchive, shaHex),

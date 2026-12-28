@@ -409,6 +409,11 @@ class WebChatApi {
   /// page then sends a link with no card. See xprsLinkCardJson.
   Future<Map<String, dynamic>> Function(String url)? linkCard;
 
+  /// Torrents and files by words, from the lists this archive indexes
+  /// (`GET /api/xprs/torrents?q=&n=`). Null, or answering null, where nothing
+  /// is indexed.
+  Future<Map<String, dynamic>?> Function(String q, int n)? torrentSearch;
+
   /// The text screen of a wapp this station runs, for a visitor who proved
   /// their key (`POST /api/text`, body `{session, wapp, id?, lock?, cols?,
   /// rows?, in?, wait?}`): what they typed goes in, what the shell wrote
@@ -716,6 +721,16 @@ class WebChatApi {
       }
       final r = groupRank!(by);
       return WebChatReply(200, {'ok': true, 'by': by, 'sources': r.sources, 'rows': r.rows});
+    }
+    if (method == 'GET' && path == '/api/xprs/torrents' && torrentSearch != null) {
+      final q = (query['q'] ?? '').trim();
+      if (q.length < 2 || q.length > 100) {
+        return const WebChatReply(400, {'ok': false, 'error': 'q: 2 to 100 characters'});
+      }
+      final r = await torrentSearch!(q, int.tryParse(query['n'] ?? '') ?? 50);
+      return r == null
+          ? const WebChatReply(404, {'ok': false, 'error': 'nothing is indexed here'})
+          : WebChatReply(200, r);
     }
     if (method == 'GET' && path == '/api/linkcard' && linkCard != null) {
       final token = query['session'];
@@ -1047,6 +1062,8 @@ class WebChatApi {
         if (groups != null) 'moderation': true,
         // And ranks public groups (GET /api/xprs/groups, XPRS.md 12.9.7).
         if (groupRank != null) 'groups': true,
+        // And finds torrents by words (GET /api/xprs/torrents).
+        if (torrentSearch != null) 'torrents': true,
         if (app != null) 'app': app,
       },
     });

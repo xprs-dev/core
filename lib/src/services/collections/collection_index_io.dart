@@ -36,9 +36,11 @@ import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_presence.dart' show XprsKind, xprsKindOf;
 import '../xprs/xprs_sig.dart';
 import '../xprs/xprs_vocab.dart' show xprsParseTs, xprsVia;
+import 'collection_book_io.dart';
 import 'collection_follow_io.dart';
 import 'collection_pool_io.dart';
 import 'collection_served_io.dart' show XprsServedCollection, collectionCallsignOf;
+import 'torrent_search_io.dart';
 
 class XprsCollectionIndexer implements AsyncRangedFileSource {
   XprsCollectionIndexer._();
@@ -111,7 +113,12 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
         _prunedMs = DateTime.now().millisecondsSinceEpoch;
       }
     }
+    if (TorrentSearchIndex.instance == null) {
+      final s = TorrentSearchIndex('$base/torrent_words.zx');
+      if (await s.start()) TorrentSearchIndex.instance = s;
+    }
     XprsFileIndex.instance.onRecord = _record;
+    XprsHolderIndex.listOfKey = (key) => _byKey[key];
     XprsHistoryServer.instance.keptCollection = listing;
     // The catalogs kept here are served by ref on the files lane, as their
     // holders serve them: index data (names, sizes, hashes), never files.
@@ -141,6 +148,8 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
       XprsHistoryServer.instance.keptCollection = null;
     }
     _byX6.clear();
+    _byKey.clear();
+    XprsHolderIndex.listOfKey = null;
     _listed.clear();
     RnsService.instance.removeFileSource(this);
   }
@@ -201,6 +210,9 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
 
   /// The catalog of each collection indexed here, and whose key signs it (hex).
   final Map<String, ({String ref, String key})> _byX6 = {};
+
+  /// And by the whole key: two torrents may have the same X6.
+  final Map<String, String> _byKey = {};
 
   /// The answers given last, by catalog, for the version they were read from.
   final Map<String, ({int generation, List<XprsPacket> lines, Map<String, XprsPacket> about})>
@@ -285,7 +297,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _prunedMs > const Duration(hours: 6).inMilliseconds) {
       _prunedMs = now;
-      unawaited(x.prune());
+      unawaited(_prune(x));
     }
   }
 
@@ -384,6 +396,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
         if (await b.admin() case final npub?) {
           final key = NostrCrypto.decodeNpub(npub).toLowerCase();
           _byX6[collectionCallsignOf(key)] = (ref: f.id, key: key);
+          _byKey[key] = f.id;
         }
         for (var g = done + 1; g <= b.generation; g++) {
           final ms = await b.membersAt(g);
@@ -394,6 +407,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
           versions++;
           members += ms.length;
         }
+        await _words(f.id, b);
       });
     } catch (e) {
       LogService.instance.add('collections index: ${f.id} not indexed: $e');
@@ -401,6 +415,30 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
       _indexing.remove(f.id);
       if (_again.remove(f.id)) unawaited(_index(f));
     }
+  }
+
+  /// The names in list [ref], for whoever looks for words (§2d.8). Also for
+  /// one indexed before there was a search.
+  Future<void> _words(String ref, XprsCollectionBook b) async {
+    final s = TorrentSearchIndex.instance;
+    if (s == null || await s.versionOf(ref) >= b.generation) return;
+    final npub = await b.admin();
+    if (npub == null) return;
+    await s.put(
+        ref: ref,
+        key: NostrCrypto.decodeNpub(npub).toLowerCase(),
+        name: (await b.name()).name.trim().replaceAll(RegExp(r'\s+'), ' '),
+        version: b.generation,
+        files: [for (final e in await b.entries()) (path: e.path, size: e.size)]);
+  }
+
+  /// What no holder confirms any more is not found either.
+  Future<void> _prune(XprsHolderIndex x) async {
+    await x.prune();
+    await TorrentSearchIndex.instance?.keepOnly({
+      for (final f in XprsCollectionFollows.instance.indexed)
+        if (x.collection(f.id) != null) f.id
+    });
   }
 
   static String _ext(String path) {

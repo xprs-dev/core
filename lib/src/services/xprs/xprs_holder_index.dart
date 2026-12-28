@@ -216,6 +216,19 @@ class XprsHolderIndex {
 
   // ── What readers ask ──
 
+  /// The list of files (its ref) of the torrent with this key (hex), when one
+  /// is indexed here: a torrent is asked for by its whole key as a file is by
+  /// its hash (the indexer says).
+  static String? Function(String keyHex)? listOfKey;
+
+  /// [holdersOf] a file, or of the torrent whose key [hex] is.
+  List<XprsHolding> holdersOfAny(String hex) {
+    final found = holdersOf(hex);
+    if (found.isNotEmpty) return found;
+    final sha = xprsFileSha(listOfKey?.call(hex.toLowerCase()) ?? '');
+    return sha == null ? const [] : holdersOf(sha);
+  }
+
   /// Who holds [shaHex], newest confirmed first, at most [max].
   List<XprsHolding> holdersOf(String shaHex, {int? max}) {
     final db = _db;

@@ -31,6 +31,7 @@ import '../people/xprs_person_copies.dart';
 import '../people/xprs_people.dart';
 import '../web_chat_api.dart';
 import '../bridges/xprs_bridges.dart';
+import '../collections/torrent_search_io.dart';
 import '../linkcards/xprs_link_cards_io.dart';
 import '../xprs/xprs_bots.dart';
 import '../web_chat_rns.dart';
@@ -242,6 +243,7 @@ WebChatApi stationWebChatApi({
       // Link cards for the web chat page, made here as the phone's Link
       // cards wapp makes them (one maker, xprs_link_cards_io.dart).
       ..linkCard = xprsLinkCardJson
+      ..torrentSearch = torrentSearchReply
       // The wapps this station runs as text, played by a visitor from their
       // own device (StationText); a host without such wapps answers 404.
       ..textScreen = ((call, q) => XprsTerminal.instance.text.ask(call, q))
