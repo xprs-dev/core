@@ -761,7 +761,12 @@ topic to the wapp that shows it (`routeCoreNotification`,
   its store. `isClaimableAddress` / `normalizeAddress` are the public-address
   rules for any service that takes an address from a client.
 - `DesecDns` (`desec_dns_io.dart`) — `NamesDns` over deSEC's bulk RRset
-  API, 429 as `NamesDnsBusy`; the token never leaves it.
+  API, 429 as `NamesDnsBusy`; the token never leaves it. `shown(label)` asks
+  the public name servers themselves (through `EmailDns`): what the API holds
+  is not always what they show (2026-12-28). The keeper compares after each
+  write, and its own names every five minutes; what is missing is taken out
+  and written again, since the same value once more publishes nothing. Its
+  own IPv4 stays while none is seen (`keepOwn`).
 - `NamesClient` (`names_client_io.dart`) — the station side: one claim per
   address family over a connection of that family (`HttpClient.connectionFactory`
   pinned to a looked-up address), which is how any client proves it can
