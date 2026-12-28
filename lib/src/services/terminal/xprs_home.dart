@@ -402,6 +402,7 @@ class XprsHome implements TermTree, TermFiles {
     final bell = cwd.length == 1 && at == TerminalNotices.folder;
     if (bell) notices.list(sh, const []);
     await w?.entered(cwd.sublist(1));
+    sh.placeName = w?.placeName ?? '';
     sh.posts = bell ? (args) async => notices.list(sh, args) : w?.posts;
     sh.talk = w?.talk?.also({for (final o in _offers.values) ...o.forms});
   }

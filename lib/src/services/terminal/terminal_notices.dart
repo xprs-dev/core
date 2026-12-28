@@ -303,8 +303,9 @@ class TerminalNotices {
     if (l.isEmpty) return '';
     final left = news.length - shown.length;
     return '${_head(sh, news.isEmpty ? ' Nothing new since your last visit. Before that:' : ' New since your last visit')}'
-        '${shown.map((n) => _row(sh, n)).join()}'
-        '${left > 0 ? '${sh.wrap('         And $left more. Type cd $folder to see all.', 9)}\n' : ''}\n';
+        // The newest last; what was left out is older than all of these.
+        '${left > 0 ? '${sh.wrap('         And $left more. Type cd $folder to see all.', 9)}\n' : ''}'
+        '${shown.reversed.map((n) => _row(sh, n)).join()}\n';
   }
 
   /// How many came in from their archives after the login was drawn.
@@ -352,7 +353,8 @@ class TerminalNotices {
       sh.tell('No notification matches.');
       return true;
     }
-    for (final (i, n) in rows.take(most)) {
+    // The newest last, beside the line that is typed: that is where they look.
+    for (final (i, n) in rows.take(most).toList().reversed) {
       final mark = n.fresh ? '*' : ' ';
       sh.say('${sh.paint(TermShell.green, mark)}${sh.paint(TermShell.yellow, '$i'.padLeft(3))}  '
           '${sh.paint(TermShell.cyan, age(n.ts).padRight(6))}  '

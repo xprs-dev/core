@@ -153,6 +153,24 @@ class WappText {
   /// What the wapp waits for after its answer (`cli.next`): one key, or a line.
   Map<String, dynamic>? _next;
 
+  /// What the wapp calls the folder they went into (`cli.at`), for the prompt.
+  String placeName = '';
+
+  /// Where in its own folders the wapp takes the person after a command
+  /// (`cli.cd`): the next message, or back to the list.
+  List<String>? _to;
+
+  /// Its folders are pages it draws itself (`"pages": true`): gone into, and at
+  /// each `ls` there, it is asked with `cli.open`.
+  bool get _pages => _tree?.getBool('pages') == true;
+  List<String> _at0 = const [];
+
+  Future<void> _draws({int most = 0}) => _send({
+        'command': 'cli.open', 'cli': _tree!.name!, 'args': _at0.join('/'), 'room': '',
+        if (most > 0) 'most': '$most',
+        'cols': '${sh.width}', 'rows': '${sh.height}', 'colors': sh.color ? '256' : '0',
+      });
+
   /// The wapp's answer to a Tab.
   List<Map> _tab = const [];
 
@@ -344,6 +362,10 @@ class WappText {
         }
       case 'cli.next':
         _next = m;
+      case 'cli.at':
+        placeName = _short(_safeWords(f('text')).replaceAll('/', '-').trim(), 24);
+      case 'cli.cd':
+        _to = [for (final p in f('path').split('/')) if (p.isNotEmpty) p];
       case 'cli.tab':
         _tab = [for (final o in (m['options'] as List? ?? const []).whereType<Map>()) o];
       case 'log' || 'ui.log':
@@ -640,6 +662,11 @@ class WappText {
         sh.say('  ${sh.paint(TermShell.green, c.padRight(9))}${sh.rich(sh.wrap(help[c] ?? '', 11))}\n');
       }
     }
+    placeName = '';
+    if (_pages && path != null) {
+      _at0 = path;
+      return _work(_draws);
+    }
     final r = path == null ? null : _roomAt(path);
     if (r?.id == _open) return;
     if (_open.isNotEmpty && _rooms != null) {
@@ -869,6 +896,10 @@ class WappText {
       _list(f);
     }
     if (_select != null) await _goTo(_select!);
+    if (_to case final to?) {
+      _to = null;
+      await sh.go([wapp.name, ...to]);
+    }
   }
 
   static final RegExp _moment0 =
@@ -903,6 +934,14 @@ class WappText {
 
   /// `ls` on a page of posts, which are published with a command of the wapp.
   Future<bool> Function(List<String> args)? get posts {
+    if (_pages) {
+      return (args) async {
+        final n = args.length == 1 ? int.tryParse(args.first) ?? 0 : 0;
+        if (args.isNotEmpty && n >= 0) return false;
+        await _work(() => _draws(most: -n));
+        return true;
+      };
+    }
     final r = _home != null && _open == _home
         ? _byId[_home]
         : _byId[_open]?.feed == true

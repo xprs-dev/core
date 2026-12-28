@@ -301,10 +301,18 @@ class TermShell {
 
   String get path => '/${cwd.join('/')}';
 
+  /// What the prompt calls the folder they are in, when its name in the path is
+  /// only a number (an e-mail: its title). `cd` and `pwd` go by the path.
+  String placeName = '';
+
+  String get _place => placeName.isEmpty || cwd.isEmpty
+      ? path
+      : '/${[...cwd.take(cwd.length - 1), placeName].join('/')}';
+
   String prompt() => talk != null
       ? '${paint(yellow, talk!.prompt)}${paint(cyan, '>')} '
       : '${paint(green, user.toLowerCase())}${paint(dim, '@${host.toLowerCase()}')}:'
-          '${paint(blue, path)}${paint(bold, '\$')} ';
+          '${paint(blue, _place)}${paint(bold, '\$')} ';
 
   void say(String s) => out(s.replaceAll('\n', '\r\n'));
 
