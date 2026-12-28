@@ -1124,6 +1124,19 @@ needs main-isolate state (a ledger, a hook) as a cheap second step on the
 answer (`MeshStore.choose`). `MeshStore.pendingForOffThread` is the
 example; data crosses as maps (`MeshCandidate.toMap`/`fromMap`).
 
+## Reading each packet once: `XprsArchive.filedSince(after)` (2026-12-28)
+
+What was filed after a place, oldest first, whenever it was written: a rowid
+range, 0.5 ms a thousand rows passed, and the place holds over a restart. A
+wapp asks with `after` in `hal_xprs_history` and keeps the `next` it is given
+(Status, `catch_up`). Use it instead of "the newest N again" wherever a reader
+mirrors packets. `filedAfter(cursor)` is its sibling in memory, for a page that
+asks every second.
+
+`ActivityArchive` (the feed) is the example of a store whose writes are said
+anywhere, gathered for one turn, written by a `StoreWorker` that skips what is
+held, and announced on `written`.
+
 ## What a carrier carries: XprsMailbox.worthCarrying
 
 `services/xprs/xprs_mailbox.dart`: what a person said to a person (message,
