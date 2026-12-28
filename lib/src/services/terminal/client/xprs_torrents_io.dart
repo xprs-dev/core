@@ -261,6 +261,18 @@ class XprsTorrents {
     var r = (asked: 0, answered: 0);
     for (var i = 0; i < 3 && r.answered == 0 && !_enough.isCompleted; i++) {
       r = await TorrentFinder.instance.find(q, (all) => last = all);
+      // Just connected, the archives are not known yet: asked again as soon
+      // as somebody is heard, for a while.
+      final until = DateTime.now().add(const Duration(seconds: 30));
+      final rns = RnsService.instance;
+      while (r.answered == 0 && !_enough.isCompleted && DateTime.now().isBefore(until)) {
+        await Future.any<void>([
+          rns.peerLearned.first.then((_) {}),
+          rns.relayPeerFound.first.then((_) {}),
+          _enough.future,
+        ]).timeout(const Duration(seconds: 5), onTimeout: () {});
+        r = await TorrentFinder.instance.find(q, (all) => last = all);
+      }
     }
     for (final f in last) {
       _say(f.path.isEmpty
