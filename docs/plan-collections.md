@@ -443,6 +443,12 @@ tags, a photo's caption and place, a document's title and text.
 
 ### 2d.4 Followers hold the catalog
 
+**And host the files (owner, 2026-12-29).** Following a collection is being
+willing to host it: the catalog whole, the files up to the limit of the device,
+the pieces the fewest others have first, and the device is listed as a host at
+the three archives of the `X6`. The switches of the follower below say on which
+network, no longer whether. `app/docs/plan-three-archives.md` §9.
+
 - A follower downloads the collection's catalog, not only the news (today
   at most 500 lines), so browse, describe and search work on the follower's
   device, and open fetches the file by hash as in §2d.3.
