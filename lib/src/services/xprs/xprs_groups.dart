@@ -574,7 +574,7 @@ class XprsGroups {
         if (via.isNotEmpty && i.carriers.add(via)) _witnessChanged(g, id);
         return true;
       }
-      final i = _Ident(id, hex, ts, p['nick'], p.has('hold') ? xprsHoldOf(p) : null, p.has('file'));
+      final i = _Ident(id, hex, ts, p['nick'], xprsNamesArchives(p) ? xprsHoldOf(p) : null, p.has('file'));
       if (via.isNotEmpty) i.carriers.add(via);
       list.add(i);
       if (list.length > 16) list.removeAt(0);

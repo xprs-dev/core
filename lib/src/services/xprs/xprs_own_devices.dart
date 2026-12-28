@@ -161,7 +161,7 @@ class XprsOwnDevices {
   void _list(XprsPacket p) {
     if (p.has('remove') || p.has('until')) return; // a window, not the list
     final me = deviceX3().trim().toUpperCase();
-    final hold = (p['hold'] ?? '')
+    final hold = xprsArchivesCsv(p)
         .split(',')
         .map((c) => c.trim().toUpperCase())
         .where((c) => c.isNotEmpty)

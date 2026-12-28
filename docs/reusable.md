@@ -32,6 +32,22 @@ in portal/page/xprs_packet.js and the firmware in common/xprs_codec.
 Anything that takes a callsign from a person or a packet asks these rather than
 writing its own regex.
 
+### Naming archives: `xprsArchivesOf` / `xprsArchiveFields` — `archive:` and `hold:`
+
+`lib/src/services/xprs/xprs_archive_key.dart`, exported with `xprs_packet.dart`.
+The archives a person, a bot, a group or a collection names are one field
+under two keys (XPRS.md 9.12): `archive:` since 2026-12-28, `hold:` before.
+
+- **Reading:** `xprsArchivesOf(p)` (the list), `xprsArchivesCsv(p)` (as
+  written), `xprsNamesArchives(p)` (has either). `archive:` when it is there,
+  `hold:` otherwise, for good. Never read `p['hold']` yourself.
+- **Writing:** spread `...xprsArchiveFields(csv)` into the map given to
+  `XprsPacket.of`: both keys, `hold:` first, the same list. Where both may
+  not fit 250 bytes, try that first and fall back to
+  `xprsArchiveFields(csv, both: false)` (`XprsGroupAct.found`, `identities`).
+  `XprsMailbox.pieces` cuts a long list counting both keys.
+- Plain functions with no singleton: they run on worker isolates.
+
 ### `xprs_id` — packet identity
 
 `xprsIdentifier(packet)`: XPRS.md §5, the first 6 hex characters of sha256 of

@@ -1099,7 +1099,7 @@ String? collectionHolderDeclaration(String x6, String holder, {String? keyFile})
   final k = _collectionKey(x6, keyFile);
   final h = holder.trim().toUpperCase();
   if (k == null || h.isEmpty) return null;
-  final w = xprsSign(XprsPacket.of({'t': 'mailbox', 'f': x6, 'ts': xprsNowTs(), 'hold': h}), k.d);
+  final w = xprsSign(XprsPacket.of({'t': 'mailbox', 'f': x6, 'ts': xprsNowTs(), ...xprsArchiveFields(h)}), k.d);
   return w.fits ? w.encode() : null;
 }
 
@@ -1150,7 +1150,7 @@ List<String?> _announcementWires(Map<String, Object?> a) {
     who = w.fits ? w.encode() : null;
     final h = (a['holder'] as String).trim().toUpperCase();
     if (h.isNotEmpty) {
-      final m = xprsSign(XprsPacket.of({'t': 'mailbox', 'f': x6, 'ts': a['ts'] as String, 'hold': h}), d);
+      final m = xprsSign(XprsPacket.of({'t': 'mailbox', 'f': x6, 'ts': a['ts'] as String, ...xprsArchiveFields(h)}), d);
       hold = m.fits ? m.encode() : null;
     }
   }
