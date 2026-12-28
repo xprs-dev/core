@@ -43,8 +43,8 @@ void main() {
     }
   });
 
-  test('a torrent link in either form is a torrent reference', () {
-    expect(parseTorrentRef('see https://xprs.dev/x6m9q8#invite=ab')!.x6, 'X6M9Q8');
-    expect(parseTorrentRef('https://xprs.dev/in/x6m9q8')!.x6, 'X6M9Q8');
+  test('a torrent is named by no website', () {
+    expect(parseTorrentRef('https://xprs.dev/in/x6m9q8'), isNull);
+    expect(parseTorrentRef('xprs://in/x6m9q8')!.x6, 'X6M9Q8');
   });
 }

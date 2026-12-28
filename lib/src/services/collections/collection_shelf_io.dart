@@ -68,7 +68,6 @@ import 'collection_names.dart';
 import 'collection_thumb.dart';
 import 'collection_ref.dart';
 import 'collection_served_io.dart';
-import '../xprs/xprs_web_link.dart';
 
 /// One collection on the shelf, as a screen lists it.
 class ShelfRow {
@@ -332,11 +331,6 @@ class XprsCollectionShelf {
   /// Anybody who opens one becomes a member, until it is cancelled.
   final Map<String, Map<String, Map<String, Object?>>> _links = {};
 
-  /// Where an invitation link points a browser: the web gateway's `/in/`
-  /// (a host may set another; the link is for outside XPRS, never in the
-  /// words of a message, where the @X6 reference goes).
-  static String webGateway = 'https://xprs.dev';
-
   /// Asks to see a collection kept per collection (the oldest dropped).
   static const int askedMax = 50;
 
@@ -447,7 +441,10 @@ class XprsCollectionShelf {
       ..onHolding = _onHolding;
     _subs.add(downloads.changes.listen(_onDownload));
     await downloads.start(this.dir);
-    CollectionDoor.serve(_atDoor, keyOf: (c) => keyFor(c));
+    CollectionDoor.serve(_atDoor, keyOf: (c) => keyFor(c), invited: (x6, who, secret) {
+      final c = XprsServedCollection.ofX6(x6);
+      if (c != null && c.private && _members.containsKey(c.path)) _comeIn(c.path, _call(who), secret);
+    });
     // A browser reads a private collection through the station API with the
     // callsign its session proves, by the same rule as the door.
     XprsHistoryServer.instance.memberCollectionHistory = _memberHistory;
@@ -1458,7 +1455,12 @@ class XprsCollectionShelf {
     return {
       'x6': r.x6,
       // The address of the torrent itself, when the whole key was given.
-      if (r.key.isNotEmpty) 'whole': torrentAddressOf(r.key),
+      // With the secret, when it is an invitation.
+      if (r.key.isNotEmpty)
+        'whole': switch (torrentInviteOf(text)) {
+          '' => torrentAddressOf(r.key),
+          final s => torrentInvitation(torrentAddressOf(r.key), s),
+        },
       'place': '${TorrentRef(r.x6, names: r.names, version: r.version)}'.substring(r.x6.length + 1),
       'here': here,
     };
@@ -2635,11 +2637,11 @@ class XprsCollectionShelf {
     };
     await _savePrivate();
     _listChanged();
-    // The X6 alone: short, and it names nobody. Where it is held is the
-    // archivers' answer (its `t:mailbox hold:`, XprsServedCollection). The
-    // secret after '#': a browser keeps it to itself, no server (not even
-    // the gateway) is sent it.
-    return '${xprsWebLink(id, base: webGateway)}#invite=$secret';
+    // Its address, which names nobody and no website. Where it is held is
+    // the archivers' answer (its `t:mailbox hold:`, XprsServedCollection);
+    // the secret is told to the holder alone, at its door.
+    final key = publicKeyOf(id);
+    return torrentInvitation(key == null ? '@$id' : torrentAddressOf(key), secret);
   }
 
   /// [makeLink] for a request [req]: answers `{link}` or `{error}`.

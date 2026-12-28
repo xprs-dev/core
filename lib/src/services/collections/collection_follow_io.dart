@@ -191,6 +191,10 @@ class CollectionFollow {
   /// says changes whose torrent this is.
   bool pinned;
 
+  /// The secret of the invitation it is followed with, until the holder has
+  /// let this person in.
+  String invite = '';
+
   /// Another key (hex) that signs as this X6. Followed by its short name
   /// alone, whose torrent was meant cannot be known then: said to the person.
   String? rival;
@@ -221,6 +225,7 @@ class CollectionFollow {
         if (private) 'private': true,
         if (unsure) 'unsure': true,
         if (pinned) 'pinned': true,
+        if (invite.isNotEmpty) 'invite': invite,
         if (rival != null) 'rival': rival,
         'news': [for (final n in news) n.toJson()],
       };
@@ -254,7 +259,7 @@ class CollectionFollow {
         for (final n in (j['news'] as List? ?? const []))
           if (CollectionNews.fromJson(n) case final x?) x,
       ],
-    );
+    )..invite = '${j['invite'] ?? ''}';
   }
 }
 
@@ -380,7 +385,8 @@ class XprsCollectionFollows {
       String name = '',
       bool private = false,
       bool unsure = false,
-      String key = ''}) async {
+      String key = '',
+      String invite = ''}) async {
     // The whole key was named: this one and no other goes by the X6 here.
     if (key.isNotEmpty) {
       if (torrentX6Of(key) != id) throw ArgumentError('$id is not of this key');
@@ -400,6 +406,12 @@ class XprsCollectionFollows {
         ..admin = key
         ..pinned = true;
       unawaited(_holdersByKey(f));
+    }
+    if (invite.isNotEmpty) {
+      f
+        ..invite = invite
+        ..private = true
+        ..unsure = false;
     }
     if (private) f.private = true;
     // A follow already settled stays settled; a new one from a reference
@@ -775,7 +787,9 @@ class XprsCollectionFollows {
   /// open lanes' answer would be.
   Future<bool> _askDoor(CollectionFollow f, String ts, DateTime now) async {
     f.askedMs = now.millisecondsSinceEpoch;
-    final lines = await (doorHistoryOverride ?? CollectionDoor.history)(f.holder, f.id, f.seen);
+    final lines = doorHistoryOverride != null
+        ? await doorHistoryOverride!(f.holder, f.id, f.seen)
+        : await CollectionDoor.history(f.holder, f.id, f.seen, invite: f.invite);
     if (lines == null) {
       LogService.instance.add('collections: ${f.id} at ${f.holder}: door not reached');
       return false;
@@ -803,6 +817,7 @@ class XprsCollectionFollows {
       return true;
     }
     if (f.check == 'closed') f.check = null;
+    f.invite = ''; // let in: it is a member now
     final id = 'door:${f.key}:$ts';
     _pending[id] = _Ask(f.key, ts);
     for (final p in lines) {

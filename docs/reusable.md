@@ -2492,8 +2492,10 @@ archive replays other people's packets unchanged.
   in it.
 - `torrentAddressOf(key)`, `TorrentRef.address`, `parseTorrentRef(text)`
   (`collections/collection_ref.dart`): the address of a torrent, `X6` and the
-  whole key. Never write or read one by hand; `parseTorrentRef` finds it in a
-  sentence or after a domain and refuses a mistyped one.
+  whole key. Never write or read one by hand, and never put a domain before
+  one; `parseTorrentRef` finds it in a sentence and refuses a mistyped one.
+  `torrentInvitation` / `torrentInviteOf`: the same with a secret, which lets
+  whoever opens it into a private torrent.
 - `TorrentFinder` (`collections/torrent_search_io.dart`): the same question to
   several archives and the own index, answers handed on as they come.
 - `TorrentTracker.known(archive, ref)`: did an announcement arrive. Anything

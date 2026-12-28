@@ -14,6 +14,7 @@ import 'package:xprs_core/src/services/collections/torrent_tracker.dart';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart' show collectionCallsignOf;
+import 'package:xprs_core/src/services/collections/collection_ref.dart';
 import 'package:xprs_core/src/services/collections/collection_shelf_io.dart';
 import 'package:xprs_core/src/services/collections/collection_stats_io.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
@@ -826,8 +827,8 @@ void main() {
 
     // A link: a browser's proven callsign comes in by it, to its folder.
     final link = await shelf.makeLink(x6, under: 'Notes/');
-    expect(link, startsWith('https://xprs.dev/${x6.toLowerCase()}#invite='),
-        reason: 'the X6 alone: short, and naming nobody');
+    expect(link, startsWith('$x6'), reason: 'its address, and no website');
+    expect(parseTorrentRef(link)!.key, shelf.publicKeyOf(x6));
     final secret = link.split('#invite=').last;
     final web = XprsHistoryServer.instance.memberCollectionHistory!;
     expect(await web(x6, 'X1BRWS', null), isNull, reason: 'not a member yet');
@@ -844,6 +845,18 @@ void main() {
     final listed = (shelf.members(x6)['links'] as List).single as Map;
     expect(listed['uses'], 1);
     expect(listed['under'], 'Notes/');
+
+    // The same at the door, as the app of somebody asks: let in by it.
+    Future<int> knock(String who, [String secret = '']) async => (await CollectionDoor.handle([
+          xprsSign(XprsPacket.of({'t': 'command', 'f': who, 'd': 'X1OWNR', 'ts': xprsNowTs(),
+              'cmd': 'history', 'only': x6}), friend).encode(),
+          0, 0, '', if (secret.isNotEmpty) secret,
+        ]))['s'] as int;
+    await shelf.removeMember(x6, 'X1FRND');
+    expect(await knock('X1FRND'), 404);
+    expect(await knock('X1FRND', 'wrong-wrong-wrong'), 404);
+    expect(await knock('X1FRND', secret), 200);
+    expect(await knock('X1FRND'), 200, reason: 'a member from now on');
 
     // Cancelled: nobody new comes in by it; who came stays.
     expect(await shelf.cancelLink(x6, listed['link'] as String), isTrue);

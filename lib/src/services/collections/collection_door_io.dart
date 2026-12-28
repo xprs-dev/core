@@ -60,8 +60,10 @@ class CollectionDoor {
   static void serve(
       Future<CollectionDoorAnswer> Function(String from, XprsPacket ask, int offset, int length)
           answer,
-      {Uint8List? Function(String call)? keyOf}) {
+      {Uint8List? Function(String call)? keyOf,
+      void Function(String x6, String from, String secret)? invited}) {
     _decide = answer;
+    _invited = invited;
     _keyOf = keyOf;
     if (_serving) return;
     _serving = true;
@@ -70,8 +72,10 @@ class CollectionDoor {
 
   static Future<CollectionDoorAnswer> Function(String, XprsPacket, int, int)? _decide;
   static Uint8List? Function(String call)? _keyOf;
+  static void Function(String x6, String from, String secret)? _invited;
 
-  /// One ask at the door, as the link carries it (`[wire, offset, length]`),
+  /// One ask at the door, as the link carries it (`[wire, offset, length,
+  /// identity, invitation]`, the last two when there is a need for them),
   /// answered as the link sends it back.
   static Future<Map<String, Object?>> handle(Object? data) async {
     final decide = _decide;
@@ -121,6 +125,10 @@ class CollectionDoor {
       signed = proven != null && xprsVerify(p, proven) == XprsSigState.verified;
     }
     if (!signed) return refuse(404, '$from: not signed by a key this holder can tell');
+    // Who comes with an invitation is let in first (the shelf knows its own).
+    if (data.length > 4 && data[4] is String && '${data[4]}'.isNotEmpty && '${data[4]}'.length <= 64) {
+      _invited?.call(p['only'] ?? '', from, data[4] as String);
+    }
     final off = data.length > 1 && data[1] is int ? data[1] as int : 0;
     var len = data.length > 2 && data[2] is int ? data[2] as int : 0;
     if (off < 0 || len < 0) return no(400);
@@ -140,7 +148,7 @@ class CollectionDoor {
   /// callsign is the one whose key signs), and a range when it reads
   /// bytes. Null: no link, no key, or no answer.
   static Future<Map?> ask(String holder, Map<String, String?> fields,
-      {int offset = 0, int length = 0}) async {
+      {int offset = 0, int length = 0, String invite = ''}) async {
     final d = xprsProfileScalar();
     final me = ProfileService.instance.activeProfile?.wireCallsign ?? '';
     if (d == null || me.isEmpty) return null;
@@ -163,7 +171,10 @@ class CollectionDoor {
       rns.dropStationRequests(holder);
       return null;
     }
-    final r = await link.request(path, [wire, offset, length, XprsPublisher.instance.ownIdentityWire() ?? ''],
+    final r = await link.request(path, [
+          wire, offset, length, XprsPublisher.instance.ownIdentityWire() ?? '',
+          if (invite.isNotEmpty) invite,
+        ],
         timeout: const Duration(seconds: 60));
     // No answer: the link is left, and the next ask opens a fresh one (a
     // link the far end lost stays "active" and answers nothing, for good).
@@ -177,8 +188,10 @@ class CollectionDoor {
   /// What changed in [x6] at [holder] since [since] (a `ts:`), as packets:
   /// the collection's identity, its archive line, then a line per file.
   /// Null: not answered; an empty list: refused (not a member, not there).
-  static Future<List<XprsPacket>?> history(String holder, String x6, String? since) async {
-    final r = await ask(holder, {'cmd': 'history', 'only': x6, 'since': since});
+  /// With the secret of an [invite], the one who asks is let in first.
+  static Future<List<XprsPacket>?> history(String holder, String x6, String? since,
+      {String invite = ''}) async {
+    final r = await ask(holder, {'cmd': 'history', 'only': x6, 'since': since}, invite: invite);
     if (r == null) return null;
     if (r['s'] != 200) {
       LogService.instance.add('collections: door of $holder answered ${r['s']} for $x6');

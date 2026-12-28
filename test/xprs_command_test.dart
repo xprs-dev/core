@@ -184,17 +184,17 @@ void main() {
     expect((w.path, w.folder, w.keep), ('Films/Old', '/tmp/x', true));
     for (final l in [
       '@X6ABCD/FILMS/OLD',
-      'https://xprs.dev/X6ABCD/FILMS/OLD',
+      'X6ABCD/FILMS/OLD',
       'xprs://X6ABCD/films/old/'
     ]) {
       w = t('files $l')!;
       expect((w.x6, w.names.join('/')), ('X6ABCD', 'FILMS/OLD'), reason: l);
     }
-    // The address: X6 and the whole key, wherever it was copied from.
+    // The address: X6 and the whole key, in any case.
     const whole = 'X6SCGPL038WDLYJZCA5LTXTNXHHG96YV7PUCLP8UCU4ZLEFLX9RFAQFUH7A7';
     w = t('get $whole/FIELD-DAY/FILM-MP4')!;
     expect((w.x6, w.key.length, w.names.join('/')), ('X6SCGP', 64, 'FIELD-DAY/FILM-MP4'));
-    w = t('get https://example.org/${whole.toLowerCase()}/photos')!;
+    w = t('get ${whole.toLowerCase()}/photos')!;
     expect((w.x6, w.key.length, w.names.single), ('X6SCGP', 64, 'PHOTOS'));
     w = t('get $whole-${'0a' * 32} --to /tmp/x')!;
     expect((w.key.length, w.version.length, w.folder), (64, 64, '/tmp/x'));
@@ -204,8 +204,7 @@ void main() {
     expect((w.x6, w.names.join('/')), ('X6ABCD', 'FILMS/FILM-MP4'));
     w = t('get @X6ABCD-1F3A9C04B2E7')!;
     expect((w.x6, w.version, w.names.length), ('X6ABCD', '1F3A9C04B2E7', 0));
-    w = t('get https://xprs.dev/in/x6abcd')!;
-    expect((w.x6, w.names.length), ('X6ABCD', 0));
+    expect(e('get $whole#invite=${'aB3-_' * 5}'), contains('invitation'));
     expect(t('share ./Photos')!.folder, './Photos');
     expect(t('find field day 2026')!.path, 'field day 2026');
     expect(e('find x'), contains('words'));

@@ -347,8 +347,12 @@ class TorrentWords {
       return TorrentWords(verb, error: '$verb takes a torrent, and a path in it if you like.');
     }
     // The address as the app copies it (X6 and the whole key, then a place in
-    // it), with or without a domain in front; the short name is read too.
+    // it); the short name is read too.
     final said = words.first.trim();
+    if (torrentInviteOf(said).isNotEmpty) {
+      return TorrentWords(verb,
+          error: 'An invitation is for a person: open it in the Torrents of XPRS.');
+    }
     final m = parseTorrentRef(said) ??
         parseTorrentRef(
             '@${said.replaceFirst(RegExp(r'^(xprs://|@)', caseSensitive: false), '').toUpperCase()}');

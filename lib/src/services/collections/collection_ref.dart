@@ -25,8 +25,8 @@
  *   X6SCGP...UH7A7-<64 hex>              one content of a file, by its whole
  *                                        SHA-256
  *
- * It stands alone, in any text, and belongs to no domain and no protocol;
- * with one in front (`xprs.dev/X6...`) it is a link there. Its last letters
+ * It stands alone, in any text, and belongs to no domain and no protocol:
+ * never write it as a link of a website (owner, 2026-12-28). Its last letters
  * are check digits, so a mistyped one is no address. Only the holder of the
  * key can change what the first two lead to; nobody can change what the
  * third does.
@@ -36,8 +36,10 @@
  * loses its case and every other character ("Field day", "field_day" and
  * "FIELD-DAY" all read FIELD-DAY); what a place meant is found against the
  * names really there (XprsCollectionBook.resolveRef), and the sharer checks
- * its own reference before handing it out (XprsCollectionBook.refOf). No
- * website address is part of it: a domain is one way in, and it changes.
+ * its own reference before handing it out (XprsCollectionBook.refOf).
+ *
+ * An invitation to a private torrent is its address and a secret:
+ *   X6SCGP...UH7A7#invite=<secret>       ([torrentInvitation])
  *
  * Pure Dart: the app, the server and the web build share it.
  */
@@ -103,12 +105,20 @@ class TorrentRef {
       version.isNotEmpty ? '@$x6-$version' : '@$x6${[for (final n in names) '/$n'].join()}';
 }
 
-/// The first torrent reference in [text]: `@X6…` as written in a message,
-/// or a link to it, `xprs.dev/x6…` (xprsWebLink), `xprs.dev/in/x6…` or the
-/// app's `xprs://in/x6…` (any case). Null when there is none, or
+/// The invitation to private torrent [address]: whoever opens it with
+/// [secret] is let in, until its owner cancels it.
+String torrentInvitation(String address, String secret) => '$address#invite=$secret';
+
+/// The secret of an invitation in [text], '' when there is none.
+String torrentInviteOf(String text) =>
+    RegExp(r'#invite=([A-Za-z0-9_-]{16,64})(?![A-Za-z0-9_-])').firstMatch(text)?[1] ?? '';
+
+/// The first torrent reference in [text]: an address, `@X6…` as written in a
+/// message, or `xprs://in/x6…`, how one part of the app hands it to another
+/// (any case). Null when there is none, or
 /// when what follows '-' is not a version (8 to 64 hex, whole bytes).
 TorrentRef? parseTorrentRef(String text) {
-  // The whole one, wherever it stands: alone, after a domain, in a sentence.
+  // The whole one, wherever it stands: alone or in a sentence.
   final whole = RegExp(r'(?<![A-Za-z0-9])x6([02-9ac-hj-np-z]{58})(?![a-z0-9])',
           caseSensitive: false)
       .firstMatch(text);
@@ -125,7 +135,7 @@ TorrentRef? parseTorrentRef(String text) {
         ? null
         : TorrentRef.ofKey(key, names: r.names, version: r.version);
   }
-  final m = RegExp(r'(?:^|[^A-Za-z0-9_@])@(X6[A-Z0-9][A-Z0-9/-]*[A-Z0-9])|(?:/in/|xprs\.dev/)([xX]6[A-Za-z0-9/-]+)')
+  final m = RegExp(r'(?:^|[^A-Za-z0-9_@])@(X6[A-Z0-9][A-Z0-9/-]*[A-Z0-9])|xprs://in/([xX]6[A-Za-z0-9/-]+)')
       .firstMatch(text);
   if (m == null) return null;
   var run = (m[1] ?? m[2]!).toUpperCase();

@@ -128,17 +128,21 @@ void main() {
           (await b.refOf('X6M9Q8', 'Field/Notes/c.txt', version: true)).address)!;
       expect((one.key, one.version), (place.key, '03' * 32));
       expect((await b.resolveRef(one))?.path, 'Field/Notes/c.txt');
-      // It stands alone: in a sentence, after any domain, and says X6.
+      // It stands alone, also in a sentence, and says X6.
       expect(place.address, startsWith(place.x6));
       expect(place.address.split('/').first, hasLength(60));
       for (final t in [
         'Look: ${place.address}, all of it',
-        'https://xprs.dev/${place.address}',
-        'example.org/${place.address.toLowerCase()}?x=1',
+        'here (${place.address.toLowerCase()})',
         '@${place.address}',
       ]) {
         expect(parseTorrentRef(t)?.address, place.address, reason: t);
       }
+      // An invitation: the address and a secret, whose letters keep their case.
+      const secret = 'aB3-_xYz01234567890';
+      final inv = torrentInvitation(place.address, secret);
+      expect((parseTorrentRef(inv)?.address, torrentInviteOf(inv)), (place.address, secret));
+      expect(torrentInviteOf(place.address), '');
       final wrong = place.address.replaceRange(20, 21, place.address[20] == 'Q' ? 'P' : 'Q');
       expect(parseTorrentRef(wrong), isNull, reason: 'one letter mistyped');
       expect(parseTorrentRef('Z${place.address}'), isNull, reason: 'part of another word');
