@@ -601,6 +601,24 @@ class XprsCatchup {
     if (_selfCallsign.isNotEmpty) unawaited(tick(_selfCallsign));
   }
 
+  int _talkAskedMs = 0;
+
+  /// Somebody opened a page of what people say (Status): the archives they
+  /// chose are asked now, not at the next turn. As fast as an archive allows
+  /// and no faster: the floor and a refusal hold as for any ask, so opening
+  /// and closing a page all day costs nobody anything.
+  void askTalk() {
+    final now = nowMs();
+    if (now - _talkAskedMs < mailAskGap.inMilliseconds) return;
+    _talkAskedMs = now;
+    for (final c in PreferencesService.instanceSync?.xprsNamedArchivers ??
+        const <String>[]) {
+      _askedAtMs.remove(_base(c));
+    }
+    _talkTurn = true;
+    if (_selfCallsign.isNotEmpty) unawaited(tick(_selfCallsign));
+  }
+
   Future<void> _pullMail(String self, int now, PreferencesService prefs) async {
     final g = _base(emailBox?.call()?.gateway ?? '');
     if (g.isEmpty || g == _base(self) || DeviceIdentity.instance.isDevice(g)) {

@@ -25,6 +25,7 @@
  * Reticulum-borne traffic may enter at all — see XprsIngest for the rule.
  */
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 
@@ -3293,6 +3294,48 @@ class XprsArchive {
           'kind=${fromKind?.name ?? ''} rank=${rankFor != null})');
     }
     return rows;
+  }
+
+  /// What was filed after [after], in the order it was filed, whenever it was
+  /// written: how a reader that keeps its place reads each row once, instead
+  /// of the newest hundred again at every look. [types]: those alone.
+  ///
+  /// `next` is the place to ask from next time; `more` when there is more to
+  /// read now ([limit] rows, or [walk] rows of any type passed). `reset`: this
+  /// archive does not know the place (a first ask, or the store was made
+  /// anew), so nothing is answered, and `next` is where it ends now.
+  ///
+  /// The place is in the file and holds over a restart; [filedAfter] knows
+  /// the last thousand rows of this run, for a page that asks every second.
+  ({List<Map<String, dynamic>> rows, int next, bool more, bool reset})
+      filedSince(int after,
+          {List<String>? types, int limit = 60, int walk = 2000}) {
+    final db = _db;
+    if (db == null) return (rows: const [], next: after, more: false, reset: false);
+    // By rowid, the order of filing: a range, never a walk of the spool.
+    final top = (db
+            .select('SELECT rowid AS seq FROM packets ORDER BY rowid DESC LIMIT 1')
+            .firstOrNull?['seq'] as int?) ??
+        0;
+    if (after < 0 || after > top) {
+      return (rows: const [], next: top, more: false, reset: true);
+    }
+    final to = math.min(top, after + walk);
+    final want = types ?? const <String>[];
+    final lim = limit.clamp(1, 200);
+    final got = db.select(
+        'SELECT rowid AS seq,id,ts,pts,type,fromc,toc,bearer,rssi,mine,own,sig,heard,wire '
+        'FROM packets WHERE rowid > ? AND rowid <= ? '
+        '${want.isEmpty ? '' : 'AND type IN (${List.filled(want.length, '?').join(',')}) '}'
+        'ORDER BY rowid LIMIT ?',
+        [after, to, ...want, lim]);
+    final next = got.length < lim ? to : got.last['seq'] as int;
+    return (
+      rows: [for (final r in got) _rowOf(r)],
+      next: next,
+      more: next < top,
+      reset: false,
+    );
   }
 
   /// The most (person, type) pairs answered by an index range each.

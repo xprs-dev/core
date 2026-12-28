@@ -7,12 +7,14 @@
 //
 // Works natively and in the dart2wasm web build (store_db).
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart' show sha1;
 
 import '../log_service.dart';
 import '../../storage/store_db.dart';
+import '../../storage/store_worker.dart';
 
 import '../../profile/profile_storage.dart';
 import '../../platform/fs.dart';
@@ -61,6 +63,152 @@ class ActivityArchive {
   ZxSqlDb? _db;
   bool _failed = false;
 
+  // ── Written on a thread of its own (docs/performance.md 8.60) ───────────
+  //
+  // What is put in here is written by a [StoreWorker], all that came in one
+  // turn of the event loop in one commit, and only what is not held yet: the
+  // isolate that draws reads the file and never waits for a write. [written]
+  // says when a read answers differently. Without [offThread] (tests, the
+  // web) every call writes at once, here.
+
+  /// Set at start by the app.
+  static bool offThread = false;
+
+  /// The feed changed: a page that shows it reads it again. One event for
+  /// one commit that changed something, none for one that did not.
+  Stream<void> get written => _written.stream;
+  final StreamController<void> _written = StreamController<void>.broadcast();
+
+  bool _inWorker = false;
+  String? _workerSecret;
+  StoreWorker? _worker;
+  final List<List<Object?>> _ops = [];
+  bool _handing = false;
+  Timer? _idle;
+
+  /// Commits that changed something, for tests and the perf line.
+  int commits = 0;
+
+  static StoreWorkerTarget? _forWorker(String path, String? secret) {
+    final a = ActivityArchive._(path)
+      .._inWorker = true
+      .._workerSecret = secret;
+    return a._ensureDb() == null ? null : _FeedWriter(a);
+  }
+
+  void _do(List<Object?> op) {
+    if (offThread && !_inWorker) {
+      _ops.add(op);
+      if (!_handing) {
+        _handing = true;
+        _running = Future.microtask(_hand);
+      }
+      return;
+    }
+    final db = _ensureDb();
+    if (db == null) return;
+    final changed = _apply(db, op);
+    if (!db.inTransaction) _compactIfAsked(db);
+    if (changed) _written.add(null);
+  }
+
+  Future<void> _hand() async {
+    try {
+      while (_ops.isNotEmpty) {
+        final batch = List.of(_ops);
+        _ops.clear();
+        _idle?.cancel();
+        if (!(_worker?.alive ?? false)) {
+          String? secret;
+          var open = true;
+          try {
+            secret = storeSecretFor(_dbPath);
+          } on ProfileLockedException {
+            open = false;
+          }
+          _worker = open
+              ? await startStoreWorker(_dbPath, secret, _forWorker,
+                  name: 'feed-store')
+              : null;
+        }
+        final prot = protectedAuthors?.call().toList() ?? const <String>[];
+        // Null: no worker, or it ended with the batch in hand. Every
+        // operation may be done twice, so it is done here.
+        final n = await _worker?.call('batch', [prot, batch]) ??
+            _applyAll(batch, prot);
+        if (n is int && n > 0) {
+          commits++;
+          _written.add(null);
+        }
+      }
+    } catch (e) {
+      LogService.instance.add('ActivityArchive: writing failed: $e');
+    } finally {
+      _handing = false;
+      // Nothing to write for a minute: the thread ends, the next post starts
+      // it again.
+      if (_worker != null) {
+        _idle = Timer(const Duration(minutes: 1), () {
+          _worker?.close();
+          _worker = null;
+        });
+      }
+    }
+  }
+
+  /// When all that was put in is written (tests).
+  Future<void> settled() => _running ?? Future.value();
+  Future<void>? _running;
+
+  String get debugPath => _dbPath;
+
+  /// Forget which posts were seen, as after a restart (tests).
+  void debugForget() => _seenMids.clear();
+
+  /// [ops] in one commit; how many changed something.
+  int _applyAll(List<Object?> ops, List<String> protected) {
+    final db = _ensureDb();
+    if (db == null) return 0;
+    if (_inWorker) protectedAuthors = protected.toSet;
+    final n = db.transaction(() {
+      var n = 0;
+      for (final op in ops) {
+        if (_apply(db, (op as List).cast<Object?>())) n++;
+      }
+      return n;
+    });
+    _compactIfAsked(db);
+    return n;
+  }
+
+  /// A file is not rewritten in the middle of a commit: asked for in one
+  /// (null: no; true: whatever its size), done after it.
+  bool? _compact;
+  void _compactIfAsked(ZxSqlDb db) {
+    final force = _compact;
+    if (force == null) return;
+    _compact = null;
+    try {
+      db.maybeCompact(force: force);
+    } catch (e) {
+      LogService.instance.add('ActivityArchive: compaction failed: $e');
+    }
+  }
+
+  /// One operation; whether it changed anything. A post, a like or a
+  /// correction that is held already is looked up and not written: a commit
+  /// that changes nothing still costs the file a megabyte a hundred.
+  bool _apply(ZxSqlDb db, List<Object?> op) => switch (op[0]) {
+        'add' => _addRow(db, (op[1] as Map).cast<String, Object?>()),
+        'react' => _react(db, op[1] as String, op[2] as String,
+            op[3] == true, op[4] == true),
+        'revise' => _reviseRow(db, op[1] as String, op[2] as String,
+            op[3] as String, op[4] as String, op[5] as int?),
+        'author' => _enrich(db, op[1] as String, op[2] as String),
+        'clear' => _clear(db),
+        _ => false,
+      };
+
   static const int _maxAgeMs = 183 * 24 * 60 * 60 * 1000; // 6 months
   static const int _maxRows = 200000; // firehose row ceiling
   static const int _maxBytes = 100 * 1024 * 1024; // firehose content ceiling
@@ -89,7 +237,9 @@ class ActivityArchive {
     try {
       final parent = fs.file(_dbPath).parent;
       if (!parent.existsSync()) parent.createSync(recursive: true);
-      final db = openStoreDb(_dbPath);
+      final db = _inWorker
+          ? openStoreDbWithSecret(_dbPath, _workerSecret)
+          : openStoreDb(_dbPath);
       db.execute('''
         CREATE TABLE IF NOT EXISTS activity(
           id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -160,7 +310,8 @@ class ActivityArchive {
         );
       ''');
       _db = db;
-      _mergeXprsCopies(db);
+      // A walk over the whole feed: the thread's, where there is one.
+      if (_inWorker || !offThread) _mergeXprsCopies(db);
       return db;
     } catch (e) {
       _failed = true;
@@ -179,24 +330,34 @@ class ActivityArchive {
 
   /// A post already held was corrected or withdrawn (XPRS.md 7.8): replace its
   /// words and state. The row stays, so replies keep their parent.
+  ///
+  /// [t]: when the correction was written; one older than the post is none.
   void revise(String mid, String text,
-      {bool edited = false, bool deleted = false, String by = ''}) {
-    final db = _ensureDb();
-    if (db == null || mid.isEmpty) return;
+      {bool edited = false, bool deleted = false, String by = '', int? t}) {
+    if (mid.isEmpty) return;
+    _do([
+      'revise', mid, deleted ? '' : text, //
+      deleted ? 'msg:deleted' : (edited ? 'msg:edited' : 'msg'), by, t,
+    ]);
+  }
+
+  bool _reviseRow(
+      ZxSqlDb db, String mid, String text, String kind, String by, int? t) {
     try {
-      db.execute(
-        'UPDATE activity SET text = ?, kind = ? WHERE mid = ? '
-        "AND (? = '' OR upper(from_call) = ?)",
-        [
-          deleted ? '' : text,
-          deleted ? 'msg:deleted' : (edited ? 'msg:edited' : 'msg'),
-          mid,
-          by,
-          by,
-        ],
-      );
+      final held = db.select(
+          'SELECT t, text, kind, upper(from_call) f FROM activity WHERE mid = ? LIMIT 1',
+          [mid]).firstOrNull;
+      if (held == null || (by.isNotEmpty && held['f'] != by)) return false;
+      if (held['text'] == text && held['kind'] == kind) return false;
+      // A withdrawal is final (7.8.2), and a correction is the later one.
+      if (held['kind'] == 'msg:deleted') return false;
+      if (t != null && t <= (held['t'] as int)) return false;
+      db.execute('UPDATE activity SET text = ?, kind = ? WHERE mid = ?',
+          [text, kind, mid]);
+      return true;
     } catch (e) {
       LogService.instance.add('ActivityArchive: revise failed: $e');
+      return false;
     }
   }
 
@@ -259,11 +420,23 @@ class ActivityArchive {
   }
 
   /// Archive one activity message map (as sent in ui.chat.append on "activity").
+  ///
+  /// One the wapp calls `edited` or `deleted` (XPRS.md 7.8) changes the post
+  /// held under that id, if its author wrote it; a corrected post that is not
+  /// held is kept as it reads now, a withdrawn one is not. `held`: only a post
+  /// that is here is corrected, by one written at `t`.
   void add(Map raw) {
     final text = (raw['text'] ?? '').toString();
+    final id = (raw['mid'] ?? '').toString();
+    if (id.isNotEmpty && (raw['deleted'] == true || raw['edited'] == true)) {
+      revise(id, text,
+          edited: raw['edited'] == true,
+          deleted: raw['deleted'] == true,
+          by: (raw['from'] ?? '').toString().toUpperCase(),
+          t: raw['held'] == true ? (raw['t'] as num?)?.toInt() : null);
+      if (raw['deleted'] == true || raw['held'] == true) return;
+    }
     if (text.isEmpty) return;
-    final db = _ensureDb();
-    if (db == null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     final from = (raw['from'] ?? '').toString();
     final mid = (raw['mid'] ?? '').toString();
@@ -287,6 +460,30 @@ class ActivityArchive {
         }
       }
     }
+    _do([
+      'add',
+      {
+        for (final k in const [
+          't', 'dir', 'from', 'author', 'text', 'convo', 'kind', 'via', //
+          'meta', 'lat', 'lon', 'time', 'mid', 'parent', 'pop', 'source',
+          'batch', 'edited',
+        ])
+          if (raw[k] case final Object v) k: v is num || v is bool ? v : '$v',
+        if (raw['t'] is! num) 't': now,
+      }
+    ]);
+  }
+
+  bool _addRow(ZxSqlDb db, Map<String, Object?> raw) {
+    final text = '${raw['text']}';
+    final from = '${raw['from'] ?? ''}';
+    final mid = '${raw['mid'] ?? ''}';
+    try {
+      if (mid.isNotEmpty &&
+          storeExists(db, 'SELECT 1 FROM activity WHERE mid = ?', [mid])) {
+        return false;
+      }
+    } catch (_) {}
     // DIAGNOSTIC (duplicate posts in the feed). The mid is unique in this table,
     // so a post shown twice can only be two rows: the same text under two
     // different ids, or a post that arrived with no id at all and so missed the
@@ -315,7 +512,7 @@ class ActivityArchive {
           "AND length(mid) = 6 AND mid != ? LIMIT 1",
           [from, t, mid],
         ).isNotEmpty) {
-          return;
+          return false;
         }
       } catch (_) {}
     }
@@ -327,7 +524,8 @@ class ActivityArchive {
         [
           // Backfilled notes carry their real time so they sort correctly;
           // live posts default to now.
-          (raw['t'] as num?)?.toInt() ?? now,
+          (raw['t'] as num?)?.toInt() ??
+              DateTime.now().millisecondsSinceEpoch,
           (raw['dir'] ?? 'in').toString(),
           from,
           (raw['author'] ?? '').toString().toLowerCase(),
@@ -348,9 +546,10 @@ class ActivityArchive {
       );
     } catch (e) {
       LogService.instance.add('ActivityArchive: insert failed: $e');
-      return;
+      return false;
     }
     _pruneOnce(db);
+    return true;
   }
 
   /// Persist a bounded delivery as one transaction (one commit). Relay decoding and
@@ -371,7 +570,8 @@ class ActivityArchive {
   /// posts + per-liker reactions + replies. Wrap the whole persist in this.
   /// Nested calls join the outer transaction.
   void transact(void Function() body) {
-    final db = _ensureDb();
+    // On the thread all that is said in one turn is one commit already.
+    final db = offThread && !_inWorker ? null : _ensureDb();
     if (db == null) {
       body();
       return;
@@ -724,17 +924,25 @@ class ActivityArchive {
 
   /// Add authoritative identity metadata to a row created by an older Wapp.
   void enrichAuthor(String mid, String author) {
-    final db = _ensureDb();
     final normalized = author.toLowerCase();
-    if (db == null || mid.isEmpty || normalized.length != 64) return;
+    if (mid.isEmpty || normalized.length != 64) return;
+    _do(['author', mid, normalized]);
+  }
+
+  bool _enrich(ZxSqlDb db, String mid, String author) {
     try {
+      if (!storeExists(
+          db,
+          "SELECT 1 FROM activity WHERE mid = ? AND IFNULL(author_pubkey, '') = ''",
+          [mid])) {
+        return false;
+      }
       db.execute(
-        'UPDATE activity SET author_pubkey = ? WHERE mid = ? '
-        "AND IFNULL(author_pubkey, '') = ''",
-        [normalized, mid],
-      );
+          'UPDATE activity SET author_pubkey = ? WHERE mid = ?', [author, mid]);
+      return true;
     } catch (e) {
       LogService.instance.add('ActivityArchive: author enrichment failed: $e');
+      return false;
     }
   }
 
@@ -834,21 +1042,32 @@ class ActivityArchive {
 
   /// Record (or retract) a like on post [mid] by [liker]. [mine] flags our vote.
   void setReaction(String mid, String liker, bool like, bool mine) {
-    final db = _ensureDb();
-    if (db == null || mid.isEmpty || liker.isEmpty) return;
+    if (mid.isEmpty || liker.isEmpty) return;
+    _do(['react', mid, liker, like, mine]);
+  }
+
+  bool _react(ZxSqlDb db, String mid, String liker, bool like, bool mine) {
     try {
+      final held = db.select(
+          'SELECT mine FROM activity_likes WHERE mid=? AND liker=? LIMIT 1',
+          [mid, liker]).firstOrNull;
       if (like) {
+        if (held != null && held['mine'] == (mine ? 1 : 0)) return false;
         db.execute(
           'INSERT OR REPLACE INTO activity_likes(mid,liker,mine) VALUES(?,?,?)',
           [mid, liker, mine ? 1 : 0],
         );
       } else {
+        if (held == null) return false;
         db.execute('DELETE FROM activity_likes WHERE mid=? AND liker=?', [
           mid,
           liker,
         ]);
       }
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Like count + whether WE liked, for post [mid].
@@ -983,11 +1202,11 @@ class ActivityArchive {
         [_maxRows, ...protList],
       );
       // Byte cap: one bounded batch. The file holds superseded pages until a
-      // compaction, so compact first (it only rewrites once the file has
-      // doubled) and measure what is left. Estimate how many oldest
+      // compaction, which follows this commit (it only rewrites once the
+      // file has doubled). Estimate how many oldest
       // unprotected rows to drop from the average row size, capped at 20k so
       // this stays cheap; if still over next time, the next prune trims more.
-      db.maybeCompact();
+      _compact ??= false;
       final bytes = _dataBytes(db);
       if (bytes > _maxBytes) {
         final rows =
@@ -1057,21 +1276,49 @@ class ActivityArchive {
   }
 
   void clearAll() {
-    final db = _ensureDb();
-    if (db == null) return;
+    _recent.clear();
+    _do(const ['clear']);
+  }
+
+  bool _clear(ZxSqlDb db) {
     try {
       db.execute('DELETE FROM activity;');
-      db.maybeCompact(force: true);
-      _recent.clear();
+      _compact = true;
+      return true;
     } catch (e) {
       LogService.instance.add('ActivityArchive: clear failed: $e');
+      return false;
     }
   }
 
   void close() {
+    _idle?.cancel();
+    if (_ops.isNotEmpty) {
+      final left = List.of(_ops);
+      _ops.clear();
+      _applyAll(left, protectedAuthors?.call().toList() ?? const []);
+    }
+    _worker?.close();
+    _worker = null;
     try {
       _db?.dispose();
     } catch (_) {}
     _db = null;
   }
+}
+
+/// The feed's store on its own thread.
+class _FeedWriter implements StoreWorkerTarget {
+  _FeedWriter(this._a);
+  final ActivityArchive _a;
+
+  @override
+  Object? handle(String op, Object? arg) => switch (op) {
+        'batch' => _a._applyAll((arg as List)[1] as List<Object?>,
+            (arg[0] as List).cast<String>()),
+        _ => null,
+      };
+
+  @override
+  void close() => _a.close();
 }
