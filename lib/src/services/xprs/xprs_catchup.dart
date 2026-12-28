@@ -685,9 +685,15 @@ class XprsCatchup {
   static const Duration askAtLeastEvery = Duration(minutes: 10);
   int _identityAtMs = 0;
 
+  /// Whether this program reads what it missed (rooms, mail, groups). Off in
+  /// one that is there for one job and has no room to show (`xprs get`): it
+  /// asked its archive for a month of public talk, a page every six seconds.
+  bool reads = true;
+
   /// Begin polling for [selfCallsign]. Fires once immediately, then settles
   /// into the period — a timer-only poll means a silent first minute
   /// (docs/performance.md section 6.5).
+
   void start(String selfCallsign) {
     _selfCallsign = selfCallsign;
     if (selfCallsign.isEmpty) return;
@@ -700,7 +706,7 @@ class XprsCatchup {
     unawaited(_airIdentity());
     unawaited(_airMailbox());
     unawaited(_airDecoration());
-    unawaited(tick(selfCallsign));
+    if (reads) unawaited(tick(selfCallsign));
     // Armed on any host that delivers a heartbeat: Android's native one, the
     // server's. Without this a server polled once at start, and on a fresh
     // install that one tick only sets the watermark (12.10.1 rule 2), so it
@@ -742,6 +748,7 @@ class XprsCatchup {
       _decorationAtMs = now;
       unawaited(_airDecoration());
     }
+    if (!reads) return;
     _ticking = true;
     unawaited(tick(_selfCallsign).whenComplete(() => _ticking = false));
   }

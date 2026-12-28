@@ -575,8 +575,13 @@ class XprsCollectionFollows {
 
   static Future<void> _learnKey(String x6, String from) =>
       RnsService.instance.isUp
-          ? XprsFetch.instance.requestKeys(x6,
-              reason: 'a torrent followed', first: [if (from.isNotEmpty) from])
+          ? XprsFetch.instance.requestKeys(x6, reason: 'a torrent followed', first: [
+              if (from.isNotEmpty) from,
+              // Who holds it has its key for sure; the other archives may be
+              // asleep, forty seconds each.
+              for (final f in instance.follows)
+                if (f.id == x6 && f.holder.isNotEmpty) f.holder,
+            ])
           : Future<void>.value();
 
   /// Every holder named for [f] is asked at once, the first time: each says

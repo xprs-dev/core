@@ -2056,6 +2056,11 @@ class RnsService {
   /// [_bleBeacon].
   RnsBleInterface? _ble;
 
+  /// Whether this program may carry traffic for others when it runs on a
+  /// machine that could (it then opens the hub port). Not for one that ends
+  /// in a minute, beside the program whose port that is.
+  bool mayBeHub = true;
+
   /// Bring up this node's BLE radio as an EDGE interface and turn on scoped
   /// edge-bridge relaying, so BLE-only peers (no internet) become reachable from
   /// across the world through us (A —BLE→ us —TCP→ hubs → C). Only the
@@ -2086,9 +2091,11 @@ class RnsService {
   /// come back down the links this node already established. Whether it dialled
   /// out or was dialled decides nothing about routing; it only decides who can
   /// open the next connection.
+
   Future<void> _applyHubRole(bool unlimited) async {
     final t = _transport;
     if (t == null || _id == null) return;
+    if (!mayBeHub) unlimited = false;
     if (unlimited && !_hubPromoted) {
       t
         ..transportId = _id!.hash

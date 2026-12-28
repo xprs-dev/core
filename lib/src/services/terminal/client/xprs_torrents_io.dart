@@ -24,6 +24,7 @@ import '../../mesh/mesh_service.dart';
 import '../../preferences_service.dart';
 import '../../reticulum/rns_service.dart';
 import '../../station/station_host.dart';
+import '../../xprs/xprs_catchup.dart';
 import '../../xprs/xprs_lan.dart';
 import '../../xprs/xprs_primary.dart' show kXprsPrimaryCallsign;
 import 'xprs_command.dart';
@@ -136,6 +137,8 @@ class XprsTorrents {
     }
     // The program with the window answers the local network on this computer.
     XprsLan.enabled = false;
+    RnsService.instance.mayBeHub = false;
+    XprsCatchup.instance.reads = false;
     await MeshService.instance.start(canAdvertise: false);
     XprsCollectionFollows.instance.self = StationHost.instance.selfCall;
     TorrentDownloads.instance.root = () => w.folder.isEmpty
