@@ -323,6 +323,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
     // files are listed, or whoever looks finds an empty torrent.
     if (!closed && _count == 0) return;
     if (!closed && holdsFiles?.call(path) == false) return;
+    if (!stays) return;
     if (!announceDue(done[myId], closed ? 0 : generation, nowMs, force: force)) return;
     final self = dev.ready
         ? dev.callsign
@@ -415,6 +416,11 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   /// Announced, and no archive has confirmed it yet, by id.
   static final Set<String> _owed = {};
+
+  /// False on a device that fetches something and leaves (`xprs get`): it
+  /// names itself to nobody. The archives named eight such for a file, all of
+  /// them gone, and not the one that was there (2026-12-28).
+  static bool stays = true;
 
   /// How long after an announcement it is asked for, then again after each
   /// that did not help; the last one repeats while any is owed.

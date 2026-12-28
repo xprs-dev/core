@@ -18,6 +18,7 @@ import '../../../profile/profile_service.dart';
 import '../../../profile/storage_paths.dart';
 import '../../collections/collection_follow_io.dart';
 import '../../collections/collection_ref.dart';
+import '../../collections/collection_served_io.dart';
 import '../../collections/collection_shelf_io.dart';
 import '../../collections/torrent_downloads_io.dart';
 import '../../collections/torrent_search_io.dart';
@@ -60,6 +61,8 @@ class XprsTorrents {
           _err.writeln('${(t.elapsedMilliseconds / 1000).toStringAsFixed(1)} $l');
     }
     try {
+      // Fetched and gone: nobody is told that it is here.
+      XprsServedCollection.stays = w.keep;
       _busy('Connecting');
       if (!await _start(w)) {
         _clear();
@@ -314,6 +317,10 @@ class XprsTorrents {
     // What was broken off here before goes on; what is whole stays.
     final n = await _shelf.answerTo((q) => _shelf.download(q, w.x6, at));
     final files = d.of(w.x6).toList();
+    // Another torrent broken off here waits for its own command.
+    for (final o in d.all.toList()) {
+      if (!o.over && !files.contains(o)) d.pause(o.shaHex);
+    }
     final all = files.fold(0, (n, f) => n + f.size);
     _say('${_shelf.nameOf(w.x6)}: ${n['files']} file${n['files'] == 1 ? '' : 's'}');
     final told = <String>{};

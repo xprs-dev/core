@@ -156,6 +156,9 @@ class TorrentDownload {
 }
 
 class _Run {
+  /// Who gave bytes of a small file, and who did when it came out wrong.
+  final Set<String> givers = {}, wrong = {};
+
   bool stopped = false;
   PieceSwarm? swarm;
   final Set<int> pieces = {};
@@ -547,6 +550,9 @@ class TorrentDownloads implements AsyncRangedFileSource {
         d.state = TorrentState.checking;
         _say(d);
         if (await _finish(d, part)) return;
+        // Whoever gave it is asked last from now on.
+        if (d.pieceList == null) run.wrong.addAll(run.givers);
+        run.givers.clear();
         continue;
       }
       // Nobody left to ask: look again later, sooner when it had moved.
@@ -597,7 +603,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
   // ── In pieces, from everybody ───────────────────────────────────────────
 
   Future<bool> _pieces(TorrentDownload d, _Run run, String part) async {
-    final found = <SwarmSource>[];
+    final found = _Sources();
     PieceSwarm? swarm;
     final first = Completer<void>();
     void to(SwarmSource s) {
@@ -606,10 +612,10 @@ class TorrentDownloads implements AsyncRangedFileSource {
       if (!first.isCompleted) first.complete();
     }
 
-    final finding = _find(d, run, to);
+    final finding = _find(d, run, to).whenComplete(found.end);
     await Future.any([first.future, finding]);
-    if (run.stopped || found.isEmpty) return false;
-    final hashes = await _listOf(d, found, finding);
+    if (run.stopped || found.all.isEmpty) return false;
+    final hashes = await _listOf(d, found);
     if (run.stopped || hashes == null) return false;
 
     final pieceSize = pieceSizeForFile(d.size);
@@ -647,7 +653,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
             _sayBytes(d);
           });
       if (s == null) return false; // Reticulum is not up
-      s.add(found);
+      s.add(found.all);
       // More holders, now and then and when the network changes.
       unawaited(() async {
         await finding;
@@ -668,8 +674,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
 
   /// The piece list of [d]: kept here, or read from whoever has it. Checked
   /// against the hash the torrent's owner signed.
-  Future<Uint8List?> _listOf(TorrentDownload d, List<SwarmSource> from,
-      Future<void> finding) async {
+  Future<Uint8List?> _listOf(TorrentDownload d, _Sources from) async {
     final ph = d.pieceList!;
     final want = pieceCountFor(d.size, pieceSizeForFile(d.size)) * 32;
     final at = File(TorrentLists.pathOf('$dir/pieces', ph));
@@ -677,71 +682,97 @@ class TorrentDownloads implements AsyncRangedFileSource {
       return TorrentLists.read(at.path, want);
     }
     final tried = <String>{};
-    for (var again = true; again;) {
-      again = false;
-      for (final s in from.toList()) {
-        if (!tried.add(s.identity.hexHash)) continue;
-        again = true;
-        final b = BytesBuilder(copy: false);
-        while (b.length < want) {
-          final r = await rangeOf(s.identity, _bytes(ph), b.length,
-              min(1 << 20, want - b.length));
-          if (r == null || r.bytes.isEmpty || r.size != want) break;
-          b.add(r.bytes);
-        }
-        if (b.length != want) continue;
-        final list = b.takeBytes();
-        if (TorrentLists.keep('$dir/pieces', list) == ph) return list;
-        LogService.instance.add('torrents: ${_tag(d)}: a piece list that is '
-            'not the one its owner signed');
+    while (true) {
+      final w = await _first(from, tried, ph, want, 0);
+      if (w == null) return null;
+      final b = BytesBuilder(copy: false)..add(w.$2);
+      while (b.length < want) {
+        final r = await rangeOf(
+            w.$1.identity, _bytes(ph), b.length, min(1 << 20, want - b.length));
+        if (r == null || r.bytes.isEmpty || r.size != want) break;
+        b.add(r.bytes);
       }
-      if (!again) {
-        // Another holder may still be found.
-        final n = from.length;
-        await finding;
-        again = from.length > n;
-      }
+      if (b.length != want) continue;
+      final list = b.takeBytes();
+      if (TorrentLists.keep('$dir/pieces', list) == ph) return list;
+      LogService.instance.add('torrents: ${_tag(d)}: a piece list that is '
+          'not the one its owner signed');
     }
-    return null;
+  }
+
+  /// How many sources are asked for the same first bytes at once, and how
+  /// many bytes that are.
+  static const int askedBeside = 4, firstBytes = 1 << 18;
+
+  /// The first of [from] to answer for the bytes at [offset] of the file
+  /// [shaHex] of [size], not in [tried], which it fills. Null when there is
+  /// none and none is looked for any more.
+  ///
+  /// Several at once: a holder that has gone answers with silence, which
+  /// takes a quarter of a minute to tell, and a file many people had is
+  /// named by many who have gone. One after another, a picture of 2 MB was
+  /// not here after three minutes, with its owner online (2026-12-28).
+  Future<(SwarmSource, Uint8List)?> _first(_Sources from, Set<String> tried,
+      String shaHex, int size, int offset) {
+    final won = Completer<(SwarmSource, Uint8List)?>();
+    var going = 0;
+    void more() {
+      if (won.isCompleted) return;
+      for (final s in [...from.all]..sort((a, b) => a.tier.compareTo(b.tier))) {
+        if (going >= askedBeside) break;
+        if (!tried.add(s.identity.hexHash)) continue;
+        going++;
+        unawaited(() async {
+          try {
+            final r = await rangeOf(s.identity, _bytes(shaHex), offset,
+                min(firstBytes, size - offset));
+            if (r != null && r.bytes.isNotEmpty && r.size == size && !won.isCompleted) {
+              won.complete((s, r.bytes));
+            }
+          } catch (_) {
+            // Not this one.
+          }
+          going--;
+          more();
+        }());
+      }
+      if (going == 0 && from.ended && !won.isCompleted) won.complete(null);
+    }
+
+    from.onNew = more;
+    more();
+    return won.future;
   }
 
   // ── A small file, whole ─────────────────────────────────────────────────
 
   Future<bool> _whole(TorrentDownload d, _Run run, String part) async {
-    final found = <SwarmSource>[];
-    final finding = _find(d, run, found.add);
-    final tried = <String>{};
+    final found = _Sources();
+    unawaited(_find(d, run, found.add).whenComplete(found.end));
+    final tried = {...run.wrong};
     final f = File(part);
     final rate = _Rate(d.have);
-    var finished = false;
-    unawaited(finding.whenComplete(() => finished = true));
     while (!run.stopped) {
-      found.sort((a, b) => a.tier.compareTo(b.tier));
-      final s = found.where((x) => !tried.contains(x.identity.hexHash)).firstOrNull;
-      if (s == null) {
-        if (finished) return false;
-        await Future.any([
-          finding,
-          Future<void>.delayed(const Duration(milliseconds: 300))
-        ]);
-        continue;
-      }
-      tried.add(s.identity.hexHash);
       var at = await f.exists() ? await f.length() : 0;
       if (at > d.size) {
         await f.delete();
         at = 0;
       }
       d.have = at;
-      if (at == d.size && d.size > 0) return true;
+      if (at == d.size) return true;
+      final w = await _first(found, tried, d.shaHex, d.size, at);
+      if (w == null) {
+        run.wrong.clear(); // nobody else had it
+        return false;
+      }
+      if (run.stopped) return false;
+      run.givers.add(w.$1.identity.hexHash);
       final sink = f.openWrite(mode: FileMode.append);
       try {
-        while (at < d.size && !run.stopped) {
-          final r = await rangeOf(
-              s.identity, _bytes(d.shaHex), at, min(1 << 20, d.size - at));
-          if (r == null || r.bytes.isEmpty || r.size != d.size) break;
-          sink.add(r.bytes);
-          at += r.bytes.length;
+        Uint8List? bytes = w.$2;
+        while (bytes != null) {
+          sink.add(bytes);
+          at += bytes.length;
           d
             ..have = at
             ..state = TorrentState.loading
@@ -750,13 +781,18 @@ class TorrentDownloads implements AsyncRangedFileSource {
             await sink.flush();
             player.upTo(d.shaHex, at);
           }
-          CollectionStats.instance.receivedBytes(r.bytes.length);
+          CollectionStats.instance.receivedBytes(bytes.length);
           _sayBytes(d);
+          bytes = null;
+          if (at < d.size && !run.stopped) {
+            final r = await rangeOf(w.$1.identity, _bytes(d.shaHex), at,
+                min(1 << 20, d.size - at));
+            if (r != null && r.bytes.isNotEmpty && r.size == d.size) bytes = r.bytes;
+          }
         }
       } finally {
         await sink.close();
       }
-      if (at == d.size) return true;
     }
     return false;
   }
@@ -922,5 +958,24 @@ class _Rate {
     }
     final (t, b) = _points.first;
     return now - t < 200 ? 0 : (bytes - b) * 1000 ~/ (now - t);
+  }
+}
+
+/// The holders found so far for one file, and whether more may come.
+class _Sources {
+  final List<SwarmSource> all = [];
+  bool ended = false;
+
+  /// Told of each new one, and of the end.
+  void Function()? onNew;
+
+  void add(SwarmSource s) {
+    all.add(s);
+    onNew?.call();
+  }
+
+  void end() {
+    ended = true;
+    onNew?.call();
   }
 }

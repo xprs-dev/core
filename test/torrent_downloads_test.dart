@@ -314,6 +314,34 @@ void main() {
     await t.stop();
   });
 
+  test('a small file does not wait for holders that have gone', () async {
+    final small = Uint8List.fromList(bytes.sublist(0, 700000));
+    bytes = small;
+    sha = hex(crypto.sha256.convert(small).bytes);
+    seeds = [seeds[0], _Seed(seeds[1].id, small, list)];
+    // Seven that say nothing for a second each, then the one that has it.
+    final gone = {
+      for (var i = 0; i < 7; i++) 'X3GONE$i': await RnsIdentity.generate()
+    };
+    known = [...gone.keys, 'X3SEEDB'];
+    tracker.reach = (c, by) async => gone[c] ?? seeds[1].id;
+    final t = await open();
+    final real = t.rangeOf;
+    t.rangeOf = (id, h, o, n) async {
+      if (id.hexHash == seeds[1].id.hexHash) return real(id, h, o, n);
+      await Future<void>.delayed(const Duration(seconds: 1));
+      return null;
+    };
+    final clock = Stopwatch()..start();
+    final d = t.add(
+        x6: 'X6FILM', name: 'Films', path: 'note.pdf', shaHex: sha,
+        size: small.length, ext: 'pdf');
+    await until(() => d.state == TorrentState.done, 'done');
+    expect(clock.elapsedMilliseconds, lessThan(3000), reason: 'one after another: seven');
+    expect(File(d.file).readAsBytesSync(), small);
+    await t.stop();
+  });
+
   test('two files of one name do not overwrite each other', () async {
     final t = await open();
     final a = film(t);
