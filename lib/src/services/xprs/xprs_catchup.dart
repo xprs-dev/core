@@ -1595,7 +1595,12 @@ class XprsCatchup {
   Future<void> _ask(String self, String archiver, _Window w, int now) async {
     // An older window is bounded by where the newer one begins; the newest
     // window's first page needs no until:, the station's own now is the edge.
-    final untilMs = w.untilMs ?? (w.endMs < now - 1000 ? w.endMs : null);
+    // Without one the archive also adds what reached it late (11.2.1); a
+    // station that cannot take every message names the edge and is not.
+    final onlyWritten =
+        PreferencesService.instanceSync?.xprsCatchupWrittenOnly ?? false;
+    final untilMs = w.untilMs ??
+        (onlyWritten || w.endMs < now - 1000 ? w.endMs : null);
 
     // `kind:message` because the archive keeps EVERYTHING heard, beacons
     // included, and a page is twelve records newest-first. Measured on the

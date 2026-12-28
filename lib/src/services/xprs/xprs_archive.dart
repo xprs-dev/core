@@ -273,6 +273,79 @@ class XprsArchive {
 
   static const List<String> _roomNames = ['local', 'regional', 'global'];
 
+  // ── What reached this station long after it was written ─────────────────
+  //
+  // Somebody writes with no way out and the words get here hours later. An
+  // asker's `since:` is when it last asked, and by the date of writing the
+  // packet is older than that: it was named to nobody, ever (one public
+  // packet in ten on n5, 2026-12-28). So a packet of a conversation that
+  // comes more than [lateAfter] after its `ts:` is also listed by when it
+  // came, for the answer to add (XPRS.md 11.2.1, XprsHistoryServer).
+  static const Duration lateAfter = Duration(minutes: 1);
+
+  /// The list is kept this long: an ask reaches back a month at most.
+  static const Duration lateKept = Duration(days: 35);
+
+  static const Set<String> lateKinds = {...kXprsTalk, 'moderate'};
+
+  static const String _lateSql = 'CREATE TABLE IF NOT EXISTS late('
+      'id TEXT PRIMARY KEY, type TEXT NOT NULL, at INTEGER NOT NULL, '
+      'pts INTEGER NOT NULL)';
+  static const String _lateIndexSql =
+      'CREATE INDEX IF NOT EXISTS idx_late_at ON late(at, id)';
+  static const String _lateSet =
+      'INSERT OR REPLACE INTO late(id,type,at,pts) VALUES(?,?,?,?)';
+
+  /// The rows of [types] written before [beforeMs] that came from [fromMs]
+  /// on, in the order they came: at most [limit]. [afterId]: where an
+  /// earlier answer stopped, among those of the same moment. An index range
+  /// on when they came, then each row by its key.
+  List<({int at, String id, Map<String, dynamic> row})> cameLate({
+    required int fromMs,
+    required int beforeMs,
+    required Iterable<String> types,
+    String afterId = '',
+    int writtenSinceMs = 0,
+    int limit = 25,
+  }) {
+    final db = _db;
+    final kinds = {...types}.intersection(lateKinds);
+    if (db == null || kinds.isEmpty || limit < 1) return const [];
+    final out = <({int at, String id, Map<String, dynamic> row})>[];
+    final row = db.prepare('${_rowCols}WHERE id = ?');
+    try {
+      var at = fromMs, id = afterId;
+      // To the end of the list if it must be ([lateKept] bounds it): an
+      // answer cut short here would leave the rest untold.
+      while (out.length < limit) {
+        final lines = db.select(
+            'SELECT id,type,at,pts FROM late INDEXED BY idx_late_at '
+            'WHERE at >= ? ORDER BY at, id LIMIT ?',
+            [at, 256]);
+        var moved = false;
+        for (final l in lines) {
+          final lAt = (l['at'] as num).toInt(), lId = '${l['id']}';
+          if (lAt == at && id.isNotEmpty && lId.compareTo(id) <= 0) continue;
+          at = lAt;
+          id = lId;
+          moved = true;
+          final pts = (l['pts'] as num).toInt();
+          if (pts >= beforeMs || pts < writtenSinceMs) continue;
+          if (!kinds.contains(l['type'])) continue;
+          // Gone since, or another packet under the same six characters.
+          final r = row.select([lId]).firstOrNull;
+          if (r == null || (r['pts'] as num).toInt() != pts) continue;
+          out.add((at: lAt, id: lId, row: _rowOf(r)));
+          if (out.length >= limit) break;
+        }
+        if (!moved || lines.length < 256) break;
+      }
+    } finally {
+      row.dispose();
+    }
+    return out;
+  }
+
   /// Bumped by every [init] and [close]: a reply from the thread of a store
   /// that has since been closed is not applied to the next one.
   int _gen = 0;
@@ -426,6 +499,8 @@ class XprsArchive {
         _fillHeardBy(db);
         _heardBy = true;
       }
+      db.execute(_lateSql);
+      db.execute(_lateIndexSql);
       db.execute(_roomOfSql);
       _roomList = storeExists(
           db, "SELECT 1 FROM zx_schema WHERE name = 'idx_room_of'");
@@ -903,6 +978,7 @@ class XprsArchive {
           'INSERT OR IGNORE INTO withdrawn(id,fromc,ts) VALUES(?,?,?)');
       final hears = db.prepare(_heardBySet);
       final rooms = db.prepare(_roomOfSet);
+      final late_ = db.prepare(_lateSet);
       // Where the rows' time goes, kept only while a slice is being timed:
       // the check of the signature, the withdrawn lookups, the row itself,
       // and the one row that cost the most (its type, never its words).
@@ -1018,6 +1094,11 @@ class XprsArchive {
               kXprsTalk.contains(p.type)) {
             rooms.execute([id, _roomOf(p), p.type, pts]);
           }
+          if (res['heard'] == 1 &&
+              e.nowMs - pts > lateAfter.inMilliseconds &&
+              lateKinds.contains(p.type)) {
+            late_.execute([id, p.type, e.nowMs, pts]);
+          }
           if (_isWriter) {
             _notes
               ..add(p.type)
@@ -1066,6 +1147,7 @@ class XprsArchive {
         tomb.dispose();
         hears.dispose();
         rooms.dispose();
+        late_.dispose();
         oldTier.dispose();
         sameId.dispose();
       }
@@ -2398,6 +2480,8 @@ class XprsArchive {
         db.execute(
             'DELETE FROM mailbox_decl WHERE until IS NOT NULL AND until < ?',
             [now]);
+        db.execute('DELETE FROM late WHERE at < ?',
+            [now - lateKept.inMilliseconds]);
         // A year is far longer than any copy is held or replayed.
         db.execute('DELETE FROM withdrawn WHERE ts < ?',
             [now - 365 * 86400000]);

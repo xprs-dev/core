@@ -2471,3 +2471,11 @@ archive replays other people's packets unchanged.
 - `RnsTransportClient.attach(port)`: another isolate sends, asks for paths and
   registers interfaces at the same transport engine without passing main.
 - `RnsCrypto.fullHashOf([a, b])`: SHA-256 over parts, nothing joined.
+
+## What came late (2026-12-28)
+
+- `XprsArchive.cameLate(fromMs:, beforeMs:, types:)`: the packets written
+  before a moment that reached this station after it, in the order they came
+  (table `late`, filled at the flush). For anything that asks "what is new
+  since my last look": a `since:` by the date of writing never names them.
+  `XprsHistoryServer` adds them to a history answer (XPRS.md 11.2.1).

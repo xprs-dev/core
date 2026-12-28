@@ -189,8 +189,102 @@ class XprsHistoryServer {
   /// page beside its ordinary page (12.9.9).
   static const int kCoHeldFirstPage = 48;
 
+  /// Records added to an answer because they came after the asker's last
+  /// ask although written before it (11.2.1, [_cameLate]).
+  int lateServed = 0;
+
+  /// At most this many of them ride one answer; the rest ride the next ones.
+  static const int kLateFirstPage = 24;
+
+  /// Older than this they are history, which is asked for on purpose.
+  static const Duration lateReach = Duration(days: 30);
+
+  /// Taken off the asker's `since:` when it is read as a moment here: two
+  /// clocks, and the seconds before a row that came is written down.
+  static const Duration _lateSlack = Duration(minutes: 1);
+
+  /// Where the last answer to an asker stopped when more had come late than
+  /// it could carry. Bounded; lost with a restart.
+  final Map<String, ({int at, String id})> _lateOwed = {};
+  static const int _lateOwedMax = 512;
+
+  /// The bearers whose airtime everybody in range shares: asked over one of
+  /// these, an answer keeps to the window by the date of writing.
+  static const Set<String> _slowBearers = {
+    'ble', 'ble5', 'lora', 'espnow', 'halow', 'vhf', 'uhf', 'hf', 'cb', 'pmr',
+    'custody',
+  };
+
+  /// What came in after [sinceMs] although it was written before it: words
+  /// left with this station hours after they were said. An asker's `since:`
+  /// is when it last asked, so by the date of writing it was never told of
+  /// them. Only for the conversation ask itself; an ask with an `until:` is
+  /// a window by the date of writing and gets that and nothing else, which
+  /// is also how a station short of bandwidth asks.
+  List<Map<String, dynamic>> _cameLate(XprsPacket p,
+      {required String from,
+      required String bearer,
+      required int? sinceMs,
+      required int now,
+      required List<String> kinds,
+      required bool ownOnly,
+      required Set<String> shared}) {
+    if (sinceMs == null ||
+        p.has('until') ||
+        _slowBearers.contains(bearer.trim().toLowerCase())) {
+      return const [];
+    }
+    final key = '$from|${kinds.join(',')}';
+    final owed = _lateOwed[key];
+    var at = sinceMs - _lateSlack.inMilliseconds, id = '';
+    if (owed != null && owed.at < at) (:at, :id) = owed;
+    final out = <Map<String, dynamic>>[];
+    var full = false;
+    const step = 32;
+    var more = true;
+    while (more && !full) {
+      final some = XprsArchive.instance.cameLate(
+          fromMs: at,
+          afterId: id,
+          beforeMs: sinceMs,
+          writtenSinceMs: now - lateReach.inMilliseconds,
+          types: ownOnly ? kinds.where(roomTalk.contains) : kinds,
+          limit: step);
+      more = some.length == step;
+      for (final l in some) {
+        if (out.length >= kLateFirstPage) {
+          full = true;
+          break;
+        }
+        (at, id) = (l.at, l.id);
+        final to = '${l.row['to'] ?? ''}'.toUpperCase();
+        final by = '${l.row['from'] ?? ''}'.toUpperCase();
+        // Said to everybody, to the asker, or by or to somebody both hold
+        // for. Anybody else's mail is nobody's here (12.1).
+        if (to.isNotEmpty &&
+            (ownOnly || to != from) &&
+            !shared.contains(to) &&
+            !shared.contains(by)) {
+          continue;
+        }
+        // Its scope keeps it off this lane (9.11): left out here, or an answer
+        // of nothing else would be a 403 and the asker's window never close.
+        if (_admitted(l.row, bearer)) out.add(l.row);
+      }
+    }
+    _lateOwed.remove(key);
+    if (full) {
+      if (_lateOwed.length >= _lateOwedMax) {
+        _lateOwed.remove(_lateOwed.keys.first);
+      }
+      _lateOwed[key] = (at: at, id: id);
+    }
+    return out;
+  }
+
   Map<String, dynamic> statusJson() => {
         'coHeldServed': coHeldServed,
+        'lateServed': lateServed,
         'notHolderWithheld': notHolderWithheld,
         'partners': XprsArchive.instance.partners(max: 8),
         // Who answers as the archiver: the device's X3 where the install has
@@ -1223,8 +1317,17 @@ class XprsHistoryServer {
     // dropped from their newest one, gets nothing of it. Each row still
     // verifies on its author's key and passes the asker's own admission.
     var coHeld = const <Map<String, dynamic>>[];
-    if (!servingRoom && onlyBase.isEmpty) {
+    var late_ = const <Map<String, dynamic>>[];
+    if (!servingRoom && onlyBase.isEmpty && mailbox.isEmpty) {
       final shared = archive.sharedWith(from, nowMs: now);
+      late_ = _cameLate(p,
+          from: from,
+          bearer: bearer,
+          sinceMs: sinceMs,
+          now: now,
+          kinds: kinds,
+          ownOnly: ownOnly,
+          shared: shared);
       if (shared.isNotEmpty) {
         coHeld = archive.query(
             sinceMs: sinceMs,
@@ -1378,6 +1481,16 @@ class XprsHistoryServer {
         }
       }
       coHeldServed += covered.where((r) => ids.contains(r['id'])).length;
+    }
+    // Beside the page, like the shared people's: the cursor is the page's.
+    if (late_.isNotEmpty) {
+      final have = {for (final r in covered) r['id']};
+      for (final r in late_) {
+        if (have.add(r['id'])) {
+          covered.add(r);
+          lateServed++;
+        }
+      }
     }
     if (beside) {
       final fixes = archive.correctionsIn(onlyBase);
@@ -2119,6 +2232,8 @@ class XprsHistoryServer {
   void reset() {
     _answeredIds.clear();
     _open206.clear();
+    _lateOwed.clear();
+    lateServed = 0;
     _asksBy.clear();
     _asksNearBy.clear();
     _asksGlobal.clear();

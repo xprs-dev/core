@@ -759,6 +759,14 @@ class PreferencesService {
   set xprsCatchupRoomsAsked(bool v) =>
       _prefs.setBool('xprs.catchupRoomsAsked', v);
 
+  /// Ask archives only for what was WRITTEN since the last ask, not also for
+  /// what reached them late (XPRS.md 11.2.1): for a station whose link cannot
+  /// take every message. Off unless its operator says so.
+  bool get xprsCatchupWrittenOnly =>
+      _prefs.getBool('xprs.catchupWrittenOnly') ?? false;
+  set xprsCatchupWrittenOnly(bool v) =>
+      _prefs.setBool('xprs.catchupWrittenOnly', v);
+
   /// Per-station catch-up marks: base callsign -> epoch seconds of the end of
   /// the last window that station answered for.
   ///
