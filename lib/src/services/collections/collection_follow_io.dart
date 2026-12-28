@@ -412,6 +412,11 @@ class XprsCollectionFollows {
         ..invite = invite
         ..private = true
         ..unsure = false;
+      // Whom this device had for its holder before did not let anybody in.
+      if (holder.isEmpty) {
+        f.holder = '';
+        f.alt.clear();
+      }
     }
     if (private) f.private = true;
     // A follow already settled stays settled; a new one from a reference

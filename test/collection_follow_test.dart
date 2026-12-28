@@ -475,6 +475,15 @@ void main() {
     expect(f.holder, 'X3HOLD');
     expect(f.invite, '', reason: 'let in: the secret is not needed any more');
     expect({for (final q in aired) q['d']}, {'X3ARCH'}, reason: 'no holder asked in the open');
+
+    // Invited again, with a station that is none for its holder: found anew.
+    f.holder = 'X3NONE';
+    doors.clear();
+    await fol.follow('X6DEAR', '', invite: 'zZ3-_xYz0123456789');
+    for (var i = 0; i < 60 && f.invite.isNotEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect((f.holder, doors.contains('X3NONE')), ('X3HOLD', false));
   });
 
   test('where is it: asked again the moment the archive can be reached', () async {
