@@ -26,6 +26,7 @@ import '../../platform/core_host.dart';
 import '../../platform/off_thread.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto, NostrKeyGenerator, PieceOrder;
 import '../people/xprs_people.dart';
+import '../reticulum/rns_service.dart';
 import '../xprs/xprs_groups.dart';
 
 import '../../profile/profile_service.dart';
@@ -430,6 +431,7 @@ class XprsCollectionShelf {
     ];
     XprsFileServer.instance.addResolver(_heldByRef);
     XprsServedCollection.byRef = _byRef;
+    RnsService.instance.sharedOnPurpose = (sha) => _byRef(sha) != null;
     XprsServedCollection.isPrivate = isPrivate;
     XprsServedCollection.working = (p) => _jobs.containsKey(File(p).absolute.path);
     follows
@@ -562,6 +564,7 @@ class XprsCollectionShelf {
     XprsFileServer.instance.memberFile = null;
     XprsHistoryServer.instance.memberCollectionHistory = null;
     XprsServedCollection.byRef = null;
+    RnsService.instance.sharedOnPurpose = null;
     await XprsServedCollection.stopAllForTest();
     try {
       _index?.dispose();

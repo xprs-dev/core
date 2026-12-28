@@ -542,6 +542,16 @@ class XprsCollectionFollows {
     if (f.root == null) _whereLater(f);
     final arch = archivers().map((a) => a.trim()).where((a) => a.isNotEmpty).toList();
     if (f.admin == null) {
+      // Heard on some lane before: the callsign is made from the key, so a
+      // known one proves itself. The signed packet, for whoever asks this
+      // device later, still comes.
+      final known = RnsService.instance.pubkeyForCallsign(f.id);
+      if (known != null && known.length == 64 && collectionCallsignOf(known) == f.id) {
+        f.admin = known;
+        unawaited((learnKey ?? _learnKey)(f.id, arch.isEmpty ? '' : arch.first));
+      }
+    }
+    if (f.admin == null) {
       // Its `t:identity`, from an archive: the X6 follows from the key, so
       // it proves itself ([_onIdentity]).
       // It may also come with the answer that named the holder, sooner.
@@ -570,6 +580,7 @@ class XprsCollectionFollows {
 
   /// Fetches the key of torrent [x6] (a test replaces it).
   Future<void> Function(String x6, String from)? learnKey;
+
   /// Those waiting for the key of a torrent, by its X6.
   final Map<String, Completer<void>> _keyCame = {};
 

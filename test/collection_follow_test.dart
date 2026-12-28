@@ -14,6 +14,7 @@ import 'package:xprs_core/src/profile/device_identity.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart';
+import 'package:xprs_core/src/services/reticulum/rns_service.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
 import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
@@ -458,5 +459,39 @@ void main() {
     expect(aired.last, contains('only:X6WHER'));
     await pumpEventQueue();
     expect(aired, hasLength(2), reason: 'reached: not a third time');
+  });
+
+  test('a key heard before is used at once, nobody is asked first', () async {
+    final hex = HEX.encode(XprsCrypto.publicKeyXOnly(BigInt.from(77777)));
+    final id = collectionCallsignOf(hex);
+    RnsService.instance.recordCallsignPubkey(id, hex);
+    final fol = XprsCollectionFollows.instance;
+    final was = (fol.self, fol.archivers);
+    final read = <String>[];
+    fol
+      ..self = (() => 'X1FOLW')
+      ..archivers = (() => ['X3ARCH'])
+      ..catalogPath = ((id) => '${dir.path}/copy-$id.zx')
+      ..learnKey = ((x6, from) => Completer<void>().future) // never answers
+      ..reachHolder = ((h, by) async {})
+      ..sendOverride = ((_) async {})
+      ..rangeOverride = (h, ref, off, len) async {
+        read.add('$h $ref');
+        return null;
+      };
+    addTearDown(() => fol
+      ..self = was.$1
+      ..archivers = was.$2
+      ..catalogPath = null
+      ..learnKey = null
+      ..reachHolder = null
+      ..sendOverride = null
+      ..rangeOverride = null);
+    await fol.start(path: '${dir.path}/follows.json');
+    await fol.follow(id, 'X3HOLD');
+    for (var i = 0; i < 40 && read.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(read.first, startsWith('X3HOLD '));
   });
 }

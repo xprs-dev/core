@@ -3431,6 +3431,12 @@ class RnsService {
 
     // A station's second name on an address it shares with its person (a
     // phone's X3, the archiver): no announce names it, its signed `lx:` does.
+    final phone = _wappStation[want];
+    if (phone != null &&
+        (_observed[phone.hexHash]?.services.contains('lxmf') ?? false)) {
+      _wappStation.remove(want); // its message announce came second
+      _writesByLxmf(want, phone);
+    }
     final alias = _lxmfAlias[want];
     if (alias != null) return alias;
 
@@ -5263,6 +5269,8 @@ class RnsService {
               // their data back to them is the whole reason we kept it. Everyone
               // else shares one budget, and on cellular that budget is zero.
               q.trustOf = _requesterTrust;
+              q.onPurpose = (sha) =>
+                  sharedOnPurpose?.call(HEX.encode(sha)) ?? false;
               q.strangerDailyBudgetBytes = p.capacity == kCapCellular
                   ? 0
                   : (PreferencesService.instanceSync?.strangerServeMb ?? 512) *
@@ -6413,7 +6421,7 @@ class RnsService {
 
   void _bindStation(String call, RnsIdentity id) {
     final n = _observed[id.hexHash];
-    if (n != null && n.services.contains('lxmf')) return;
+    if (n != null && n.services.contains('lxmf')) return _writesByLxmf(call, id);
     final had = _wappStation.remove(call);
     if (_wappStation.length >= _wappStationMax) {
       _wappStation.remove(_wappStation.keys.first);
@@ -6423,6 +6431,15 @@ class RnsService {
       LogService.instance.add('RNS: $call is a station on the xprs/wapp lane '
           '(identity ${id.hexHash.substring(0, 8)})');
     }
+  }
+
+  /// [call] is a device with messages of its own (a phone, a desktop): it is
+  /// written to there, at the address its key gives. Known only as "not a
+  /// board", an answer to what a phone asked as its device went nowhere: the
+  /// list of a torrent was sent and refused in the same moment (2026-12-28).
+  void _writesByLxmf(String call, RnsIdentity id) {
+    if (!_isStationCall(call) || _lxmfAlias.containsKey(call)) return;
+    _noteLxmfAlias(call, _hex(RnsDestination.hash(id, kLxmfApp, kLxmfDeliveryAspects)));
   }
 
   /// Whether [p], carried by [id]'s xprs/wapp announce, is the station
@@ -6474,6 +6491,7 @@ class RnsService {
     // Its wapp announce can beat its LXMF one: a phone is not a station.
     if (_observed[id.hexHash]?.services.contains('lxmf') ?? false) {
       _wappStation.remove(call);
+      _writesByLxmf(call, id);
       return false;
     }
     if (wire.length > kRnsEncryptedMdu) return false;
@@ -8152,6 +8170,11 @@ class RnsService {
     final bytes = await MediaDiskCache.instance.fetch(url, maxBytes: maxBytes);
     return (bytes: bytes, source: bytes == null ? 'none' : 'internet');
   }
+
+  /// Is the file with this hash (hex) one of a torrent made on this device
+  /// (the shelf says)? Then it is given to whoever asks, not from the budget
+  /// for strangers.
+  bool Function(String shaHex)? sharedOnPurpose;
 
   /// The serving budget / anti-abuse guard (null until the node has started).
   ServeQuota? get serveQuota => _files?.serveQuota;
