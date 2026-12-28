@@ -96,6 +96,40 @@ class TorrentTracker {
     ]);
   }
 
+  /// Whether [archive] knows of [ref] (the ref of a file or of a torrent's
+  /// list): it has it, names a holder, or says how large it is. Null when it
+  /// did not answer.
+  Future<bool?> known(String archive, String ref) async {
+    if (!_listening) {
+      _listening = true;
+      XprsIngest.resultListeners.add(_onResult);
+    }
+    final me = self().split('-').first.toUpperCase();
+    if (me.isEmpty) return null;
+    final ask = XprsPacket.of({
+      't': 'request',
+      'f': me,
+      'd': archive.split('-').first.trim().toUpperCase(),
+      'ts': xprsNowTs(),
+      'q': 'have',
+      'file': ref,
+    });
+    final id = xprsIdentifier(ask);
+    final done = Completer<bool?>();
+    _waiting[id] = (p) {
+      if (done.isCompleted) return;
+      done.complete(p['s'] == 'have' ||
+          (int.tryParse(p['size'] ?? '') ?? 0) > 0 ||
+          xprsTryCallsigns(p['m']).isNotEmpty);
+    };
+    await send(ask.encode());
+    try {
+      return await done.future.timeout(within, onTimeout: () => null);
+    } finally {
+      _waiting.remove(id);
+    }
+  }
+
   void _onResult(XprsPacket p) => _waiting[p['r'] ?? '']?.call(p);
 
   /// [call]'s Reticulum identity: held, or stated by it and handed over by

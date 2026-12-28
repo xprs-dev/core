@@ -37,6 +37,7 @@ import '../xprs/xprs_vocab.dart' show xprsNowTs;
 import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_history_server.dart';
 import 'collection.dart';
+import 'torrent_tracker.dart';
 import 'collection_stats_io.dart';
 import '../../platform/off_thread.dart';
 import '../../profile/device_identity.dart';
@@ -376,7 +377,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
       try {
         if (state != null) {
           await state.parent.create(recursive: true);
-          await state.writeAsString(jsonEncode(done));
+          await _writeWhole(state, jsonEncode(done));
         }
       } catch (_) {}
       LogService.instance.add('collection $c6: its holder declared to the archivers');
@@ -393,14 +394,122 @@ class XprsServedCollection implements AsyncRangedFileSource {
     final pub = XprsPublisher.instance;
     final keyFirst = dev.ready ? _deviceWires() : const <String>[];
     pub.depositArchivers([...keyFirst, ...declared, wire], what: 'collection');
-    done[myId] = {'g': generation, 'at': nowMs};
+    done[myId] = {'g': generation, 'at': nowMs, 'ok': false};
     try {
       if (state != null) {
         await state.parent.create(recursive: true);
-        await state.writeAsString(jsonEncode(done));
+        await _writeWhole(state, jsonEncode(done));
       }
     } catch (_) {}
     LogService.instance.add('collection ${about.name}: announced version $generation');
+    _owed.add(myId);
+    _confirmSoon();
+  }
+
+  // ── Did it arrive? ───────────────────────────────────────────────────────
+  //
+  // An announcement is a copy nobody acknowledges. One said while the hub was
+  // away was written down as said and came again after a day: a folder shared
+  // at that moment could be found by nobody (2026-12-28). So the archives are
+  // asked whether they know it, and it is said again until one does.
+
+  /// Announced, and no archive has confirmed it yet, by id.
+  static final Set<String> _owed = {};
+
+  /// How long after an announcement it is asked for, then again after each
+  /// that did not help; the last one repeats while any is owed.
+  static List<Duration> confirmAfter = const [
+    Duration(seconds: 15),
+    Duration(minutes: 1),
+    Duration(minutes: 5),
+    Duration(minutes: 30),
+    Duration(hours: 2),
+  ];
+  static int _confirmTry = 0;
+  static Timer? _confirmTimer;
+  static bool _confirming = false;
+
+  static void _confirmSoon({bool fromStart = false}) {
+    if (fromStart) _confirmTry = 0;
+    if (_owed.isEmpty || _confirming) return;
+    if (fromStart) _confirmTimer?.cancel();
+    if (!fromStart && (_confirmTimer?.isActive ?? false)) return;
+    final n = _confirmTry < confirmAfter.length ? _confirmTry : confirmAfter.length - 1;
+    _confirmTimer = Timer(confirmAfter[n], () => unawaited(confirmOwed()));
+  }
+
+  /// Asks the archives of this device about everything [_owed], one after
+  /// another, and says again what none of them knows.
+  static Future<void> confirmOwed() async {
+    if (_confirming) return;
+    _confirming = true;
+    _confirmTry++;
+    try {
+      for (final id in _owed.toList()) {
+        final c = _byId[id];
+        if (c == null || c._stopped || c.private) {
+          _owed.remove(id);
+          continue;
+        }
+        final to = PreferencesService.instanceSync?.xprsArchivers ?? const <String>[];
+        var known = false;
+        for (final a in to) {
+          if (DeviceIdentity.instance.isDevice(a)) continue;
+          if (await TorrentTracker.instance.known(a, id) == true) {
+            known = true;
+            break;
+          }
+        }
+        if (known) {
+          _owed.remove(id);
+          await _noteConfirmed(id);
+          LogService.instance.add('collection ${c._about?.name ?? id}: an archive knows it');
+        } else if (to.isNotEmpty) {
+          _said.remove(id);
+          await c._announce(id, await File(c.path).length(), force: true);
+        }
+      }
+    } catch (e) {
+      LogService.instance.add('collections: not confirmed: $e');
+    } finally {
+      _confirming = false;
+      _confirmSoon();
+    }
+  }
+
+  /// [text] in [f], the old one or the new one at any moment.
+  static Future<void> _writeWhole(File f, String text) async {
+    final t = File('${f.path}.new');
+    await t.writeAsString(text, flush: true);
+    await t.rename(f.path);
+  }
+
+  static Future<void> _noteConfirmed(String id) {
+    final turn = _stateTurn.then((_) async {
+      final d = stateDir;
+      if (d == null) return;
+      final f = File('$d/collections-announced.json');
+      try {
+        final all = Map<String, dynamic>.from(jsonDecode(await f.readAsString()) as Map);
+        if (all[id] is Map) all[id] = {...all[id] as Map, 'ok': true};
+        await _writeWhole(f, jsonEncode(all));
+      } catch (_) {}
+    });
+    return _stateTurn = turn.catchError((_) {});
+  }
+
+  /// What an earlier run announced and never saw confirmed is owed still.
+  static Future<void> _readOwed() async {
+    final d = stateDir;
+    if (d == null) return;
+    try {
+      final all = jsonDecode(await File('$d/collections-announced.json').readAsString()) as Map;
+      for (final id in _byId.keys) {
+        final was = all[id];
+        if (was is! Map || was['ok'] != true) _owed.add(id);
+      }
+    } catch (_) {}
+    _confirmSoon();
   }
 
   /// The host's start of every collection it serves ([startAll]): a
@@ -420,7 +529,10 @@ class XprsServedCollection implements AsyncRangedFileSource {
     _archiversSub ??= MeshService.instance.archiversChanged
         .listen((_) => unawaited(reconfirmAll(force: true)));
     _learnedSub ??= RnsService.instance.peerLearned.listen(tellWhenReachable);
-    _upSub ??= RnsService.instance.uplinkUps.listen((_) => _tellArchivers());
+    _upSub ??= RnsService.instance.uplinkUps.listen((_) {
+      _tellArchivers();
+      _confirmSoon(fromStart: true); // the way may be open again
+    });
     _relaySub ??= RnsService.instance.relayPeerFound.listen((_) => _tellArchivers());
     _lease ??= Timer.periodic(reconfirmLook, (_) => unawaited(reconfirmAll()));
     final run = () async {
@@ -436,6 +548,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
       }
       // Each archiver hears them once this run, when there is a path to it.
       _tellArchivers();
+      unawaited(_readOwed());
       return out;
     }();
     final before = _startingAll;

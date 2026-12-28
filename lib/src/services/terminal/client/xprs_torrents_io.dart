@@ -272,17 +272,19 @@ class XprsTorrents {
     void look() {
       final have = files.fold(0, (n, f) => n + f.have);
       final speed = files.fold(0, (n, f) => n + f.speed);
-      final from = {
+      final open = {
         for (final f in files)
           for (final s in f.sources)
-            if (s.connected) s.identity.hexHash
-      }.length;
+            if (s.connected) s.identity.hexHash: s.direct
+      };
+      final from = open.length;
+      final direct = open.values.where((d) => d).length;
       for (final f in files) {
         if (f.state == TorrentState.done && told.add(f.shaHex)) _say(f.file);
       }
       final left = speed > 0 && from > 0 ? Duration(seconds: (all - have) ~/ speed) : null;
       _busy('${all == 0 ? 100 : have * 100 ~/ all}%  ${_size(have)} of ${_size(all)}'
-          '${from == 0 ? '  finding sources' : '  ${_size(speed)}/s  from $from'}'
+          '${from == 0 ? '  finding sources' : '  ${_size(speed)}/s  from $from${direct == 0 ? '' : ' ($direct direct)'}'}'
           '${left == null ? '' : '  ${left.inHours > 0 ? '${left.inHours} h ' : ''}${left.inMinutes % 60} min ${left.inSeconds % 60} s left'}');
     }
 
@@ -309,11 +311,31 @@ class XprsTorrents {
       return 130;
     }
     if (bad.isNotEmpty) return 1;
+    _sources(files);
     if (w.keep && !_enough.isCompleted) {
       _say('All here. Shared on until Ctrl+C.');
       await _enough.future;
     }
     return 0;
+  }
+
+  /// Who gave how much, and over which way.
+  void _sources(List<TorrentDownload> files) {
+    final by = <String, (int, int)>{};
+    for (final f in files) {
+      for (final s in f.sources) {
+        if (s.bytes == 0) continue;
+        final who = f.callOf[s.identity.hexHash] ??
+            s.identity.hexHash.substring(0, 8);
+        final (b, d) = by[who] ?? (0, 0);
+        by[who] = (b + s.bytes, d + s.directBytes);
+      }
+    }
+    for (final e in by.entries) {
+      final (b, d) = e.value;
+      _say('  from ${e.key}: ${_size(b)}, '
+          '${d == 0 ? 'over a hub' : d == b ? 'directly' : '${_size(d)} of it directly'}');
+    }
   }
 
   // ── Sharing ──────────────────────────────────────────────────────────────

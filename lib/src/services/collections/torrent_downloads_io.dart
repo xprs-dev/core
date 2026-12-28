@@ -132,6 +132,8 @@ class TorrentDownload {
         if (speed > 0) 'speed': speed,
         if (sources.any((s) => s.connected))
           'from': sources.where((s) => s.connected).length,
+        if (sources.any((s) => s.connected && s.direct))
+          'direct': sources.where((s) => s.connected && s.direct).length,
       };
 
   /// For a screen or a remote reader.
@@ -146,6 +148,8 @@ class TorrentDownload {
               'tier': s.tier,
               'connected': s.connected,
               'bytes': s.bytes,
+              if (s.direct) 'direct': true,
+              if (s.directBytes > 0) 'directBytes': s.directBytes,
             }
         ],
       };

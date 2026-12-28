@@ -41,6 +41,8 @@ class _Peer implements SwarmPeer {
   @override
   bool dead = false;
   @override
+  bool get direct => false;
+  @override
   Future<Uint8List?> range(int o, int n) async {
     await Future<void>.delayed(Duration(milliseconds: s.msEach));
     if (!s.up) {
