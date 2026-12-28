@@ -685,13 +685,14 @@ class XprsMailbox {
           't': 'mailbox',
           'f': me,
           'ts': ts,
-          'hold': l.join(','),
+          ...xprsArchiveFields(l.join(',')),
           'since': since,
         }).encode()
     ];
   }
 
-  /// [holds] cut into `hold:` values that each fit one signed packet (9.12).
+  /// [holds] cut into lists that each fit one signed packet (9.12) with both
+  /// keys, `hold:` and `archive:` (xprs_archive_key.dart).
   /// A person names as many archives as they like: what does not fit goes in
   /// further declarations of the same `ts:`, which are read as one list
   /// (XprsArchive.holdersFor). The first carries the ones that come first.
@@ -702,7 +703,7 @@ class XprsMailbox {
     bool fits(List<String> l) =>
         XprsPacket.of({
           't': 'mailbox', 'f': self, 'ts': '2026-01-01_00:00:00',
-          'hold': l.join(','), 'since': since,
+          ...xprsArchiveFields(l.join(',')), 'since': since,
         }).byteLength + _signature <= XprsPacket.maxBytes;
     for (final h in holds) {
       if (at.isNotEmpty && !fits([...at, h])) {
@@ -729,7 +730,7 @@ class XprsMailbox {
       await publish!(w);
     }
     XprsMailboxCounters.declared++;
-    LogService.instance.add('Mailbox: declared ${[for (final w in wires) w.split("hold:").last].join(' ')} '
+    LogService.instance.add('Mailbox: declared ${[for (final w in wires) xprsArchivesCsv(XprsPacket.parse(w) ?? const XprsPacket([]))].join(' ')} '
         'as this station\'s mailbox (13.12)');
     return true;
   }

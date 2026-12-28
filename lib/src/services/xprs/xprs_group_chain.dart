@@ -60,11 +60,9 @@ bool xprsIsFounding(XprsPacket p) {
   }
 }
 
-/// The chosen archivers a group identity names in `hold:`, in order.
-List<String> xprsHoldOf(XprsPacket p) => [
-      for (final c in (p['hold'] ?? '').split(','))
-        if (c.trim().isNotEmpty) c.trim().toUpperCase()
-    ];
+/// The chosen archives a group identity names, in order: `archive:`, or
+/// `hold:` in a packet that has only that (xprs_archive_key.dart).
+List<String> xprsHoldOf(XprsPacket p) => xprsArchivesOf(p);
 
 /// A group's founding, as held.
 class XprsFounding {

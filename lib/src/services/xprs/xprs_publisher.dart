@@ -1961,7 +1961,7 @@ class XprsPublisher {
       for (final l in XprsMailbox.pieces(hold, self: me, since: since))
         xprsSign(
             XprsPacket.of({
-              't': 'mailbox', 'f': me, 'ts': ts, 'hold': l.join(','), 'since': since,
+              't': 'mailbox', 'f': me, 'ts': ts, ...xprsArchiveFields(l.join(',')), 'since': since,
             }),
             d).encode()
     ];

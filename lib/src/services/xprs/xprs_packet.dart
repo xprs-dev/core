@@ -16,6 +16,10 @@ library;
 
 import 'dart:convert';
 
+// Naming archives, `archive:` and `hold:`: with the packet, for every file
+// that reads or writes one.
+export 'xprs_archive_key.dart';
+
 /// One parsed XPRS packet.
 ///
 /// Fields keep their transmitted order, because the identifier (`xprs_id.dart`)

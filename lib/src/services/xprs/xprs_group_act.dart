@@ -59,11 +59,15 @@ class XprsGroupAct {
     final lx = (ownLx?.call() ?? '').trim().toLowerCase();
     // The founding must exist whatever the name: it carries as much of the
     // name as fits, and [identities] says the whole name after it (10.1).
-    return _signedFitting({
-      't': 'identity', 'f': g, 'ts': ts, 'k': npub,
-      'hold': h.isEmpty ? null : h.join(','),
-      'lx': lx.length == 32 ? lx : null,
-    }, xprsGroupName(nick), scalar, shorten: true);
+    // Both keys when the whole name still fits beside them; else `hold:`
+    // alone, the key every reader knows (xprs_archive_key.dart).
+    Map<String, String?> head(bool both) => {
+          't': 'identity', 'f': g, 'ts': ts, 'k': npub,
+          ...xprsArchiveFields(h.join(','), both: both),
+          'lx': lx.length == 32 ? lx : null,
+        };
+    return _signedFitting(head(true), xprsGroupName(nick), scalar) ??
+        _signedFitting(head(false), xprsGroupName(nick), scalar, shorten: true);
   }
 
   /// The later identities of the group, signed by its admin with their own
@@ -84,14 +88,19 @@ class XprsGroupAct {
     final n = xprsGroupName(nick);
     final h = _holdList(hold, g);
     final lx = (ownLx?.call() ?? '').trim().toLowerCase();
-    final head = <String, String?>{
-      't': 'identity', 'f': g, 'ts': xprsNowTs(nowMs), 'k': npub,
-      'hold': h.isEmpty ? null : h.join(','),
-      'lx': lx.length == 32 ? lx : null,
-    };
-    final whole = _signedFitting(head, n, scalar);
+    final ts = xprsNowTs(nowMs);
+    Map<String, String?> head(bool both) => {
+          't': 'identity', 'f': g, 'ts': ts, 'k': npub,
+          ...xprsArchiveFields(h.join(','), both: both),
+          'lx': lx.length == 32 ? lx : null,
+        };
+    // Both keys where they fit, `hold:` alone where they do not
+    // (xprs_archive_key.dart): with the name first, then without it.
+    final whole =
+        _signedFitting(head(true), n, scalar) ?? _signedFitting(head(false), n, scalar);
     if (whole != null) return [whole];
-    final bare = _signedFitting(head, '', scalar);
+    final bare =
+        _signedFitting(head(true), '', scalar) ?? _signedFitting(head(false), '', scalar);
     final name = named(group: g, npub: npub, scalar: scalar, nick: n, nowMs: nowMs);
     return [?bare, ?name];
   }

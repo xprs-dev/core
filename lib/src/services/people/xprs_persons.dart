@@ -206,7 +206,7 @@ class XprsPerson {
   /// somebody whose identity was made here and has none yet.
   Future<bool> keepAt(String archive) async {
     final p = xprsSign(
-        XprsPacket.of({'t': 'mailbox', 'f': call, 'ts': xprsNowTs(), 'hold': archive}),
+        XprsPacket.of({'t': 'mailbox', 'f': call, 'ts': xprsNowTs(), ...xprsArchiveFields(archive)}),
         key);
     return p.fits && await _air([p.encode()]);
   }

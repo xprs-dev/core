@@ -2805,7 +2805,7 @@ class WebChatApi {
       if (!call.startsWith('X5') || !_callRe.hasMatch(call) || !_keptKinds.contains(kind)) continue;
       // Founded by the station that hands it over, by the room's own word.
       if (id == null || _base(id['f'] ?? '') != call ||
-          !(id['hold'] ?? '').split(',').map(_base).contains(owner)) {
+          !xprsArchivesCsv(id).split(',').map(_base).contains(owner)) {
         continue;
       }
       final have = rooms[call];

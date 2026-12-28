@@ -2813,7 +2813,10 @@ class XprsArchive {
     final parts = [
       for (final r in rows)
         if (r['ts'] == rows.first['ts'] && r['until'] == rows.first['until'])
-          XprsPacket.parse(r['wire'] as String)?['hold'] ?? ''
+          switch (XprsPacket.parse(r['wire'] as String)) {
+            final p? => xprsArchivesCsv(p),
+            _ => '',
+          }
     ]..sort((a, b) => b.length.compareTo(a.length));
     return {
       for (final h in parts)
@@ -3025,7 +3028,7 @@ class XprsArchive {
   /// name it answers to (the person, or the device's X3: DeviceIdentity),
   /// or -1.
   int _holdPos(XprsPacket p) {
-    final hold = (p['hold'] ?? '')
+    final hold = xprsArchivesCsv(p)
         .split(',')
         .map(_base)
         .where((c) => c.isNotEmpty)
