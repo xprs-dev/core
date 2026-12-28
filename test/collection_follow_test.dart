@@ -426,10 +426,29 @@ void main() {
     expect(open.private, isFalse);
     expect(open.unsure, isFalse);
     expect(aired.single, contains('only:X6OPEN'));
+
+    // Or it is private, and the owner has yet to say yes: a message to this
+    // person is reason to knock again, and then it opens.
+    expect(open.check, 'closed');
+    await fol.unfollow(open.key);
+    await fol.unfollow(f.key);
+    final late = await fol.follow(id, 'X1OWNR', unsure: true);
+    await settle(() => late.check == 'closed');
+    expect(late.private, isFalse);
+    letIn = true;
+    final before = asked.length;
+    XprsIngest.heardListeners.toList().forEach((l) => l(XprsPacket.of(
+        {'t': 'message', 'f': 'X1OWNR', 'd': 'X5CLUB', 'ts': xprsNowTs(), 'm': 'hi'})));
+    expect(asked, hasLength(before), reason: 'a group talking is no answer');
+    late.askedMs -= 5000;
+    XprsIngest.heardListeners.toList().forEach((l) => l(XprsPacket.of(
+        {'t': 'message', 'f': 'X1OWNR', 'd': 'X1FOLW', 'ts': xprsNowTs(), 'x': 'sealed'})));
+    await settle(() => late.check == 'ok');
+    expect((late.private, late.check, late.name), (true, 'ok', 'Diary'));
     fol.doorHistoryOverride = null;
   }, timeout: const Timeout(Duration(minutes: 2)));
 
-  test('an invitation: who holds it is found, and only its door is asked, '
+  test('a private one whose holder is not known: found, and only its door is asked, '
       'one holder after another', () async {
     final fol = XprsCollectionFollows.instance;
     final was = (fol.self, fol.archivers, fol.reachable, fol.reachHolder);
@@ -466,24 +485,14 @@ void main() {
         }));
       });
     await fol.start(path: '${dir.path}/follows.json');
-    final f = await fol.follow('X6DEAR', '', invite: 'aB3-_xYz0123456789');
-    for (var i = 0; i < 60 && f.invite.isNotEmpty; i++) {
+    final f = await fol.follow('X6DEAR', '', private: true);
+    for (var i = 0; i < 60 && !doors.contains('X3HOLD'); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     expect(f.private, isTrue);
     expect(doors, containsAllInOrder(['X3AWAY', 'X3HOLD']));
     expect(f.holder, 'X3HOLD');
-    expect(f.invite, '', reason: 'let in: the secret is not needed any more');
     expect({for (final q in aired) q['d']}, {'X3ARCH'}, reason: 'no holder asked in the open');
-
-    // Invited again, with a station that is none for its holder: found anew.
-    f.holder = 'X3NONE';
-    doors.clear();
-    await fol.follow('X6DEAR', '', invite: 'zZ3-_xYz0123456789');
-    for (var i = 0; i < 60 && f.invite.isNotEmpty; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-    expect((f.holder, doors.contains('X3NONE')), ('X3HOLD', false));
   });
 
   test('where is it: asked again the moment the archive can be reached', () async {

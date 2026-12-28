@@ -187,13 +187,15 @@ class CollectionFollow {
   /// answer settles it (let in: private; refused: asked on the open lanes).
   bool unsure;
 
+  /// The holder's door did not let this person in, and nobody gave it openly
+  /// either: a private one, whose owner now sees who asked. Knocked at again
+  /// with every ask, and when a message comes: that is how an owner says yes.
+  bool refused = false;
+  bool get knocking => refused && root == null && version == 0;
+
   /// The address carried the whole key ([admin] is that one): nothing any station
   /// says changes whose torrent this is.
   bool pinned;
-
-  /// The secret of the invitation it is followed with, until the holder has
-  /// let this person in.
-  String invite = '';
 
   /// Another key (hex) that signs as this X6. Followed by its short name
   /// alone, whose torrent was meant cannot be known then: said to the person.
@@ -224,8 +226,8 @@ class CollectionFollow {
         if (indexOnly) 'index': true,
         if (private) 'private': true,
         if (unsure) 'unsure': true,
+        if (knocking) 'refused': true,
         if (pinned) 'pinned': true,
-        if (invite.isNotEmpty) 'invite': invite,
         if (rival != null) 'rival': rival,
         'news': [for (final n in news) n.toJson()],
       };
@@ -259,7 +261,7 @@ class CollectionFollow {
         for (final n in (j['news'] as List? ?? const []))
           if (CollectionNews.fromJson(n) case final x?) x,
       ],
-    )..invite = '${j['invite'] ?? ''}';
+    )..refused = j['refused'] == true;
   }
 }
 
@@ -385,8 +387,7 @@ class XprsCollectionFollows {
       String name = '',
       bool private = false,
       bool unsure = false,
-      String key = '',
-      String invite = ''}) async {
+      String key = ''}) async {
     // The whole key was named: this one and no other goes by the X6 here.
     if (key.isNotEmpty) {
       if (torrentX6Of(key) != id) throw ArgumentError('$id is not of this key');
@@ -406,17 +407,6 @@ class XprsCollectionFollows {
         ..admin = key
         ..pinned = true;
       unawaited(_holdersByKey(f));
-    }
-    if (invite.isNotEmpty) {
-      f
-        ..invite = invite
-        ..private = true
-        ..unsure = false;
-      // Whom this device had for its holder before did not let anybody in.
-      if (holder.isEmpty) {
-        f.holder = '';
-        f.alt.clear();
-      }
     }
     if (private) f.private = true;
     // A follow already settled stays settled; a new one from a reference
@@ -571,8 +561,8 @@ class XprsCollectionFollows {
     final ts = _ts(now);
     if (f.holder.isEmpty) return _askWhere(f, me, ts, now);
     if (f.keepPath != null && !f.private && !f.unsure) unawaited(catalogNow(f));
-    if (f.private || f.unsure) {
-      final wasUnsure = f.unsure;
+    if (f.private || f.unsure || f.knocking) {
+      final wasUnsure = f.unsure || f.knocking;
       final door = await _askDoor(f, ts, now);
       // Settled private, or private all along: the door was the ask. Refused
       // (now open) or not reached while unsettled: the open lanes too.
@@ -804,23 +794,26 @@ class XprsCollectionFollows {
   /// open lanes' answer would be.
   Future<bool> _askDoor(CollectionFollow f, String ts, DateTime now) async {
     f.askedMs = now.millisecondsSinceEpoch;
-    final lines = doorHistoryOverride != null
-        ? await doorHistoryOverride!(f.holder, f.id, f.seen)
-        : await CollectionDoor.history(f.holder, f.id, f.seen, invite: f.invite);
+    final lines = await (doorHistoryOverride ?? CollectionDoor.history)(f.holder, f.id, f.seen);
     if (lines == null) {
       LogService.instance.add('collections: ${f.id} at ${f.holder}: door not reached');
       return false;
     }
-    if (lines.isEmpty && f.unsure) {
-      // Not a private torrent shared with this person: an open one, asked
-      // on the open lanes from now on.
-      f.unsure = false;
+    if (lines.isEmpty && (f.unsure || f.knocking)) {
+      // An open one, or a private one this person is not on the list of: the
+      // door says the same to both. Asked on the open lanes too.
+      if (!f.refused || f.check != 'closed') _changes.add(f);
+      f
+        ..unsure = false
+        ..refused = true
+        ..check = 'closed';
       unawaited(_save());
       return false;
     }
-    if (f.unsure) {
+    if (f.unsure || f.knocking) {
       f
         ..unsure = false
+        ..refused = false
         ..private = true;
       unawaited(_save());
     }
@@ -834,7 +827,6 @@ class XprsCollectionFollows {
       return true;
     }
     if (f.check == 'closed') f.check = null;
-    f.invite = ''; // let in: it is a member now
     final id = 'door:${f.key}:$ts';
     _pending[id] = _Ask(f.key, ts);
     for (final p in lines) {
@@ -885,8 +877,21 @@ class XprsCollectionFollows {
     }
   }
 
+  /// An owner who lets somebody in tells them so in a private message. What it
+  /// says is theirs to read; that one came is reason to knock again.
+  void _messageCame(XprsPacket p) {
+    if ((p['d'] ?? '').isEmpty || p['d']!.startsWith('X5')) return;
+    final cut = DateTime.now().millisecondsSinceEpoch - 2000;
+    for (final f in _follows.values.toList()) {
+      if ((f.knocking || (f.private && f.check == 'closed')) && f.askedMs < cut) {
+        unawaited(askNow(f.key));
+      }
+    }
+  }
+
   void _onHeard(XprsPacket p) {
     if (p.type == 'identity') return _onIdentity(p);
+    if (p.type == 'message') return _messageCame(p);
     if (p.type != 'file') return;
     final ask = _pending[p['r'] ?? ''];
     if (ask == null) return;

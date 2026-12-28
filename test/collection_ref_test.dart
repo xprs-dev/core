@@ -138,11 +138,6 @@ void main() {
       ]) {
         expect(parseTorrentRef(t)?.address, place.address, reason: t);
       }
-      // An invitation: the address and a secret, whose letters keep their case.
-      const secret = 'aB3-_xYz01234567890';
-      final inv = torrentInvitation(place.address, secret);
-      expect((parseTorrentRef(inv)?.address, torrentInviteOf(inv)), (place.address, secret));
-      expect(torrentInviteOf(place.address), '');
       final wrong = place.address.replaceRange(20, 21, place.address[20] == 'Q' ? 'P' : 'Q');
       expect(parseTorrentRef(wrong), isNull, reason: 'one letter mistyped');
       expect(parseTorrentRef('Z${place.address}'), isNull, reason: 'part of another word');

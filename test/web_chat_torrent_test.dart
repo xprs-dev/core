@@ -126,12 +126,11 @@ void main() {
     expect(asked, isEmpty);
   });
 
-  test('a private one is read by a member with a proven session, and an '
-      'invitation link\'s secret is handed on', () async {
+  test('a private one is read by a member with a proven session', () async {
     final calls = <String>[];
-    XprsHistoryServer.instance.memberCollectionHistory = (x6, who, since, {String invite = ''}) async {
-      calls.add('$x6 $who $invite');
-      if (who != 'X1ALIC' || invite != 'S3CRET') return null;
+    XprsHistoryServer.instance.memberCollectionHistory = (x6, who, since) async {
+      calls.add('$x6 $who');
+      if (who != 'X1ALIC') return null;
       return [XprsPacket.parse('t:file size:9 file:GhI m:Notes/plan.txt')!];
     };
     addTearDown(() => XprsHistoryServer.instance.memberCollectionHistory = null);
@@ -147,10 +146,10 @@ void main() {
     expect((await a.handle('GET', '/api/xprs/history', {'room': 'X6PRIV'}, '', peer: lan)).status, 404);
     expect(calls, isEmpty);
     final r = await a.handle(
-        'GET', '/api/xprs/history', {'room': 'x6priv', 'session': session, 'invite': 'S3CRET'}, '',
+        'GET', '/api/xprs/history', {'room': 'x6priv', 'session': session}, '',
         peer: lan);
     expect(r.status, 200);
-    expect(calls, ['X6PRIV X1ALIC S3CRET']);
+    expect(calls, ['X6PRIV X1ALIC']);
     expect('${(r.json['rows'] as List).single['wire']}', contains('m:Notes/plan.txt'));
   });
 

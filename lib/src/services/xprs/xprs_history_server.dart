@@ -105,9 +105,8 @@ class XprsHistoryServer {
 
   /// A private collection's history for [who] (a callsign a session
   /// proved), as its door answers a member: null when [who] is not one, or
-  /// it is not held here. [invite] (a secret from an invitation link) makes
-  /// [who] a member first when it is valid. Set by the collections.
-  Future<List<XprsPacket>?> Function(String x6, String who, int? sinceMs, {String invite})?
+  /// it is not held here. Set by the collections.
+  Future<List<XprsPacket>?> Function(String x6, String who, int? sinceMs)?
       memberCollectionHistory;
 
   /// The listing of a public collection whose catalog this archive keeps

@@ -19,7 +19,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math' show Random, min;
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import '../../platform/core_host.dart';
@@ -322,15 +322,6 @@ class XprsCollectionShelf {
   /// (`Photos/Saturday/`); a member not named here has the whole of it.
   final Map<String, Map<String, String>> _scopes = {};
 
-  /// Who came into an own private collection by an invitation link (and
-  /// not by name): the People list says so.
-  final Map<String, Map<String, int>> _byLink = {};
-
-  /// The invitation links of an own private collection, by the SHA-256
-  /// (hex) of their secret, which is never kept: `{made, under, uses}`.
-  /// Anybody who opens one becomes a member, until it is cancelled.
-  final Map<String, Map<String, Map<String, Object?>>> _links = {};
-
   /// Asks to see a collection kept per collection (the oldest dropped).
   static const int askedMax = 50;
 
@@ -401,16 +392,8 @@ class XprsCollectionShelf {
         for (final e in (priv['asked'] as Map? ?? const {}).entries) {
           _askedToSee['${e.key}'] = Map<String, int>.from(e.value as Map);
         }
-        for (final e in (priv['bylink'] as Map? ?? const {}).entries) {
-          _byLink['${e.key}'] = Map<String, int>.from(e.value as Map);
-        }
         for (final e in (priv['scopes'] as Map? ?? const {}).entries) {
           _scopes['${e.key}'] = Map<String, String>.from(e.value as Map);
-        }
-        for (final e in (priv['links'] as Map? ?? const {}).entries) {
-          _links['${e.key}'] = {
-            for (final l in (e.value as Map).entries) '${l.key}': Map<String, Object?>.from(l.value as Map),
-          };
         }
       }
       // What the hash cache was before the file index: nothing reads it.
@@ -441,10 +424,7 @@ class XprsCollectionShelf {
       ..onHolding = _onHolding;
     _subs.add(downloads.changes.listen(_onDownload));
     await downloads.start(this.dir);
-    CollectionDoor.serve(_atDoor, keyOf: (c) => keyFor(c), invited: (x6, who, secret) {
-      final c = XprsServedCollection.ofX6(x6);
-      if (c != null && c.private && _members.containsKey(c.path)) _comeIn(c.path, _call(who), secret);
-    });
+    CollectionDoor.serve(_atDoor, keyOf: (c) => keyFor(c));
     // A browser reads a private collection through the station API with the
     // callsign its session proves, by the same rule as the door.
     XprsHistoryServer.instance.memberCollectionHistory = _memberHistory;
@@ -1455,12 +1435,7 @@ class XprsCollectionShelf {
     return {
       'x6': r.x6,
       // The address of the torrent itself, when the whole key was given.
-      // With the secret, when it is an invitation.
-      if (r.key.isNotEmpty)
-        'whole': switch (torrentInviteOf(text)) {
-          '' => torrentAddressOf(r.key),
-          final s => torrentInvitation(torrentAddressOf(r.key), s),
-        },
+      if (r.key.isNotEmpty) 'whole': torrentAddressOf(r.key),
       'place': '${TorrentRef(r.x6, names: r.names, version: r.version)}'.substring(r.x6.length + 1),
       'here': here,
     };
@@ -2363,8 +2338,6 @@ class XprsCollectionShelf {
     _left.remove(File(p).absolute.path);
     _roots.remove(File(p).absolute.path);
     _scopes.remove(p);
-    _links.remove(p);
-    _byLink.remove(p);
     _public.remove(p);
     final wasPrivate = _members.remove(p) != null;
     final hadAsks = _askedToSee.remove(p) != null;
@@ -2418,7 +2391,7 @@ class XprsCollectionShelf {
   Future<void> _savePrivate() async {
     await CollectionState.at(dir).open();
     CollectionState.at(dir)
-        .put('private', {'members': _members, 'public': _public.toList(), 'asked': _askedToSee, 'scopes': _scopes, 'links': _links, 'bylink': _byLink});
+        .put('private', {'members': _members, 'public': _public.toList(), 'asked': _askedToSee, 'scopes': _scopes});
   }
 
   static String _call(String c) => c.trim().toUpperCase().split('-').first;
@@ -2474,15 +2447,10 @@ class XprsCollectionShelf {
           {
             ...r,
             if (under[r['call']] != null) 'under': under[r['call']],
-            if (_byLink[p]?.containsKey(r['call']) ?? false) 'by': 'link',
             if ('${r['call']}'.startsWith('X5')) 'group': true,
           },
       ],
       'asked': rows(_askedToSee[p] ?? const {}, 'at'),
-      'links': [
-        for (final e in (_links[p] ?? const <String, Map<String, Object?>>{}).entries)
-          {'link': e.key.substring(0, 12), ...e.value},
-      ],
     };
   }
 
@@ -2510,7 +2478,6 @@ class XprsCollectionShelf {
     final folder = _folder(under);
     if (folder == null) return 'not a folder of it';
     _let(p, w, folder);
-    _byLink[p]?.remove(w);
     await _savePrivate();
     _listChanged();
     // A group is not sent anything: its members open the torrent's link
@@ -2539,7 +2506,6 @@ class XprsCollectionShelf {
     if (p == null) return false;
     final wasIn = _members[p]?.remove(w) != null;
     _scopes[p]?.remove(w);
-    _byLink[p]?.remove(w);
     final hadAsked = _askedToSee[p]?.remove(w) != null;
     final gone = wasIn || hadAsked;
     if (!gone) return false;
@@ -2612,84 +2578,13 @@ class XprsCollectionShelf {
     return d;
   }
 
-  // ── Invitation links ──────────────────────────────────────────────────
-
-  /// Makes an invitation link to own private collection [id] (the whole of
-  /// it, or folder [under]): anybody who opens it in a browser becomes a
-  /// member with the identity their page made, until it is cancelled
-  /// ([cancelLink]). Only the secret's hash is kept. Answers the link, or
-  /// throws when it cannot be made.
-  Future<String> makeLink(String id, {String under = ''}) async {
-    final p = _ownPathOf(id);
-    if (p == null) throw StateError('not a collection made here');
-    if (!_priv(p)) throw StateError('only a private collection is shared with people');
-    final folder = _folder(under) ?? (throw StateError('not a folder of it'));
-    final r = Random.secure();
-    final secret = base64Url.encode(List<int>.generate(16, (_) => r.nextInt(256))).replaceAll('=', '');
-    final links = _links[p] ??= {};
-    while (links.length >= linksMax) {
-      links.remove(links.keys.first);
-    }
-    links[_sha256Hex(utf8.encode(secret))] = {
-      'made': DateTime.now().millisecondsSinceEpoch,
-      if (folder.isNotEmpty) 'under': folder,
-      'uses': 0,
-    };
-    await _savePrivate();
-    _listChanged();
-    // Its address, which names nobody and no website. Where it is held is
-    // the archivers' answer (its `t:mailbox hold:`, XprsServedCollection);
-    // the secret is told to the holder alone, at its door.
-    final key = publicKeyOf(id);
-    return torrentInvitation(key == null ? '@$id' : torrentAddressOf(key), secret);
-  }
-
-  /// [makeLink] for a request [req]: answers `{link}` or `{error}`.
-  void link(String req, String id, {String under = ''}) => unawaited(makeLink(id, under: under).then(
-      (l) => _answer(req, {'link': l}),
-      onError: (Object e) => _answer(req, {'error': e is StateError ? e.message : '$e'})));
-
-  /// How many invitation links an own collection keeps (the oldest goes).
-  static const int linksMax = 50;
-
-  /// Cancels the invitation link of own collection [id] whose hash starts
-  /// with [link] (as [members] lists it): who came in by it stays a member.
-  Future<bool> cancelLink(String id, String link) async {
-    final p = _ownPathOf(id);
-    final links = p == null ? null : _links[p];
-    if (links == null || link.length < 8) return false;
-    final key = links.keys.where((k) => k.startsWith(link)).firstOrNull;
-    if (key == null) return false;
-    links.remove(key);
-    await _savePrivate();
-    _listChanged();
-    return true;
-  }
-
-  /// Lets [who] in by invitation [secret] to private collection [zxPath]:
-  /// true when the link is one of its own and not cancelled.
-  bool _comeIn(String zxPath, String who, String secret) {
-    final l = _links[zxPath]?[_sha256Hex(utf8.encode(secret))];
-    if (l == null || who.isEmpty) return false;
-    if (_scopeOf(zxPath, who) == null) {
-      _let(zxPath, who, '${l['under'] ?? ''}');
-      (_byLink[zxPath] ??= {})[who] = DateTime.now().millisecondsSinceEpoch;
-      l['uses'] = ((l['uses'] as num?)?.toInt() ?? 0) + 1;
-      LogService.instance.add('collections: $who came in by an invitation link');
-      unawaited(_savePrivate());
-      _listChanged();
-    }
-    return true;
-  }
-
   /// What a browser reads of private collection [x6] with the callsign its
-  /// session proved (and an invitation's [invite] secret, when it came by a
-  /// link): the door's answer to a member, the part they may see.
-  Future<List<XprsPacket>?> _memberHistory(String x6, String who, int? sinceMs, {String invite = ''}) async {
+  /// session proved: the door's answer to a member, the part they may see.
+  /// Who is not on its list is noted as asking for access.
+  Future<List<XprsPacket>?> _memberHistory(String x6, String who, int? sinceMs) async {
     final c = XprsServedCollection.ofX6(x6);
     if (c == null || !c.private || !_members.containsKey(c.path)) return null;
     final w = _call(who);
-    if (invite.isNotEmpty) _comeIn(c.path, w, invite);
     final under = _scopeOf(c.path, w);
     if (under == null) {
       if (w.isNotEmpty) _noteAsked(c.path, w);

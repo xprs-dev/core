@@ -1761,16 +1761,8 @@ not say which it is.
 (`Photos/Saturday/`) or null (nothing): the one rule the door
 (`CollectionDoor`), the station API (`memberCollectionHistory`,
 `XprsFileServer.memberFile`) and `members()` share. `_let` is the one way in
-(by name or by link). Files are checked by their path with
+(by callsign). Files are checked by their path with
 `collectionPathUnder`; a folder guest never gets the archive.
-
-## Invitation links: `makeLink` / `cancelLink` (2026-12-09)
-
-A random 16-byte secret after `#invite=` in `<webGateway>/in/<holder>/<x6>`;
-only its SHA-256 is kept, with the folder and a use count. Reuse the same
-shape (secret in the fragment, hash at the holder, redeemed with a proven
-`t:session` callsign) for any other "anybody with this link" invitation, e.g.
-groups, instead of a new mechanism.
 
 ## Where is a callsign held: `t:mailbox hold:` + `m:try` (2026-12-09)
 
@@ -2494,8 +2486,7 @@ archive replays other people's packets unchanged.
   (`collections/collection_ref.dart`): the address of a torrent, `X6` and the
   whole key. Never write or read one by hand, and never put a domain before
   one; `parseTorrentRef` finds it in a sentence and refuses a mistyped one.
-  `torrentInvitation` / `torrentInviteOf`: the same with a secret, which lets
-  whoever opens it into a private torrent.
+  Nothing secret is ever part of one: who asks is known by their key.
 - `TorrentFinder` (`collections/torrent_search_io.dart`): the same question to
   several archives and the own index, answers handed on as they come.
 - `TorrentTracker.known(archive, ref)`: did an announcement arrive. Anything

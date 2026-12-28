@@ -1369,16 +1369,15 @@ class WebChatApi {
   /// at /api/xprs/file/). 404 when it is not held here or is private (its
   /// members read it through its door, not the open API).
   /// A private one is read with a proven session (`session=`) by a member,
-  /// the part they were let into; `invite=` (the secret of an invitation
-  /// link) lets the session's callsign in first. Anybody else is answered as
-  /// if it were not here.
+  /// the part they were let into. Anybody else is answered as if it were not
+  /// here, and its owner sees that they asked.
   Future<WebChatReply> _torrentHistory(String x6, Map<String, String> q) async {
     final answer = XprsHistoryServer.instance.collectionHistory;
     var lines = answer == null ? null : await answer(x6, '', null);
     final who = sessionCall(q['session']);
     final member = XprsHistoryServer.instance.memberCollectionHistory;
     if (lines == null && who != null && member != null) {
-      lines = await member(x6, who, null, invite: (q['invite'] ?? '').trim());
+      lines = await member(x6, who, null);
     }
     // Its catalog may be kept here as the index (12.9.2): a reader who asks
     // for it (`kept=1`) sees what there is and who holds it, the holder away.

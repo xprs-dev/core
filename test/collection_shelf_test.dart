@@ -14,7 +14,6 @@ import 'package:xprs_core/src/services/collections/torrent_tracker.dart';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart' show collectionCallsignOf;
-import 'package:xprs_core/src/services/collections/collection_ref.dart';
 import 'package:xprs_core/src/services/collections/collection_shelf_io.dart';
 import 'package:xprs_core/src/services/collections/collection_stats_io.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
@@ -825,44 +824,31 @@ void main() {
     await shelf.invite(x6, 'X1FRND');
     expect((await ask({'cmd': 'file', 'file': plan}, len: 8))['s'], 206);
 
-    // A link: a browser's proven callsign comes in by it, to its folder.
-    final link = await shelf.makeLink(x6, under: 'Notes/');
-    expect(link, startsWith('$x6'), reason: 'its address, and no website');
-    expect(parseTorrentRef(link)!.key, shelf.publicKeyOf(x6));
-    final secret = link.split('#invite=').last;
+    // Whoever asks is known by their callsign: not on the list, they are
+    // told nothing and the owner sees that they asked. No text lets them in.
     final web = XprsHistoryServer.instance.memberCollectionHistory!;
-    expect(await web(x6, 'X1BRWS', null), isNull, reason: 'not a member yet');
-    expect(await web(x6, 'X1BRWS', null, invite: 'wrong'), isNull);
-    final seen = await web(x6, 'X1BRWS', null, invite: secret);
+    expect(await web(x6, 'X1BRWS', null), isNull, reason: 'not on the list');
+    expect([for (final m in shelf.members(x6)['asked'] as List) (m as Map)['call']], contains('X1BRWS'));
+    expect(await shelf.invite(x6, 'X1BRWS', under: 'Notes'), isNull);
+    final seen = await web(x6, 'X1BRWS', null);
     expect({for (final l in seen!) if (l['m']?.endsWith('.txt') ?? false) l['m']}, {'Notes/plan.txt'});
-    expect(await web(x6, 'X1BRWS', null), isNotNull, reason: 'a member from now on');
-    expect([for (final m in shelf.members(x6)['members'] as List) if ((m as Map)['by'] == 'link') m['call']],
-        ['X1BRWS']);
+    expect([for (final m in shelf.members(x6)['asked'] as List) (m as Map)['call']],
+        isNot(contains('X1BRWS')));
     final files = XprsFileServer.instance.memberFile!;
     expect(files(xprsFileSha(plan)!, 'X1BRWS'), isNotNull);
     expect(files(xprsFileSha(photo)!, 'X1BRWS'), isNull, reason: 'outside the folder');
     expect(files(xprsFileSha(plan)!, 'X1NOBD'), isNull);
-    final listed = (shelf.members(x6)['links'] as List).single as Map;
-    expect(listed['uses'], 1);
-    expect(listed['under'], 'Notes/');
 
-    // The same at the door, as the app of somebody asks: let in by it.
-    Future<int> knock(String who, [String secret = '']) async => (await CollectionDoor.handle([
+    // Anything sent beside the signed ask changes nothing at the door.
+    Future<int> knock(String who, [String more = '']) async => (await CollectionDoor.handle([
           xprsSign(XprsPacket.of({'t': 'command', 'f': who, 'd': 'X1OWNR', 'ts': xprsNowTs(),
               'cmd': 'history', 'only': x6}), friend).encode(),
-          0, 0, '', if (secret.isNotEmpty) secret,
+          0, 0, '', if (more.isNotEmpty) more,
         ]))['s'] as int;
+    expect(await knock('X1FRND'), 200);
     await shelf.removeMember(x6, 'X1FRND');
     expect(await knock('X1FRND'), 404);
-    expect(await knock('X1FRND', 'wrong-wrong-wrong'), 404);
-    expect(await knock('X1FRND', secret), 200);
-    expect(await knock('X1FRND'), 200, reason: 'a member from now on');
-
-    // Cancelled: nobody new comes in by it; who came stays.
-    expect(await shelf.cancelLink(x6, listed['link'] as String), isTrue);
-    expect(await web(x6, 'X1LATE', null, invite: secret), isNull);
-    expect(await web(x6, 'X1BRWS', null), isNotNull);
-    expect(shelf.members(x6)['links'], isEmpty);
+    expect(await knock('X1FRND', 'aB3-_xYz0123456789AbCd'), 404);
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('a kept private copy opens its files through the door, a range at a '

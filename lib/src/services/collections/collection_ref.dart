@@ -38,8 +38,10 @@
  * names really there (XprsCollectionBook.resolveRef), and the sharer checks
  * its own reference before handing it out (XprsCollectionBook.refOf).
  *
- * An invitation to a private torrent is its address and a secret:
- *   X6SCGP...UH7A7#invite=<secret>       ([torrentInvitation])
+ * An address says which torrent, never who may open it: who asks for a
+ * private one is known by the key they sign with, and its owner has them on
+ * the list or not. Nothing secret is ever part of an address (owner,
+ * 2026-12-28).
  *
  * Pure Dart: the app, the server and the web build share it.
  */
@@ -104,14 +106,6 @@ class TorrentRef {
   String toString() =>
       version.isNotEmpty ? '@$x6-$version' : '@$x6${[for (final n in names) '/$n'].join()}';
 }
-
-/// The invitation to private torrent [address]: whoever opens it with
-/// [secret] is let in, until its owner cancels it.
-String torrentInvitation(String address, String secret) => '$address#invite=$secret';
-
-/// The secret of an invitation in [text], '' when there is none.
-String torrentInviteOf(String text) =>
-    RegExp(r'#invite=([A-Za-z0-9_-]{16,64})(?![A-Za-z0-9_-])').firstMatch(text)?[1] ?? '';
 
 /// The first torrent reference in [text]: an address, `@X6…` as written in a
 /// message, or `xprs://in/x6…`, how one part of the app hands it to another

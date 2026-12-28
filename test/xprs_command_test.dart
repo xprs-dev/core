@@ -204,7 +204,6 @@ void main() {
     expect((w.x6, w.names.join('/')), ('X6ABCD', 'FILMS/FILM-MP4'));
     w = t('get @X6ABCD-1F3A9C04B2E7')!;
     expect((w.x6, w.version, w.names.length), ('X6ABCD', '1F3A9C04B2E7', 0));
-    expect(e('get $whole#invite=${'aB3-_' * 5}'), contains('invitation'));
     expect(t('share ./Photos')!.folder, './Photos');
     expect(t('find field day 2026')!.path, 'field day 2026');
     expect(e('find x'), contains('words'));
