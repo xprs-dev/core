@@ -429,6 +429,54 @@ void main() {
     fol.doorHistoryOverride = null;
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('an invitation: who holds it is found, and only its door is asked, '
+      'one holder after another', () async {
+    final fol = XprsCollectionFollows.instance;
+    final was = (fol.self, fol.archivers, fol.reachable, fol.reachHolder);
+    final aired = <XprsPacket>[], doors = <String>[];
+    addTearDown(() {
+      fol
+        ..sendOverride = null
+        ..doorHistoryOverride = null
+        ..self = was.$1
+        ..archivers = was.$2
+        ..reachable = was.$3
+        ..reachHolder = was.$4;
+    });
+    fol
+      ..self = (() => 'X1FOLW')
+      ..archivers = (() => ['X3ARCH'])
+      ..reachable = ((_) => true)
+      ..reachHolder = ((_, _) async {})
+      ..doorHistoryOverride = ((h, x6, since) async {
+        doors.add(h);
+        return h == 'X3AWAY'
+            ? null
+            : [XprsPacket.of({'t': 'file', 'f': x6, 'ts': xprsNowTs(), 'file': '${'A' * 43}.zx'})];
+      })
+      ..sendOverride = ((wire) async {
+        final q = XprsPacket.parse(wire)!;
+        aired.add(q);
+        // The archive names who holds it; an open question to one of those
+        // would be answered with somebody else to try.
+        XprsIngest.dispatchResult(XprsPacket.of({
+          't': 'result', 'f': q['d'], 'd': 'X1FOLW', 'ts': q['ts'],
+          'r': xprsIdentifier(q), 'code': '404',
+          'm': q['d'] == 'X3ARCH' ? 'try X3AWAY,X3HOLD' : 'try X3ARCH',
+        }));
+      });
+    await fol.start(path: '${dir.path}/follows.json');
+    final f = await fol.follow('X6DEAR', '', invite: 'aB3-_xYz0123456789');
+    for (var i = 0; i < 60 && f.invite.isNotEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(f.private, isTrue);
+    expect(doors, containsAllInOrder(['X3AWAY', 'X3HOLD']));
+    expect(f.holder, 'X3HOLD');
+    expect(f.invite, '', reason: 'let in: the secret is not needed any more');
+    expect({for (final q in aired) q['d']}, {'X3ARCH'}, reason: 'no holder asked in the open');
+  });
+
   test('where is it: asked again the moment the archive can be reached', () async {
     final fol = XprsCollectionFollows.instance;
     final path = Completer<bool>();

@@ -670,6 +670,18 @@ class XprsCollectionFollows {
     f.askedMs = DateTime.now().millisecondsSinceEpoch;
     final send = sendOverride ?? XprsPublisher.instance.publishWire;
     final by = <String>[...archivers()];
+    // A private one is asked at the door alone, holder by holder: an open
+    // question is answered "not here", with somebody else to try.
+    if (f.private) {
+      final all = {f.holder, ...f.alt};
+      for (final h in all) {
+        await (reachHolder ?? _reachHolder)(h, by.isEmpty ? '' : by.first);
+        f.holder = h;
+        if (await askNow(f.key) && f.check != 'closed') return;
+      }
+      f.holder = all.first;
+      return;
+    }
     await Future.wait([
       for (final h in <String>{f.holder, ...f.alt})
         () async {
