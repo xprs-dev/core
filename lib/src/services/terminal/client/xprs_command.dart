@@ -153,6 +153,9 @@ class XprsCommandLine {
   /// The one way asked for; null: [XprsTarget.ways].
   final XprsWay? only;
 
+  /// Torrents: files over Reticulum, no station to log in to.
+  final TorrentWords? torrent;
+
   /// Not understood: said to the person with the usage.
   final String error;
   const XprsCommandLine(
@@ -162,10 +165,12 @@ class XprsCommandLine {
       this.showVersion = false,
       this.update = false,
       this.autoUpdate,
+      this.torrent,
       this.error = ''});
 
   static const String usage = '''
 Usage: xprs [CALLSIGN][@STATION] [-p PORT]
+       xprs get TORRENT [PATH] [--to FOLDER] [--keep]
 
   xprs x1watt                 your account at xprs.chat
   xprs x1watt@xprs.chat       the same, the station named
@@ -175,6 +180,15 @@ Usage: xprs [CALLSIGN][@STATION] [-p PORT]
 
 Without a station it goes over Reticulum to xprs.chat, and over SSH when that
 does not answer. To an address it goes over SSH first.
+
+Torrents, named by callsign (X6ABCD) or link:
+  xprs files X6ABCD           what is in it
+  xprs get X6ABCD             all of it, into a folder of its name here
+  xprs get X6ABCD Films       one folder of it, or one file
+  xprs get X6ABCD --to DIR    somewhere else
+  xprs get X6ABCD --keep      and go on sharing it until Ctrl+C
+  xprs share FOLDER           share a folder of this computer until Ctrl+C
+  A download that was cut short goes on where it was.
 
 Options:
   --rns        only over Reticulum
@@ -195,6 +209,12 @@ Inside a session, Enter then ~. closes a connection that hangs.
 ''';
 
   static XprsCommandLine parse(List<String> args) {
+    if (args.length > 1 && TorrentWords.verbs.contains(args.first)) {
+      final t = TorrentWords.parse(args);
+      return t.error.isEmpty
+          ? XprsCommandLine(torrent: t)
+          : XprsCommandLine(error: t.error);
+    }
     String? word;
     int? port;
     XprsWay? only;
@@ -253,6 +273,81 @@ Inside a session, Enter then ~. closes a connection that hangs.
             !l.startsWith('xprs://') &&
             !l.startsWith('https://xprs.dev/');
       });
+}
+
+/// `get`, `files` and `share`, understood.
+class TorrentWords {
+  const TorrentWords(this.verb,
+      {this.x6 = '',
+      this.names = const [],
+      this.path = '',
+      this.folder = '',
+      this.keep = false,
+      this.error = ''});
+
+  static const Set<String> verbs = {'get', 'files', 'share'};
+  final String verb;
+
+  /// The torrent, and the place in it a reference gave (`@X6ABCD/FILMS`).
+  final String x6;
+  final List<String> names;
+
+  /// A path as it is written in the torrent.
+  final String path;
+
+  /// Where files go (`get`), or what is shared.
+  final String folder;
+  final bool keep;
+  final String error;
+
+  static TorrentWords parse(List<String> args) {
+    final verb = args.first;
+    final words = <String>[];
+    var folder = '';
+    var keep = false;
+    for (var i = 1; i < args.length; i++) {
+      final a = args[i];
+      if (a == '--keep' && verb == 'get') {
+        keep = true;
+      } else if ((a == '--to' || a == '-o') && verb == 'get') {
+        if (i + 1 >= args.length) {
+          return TorrentWords(verb, error: '--to takes a folder.');
+        }
+        folder = args[++i];
+      } else if (a.startsWith('-')) {
+        return TorrentWords(verb, error: 'Unknown option for $verb: $a');
+      } else {
+        words.add(a);
+      }
+    }
+    if (verb == 'share') {
+      return words.length == 1
+          ? TorrentWords(verb, folder: words.single, keep: true)
+          : TorrentWords(verb, error: 'share takes one folder.');
+    }
+    if (words.isEmpty || words.length > 2) {
+      return TorrentWords(verb, error: '$verb takes a torrent, and a path in it if you like.');
+    }
+    // X6ABCD, @X6ABCD/FILMS/OLD, https://xprs.dev/X6ABCD/FILMS, xprs://...
+    final m = RegExp(r'(?:^|[@/=])(X6[A-Z0-9]{4})((?:/[A-Za-z0-9-]+)*)/?$',
+            caseSensitive: false)
+        .firstMatch(words.first.trim());
+    if (m == null) {
+      return TorrentWords(verb,
+          error: 'Not a torrent: ${words.first}. Its callsign begins with X6.');
+    }
+    return TorrentWords(verb,
+        x6: m[1]!.toUpperCase(),
+        names: [
+          for (final n in m[2]!.split('/'))
+            if (n.isNotEmpty) n.toUpperCase()
+        ],
+        path: words.length > 1
+            ? words[1].replaceAll(RegExp(r'^/+|/+$'), '')
+            : '',
+        folder: folder,
+        keep: keep);
+  }
 }
 
 /// The stations whose key the person accepted, one line each:

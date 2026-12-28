@@ -173,4 +173,29 @@ void main() {
     expect(l.bytes, isEmpty);
     expect(l.key(13), isTrue);
   });
+
+  test('torrents: by callsign or link, with a place in them', () {
+    TorrentWords? t(String line) =>
+        XprsCommandLine.parse(line.split(' ')).torrent;
+    String e(String line) => XprsCommandLine.parse(line.split(' ')).error;
+    var w = t('get x6abcd')!;
+    expect((w.verb, w.x6, w.path, w.folder, w.keep), ('get', 'X6ABCD', '', '', false));
+    w = t('get X6ABCD /Films/Old/ --to /tmp/x --keep')!;
+    expect((w.path, w.folder, w.keep), ('Films/Old', '/tmp/x', true));
+    for (final l in [
+      '@X6ABCD/FILMS/OLD',
+      'https://xprs.dev/X6ABCD/FILMS/OLD',
+      'xprs://X6ABCD/films/old/'
+    ]) {
+      w = t('files $l')!;
+      expect((w.x6, w.names.join('/')), ('X6ABCD', 'FILMS/OLD'), reason: l);
+    }
+    expect(t('share ./Photos')!.folder, './Photos');
+    expect(e('get X1WATT'), contains('Not a torrent'));
+    expect(e('get X6ABCD --to'), contains('takes a folder'));
+    expect(e('files X6ABCD --keep'), contains('Unknown option'));
+    expect(e('share a b'), contains('one folder'));
+    // One word is still a person.
+    expect(XprsCommandLine.parse(['get']).target!.user, 'get');
+  });
 }

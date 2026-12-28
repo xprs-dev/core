@@ -73,6 +73,10 @@ Future<void> initStorageRoot() async {
   _resolvedBase = '$home/.local/share/xprs';
 }
 
+/// Everything of this process under [dir]: a program beside the desktop's
+/// own, which must not write its stores (the `xprs` command).
+void useStorageRoot(String dir) => _resolvedBase = dir;
+
 /// For tests: keep everything under [dir] instead of the real data folder.
 void setStorageRootForTest(String dir) => _resolvedBase = dir;
 

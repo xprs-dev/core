@@ -2,6 +2,7 @@
 // history server what changed under a folder, gets news, fetches it when its
 // switch says so, asks again from the newest change it saw, and keeps its
 // follows across a restart.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -425,4 +426,37 @@ void main() {
     expect(aired.single, contains('only:X6OPEN'));
     fol.doorHistoryOverride = null;
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('where is it: asked again the moment the archive can be reached', () async {
+    final fol = XprsCollectionFollows.instance;
+    final path = Completer<bool>();
+    final aired = <String>[];
+    var there = false;
+    final was = (fol.self, fol.archivers, fol.reachable, fol.untilReachable);
+    addTearDown(() {
+      fol
+        ..sendOverride = null
+        ..self = was.$1
+        ..archivers = was.$2
+        ..reachable = was.$3
+        ..untilReachable = was.$4;
+    });
+    fol
+      ..self = (() => 'X1FOLW')
+      ..archivers = (() => ['X3ARCH'])
+      ..reachable = ((_) => there)
+      ..untilReachable = ((_) => path.future)
+      ..sendOverride = (wire) async => aired.add(wire);
+    await fol.start(path: '${dir.path}/follows.json');
+    await fol.follow('X6WHER', '');
+    await pumpEventQueue();
+    expect(aired, hasLength(1));
+    there = true;
+    path.complete(true);
+    await pumpEventQueue();
+    expect(aired, hasLength(2));
+    expect(aired.last, contains('only:X6WHER'));
+    await pumpEventQueue();
+    expect(aired, hasLength(2), reason: 'reached: not a third time');
+  });
 }

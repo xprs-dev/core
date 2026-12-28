@@ -18,6 +18,7 @@ import '../../station/ssh/ssh_client_io.dart';
 import 'xprs_command.dart';
 import 'xprs_rns_line_io.dart';
 import 'xprs_self_update_io.dart';
+import 'xprs_torrents_io.dart';
 
 class XprsCommand {
   final String programVersion;
@@ -323,6 +324,23 @@ class XprsCommand {
     if (cl.help) {
       _out.write(XprsCommandLine.usage);
       return 0;
+    }
+    final torrent = cl.torrent;
+    if (torrent != null) {
+      // Beside the desktop program's folder, never in it.
+      // Who only uses these gets a newer version of the program too.
+      final late = Timer(const Duration(seconds: 5), _lookForUpdate);
+      try {
+        final code = await XprsTorrents('${dataDir ?? defaultDataDir()}-command',
+                out: identical(_out, stdout) ? null : _out,
+                err: identical(_err, stderr) ? null : _err,
+                verbose: Platform.environment['XPRS_LOG'] == '1')
+            .run(torrent);
+        if (!_ending) await _finishUpdate();
+        return code;
+      } finally {
+        late.cancel();
+      }
     }
     final auto = cl.autoUpdate;
     if (cl.update || auto != null) return _updateAsked(auto);

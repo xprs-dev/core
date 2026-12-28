@@ -628,7 +628,14 @@ class XprsCollectionShelf {
     return admin == null ? '' : collectionCallsignOf(NostrCrypto.decodeNpub(admin));
   }
 
-  void _listChanged() => publish(changedTopic, jsonEncode({'list': list().length}));
+  void _listChanged() {
+    _lists.add(null);
+    publish(changedTopic, jsonEncode({'list': list().length}));
+  }
+
+  /// The list of torrents here changed: one came, grew or went.
+  Stream<void> get listChanges => _lists.stream;
+  final StreamController<void> _lists = StreamController.broadcast();
 
   /// Own, kept and followed collections, own first.
   List<ShelfRow> list() {
@@ -735,7 +742,26 @@ class XprsCollectionShelf {
   /// A result asked with [req], once: JSON, or null when not ready.
   String? takeResult(String req) => _results.remove(req);
 
+  final Map<String, Completer<Map<String, Object?>>> _inDart = {};
+  int _asks = 0;
+
+  /// The answer to one of the calls above for a caller in Dart: [call] is
+  /// handed the request's name. What went wrong comes as a [StateError].
+  Future<Map<String, Object?>> answerTo(void Function(String req) call) async {
+    final req = 'dart:${++_asks}';
+    final c = _inDart[req] = Completer();
+    call(req);
+    final a = await c.future;
+    if (a['error'] case final e?) throw StateError('$e');
+    return a;
+  }
+
   void _answer(String req, Object? value) {
+    final here = _inDart.remove(req);
+    if (here != null) {
+      here.complete(value is Map ? value.cast<String, Object?>() : {'value': value});
+      return;
+    }
     _results[req] = jsonEncode(value);
     while (_results.length > resultsMax) {
       _results.remove(_results.keys.first);
@@ -1631,6 +1657,25 @@ class XprsCollectionShelf {
       .any((f) => f.id == id && f.private);
 
   String _x6At(String path) => _seen[File(path).absolute.path]?.id ?? '';
+
+  /// What [id] is called, for a caller in Dart.
+  String nameOf(String id) => _nameOf(id);
+
+  /// The own torrent made from [folder] (an absolute path), if there is one.
+  String? sharedFrom(String folder) {
+    for (final e in _roots.entries) {
+      if (e.value.containsKey(folder) && _own.contains(e.key)) {
+        return _seen[e.key]?.id;
+      }
+    }
+    return null;
+  }
+
+  /// What is being done on own torrent [id] now.
+  CollectionJob? jobOf(String id) {
+    final p = pathOf(id);
+    return p == null ? null : _jobs[File(p).absolute.path];
+  }
 
   String _nameOf(String id) =>
       list().where((r) => r.id == id && r.name.isNotEmpty).firstOrNull?.name ?? id;

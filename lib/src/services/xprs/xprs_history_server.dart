@@ -650,7 +650,8 @@ class XprsHistoryServer {
       if (_collectionAskAt.length > 4096) {
         _collectionAskAt.remove(_collectionAskAt.keys.first);
       }
-      unawaited(_answerCollection(collections, p, selfBase, from, cmdId, askedX6: askedX6));
+      unawaited(_answerCollection(collections, p, selfBase, from, cmdId,
+          askedX6: askedX6, bearer: bearer));
       return;
     }
     // The next page of an answer this station left at 206 is the same
@@ -1133,7 +1134,7 @@ class XprsHistoryServer {
       String selfBase,
       String from,
       String cmdId,
-      {bool askedX6 = false}) async {
+      {bool askedX6 = false, String bearer = 'lan'}) async {
     List<XprsPacket>? lines;
     try {
       lines = await collections(askedX6 ? p['only']! : p['file'] ?? '',
@@ -1146,6 +1147,27 @@ class XprsHistoryServer {
       // Not held here: an X6 says who to ask (its `t:mailbox hold:`, 9.12),
       // so a link that names only the X6 still reaches its holder.
       final tries = askedX6 ? tryFor(p['only']!, selfBase: selfBase, asker: from) : const <String>[];
+      // With it the keys kept here of the torrent and of who holds it: what
+      // the asker needs next, and asked for one by one, each behind other
+      // questions to the same archive, it took minutes (2026-12-28). Asked
+      // for the key alone (`kind:identity`), that is the answer.
+      if (askedX6) {
+        final x6 = _base(p['only']!);
+        final keys = [
+          for (final c in [x6, ...tries])
+            ..._identitiesFor(p, c, selfBase: selfBase, from: from, bearer: bearer)
+        ];
+        for (final (i, w) in keys.indexed) {
+          unawaited(_air('xprs-coll:$cmdId:k$i', w,
+              const Duration(seconds: 60), to: from));
+        }
+        final kinds = _kinds(p);
+        if (keys.isNotEmpty && kinds != null && kinds.every((k) => k == 'identity')) {
+          answered++;
+          _airControl(selfBase, from, cmdId, 200);
+          return;
+        }
+      }
       // Nothing to say of it yet: the next ask is not one too many (a torrent
       // just shared is asked for before its announcement is here).
       if (tries.isEmpty) {
@@ -1176,6 +1198,36 @@ class XprsHistoryServer {
           const Duration(seconds: 60), to: from));
     }
     _airControl(selfBase, from, cmdId, lines.length > pageSize ? 206 : 200);
+  }
+
+  /// The `t:identity` packets of [call] this archive would serve [from] for
+  /// `cmd:history kind:identity only:[call]`, by the same rules.
+  List<String> _identitiesFor(XprsPacket ask, String call,
+      {required String selfBase, required String from, required String bearer}) {
+    final archive = XprsArchive.instance;
+    if (!archive.ready) return const [];
+    final p = XprsPacket.of({
+      't': 'command',
+      'f': ask['f'] ?? from,
+      'd': ask['d'] ?? selfBase,
+      'cmd': 'history',
+      'kind': 'identity',
+      'only': call,
+    });
+    final rows = _page(p,
+            from: from,
+            person: selfBase,
+            selfBase: selfBase,
+            servingRoom: false,
+            onlyBase: call,
+            bearer: bearer,
+            now: DateTime.now().millisecondsSinceEpoch,
+            size: 4)
+        .rows;
+    return [
+      for (final r in rows)
+        if (r['wire'] case final String w when w.isNotEmpty) w
+    ];
   }
 
   /// The most acts of a group's record one first page carries, and the most

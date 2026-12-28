@@ -35,6 +35,7 @@ import '../media/media_fetch.dart';
 import 'package:reticulum/reticulum.dart' show MediaRef, NostrCrypto;
 import '../people/xprs_people.dart';
 import '../reticulum/rns_service.dart';
+import '../xprs/xprs_primary.dart' show kXprsPrimaryCallsign;
 import '../xprs/xprs_files.dart' show xprsFileSha;
 import '../station/station_visits.dart';
 import '../web_chat_api.dart';
@@ -317,7 +318,8 @@ class XprsCollectionFollows {
     _subs
       ..add(rns.uplinkUps.listen((_) => _askReachable()))
       ..add(rns.relayPeerFound.listen((_) => _askReachable()))
-      ..add(rns.nodeBack.listen(_holderBack));
+      ..add(rns.nodeBack.listen(_holderBack))
+      ..add(rns.peerLearned.listen((c) => _whenReached(c.toUpperCase())));
     CoreHost.keepAlive.addTickListener(_tick);
   }
 
@@ -443,9 +445,14 @@ class XprsCollectionFollows {
   }
 
   /// The archivers this device leans on: asked about an X6 whose holder is
-  /// not known yet (a test replaces it).
-  List<String> Function() archivers =
-      () => PreferencesService.instanceSync?.xprsArchivers ?? const <String>[];
+  /// not known yet (a test replaces it). With them hub1: a device that was
+  /// just set up leans on none yet, and found no torrent for its first
+  /// minutes.
+  List<String> Function() archivers = () => {
+        ...?PreferencesService.instanceSync?.xprsArchivers
+            .take(whereAsks - 1),
+        kXprsPrimaryCallsign,
+      }.toList();
 
   /// The catalog kept of a torrent followed here is up to date: what its
   /// follow downloads by itself is taken from it (the shelf).
@@ -454,6 +461,11 @@ class XprsCollectionFollows {
   /// Where the catalog of a torrent followed here is kept (the shelf says;
   /// null on a host that only indexes).
   String? Function(String id)? catalogPath;
+
+  /// How long the one asked for a torrent's list may be silent before the
+  /// next is asked too: a person waits for it, an archive's index does not.
+  static Duration nextAfter = const Duration(seconds: 2);
+  static Duration nextAfterIndex = const Duration(seconds: 12);
 
   /// How long after a question nobody could answer it is asked again: a
   /// torrent just shared reaches the archives a little later.
@@ -532,15 +544,22 @@ class XprsCollectionFollows {
     if (f.admin == null) {
       // Its `t:identity`, from an archive: the X6 follows from the key, so
       // it proves itself ([_onIdentity]).
-      await (learnKey ?? _learnKey)(f.id, arch.isEmpty ? '' : arch.first);
+      // It may also come with the answer that named the holder, sooner.
+      final came = _keyCame[f.id] ??= Completer<void>();
+      await Future.any([
+        (learnKey ?? _learnKey)(f.id, arch.isEmpty ? '' : arch.first),
+        came.future,
+      ]);
     }
     final admin = f.admin;
     if (admin == null) return false;
     f.archive ??= xprsFileRefOf(admin, 'zx');
+    // Its holders are looked for while the archives are asked: one that is
+    // hard to find does not keep the others waiting.
     await Future.wait([
       for (final h in <String>{f.holder, ...f.alt})
         if (h.isNotEmpty) (reachHolder ?? _reachHolder)(h, arch.isEmpty ? '' : arch.first)
-    ]);
+    ]).timeout(const Duration(seconds: 3), onTimeout: () => const []);
     final ok = await keepNow(f.key, also: arch.take(whereAsks).toList());
     if (ok) {
       _whereTimers.remove(f.key)?.cancel();
@@ -551,6 +570,9 @@ class XprsCollectionFollows {
 
   /// Fetches the key of torrent [x6] (a test replaces it).
   Future<void> Function(String x6, String from)? learnKey;
+  /// Those waiting for the key of a torrent, by its X6.
+  final Map<String, Completer<void>> _keyCame = {};
+
   static Future<void> _learnKey(String x6, String from) =>
       RnsService.instance.isUp
           ? XprsFetch.instance.requestKeys(x6,
@@ -622,13 +644,38 @@ class XprsCollectionFollows {
     unawaited(askNow(key));
   }
 
+  /// The archivers asked where something is while there was no path to
+  /// them, with the follows that asked. The question left with nowhere to
+  /// go, so it is put again as soon as there is ([_whenReached]), not after
+  /// [whereAgain]: the first torrent of a run waited 20 s for that.
+  final Map<String, Set<String>> _unreached = {};
+
+  /// Can [call] be reached now, and wait until it can (tests replace them).
+  bool Function(String call) reachable =
+      (c) => RnsService.instance.reachableByCallsign(c);
+  Future<bool> Function(String call) untilReachable =
+      (c) => RnsService.instance.awaitReachable(c, const Duration(minutes: 1));
+
+  void _whenReached(String call) {
+    if (!_unreached.containsKey(call)) return;
+    unawaited(untilReachable(call).then((ok) {
+      if (!ok) return; // no address yet: its announce comes back here
+      for (final key in _unreached.remove(call) ?? const <String>{}) {
+        if (_follows[key]?.holder.isEmpty ?? false) unawaited(askNow(key));
+      }
+    }, onError: (_) {}));
+  }
+
   /// Where is [f]? `cmd:history only:<X6>` to up to [whereAsks] of the
   /// archivers at once (a board among them cannot answer for an X6, and
   /// any of them may not know it yet), each read like any ask; the first
   /// answer that names a holder sets it ([_onResult]), the others find it
   /// set.
   Future<bool> _askWhere(CollectionFollow f, String me, String ts, DateTime now) async {
-    final at = archivers().map((a) => a.trim()).where((a) => a.isNotEmpty).take(whereAsks).toList();
+    final at = archivers()
+        .map((a) => a.trim())
+        .where((a) => a.isNotEmpty && a.split('-').first.toUpperCase() != me.split('-').first.toUpperCase())
+        .take(whereAsks).toList();
     _whereLater(f);
     if (at.isEmpty) {
       LogService.instance.add('collections: no archiver to ask where ${f.id} is');
@@ -641,6 +688,12 @@ class XprsCollectionFollows {
       _pending[xprsIdentifier(p)] = _Ask(f.key, ts, where: true);
       if (_pending.length > 64) _pending.remove(_pending.keys.first);
       await send(p.encode());
+      final c = a.split('-').first.toUpperCase();
+      if (!reachable(c)) {
+        final first = !_unreached.containsKey(c);
+        (_unreached[c] ??= {}).add(f.key);
+        if (first) _whenReached(c);
+      }
     }
     return true;
   }
@@ -806,6 +859,7 @@ class XprsCollectionFollows {
       if (nick.isNotEmpty) f.name = nick;
       _changes.add(f);
     }
+    _keyCame.remove(who)?.complete();
     unawaited(_save());
   }
 
@@ -895,39 +949,75 @@ class XprsCollectionFollows {
         final b = c.split('-').first.trim().toUpperCase();
         if (b.isNotEmpty && !from.contains(b)) from.add(b);
       }
+      // In turn, the next one after a "no" or a short silence, until one has
+      // more of it than this copy. Waiting for each to give up, a holder that
+      // was hard to reach kept the list away for minutes that an archive
+      // beside it had at hand (2026-12-28); all at once, every archive would
+      // ask the phone whose torrent it is. Who has it as long as here is an
+      // answer when nobody has more.
       String? src;
       var size = 0;
-      for (final c in from) {
+      final more = Completer<void>();
+      Future<void> askOne(String c) async {
         final head = await read(c, ref, 0, 1);
         if (head == null) {
-          final why = rangeOverride == null ? StationVisits.instance.faultOf(c) : '';
+          final why =
+              rangeOverride == null ? StationVisits.instance.faultOf(c) : '';
           LogService.instance.add('collections: $c not reached for ${f.id}'
               '${why.isEmpty ? '' : ' ($why)'}');
-          continue;
+          return;
         }
-        // A list has its signed first version: nothing is no list. Taken for
-        // one, "as long as the copy here" (nothing too) ended the search on
-        // a phone that had just followed a torrent (2026-12-27).
+        // A list has its signed first version: nothing is no list. Taken
+        // for one, "as long as the copy here" (nothing too) ended the
+        // search on a phone that had just followed a torrent (2026-12-27).
         if (head.$2 <= 0) {
-          LogService.instance.add('collections: $c answered with an empty ${f.id}');
-          continue;
+          LogService.instance
+              .add('collections: $c answered with an empty ${f.id}');
+          return;
         }
         if (head.$2 < have) {
-          LogService.instance.add('collections: $c has less of ${f.id} than kept here');
-          continue;
+          LogService.instance
+              .add('collections: $c has less of ${f.id} than kept here');
+          return;
         }
-        src = c;
-        size = head.$2;
-        if (size > have) break;
+        if (more.isCompleted) {
+          // Another one is being read: this one has newer.
+          if (head.$2 > size) {
+            _keeping.contains(key)
+                ? _keepAgain.add(key)
+                : unawaited(keepNow(key));
+          }
+          return;
+        }
+        // The holder itself before others that have the same.
+        if (src == null || head.$2 > size || c == f.holder) {
+          src = c;
+          size = head.$2;
+        }
+        if (size > have) more.complete();
       }
-      if (src == null) {
+
+      final asked = <Future<void>>[];
+      for (final c in from) {
+        final one = askOne(c).catchError((Object e) {
+          LogService.instance.add('collections: $c for ${f.id}: $e');
+        });
+        asked.add(one);
+        await Future.any([more.future, one])
+            .timeout(f.indexOnly ? nextAfterIndex : nextAfter, onTimeout: () {});
+        if (more.isCompleted) break;
+      }
+      await Future.any([more.future, Future.wait(asked)]);
+      if (!more.isCompleted) more.complete();
+      final by = src;
+      if (by == null) {
         LogService.instance.add('collections: ${f.id} not read from '
             '${from.length} station${from.length == 1 ? '' : 's'}; asked again later');
         return false;
       }
-      if (src != f.holder) {
-        LogService.instance.add('collections: ${f.id} read from $src, '
-            'which keeps it (${f.holder} not reached)');
+      if (by != f.holder) {
+        LogService.instance.add('collections: ${f.id} read from $by, '
+            'which answered before ${f.holder}');
       }
       if (size == have) {
         if (!f.indexOnly) onCatalog?.call(f);
@@ -943,7 +1033,7 @@ class XprsCollectionFollows {
       try {
         while (at < size) {
           final n = size - at < (1 << 20) ? size - at : 1 << 20;
-          final r = await read(src, ref, at, n);
+          final r = await read(by, ref, at, n);
           if (r == null || r.$1.isEmpty) return false; // resumed next time
           sink.add(r.$1);
           at += r.$1.length;
@@ -958,7 +1048,7 @@ class XprsCollectionFollows {
         f.check = 'broken';
         await _save();
         _changes.add(f);
-        LogService.instance.add('collections: the new versions of ${f.id} from $src '
+        LogService.instance.add('collections: the new versions of ${f.id} from $by '
             'do not check; not kept');
         return false;
       }
@@ -967,7 +1057,7 @@ class XprsCollectionFollows {
       if (f.indexOnly && f.admin == null && have == 0) f.admin = checked.$2;
       if (checked.$2 != f.admin) {
         await tail.delete();
-        LogService.instance.add('collections: $src sent an archive ${f.id} does not sign');
+        LogService.instance.add('collections: $by sent an archive ${f.id} does not sign');
         return false;
       }
       final out = local.openWrite(mode: FileMode.append);
@@ -1204,6 +1294,8 @@ class XprsCollectionFollows {
     _subs.clear();
     CoreHost.keepAlive.removeTickListener(_tick);
     XprsIngest.heardListeners.remove(_onHeard);
+    _unreached.clear();
+    _keyCame.clear();
     XprsIngest.resultListeners.remove(_onResult);
     _follows.clear();
     _pending.clear();

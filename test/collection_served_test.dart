@@ -254,4 +254,18 @@ void main() {
     expect(lines[1], contains('tag:collection m:Field days'));
     await served.stop();
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('said before there was a path is said again when there is one', () {
+    const t = 1000000;
+    const lost = (at: t, reached: <String>{});
+    const heard = (at: t, reached: {'X3ARCH'});
+    bool already(({int at, Set<String> reached})? s, int ms, [String? to]) =>
+        XprsServedCollection.saidAlready(s, t + ms, to: to);
+    expect(already(null, 0, 'X3ARCH'), isFalse, reason: 'never said');
+    expect(already(lost, 2000, 'X3ARCH'), isFalse, reason: 'nobody got it');
+    expect(already(heard, 2000, 'x3arch'), isTrue);
+    expect(already(heard, 2000, 'X3SECD'), isFalse, reason: 'the other one did not');
+    expect(already(lost, 2000), isTrue, reason: 'no new archiver: not twice at once');
+    expect(already(heard, 130000), isFalse);
+  });
 }

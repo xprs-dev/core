@@ -125,7 +125,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
       _waitingReach.remove(c);
       if (ok && _toldOnReach.add(c)) {
         LogService.instance.add('collections: archiver $c reachable, said again');
-        unawaited(reconfirmAll(force: true));
+        unawaited(reconfirmAll(force: true, to: c));
       }
     }, onError: (_) => _waitingReach.remove(c)));
   }
@@ -142,14 +142,15 @@ class XprsServedCollection implements AsyncRangedFileSource {
 
   /// Says every served collection again: those last said [reconfirmEvery]
   /// ago, or all of them when [force] (an archiver this device leans on now
-  /// never heard them). One at a time.
-  static Future<void> reconfirmAll({bool force = false}) async {
+  /// never heard them; [to] names the one that can be reached now). One at
+  /// a time.
+  static Future<void> reconfirmAll({bool force = false, String? to}) async {
     for (final c in {..._byId.values}) {
       final myId = c.id;
       if (c._stopped || myId == null) continue;
       try {
         if (!await File(c.path).exists()) continue;
-        await c._announce(myId, await File(c.path).length(), force: force);
+        await c._announce(myId, await File(c.path).length(), force: force, to: to);
       } catch (e) {
         LogService.instance.add('collection ${c.path}: not announced again: $e');
       }
@@ -251,8 +252,19 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// hundreds of collections again. Null: announced at every start.
   static String? stateDir;
 
-  /// When each collection was last announced with `force` (ms).
-  static final Map<String, int> _forcedAtMs = {};
+  /// When each collection was last announced (ms), and which of this
+  /// device's archivers there was a path to then.
+  static final Map<String, ({int at, Set<String> reached})> _said = {};
+
+  /// Was a collection last said as [said] heard already, now that it is to
+  /// be said again at [nowMs]? Within two minutes it was, except by an
+  /// archiver ([to]) there was no path to: what was said at start, two
+  /// seconds before the path came, reached nobody, and this held the second
+  /// one back, so the archive never heard of the torrent (2026-12-28).
+  static bool saidAlready(({int at, Set<String> reached})? said, int nowMs, {String? to}) =>
+      said != null &&
+      nowMs - said.at < 120000 &&
+      (to == null || said.reached.contains(to.toUpperCase()));
 
   /// The device's key binding and Reticulum identity, signed once for ten
   /// minutes: every collection's deposit carries them, and signing them
@@ -276,13 +288,13 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// collection this device never heard of (12.9.6: an archiver is asked
   /// for records, never to search). Its members are not announced: a
   /// follower reads them from the holder.
-  Future<void> _announce(String myId, int size, {bool force = false}) {
-    final turn = _stateTurn.then((_) => _announceNow(myId, size, force: force));
+  Future<void> _announce(String myId, int size, {bool force = false, String? to}) {
+    final turn = _stateTurn.then((_) => _announceNow(myId, size, force: force, to: to));
     _stateTurn = turn.catchError((_) {});
     return turn;
   }
 
-  Future<void> _announceNow(String myId, int size, {required bool force}) async {
+  Future<void> _announceNow(String myId, int size, {required bool force, String? to}) async {
     // The device holds the bytes, so the device says so, as its X3 (what a
     // device offers to others is the device's, DeviceIdentity): that is the
     // callsign Reticulum reaches it by, and the one an archiver points a
@@ -291,10 +303,10 @@ class XprsServedCollection implements AsyncRangedFileSource {
     final dev = DeviceIdentity.instance;
     final key = dev.ready ? dev.scalar : xprsProfileScalar();
     if (key == null) return;
-    // Forced again within two minutes (the archivers learned at start, then
-    // one of them reachable): the first one said it already.
+    // Forced again right after another (the archivers learned at start, then
+    // one of them reachable).
     final t0 = DateTime.now().millisecondsSinceEpoch;
-    if (force && t0 - (_forcedAtMs[myId] ?? -1 << 40) < 120000) force = false;
+    if (force && saidAlready(_said[myId], t0, to: to)) force = false;
     final state = stateDir == null ? null : File('$stateDir/collections-announced.json');
     Map<String, dynamic> done = {};
     try {
@@ -346,7 +358,13 @@ class XprsServedCollection implements AsyncRangedFileSource {
     }, debugLabel: 'collection-announce');
     final whoWire = wires[0], holdWire = wires[1];
     final declared = [?whoWire, ?holdWire];
-    _forcedAtMs[myId] = t0;
+    _said[myId] = (
+      at: t0,
+      reached: {
+        for (final a in PreferencesService.instanceSync?.xprsArchivers ?? const <String>[])
+          if (RnsService.instance.reachableByCallsign(a)) a.trim().toUpperCase()
+      }
+    );
     if (closed) {
       if (holdWire == null) return;
       final pub = XprsPublisher.instance;

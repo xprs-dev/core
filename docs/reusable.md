@@ -2472,6 +2472,27 @@ archive replays other people's packets unchanged.
   registers interfaces at the same transport engine without passing main.
 - `RnsCrypto.fullHashOf([a, b])`: SHA-256 over parts, nothing joined.
 
+## A station without a screen, from Dart (2026-12-28)
+
+- `terminal/client/xprs_torrents_io.dart`, `XprsTorrents._start`: the least it
+  takes to run the engine in a command: `FileKeyValueStore`
+  (`platform/file_key_value_store_io.dart`, settings in one JSON file, also
+  for the server), `useStorageRoot(dir)`, a station identity, mesh, follows,
+  shelf, hubs.
+- `XprsCollectionShelf.answerTo((req) => shelf.browse(req, id, path))`: any of
+  the calls of the shelf (written for wapps, answered by a request name) as a
+  future; what went wrong is a `StateError` in words a person can read.
+- `XprsCollectionShelf.listChanges`, `nameOf`, `sharedFrom(folder)`, `jobOf`.
+- `TorrentWords.parse`: a torrent by callsign, mention or link, with the place
+  in it.
+
+## Something waits for a path: ask first (2026-12-28)
+
+`RnsService.pathTo` and `awaitReachable` ask before the paths nobody waits
+for. Use them; `requestPath` stands at the end of a line that is minutes long
+on a phone. What was said to a station with no path to it yet is said again on
+`RnsService.peerLearned`.
+
 ## What came late (2026-12-28)
 
 - `XprsArchive.cameLate(fromMs:, beforeMs:, types:)`: the packets written

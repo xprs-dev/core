@@ -1268,7 +1268,7 @@ class RnsService {
   /// and true when its announce arrives, or what is held after [within].
   Future<bool> pathTo(String destHex, {Duration within = const Duration(seconds: 12)}) async {
     if (hasPathTo(destHex)) return true;
-    if (!requestPathIfUnknown(destHex)) return hasPathTo(destHex);
+    if (!requestPathIfUnknown(destHex, waiting: true)) return hasPathTo(destHex);
     final c = Completer<bool>();
     final key = destHex.toLowerCase();
     (_pathWaiters[key] ??= []).add(c);
@@ -1285,15 +1285,16 @@ class RnsService {
   ///
   /// Fed by the XPRS beacon's `lx:` field: a neighbour we can hear but cannot
   /// address. Already-known destinations cost nothing here, and the transport's
-  /// per-destination backoff bounds the rest.
-  bool requestPathIfUnknown(String destHex) {
+  /// per-destination backoff bounds the rest. [waiting]: somebody waits for it
+  /// now, so it goes before those asked for in advance.
+  bool requestPathIfUnknown(String destHex, {bool waiting = false}) {
     final t = _transport;
     final bytes = _hexToBytes(destHex);
     if (t == null || bytes == null || bytes.length != kRnsDestHashBytes) {
       return false;
     }
     if (t.hasPath(bytes)) return false;
-    t.requestPath(bytes);
+    t.requestPath(bytes, force: waiting);
     return true;
   }
 
@@ -1325,7 +1326,7 @@ class RnsService {
     final dest = lxmfDestForCallsign(callsign);
     final dh = dest.isEmpty ? null : _hexToBytes(dest);
     if (dh == null || !_up) return false;
-    requestPathIfUnknown(dest);
+    requestPathIfUnknown(dest, waiting: true);
     return _awaitPathFor(dh, within);
   }
 
