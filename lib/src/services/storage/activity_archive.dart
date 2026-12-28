@@ -156,6 +156,17 @@ class ActivityArchive {
     }
   }
 
+  /// Open the file, in a turn of its own: a page does this before it draws, or
+  /// the first frame opens the store.
+  Future<void> open() => Future(() {
+        final w = Stopwatch()..start();
+        _ensureDb();
+        if (w.elapsedMilliseconds >= 30) {
+          LogService.instance
+              .add('perf: feed store opened in ${w.elapsedMilliseconds}ms');
+        }
+      });
+
   /// When all that was put in is written (tests).
   Future<void> settled() => _running ?? Future.value();
   Future<void>? _running;
