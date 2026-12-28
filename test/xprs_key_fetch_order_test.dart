@@ -77,6 +77,37 @@ void main() {
         reason: 'closed once nobody is left, not left open for ever');
   });
 
+  test('a busy archive is asked again, and not for ever', () async {
+    XprsFetch.instance
+      ..holdersOf = ((_) => const [])
+      ..archivers = (() => const [])
+      ..identityArchives = (() => const []);
+    void busy() {
+      final ask = XprsPacket.parse(sent.last)!;
+      XprsFetch.instance.onResult(XprsPacket.of({
+        't': 'result', 'f': ask['d'], 'd': 'X1BEEE',
+        'ts': '2026-12-20_10:00:00', 'r': _idOf(ask), 'code': '429', 'm': 'busy',
+      }));
+    }
+
+    XprsFetch.instance.requestKey('X1AAAA');
+    await Future<void>.delayed(Duration.zero);
+    for (final (i, wait) in XprsFetch.busyWaits.indexed) {
+      busy();
+      await XprsFetch.instance.tick();
+      expect(asked().length, i + 1, reason: 'not at once');
+      now += wait.inMilliseconds;
+      await XprsFetch.instance.tick();
+      expect(asked().length, i + 2, reason: 'asked again after $wait');
+      expect(asked().last, 'X3N5K5');
+    }
+    busy();
+    await Future<void>.delayed(Duration.zero);
+    expect(XprsFetch.instance.json['open'], isEmpty);
+    expect(XprsFetch.instance.requestKey('X1AAAA'), isTrue,
+        reason: 'nobody said no: it may be asked for again');
+  });
+
   test('the key from an always-on archive ends the fetch', () async {
     XprsFetch.instance
       ..holdersOf = ((_) => const [])

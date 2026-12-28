@@ -105,6 +105,8 @@ void main() {
           'ts': xprsNowTs(),
           'r': xprsIdentifier(q),
           'code': '404',
+          // With holders the size, as an archive says them (12.9.2).
+          if (known.isNotEmpty) 'size': '${bytes.length}',
           'm': known.isEmpty ? null : 'try ${known.join(',')}',
         }));
       };

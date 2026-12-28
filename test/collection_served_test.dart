@@ -308,11 +308,13 @@ void main() {
       ..send = (wire) async {
         asked++;
         final q = XprsPacket.parse(wire)!;
-        if (!way) return; // the question is lost too
+        if (!way && asked.isOdd) return; // the question is lost too
         XprsIngest.dispatchResult(XprsPacket.of({
           't': 'result', 'f': 'X3ARCH', 'd': 'X3SELF', 'ts': q['ts'],
           'r': xprsIdentifier(q), 'code': '404',
           if (knows.contains(q['file'])) 'size': '77',
+          // An archive that does not know it names other archives.
+          if (!knows.contains(q['file'])) 'm': 'try X3OTHR',
         }));
       };
     TorrentTracker.within = const Duration(milliseconds: 50);

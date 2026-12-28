@@ -54,6 +54,11 @@ class TorrentTracker {
   /// The holders of the file [ref] (`<hash>.<ext>`), each told to [found]
   /// as soon as an archive names it (with the archive that did). Completes
   /// when every archive asked has answered, or [within] is over.
+  ///
+  /// An archive that knows a holder says the size with it; one that knows
+  /// none names other archives instead (XPRS.md 12.9.2). Those are asked
+  /// once, never taken for holders: three stations that have nothing were
+  /// looked for over a minute, the one that had it last (2026-12-28).
   Future<void> holders(
       String ref, void Function(String call, String namedBy) found) async {
     if (!_listening) {
@@ -66,7 +71,9 @@ class TorrentTracker {
     }.where((a) => a.isNotEmpty && a != me).take(asks).toList();
     if (me.isEmpty || to.isEmpty) return;
     final seen = <String>{};
-    await Future.wait([
+    final asked = {me, ...to};
+    final others = <String>[];
+    Future<void> round(List<String> to) => Future.wait([
       for (final a in to)
         () async {
           final ask = XprsPacket.of({
@@ -86,7 +93,14 @@ class TorrentTracker {
             }
 
             if (p['s'] == 'have') name(p['f'] ?? '');
-            xprsTryCallsigns(p['m']).forEach(name);
+            if (_sized(p)) {
+              xprsTryCallsigns(p['m']).forEach(name);
+            } else {
+              for (final t in xprsTryCallsigns(p['m'])) {
+                final b = t.split('-').first.trim().toUpperCase();
+                if (b.isNotEmpty && asked.add(b)) others.add(b);
+              }
+            }
             if (!done.isCompleted) done.complete();
           };
           await send(ask.encode());
@@ -94,11 +108,17 @@ class TorrentTracker {
           _waiting.remove(id);
         }()
     ]);
+    await round(to);
+    if (seen.isEmpty && others.isNotEmpty) await round(others.take(asks).toList());
   }
 
+  /// The names in this answer are holders of the file, not archives to ask.
+  static bool _sized(XprsPacket p) => (int.tryParse(p['size'] ?? '') ?? 0) > 0;
+
   /// Whether [archive] knows of [ref] (the ref of a file or of a torrent's
-  /// list): it has it, names a holder, or says how large it is. Null when it
-  /// did not answer.
+  /// list): it has it, or says how large it is, as it does with a holder.
+  /// Names alone are other archives, and it knows nothing. Null when it did
+  /// not answer.
   Future<bool?> known(String archive, String ref) async {
     if (!_listening) {
       _listening = true;
@@ -118,9 +138,7 @@ class TorrentTracker {
     final done = Completer<bool?>();
     _waiting[id] = (p) {
       if (done.isCompleted) return;
-      done.complete(p['s'] == 'have' ||
-          (int.tryParse(p['size'] ?? '') ?? 0) > 0 ||
-          xprsTryCallsigns(p['m']).isNotEmpty);
+      done.complete(p['s'] == 'have' || _sized(p));
     };
     await send(ask.encode());
     try {
