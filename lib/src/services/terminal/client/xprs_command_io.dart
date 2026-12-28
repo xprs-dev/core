@@ -17,6 +17,7 @@ import '../../station/ssh/ssh_client.dart';
 import '../../station/ssh/ssh_client_io.dart';
 import 'xprs_command.dart';
 import 'xprs_rns_line_io.dart';
+import 'xprs_self_update_io.dart';
 
 class XprsCommand {
   final String programVersion;
@@ -32,8 +33,12 @@ class XprsCommand {
   /// something within this also when it has to look for the password first.
   final Duration answerWithin;
 
+  /// Keeps this program up to date where nothing else does; null elsewhere.
+  final XprsSelfUpdate? updates;
+
   XprsCommand({this.programVersion = '', this.dataDir,
-      this.answerWithin = const Duration(seconds: 60), Stdin? input,
+      this.answerWithin = const Duration(seconds: 60), this.updates,
+      Stdin? input,
       IOSink? output, IOSink? errors})
       : _in = input ?? stdin,
         _out = output ?? stdout,
@@ -319,6 +324,8 @@ class XprsCommand {
       _out.write(XprsCommandLine.usage);
       return 0;
     }
+    final auto = cl.autoUpdate;
+    if (cl.update || auto != null) return _updateAsked(auto);
     final target = cl.target;
     if (target == null) {
       _err.writeln(cl.error);
@@ -326,11 +333,72 @@ class XprsCommand {
       return 2;
     }
     _keyboardOn();
+    // Beside the login, never before it; and also when the login fails, or a
+    // version that cannot log in would never be replaced.
+    final late = Timer(const Duration(seconds: 5), _lookForUpdate);
     try {
-      return await _session(target, cl.only == null ? target.ways : [cl.only!]);
+      final code =
+          await _session(target, cl.only == null ? target.ways : [cl.only!]);
+      _waited();
+      // Told to end from outside: no time for this now, it waits.
+      if (!_ending) await _finishUpdate();
+      return code;
     } finally {
+      late.cancel();
       _waited();
       await _keyboardOff();
+    }
+  }
+
+  // ---- a newer version of this program ----
+
+  bool _looked = false;
+  void _lookForUpdate() {
+    if (_looked) return;
+    _looked = true;
+    unawaited(updates?.inBackground());
+  }
+
+  /// Installs what was fetched; false when that failed.
+  Future<bool> _finishUpdate() async {
+    final r = await updates?.finish();
+    if (r != null) (r.ok ? _out : _err).write('xprs: ${r.say}\r\n');
+    return r?.ok ?? true;
+  }
+
+  /// `--update`, or `--auto-update` [auto].
+  Future<int> _updateAsked(bool? auto) async {
+    final u = updates;
+    if (u == null) {
+      _err.writeln('xprs: this program does not update itself. It comes with '
+          'the XPRS program and is updated with it.');
+      return 1;
+    }
+    if (auto != null) {
+      await u.setAuto(auto);
+      _out.writeln(auto
+          ? 'New versions are installed by themselves.'
+          : 'New versions are not installed by themselves. '
+              'xprs --update gets the newest.');
+      return 0;
+    }
+    _wait('Looking for a new version');
+    try {
+      final got = await u.now(doing: (what) => _waitingFor = what);
+      _waited();
+      if (got == null) {
+        _out.writeln('XPRS ${u.version} is the newest version.');
+        return 0;
+      }
+      return await _finishUpdate() ? 0 : 255;
+    } on XprsRnsFault catch (e) {
+      _waited();
+      _err.writeln('xprs: ${e.why}.');
+      return 255;
+    } on FileSystemException catch (e) {
+      _waited();
+      _err.writeln('xprs: the new version could not be kept (${e.message}).');
+      return 255;
     }
   }
 
@@ -467,6 +535,7 @@ class XprsCommand {
     try {
       await client.shellOpen;
       _waited();
+      _lookForUpdate();
       _toSession = client.write;
       if (term != null && !Platform.isWindows) {
         resized = ProcessSignal.sigwinch.watch().listen(

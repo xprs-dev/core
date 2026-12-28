@@ -186,6 +186,9 @@ class ReleaseInfo {
   }
 }
 
+/// The file of a release that is the `xprs` command for Termux on Android.
+const String kTermuxSuffix = '-termux-arm64.deb';
+
 /// Known per-platform artifact suffixes, longest/most-specific first so the
 /// version can be split off the filename unambiguously.
 const List<String> _kArtifactSuffixes = [
@@ -199,6 +202,8 @@ const List<String> _kArtifactSuffixes = [
   '-android-arm64-v8a.apk',
   '-android-armeabi-v7a.apk',
   '-android-x86_64.apk',
+  // The `xprs` command for Termux.
+  kTermuxSuffix,
   '.apk',
   '.tar.gz',
   '.zip',

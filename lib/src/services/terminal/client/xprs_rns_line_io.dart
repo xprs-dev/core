@@ -29,23 +29,25 @@ class XprsRnsFault implements Exception {
   String toString() => why;
 }
 
-class XprsRnsLine implements SshLine {
-  XprsRnsLine._(this._ws, this._gw, this._link, this._ch);
+/// A link to a station, proven when it was named by its callsign.
+class XprsRnsLink {
+  XprsRnsLink._(this._ws, this._gw, this.link, this.call);
   final WebSocket _ws;
   final RnsGatewayClient _gw;
-  final RnsRequestClient _link;
-  final RnsChannel _ch;
-  final List<Uint8List> _early = [];
-  void Function(Uint8List)? _onBytes;
-  void Function()? _onGone;
-  bool _gone = false;
+  final RnsRequestClient link;
+
+  /// The station at the other end.
+  final String call;
+
+  /// The way into the network is gone.
+  void Function()? onLost;
 
   static String _hex(Uint8List b) =>
       b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
 
-  /// A line to station [call], or to the hub's own when it is empty. Throws
+  /// A link to station [call], or to the hub's own when it is empty. Throws
   /// [XprsRnsFault].
-  static Future<XprsRnsLine> open(Uri hub, {String call = ''}) async {
+  static Future<XprsRnsLink> open(Uri hub, {String call = ''}) async {
     final name = hub.host;
     final WebSocket ws;
     try {
@@ -57,7 +59,7 @@ class XprsRnsLine implements SshLine {
       throw XprsRnsFault('$name does not answer over Reticulum');
     }
     final gw = RnsGatewayClient(ws.add);
-    XprsRnsLine? line;
+    XprsRnsLink? made;
     final answers = <String, Completer<Map<String, dynamic>>>{};
     ws.listen((m) {
       if (m is List<int>) {
@@ -71,7 +73,7 @@ class XprsRnsLine implements SshLine {
           // Not one of ours.
         }
       }
-    }, onDone: () => line?._lost(), onError: (Object _) => line?._lost());
+    }, onDone: () => made?._lost(), onError: (Object _) => made?._lost());
     Future<Map<String, dynamic>> ask(Map<String, Object?> q, String op) {
       final c = answers[op] = Completer();
       ws.add(jsonEncode(q));
@@ -93,10 +95,9 @@ class XprsRnsLine implements SshLine {
         for (var i = 0; i < 128; i += 2)
           int.parse(key.substring(i, i + 2), radix: 16)
       ])));
-      final ch = await link.open(timeout: const Duration(seconds: 15))
-          ? link.channel
-          : null;
-      if (ch == null) throw XprsRnsFault('$c does not answer');
+      if (!await link.open(timeout: const Duration(seconds: 15))) {
+        throw XprsRnsFault('$c does not answer');
+      }
       // The certificate of the hub says it is the hub; for a callsign only
       // its own key does.
       if (call.isNotEmpty) {
@@ -112,15 +113,53 @@ class XprsRnsLine implements SshLine {
             _hex(link.linkId!));
         if (fault != null) throw XprsRnsFault('$c did not prove itself: $fault');
       }
-      final l = line = XprsRnsLine._(ws, gw, link, ch);
+      return made = XprsRnsLink._(ws, gw, link, c);
+    } on Object {
+      unawaited(ws.close());
+      rethrow;
+    }
+  }
+
+  /// The way in broke: what waits for an answer is told.
+  void _lost() {
+    _gw.drop(link);
+    onLost?.call();
+  }
+
+  void close() {
+    _gw.drop(link);
+    unawaited(_ws.close());
+  }
+}
+
+/// The terminal door of a station, on the channel of a link to it.
+class XprsRnsLine implements SshLine {
+  XprsRnsLine._(this._link, this._ch);
+  final XprsRnsLink _link;
+  final RnsChannel _ch;
+  final List<Uint8List> _early = [];
+  void Function(Uint8List)? _onBytes;
+  void Function()? _onGone;
+  bool _gone = false;
+
+  /// A line to station [call], or to the hub's own when it is empty. Throws
+  /// [XprsRnsFault].
+  static Future<XprsRnsLine> open(Uri hub, {String call = ''}) async {
+    final link = await XprsRnsLink.open(hub, call: call);
+    try {
+      final c = link.call;
+      final ch = link.link.channel;
+      if (ch == null) throw XprsRnsFault('$c does not answer');
+      final l = XprsRnsLine._(link, ch);
+      link.onLost = l._lost;
       ch
         ..onData = l._data
         ..onClosed = l._lost;
       // Twice: one answer may be lost, and asking again changes nothing.
       const wait = Duration(seconds: 4);
       final yes =
-          await link.request(TerminalRns.path, null, timeout: wait) ??
-              await link.request(TerminalRns.path, null, timeout: wait);
+          await link.link.request(TerminalRns.path, null, timeout: wait) ??
+              await link.link.request(TerminalRns.path, null, timeout: wait);
       if (yes != true) {
         throw XprsRnsFault(yes == TerminalRns.full
             ? 'All places at $c are taken'
@@ -128,8 +167,7 @@ class XprsRnsLine implements SshLine {
       }
       return l;
     } on Object {
-      line = null;
-      unawaited(ws.close());
+      link.close();
       rethrow;
     }
   }
@@ -147,7 +185,7 @@ class XprsRnsLine implements SshLine {
     if (_gone) return;
     _gone = true;
     _onGone?.call();
-    unawaited(_ws.close());
+    _link.close();
   }
 
   @override
@@ -165,9 +203,6 @@ class XprsRnsLine implements SshLine {
 
   @override
   void hangUp() {
-    unawaited(_ch.settled(const Duration(seconds: 1)).whenComplete(() {
-      _gw.drop(_link);
-      _lost();
-    }));
+    unawaited(_ch.settled(const Duration(seconds: 1)).whenComplete(_lost));
   }
 }

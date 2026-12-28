@@ -144,6 +144,12 @@ class XprsCommandLine {
   final bool help;
   final bool showVersion;
 
+  /// Fetch a newer version of this program now.
+  final bool update;
+
+  /// Whether it updates itself from now on; null: not asked.
+  final bool? autoUpdate;
+
   /// The one way asked for; null: [XprsTarget.ways].
   final XprsWay? only;
 
@@ -154,6 +160,8 @@ class XprsCommandLine {
       this.only,
       this.help = false,
       this.showVersion = false,
+      this.update = false,
+      this.autoUpdate,
       this.error = ''});
 
   static const String usage = '''
@@ -174,6 +182,10 @@ Options:
   -p PORT      the port of the station (22)
   -h, --help   this text
   --version    the version of this program
+  --update     get the newest version now (in Termux)
+  --auto-update on|off
+               in Termux a new version is fetched by itself, once a day at
+               most, and installed when you leave a session
 
 The identity the XPRS program keeps on this computer logs in without a
 password, after a yes the first time at each station. Without one, type the
@@ -190,6 +202,14 @@ Inside a session, Enter then ~. closes a connection that hangs.
       final a = args[i];
       if (a == '-h' || a == '--help') return const XprsCommandLine(help: true);
       if (a == '--version') return const XprsCommandLine(showVersion: true);
+      if (a == '--update') return const XprsCommandLine(update: true);
+      if (a == '--auto-update') {
+        final v = i + 1 < args.length ? args[i + 1] : '';
+        if (v != 'on' && v != 'off') {
+          return const XprsCommandLine(error: '--auto-update takes on or off.');
+        }
+        return XprsCommandLine(autoUpdate: v == 'on');
+      }
       if (a == '--rns' || a == '--ssh') {
         final way = a == '--rns' ? XprsWay.reticulum : XprsWay.ssh;
         if (only != null && only != way) {
