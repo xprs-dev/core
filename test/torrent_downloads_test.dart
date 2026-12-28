@@ -12,6 +12,7 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/collections/torrent_downloads_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_lists_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_part_io.dart';
+import 'package:xprs_core/src/services/collections/torrent_play_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_tracker.dart';
 import 'package:xprs_core/src/services/folders/folder_event.dart'
     show pieceSizeForFile;
@@ -164,6 +165,36 @@ void main() {
           ext: 'mp4',
           pieceList: list ?? ph,
           now: now);
+
+  test('played while it comes: in order, from where the player is', () async {
+    final t = await open()
+      ..player = TorrentPlay.debugFresh();
+    addTearDown(t.player.stop);
+    for (final s in seeds) {
+      s.msEach = 60;
+    }
+    final d = film(t);
+    await until(() => d.have > 0, 'something is here');
+    final u = (await t.play(sha))!;
+    final http = HttpClient();
+    addTearDown(http.close);
+    Future<Uint8List> get(String range) async {
+      final q = await http.getUrl(u);
+      q.headers.set('range', range);
+      final b = BytesBuilder();
+      await (await q.close()).forEach(b.add);
+      return b.takeBytes();
+    }
+
+    final end = await get('bytes=-5000');
+    expect(end, bytes.sublist(bytes.length - 5000));
+    expect(d.state, TorrentState.loading, reason: 'the end before the rest');
+    expect(d.order, PieceOrder.sequential);
+    expect(await get('bytes=0-'), bytes);
+    await until(() => d.state == TorrentState.done, 'done');
+    expect(await get('bytes=100-199'), bytes.sublist(100, 200));
+    await t.stop();
+  });
 
   test('by its hash: the archive names the holders, both give, it is whole',
       () async {

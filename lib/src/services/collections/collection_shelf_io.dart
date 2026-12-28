@@ -54,6 +54,7 @@ import 'package:crypto/crypto.dart' show Digest, sha256;
 
 import '../files/capacity_governor.dart';
 import 'torrent_downloads_io.dart';
+import 'torrent_play_io.dart' show playTypeOf;
 import 'collection_book_io.dart';
 import 'collection_door_io.dart';
 import 'collection_follow_io.dart';
@@ -1658,6 +1659,34 @@ class XprsCollectionShelf {
   /// Downloads the file [path] of torrent [id], or every file under a folder
   /// ('' the whole torrent). Answers `{"files": n, "bytes": n}`: what was
   /// added.
+  /// Plays a video or a song of a torrent, here or still on its way
+  /// ([TorrentDownloads.play]).
+  void play(String req, String id, String path) => unawaited(() async {
+        try {
+          final e = await CollectionBookPool.instance
+              .use(_localPath(id), (b) async => (await b.describe(path))?.file);
+          if (e == null) throw StateError('$path is not in the torrent');
+          final name = path.split('/').last;
+          // This device's own file lies where its owner keeps it.
+          final own = _byRef(e.shaHex);
+          if (own != null && downloads.byHash(e.shaHex) == null) {
+            open(req, id, path);
+            return;
+          }
+          if (_privateFollow(id)) {
+            throw StateError('files of a private torrent are opened from its holder');
+          }
+          await _download(id, e, now: true, order: PieceOrder.sequential);
+          final url = await downloads.play(e.shaHex);
+          _answer(req, {
+            'opened': url != null &&
+                await CoreHost.play(url, name: name, type: playTypeOf(name))
+          });
+        } catch (e) {
+          _fail(req, e);
+        }
+      }());
+
   void download(String req, String id, String path, {String order = '', bool now = false}) =>
       unawaited(() async {
         try {

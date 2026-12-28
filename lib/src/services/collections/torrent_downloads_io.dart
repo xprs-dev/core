@@ -36,6 +36,7 @@ import 'collection_state_io.dart';
 import 'collection_stats_io.dart';
 import 'torrent_lists_io.dart';
 import 'torrent_part_io.dart';
+import 'torrent_play_io.dart';
 import 'torrent_tracker.dart';
 
 /// waiting: in the queue. finding: nobody who has it is reached yet.
@@ -284,6 +285,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
   }
 
   Future<void> stop() async {
+    player.stop();
     for (final r in _runs.values) {
       r
         ..stopped = true
@@ -406,6 +408,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
     final d = byHash(sha);
     if (d == null) return;
     pause(sha);
+    player.gone(d.shaHex);
     _all.remove(d);
     _saveNow();
     await _ended[d.shaHex]?.future;
@@ -432,6 +435,39 @@ class TorrentDownloads implements AsyncRangedFileSource {
     }
     _save();
   }
+
+  /// The address a player on this device reads [sha] from, whether it is
+  /// here or on its way: from now on it comes in order, from wherever the
+  /// player is (torrent_play_io.dart). Null when it is not a download.
+  Future<Uri?> play(String sha) async {
+    final d = byHash(sha);
+    if (d == null) return null;
+    final p = player
+      ..wanted ??= (sha, at) => setOrder(sha, PieceOrder.sequential, fromByte: at);
+    if (d.state != TorrentState.done) {
+      setOrder(sha, PieceOrder.sequential, fromByte: 0);
+      resume(sha);
+    }
+    final part = '${d.file}.part';
+    final had = d.pieceList == null
+        ? const <int>{}
+        : await TorrentPart.have(part, d.size);
+    if (!await p.open(d.shaHex)) return null;
+    // From here each piece is told; what came until now is said at once.
+    final url = p.urlOf(PlayFile(
+        sha: d.shaHex,
+        name: d.file.split('/').last,
+        file: d.file,
+        size: d.size,
+        pieceSize: pieceSizeForFile(d.size),
+        pieces: d.state == TorrentState.done
+            ? null
+            : {...had, ...?_runs[d.shaHex]?.pieces}));
+    if (d.pieceList == null && d.have > 0) p.upTo(d.shaHex, d.have);
+    return url;
+  }
+
+  TorrentPlay player = TorrentPlay.instance;
 
   // ── The queue ───────────────────────────────────────────────────────────
 
@@ -592,6 +628,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
           verify: (i, bytes) async {
             if (!await out.put(i, bytes)) return false;
             if (run.pieces.add(i)) {
+              if (player.plays(d.shaHex)) player.piece(d.shaHex, i);
               final had = d.have;
               d.have += bytes.length;
               d.state = TorrentState.loading;
@@ -705,6 +742,10 @@ class TorrentDownloads implements AsyncRangedFileSource {
             ..have = at
             ..state = TorrentState.loading
             ..speed = rate.at(at);
+          if (player.plays(d.shaHex)) {
+            await sink.flush();
+            player.upTo(d.shaHex, at);
+          }
           CollectionStats.instance.receivedBytes(r.bytes.length);
           _sayBytes(d);
         }
@@ -747,6 +788,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
     d
       ..state = TorrentState.done
       ..have = d.size;
+    player.whole(d.shaHex);
     LogService.instance.add('torrents: ${d.path}: ${d.size} bytes, complete');
     onHolding?.call(d.x6);
     return true;
