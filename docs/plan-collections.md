@@ -281,6 +281,17 @@ holds no torrent, it points at where the pieces can be collected.
 This replaces §5 and every line above that has an archive keep a
 collection's files (§2, §2b.5 "stations keep copies", §5's pinning).
 
+**Amended (owner, 2026-12-29).** The split stays: archives index, people hold.
+What changes is WHICH archives index a collection. An `X6` works like an `X1`:
+it names three archives, by default those of the `X1` that made it. Those three
+keep its zx (the catalog, a database that answers by name, hash, metadata and
+similarity) and compare their versions. Every other large archive keeps only
+the record of the `X6`: its key, its name and its three archives. No archive
+collects the hashes of all collections, and none is given the files. For the
+files a person names devices whose owners agreed. Where the lines below say
+that every archive reads the list of a collection announced, they describe the
+code of today. `app/docs/plan-three-archives.md` is the plan.
+
 ### 2d.1 What an archive keeps
 
 - **Which device holds which file**: rows of (file SHA-256, its exact
@@ -438,6 +449,9 @@ tags, a photo's caption and place, a document's title and text.
 
 ### 2d.5 Keeping is a person's copy
 
+- **On the device of somebody else** (owner, 2026-12-29): a person may name
+  devices that keep their collection, when the owner of each allowed that
+  callsign up to a size. The device then does what "Keep" does here.
 - "Keep" makes a real copy: the catalog and every file, downloaded into a
   folder the person chooses (on Wi-Fi by default, resumable, within a
   budget), then served by reference like the owner's (§2c) and announced as
@@ -678,7 +692,8 @@ version, refused with `hide:message`.
 - **Archives are asked, not the heard table** (the rule that discovery goes
   through archives). An archive answers "which collections match these
   words" from the catalogs it keeps, using each catalog's full-text index. It
-  adds no service of its own.
+  adds no service of its own. Since 2026-12-29 the directory says first which
+  archives keep which `X6`, and only those are asked.
 - **Following a collection** replaces plan-file-sharing §2.3's XFL1 following:
   - A keeper fetches the new tail (§3.2), which carries the new and changed
     files themselves. It checks the Seal and is up to date.

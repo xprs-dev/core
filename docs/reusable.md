@@ -2501,7 +2501,10 @@ archive replays other people's packets unchanged.
   one; `parseTorrentRef` finds it in a sentence and refuses a mistyped one.
   Nothing secret is ever part of one: who asks is known by their key.
 - `TorrentFinder` (`collections/torrent_search_io.dart`): the same question to
-  several archives and the own index, answers handed on as they come.
+  several archives and the own index, answers handed on as they come. It asks up
+  to four archives it knows; it is to ask the archives of each X6 instead
+  (`app/docs/plan-three-archives.md`). Do not build on the word index of all
+  torrents, it goes.
 - `TorrentTracker.known(archive, ref)`: did an announcement arrive. Anything
   said once to an archive and never acknowledged can be checked this way.
 - `XprsFetch` asks an archive that said `429 busy` again by itself; a caller
