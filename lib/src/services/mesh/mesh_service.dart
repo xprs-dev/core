@@ -2742,9 +2742,26 @@ class MeshService {
     if (!access.admits(c)) return null;
     if (!a.servesVisitor(c) && !access.isMember(c) && !_hasRoom()) return null;
     a.noteServed(c);
-    // The visitor's page signs `hold:` with this name: the archiver's, which
-    // on a phone or a desktop is the device's X3.
-    return a.archiverName;
+    // The visitor's page signs `hold:` with these names: this archiver's, which
+    // on a phone or a desktop is the device's X3, and two more it knows
+    // (12.8.3: three for everybody). Of 42 people whose declaration n5 had,
+    // 32 named one archive (2026-12-28): the page offered itself alone.
+    return threeArchives().join(',');
+  }
+
+  /// This archive and two others for somebody who chose none: the ones it leans
+  /// on itself, those that answered a visit first.
+  List<String> threeArchives() {
+    final me = NostrCrypto.bareCallsign(XprsArchive.instance.archiverName).toUpperCase();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final choice = XprsArchiverChoice.instance;
+    final others = <String>{
+      for (final c in PreferencesService.instanceSync?.xprsArchivers ?? const <String>[])
+        NostrCrypto.bareCallsign(c).trim().toUpperCase(),
+      ..._spareArchivers(),
+    }.where((c) => c.startsWith('X3') && c != me && choice.reachOf(c, now) >= 0).toList();
+    final sure = [for (final c in others) if (choice.reachOf(c, now) > 0) c];
+    return [me, ...{...sure, ...others}.take(XprsArchiverChoice.kAutoTarget - 1)];
   }
 
   /// How many packets this station holds for [call] and would hand over

@@ -2754,7 +2754,7 @@ class XprsArchive {
       _op(['decl', p.encode(), nowMs ?? DateTime.now().millisecondsSinceEpoch]);
       if ((p['remove'] ?? '') == 'mailbox') return (p['r'] ?? '').trim().isNotEmpty;
       final named = _holdPos(p) >= 0;
-      if (named) onNamed?.call(fromc);
+      if (named) _wasNamed(fromc);
       return named;
     }
     final state = xprsVerify(p, keyResolver?.call(fromc));
@@ -2786,7 +2786,7 @@ class XprsArchive {
           xprsParseTs(p['ts']) ?? now,
           p.encode(),
         ]);
-    if (pos >= 0) onNamed?.call(fromc);
+    if (pos >= 0) _wasNamed(fromc);
     return pos >= 0;
   }
 
@@ -2890,6 +2890,8 @@ class XprsArchive {
       !(p['d'] ?? '').contains('@') &&
       xprsReachAdmits(xprsScopeReach(p), XprsReach.global);
 
+  final Map<String, bool> _copiedMemo = {};
+
   /// The identifiers of the records of [person] held here, said between
   /// [sinceMs] and [untilMs], by their own date: the same list at every
   /// archive that has them all.
@@ -2906,13 +2908,16 @@ class XprsArchive {
             'SELECT id, pts, wire FROM packets WHERE $col = ? AND type = ? '
             'AND pts >= ? AND pts < ? ORDER BY pts DESC LIMIT ?',
             [who, t, sinceMs, untilMs, limit])) {
-          final w = r['wire'] as String;
-          // Most have neither, and need no parsing to know.
-          if (w.contains(' scope:') || w.contains('@') || !w.contains(' sig:')) {
-            final p = XprsPacket.parse(w);
-            if (p == null || !isCopied(p)) continue;
+          final id = r['id'] as String;
+          // A packet never changes, so it is read once, not at every comparison.
+          var yes = _copiedMemo[id];
+          if (yes == null) {
+            final p = XprsPacket.parse(r['wire'] as String);
+            yes = p != null && isCopied(p);
+            if (_copiedMemo.length >= 20000) _copiedMemo.remove(_copiedMemo.keys.first);
+            _copiedMemo[id] = yes;
           }
-          out[r['id'] as String] = r['pts'] as int;
+          if (yes) out[id] = r['pts'] as int;
         }
       }
     }
@@ -3004,6 +3009,15 @@ class XprsArchive {
       for (final n in [archiverName, selfCallsign, ...selfAlsoKnownAs]) _base(n),
     }..remove('');
     return holdersFor(_base(call), nowMs: nowMs).any(me.contains);
+  }
+
+  void _wasNamed(String call) {
+    // Who shares whom is read again soon, not in five minutes: a person who
+    // just chose this archive is looked after from their first words on.
+    final soon = DateTime.now().millisecondsSinceEpoch -
+        _coHeldFor.inMilliseconds + 15000;
+    if (_coHeldAtMs > soon) _coHeldAtMs = soon;
+    onNamed?.call(call);
   }
 
   /// A verified declaration that names this station was taken: whose.

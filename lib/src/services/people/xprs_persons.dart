@@ -31,6 +31,7 @@ import '../bridges/email/xprs_email_reader.dart';
 import '../bridges/email/xprs_email_sender.dart';
 import '../linkcards/xprs_card_line.dart';
 import '../log_service.dart';
+import '../mesh/mesh_service.dart';
 import '../preferences_service.dart';
 import '../receive/wapp_delivery.dart';
 import '../station/station_api.dart';
@@ -202,11 +203,14 @@ class XprsPerson {
         sinceMs: _archivesAtMs - const Duration(minutes: 10).inMilliseconds));
   }
 
-  /// Names [archive] as where their words and their mail are kept (9.12): for
-  /// somebody whose identity was made here and has none yet.
+  /// Names [archive] as where their words and their mail are kept (9.12), and
+  /// two more it knows (12.8.3): for somebody whose identity was made here and
+  /// has none yet.
   Future<bool> keepAt(String archive) async {
+    final three = MeshService.instance.threeArchives();
+    final names = three.contains(archive.toUpperCase()) ? three : [archive, ...three.skip(1)];
     final p = xprsSign(
-        XprsPacket.of({'t': 'mailbox', 'f': call, 'ts': xprsNowTs(), ...xprsArchiveFields(archive)}),
+        XprsPacket.of({'t': 'mailbox', 'f': call, 'ts': xprsNowTs(), ...xprsArchiveFields(names.join(','))}),
         key);
     return p.fits && await _air([p.encode()]);
   }

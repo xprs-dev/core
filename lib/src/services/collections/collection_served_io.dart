@@ -25,6 +25,7 @@ import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, NostrCrypt
 
 import '../log_service.dart';
 import '../preferences_service.dart';
+import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_archiver_choice.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_files.dart';
@@ -312,6 +313,17 @@ class XprsServedCollection implements AsyncRangedFileSource {
     }.take(XprsArchiverChoice.kAutoTarget).toList();
   }
 
+  /// What a torrent made here says of itself is in the archive of this device
+  /// too: it answers whom to ask about it like any other archive does.
+  static void _fileOwn(List<String> declared) {
+    for (final w in declared) {
+      final p = XprsPacket.parse(w);
+      if (p == null) continue;
+      XprsArchive.instance.admit(p, bearer: 'none', own: true);
+      if (p.type == 'mailbox') XprsArchive.instance.recordMailboxDecl(p);
+    }
+  }
+
   Future<void> _announceNow(String myId, int size, {required bool force, String? to}) async {
     // The device holds the bytes, so the device says so, as its X3 (what a
     // device offers to others is the device's, DeviceIdentity): that is the
@@ -394,6 +406,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
         if (dev.ready) ..._deviceWires(),
         ...declared,
       ], what: 'collection');
+      _fileOwn(declared);
       done[myId] = {'g': 0, 'at': nowMs};
       try {
         if (state != null) {
@@ -415,6 +428,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
     final pub = XprsPublisher.instance;
     final keyFirst = dev.ready ? _deviceWires() : const <String>[];
     pub.depositArchivers([...keyFirst, ...declared, wire], what: 'collection');
+    _fileOwn(declared);
     done[myId] = {'g': generation, 'at': nowMs, 'ok': false};
     try {
       if (state != null) {

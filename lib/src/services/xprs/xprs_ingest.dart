@@ -1252,6 +1252,9 @@ class XprsIngest {
       XprsOutbox.instance
           .noteSent(xprsIdentifier(p), (p['d'] ?? '').trim().toUpperCase());
     }
+    // Whom we named as our archives counts here as at any other station: this
+    // device is one of them, and keeps in step with the others (12.9.9).
+    if (p.type == 'mailbox') XprsArchive.instance.recordMailboxDecl(p);
     // Our own, always — except our own beacons, which are chatter whoever
     // sent them and were 139 of the newest 200 rows on the bench.
     final shelf = xprsAdmitTier(
