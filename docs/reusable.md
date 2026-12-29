@@ -2516,11 +2516,11 @@ archive replays other people's packets unchanged.
   whole key. Never write or read one by hand, and never put a domain before
   one; `parseTorrentRef` finds it in a sentence and refuses a mistyped one.
   Nothing secret is ever part of one: who asks is known by their key.
-- `TorrentFinder` (`collections/torrent_search_io.dart`): the same question to
-  several archives and the own index, answers handed on as they come. It asks up
-  to four archives it knows; it is to ask the archives of each X6 instead
-  (`app/docs/plan-three-archives.md`). Do not build on the word index of all
-  torrents, it goes.
+- `TorrentFinder` (`collections/torrent_search_io.dart`): a search in two steps,
+  the directory first (which archives answer for which torrents), then the
+  fewest that cover them, each once; answers handed on as they come, `silent`
+  names the ones that did not answer. `TorrentDirectory` and `torrentCover`
+  (`collections/torrent_directory.dart`) are the directory and the cover, pure.
 - `TorrentTracker.known(archive, ref)`: did an announcement arrive. Anything
   said once to an archive and never acknowledged can be checked this way.
 - `XprsFetch` asks an archive that said `429 busy` again by itself; a caller
@@ -2540,3 +2540,32 @@ on a phone. What was said to a station with no path to it yet is said again on
   (table `late`, filled at the flush). For anything that asks "what is new
   since my last look": a `since:` by the date of writing never names them.
   `XprsHistoryServer` adds them to a history answer (XPRS.md 11.2.1).
+
+## Three archives and no server (2026-12-29)
+
+`app/docs/plan-three-archives.md` is the design. Do not write a second one of any
+of these; each takes its lanes and its store as functions, so it runs in a test
+as in a station.
+
+| piece | what it answers |
+|---|---|
+| `XprsCanonical.instance.archives` (`xprs/xprs_canonical.dart`) | whom to ask who holds a callsign, and to leave an account's record with: hub1, or before it whoever stands in while hub1 is gone. Never write `kXprsPrimaryCallsign` in a list of archives to ask |
+| `xprsPrimaryCallsign`, `xprsSetPrimary` (`xprs/xprs_primary.dart`) | the canonical index this network goes by; a network of its own sets another (`index:` in the server config) |
+| `XprsTriplicate` (`xprs/xprs_triplicate.dart`, station side `_io`) | the archives of the same people hand on what is new and compare per week; `of(call)` says where somebody's copies are and what each lacks |
+| `XprsArchive.copiesOf`, `isCopied`, `copyKinds`, `namesUs`, `coHeldPeople` | what is compared, whether a declaration names this station, whose other archives it shares |
+| `XprsArchiverChoice.noteVisit`, `reachOf`, `toMeasure` | whether an archive answered a visit; choose by that, not by being heard |
+| `MeshService.threeArchives()` | this archive and two others, for somebody who chose none |
+| `XprsHosting` (`xprs/xprs_hosting.dart`) | what this device hosts of whom it follows, who hosts a callsign at an archive (`hostsOf`), and private follows (`isPrivate`, `setPrivate`, `hides`) |
+| `torrentHostPick`, `torrentHostRoom` (`collections/torrent_hosting.dart`) | which files of a torrent a follower takes: the rarest, up to its room. Pure |
+| `XprsKeepFor` (`collections/xprs_keep_for.dart`) | whose torrents this device keeps whole, up to what size, and the answers to `cmd:put` for a collection |
+| `RnsService.stationPathFailed` | a path that brought no link is forgotten and asked for again |
+
+`XprsHistoryServer._cardOf`: the key and the Reticulum identity of a station as it
+signed them, sent with every announcement in an answer about archives. A name
+without them is a name nobody can call.
+
+Every packet that cannot be read ends in `RnsService._onInbound`; a program built
+on the core needs no error zone for them.
+
+A bench of seven stations with no way out: `portal/test/interop_three_archives.py`,
+with a server built with `-DXPRS_BENCH_FAST=true`.
