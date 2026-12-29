@@ -149,8 +149,15 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     }
     XprsFileIndex.instance.onRecord = _record;
     XprsArchive.instance.onNamed = _named;
-    torrentListAt = (ref) =>
-        XprsCollectionFollows.instance.indexed.where((f) => f.id == ref).firstOrNull?.keepPath;
+    torrentFileAt = (ref, shaHex) async {
+      final at = XprsCollectionFollows.instance.indexed.where((f) => f.id == ref).firstOrNull?.keepPath;
+      if (at == null) return (null, 0);
+      return CollectionBookPool.instance.use(at, (b) async {
+        final p = await b.pathOfSha(
+            [for (var i = 0; i < 64; i += 2) int.parse(shaHex.substring(i, i + 2), radix: 16)]);
+        return (p, p == null ? 0 : (await b.describe(p))?.file.size ?? 0);
+      });
+    };
     XprsTriplicate.instance
       ?..lists = _listsOf
       ..longerList = _longer;

@@ -31,7 +31,6 @@ import '../people/xprs_person_copies.dart';
 import '../people/xprs_people.dart';
 import '../web_chat_api.dart';
 import '../bridges/xprs_bridges.dart';
-import '../collections/collection_shelf_io.dart';
 import '../collections/torrent_directory.dart';
 import '../collections/torrent_search_io.dart';
 import '../linkcards/xprs_link_cards_io.dart';
@@ -247,7 +246,7 @@ WebChatApi stationWebChatApi({
       ..linkCard = xprsLinkCardJson
       ..torrentSearch = torrentSearchReply
       ..copies = ((who, query, body) async => StationHost.copies?.call(who, query, body))
-      ..torrentHeld = XprsCollectionShelf.instance.held
+      ..torrentHeld = ((x6) => StationHost.torrentHeld?.call(x6))
       ..archiveCards = (() => XprsHistoryServer.instance.archiveCards())
       ..torrentArchives =
           ((not) => TorrentDirectory.instance.reply(not: not, rank: torrentKeeperRank))
@@ -524,6 +523,10 @@ class StationHost {
   /// (XprsTriplicate, set when it starts).
   static Future<Map<String, dynamic>?> Function(
       String who, Map<String, String> query, Map<String, dynamic>? body)? copies;
+
+  /// What this device has of torrent [x6] (XprsCollectionShelf, once it runs). A
+  /// seam and not an import: this file is in the web build, and the shelf is not.
+  static Map<String, dynamic>? Function(String x6)? torrentHeld;
 
   /// This station announces itself as an archive for everybody.
   static bool Function() isArchive =

@@ -33,7 +33,6 @@ import '../xprs/xprs_files.dart' show xprsFileSha;
 import '../xprs/xprs_holder_index.dart';
 import '../xprs/xprs_packet.dart';
 import 'collection_ref.dart';
-import 'collection_pool_io.dart';
 import 'torrent_directory.dart';
 import 'torrent_picture.dart';
 import 'torrent_words.dart';
@@ -431,13 +430,10 @@ Future<List<TorrentFound>> torrentsWithFile(String shaHex) async {
   if (x == null || h == null) return const [];
   final out = <TorrentFound>[];
   for (final ref in h.collectionsWith(shaHex, max: 10)) {
-    final about = await x.about(ref), at = torrentListAt?.call(ref);
-    if (about == null || at == null) continue;
+    final about = await x.about(ref);
+    if (about == null) continue;
     try {
-      final (path, size) = await CollectionBookPool.instance.use(at, (b) async {
-        final p = await b.pathOfSha([for (var i = 0; i < 64; i += 2) int.parse(shaHex.substring(i, i + 2), radix: 16)]);
-        return (p, p == null ? 0 : (await b.describe(p))?.file.size ?? 0);
-      });
+      final (path, size) = await torrentFileAt?.call(ref, shaHex) ?? (null, 0);
       if (path == null) continue;
       if (TorrentFound.fromJson({...about, 'path': path, 'size': size}) case final f?) out.add(f);
     } catch (_) {}
@@ -445,8 +441,10 @@ Future<List<TorrentFound>> torrentsWithFile(String shaHex) async {
   return out;
 }
 
-/// Where the list [ref] is on this disk (XprsCollectionIndexer).
-String? Function(String ref)? torrentListAt;
+/// Where in the list [ref] the file [shaHex] is, and its size
+/// (XprsCollectionIndexer, which has the lists). A seam and not an import: this
+/// file is in the web build, which cannot compile the archives of zx.
+Future<(String? path, int size)> Function(String ref, String shaHex)? torrentFileAt;
 
 /// A torrent made private says so in its identity, which then names nothing
 /// (plan-collections §2e): it is not shown from that moment on.

@@ -74,6 +74,7 @@ import 'torrent_picture.dart';
 import 'torrent_tracker.dart';
 import 'xprs_keep_for.dart';
 import '../preferences_service.dart';
+import '../station/station_host.dart';
 import '../station/station_visits.dart';
 import '../xprs/xprs_command_courier.dart';
 
@@ -449,6 +450,7 @@ class XprsCollectionShelf {
       ..gives = ((x6) => !_isAlone(x6))
       ..onHolding = _onHolding;
     _startKeepFor();
+    StationHost.torrentHeld = held;
     _subs.add(downloads.changes.listen(_onDownload));
     _subs.add(RnsService.instance.uplinkUps.listen((_) => _hostDue()));
     await downloads.start(this.dir);
