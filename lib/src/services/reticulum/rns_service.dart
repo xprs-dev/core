@@ -1709,10 +1709,10 @@ class RnsService {
   /// neither a callsign nor a key. Hidden from every list and every count —
   /// naming is what makes a device addressable — but counted here, so the
   /// strictness is visible instead of silent.
-  int _unnamedXprsCount(int nowMs) {
+  int _unnamedXprsCount(int nowMs, List<XprsDevice> present) {
     final hubIds = _hubIdentities(nowMs);
     final named = <String>{
-      for (final d in xprsPresence(nowMs: nowMs))
+      for (final d in present)
         if (d.identityHex.isNotEmpty) d.identityHex,
     };
     var n = 0;
@@ -3958,8 +3958,10 @@ class RnsService {
     // on a screen whose entire subject is who does. What a reader wants from a
     // hub is "how many of MY people are behind it", which is usually nought,
     // one or two.
+    // From the list above: made three times per snapshot, it was most of what
+    // a redraw of the Mesh page cost (stall gate, 2026-12-28).
     final xprsIdentities = <String>{
-      for (final d in xprsPresence(nowMs: nowMs))
+      for (final d in present)
         if (d.identityHex.isNotEmpty) d.identityHex,
     };
     for (final n in _observed.values) {
@@ -4226,7 +4228,7 @@ class RnsService {
         // Nodes running our software that we cannot name, so cannot show and
         // will not count. Reported so a real device never disappears without
         // trace and the strict rule stays auditable.
-        'unnamed': _unnamedXprsCount(nowMs),
+        'unnamed': _unnamedXprsCount(nowMs, present),
       },
       'passive': _transport?.passive ?? false,
       // Persistent all-time counts from the on-disk cache (total/xprs/oldest).
