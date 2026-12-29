@@ -36,6 +36,7 @@ import '../events/wapp_event_broker.dart';
 import '../log_service.dart';
 import '../power_state.dart';
 import '../xprs/xprs_archive.dart';
+import '../xprs/xprs_directory.dart';
 import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_files.dart';
 import '../xprs/xprs_history_server.dart';
@@ -441,7 +442,8 @@ class XprsCollectionShelf {
     // A follower announces itself once it has something of the torrent.
     XprsServedCollection.holdsFiles = (p) =>
         _own.any((o) => File(o).absolute.path == p) ||
-        downloads.holdsAny(_x6At(p));
+        downloads.holdsAny(_x6At(p)) ||
+        (_hereAnyway[_x6At(p)]?.isNotEmpty ?? false);
     downloads
       ..knownHolders = _knownHolders
       ..gives = ((x6) => !_isAlone(x6))
@@ -1859,6 +1861,18 @@ class XprsCollectionShelf {
   /// those are done.
   static const int downloadMax = 5000;
 
+  /// Files of a followed torrent this device has anyway, in a torrent of its
+  /// own: not downloaded again, and held as much as a downloaded one.
+  final Map<String, Set<String>> _hereAnyway = {};
+
+  /// How many files of [x6] are here, and which.
+  Set<String> _filesHere(String x6) => {
+        for (final d in downloads.of(x6))
+          if (d.state == TorrentState.done) d.shaHex,
+        for (final h in _hereAnyway[x6] ?? const <String>{})
+          if (_byRef(h) != null) h,
+      };
+
   Future<({int files, int bytes})> _downloadUnder(
       String id, String prefix, PieceOrder order, {bool hosted = false}) async {
     var files = 0, bytes = 0, after = '';
@@ -1868,9 +1882,12 @@ class XprsCollectionShelf {
       if (page.isEmpty) break;
       after = page.last.path;
       for (final e in page) {
-        if (_byRef(e.shaHex) != null) continue; // this device's own file
         final had = downloads.byHash(e.shaHex);
         if (had?.state == TorrentState.done) continue;
+        if (_byRef(e.shaHex) != null) {
+          (_hereAnyway[id] ??= {}).add(e.shaHex); // this device's own file
+          continue;
+        }
         final d = await _download(id, e, order: order, hosted: hosted);
         files++;
         bytes += d.size;
@@ -1896,6 +1913,7 @@ class XprsCollectionShelf {
               return;
             }
             await _downloadUnder(f.id, '', PieceOrder.any, hosted: f.keptFor.isNotEmpty);
+            if (_hereAnyway[f.id]?.isNotEmpty ?? false) _onHolding(f.id);
             _keptWhole(f.id);
             return;
           }
@@ -1951,10 +1969,7 @@ class XprsCollectionShelf {
     if (path != null && _own.contains(path)) return {'ok': true, 'whole': true};
     final f = XprsCollectionFollows.instance.follows.where((f) => f.id == c).firstOrNull;
     if (f == null || f.private || f.alone) return null;
-    final have = [
-      for (final d in downloads.of(c))
-        if (d.state == TorrentState.done) heldPrefix(d.shaHex)
-    ];
+    final have = [for (final h in _filesHere(c)) heldPrefix(h)];
     final n = path == null ? 0 : _seen[path]?.files ?? 0;
     return {'ok': true, 'whole': n > 0 && have.length >= n, 'have': have.take(20000).toList()};
   }
@@ -2005,6 +2020,14 @@ class XprsCollectionShelf {
           });
       for (final i in pick.take(downloadMax)) {
         await _download(f.id, all[i], hosted: true);
+      }
+      final had = {
+        for (final e in all)
+          if (_byRef(e.shaHex) != null && downloads.byHash(e.shaHex) == null) e.shaHex
+      };
+      if (had.isNotEmpty) {
+        _hereAnyway[f.id] = had;
+        _onHolding(f.id);
       }
       if (pick.isNotEmpty) {
         LogService.instance.add('collections: ${f.id}: ${pick.length} of ${all.length} files '
@@ -2078,8 +2101,7 @@ class XprsCollectionShelf {
     for (final f in XprsCollectionFollows.instance.follows) {
       if (f.id != x6 || f.keptFor.isEmpty || f.admin == null) continue;
       final n = _seen[File(f.keepPath ?? '').absolute.path]?.files ?? 0;
-      final done = downloads.of(x6).where((d) => d.state == TorrentState.done).length;
-      if (n > 0 && done >= n) {
+      if (n > 0 && _filesHere(x6).length >= n) {
         XprsHistoryServer.instance.keptWhole(f.admin!, XprsArchive.instance.archiverName);
       }
     }
@@ -2186,6 +2208,16 @@ class XprsCollectionShelf {
                     if (_keptBy[x6]?[c] != null) 'answer': _keptBy[x6]![c],
                   })
           ]);
+          // An archive names the holders and holds nothing (12.9.2): one that did
+          // not answer is no copy out of reach.
+          final archives = {
+            for (final a in XprsArchive.instance.holdersFor(x6)) _call(a),
+          };
+          rows.removeWhere((r) =>
+              r['away'] == true &&
+              r['answer'] == null &&
+              (archives.contains(r['call']) ||
+                  XprsDirectoryConsumer.instance.archiveClaimMs('${r['call']}') != null));
           _answer(req, {
             'of': of,
             'here': {'whole': here?['whole'] == true, 'files': (here?['have'] as List?)?.length ?? 0},

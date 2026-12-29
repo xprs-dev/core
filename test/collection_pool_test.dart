@@ -46,6 +46,16 @@ void main() {
     expect(pool.openCount, 0);
   }, timeout: const Timeout(Duration(minutes: 5)));
 
+  test('a catalog looked at before it arrived is opened once it is there', () async {
+    final p = '${dir.path}/late.zx';
+    await expectLater(
+        CollectionBookPool.instance.use(p, (b) async => b.generation), throwsA(anything));
+    final a = await XprsCollectionBook.create(p, name: 'Late',
+        signKey: nsecEncode(List<int>.generate(32, (i) => i + 1)));
+    await a.close();
+    expect(await CollectionBookPool.instance.use(p, (b) async => b.generation), greaterThan(0));
+  });
+
   test('catalogs: reused while open, at most 2 open, a new version seen, idle ones close',
       () async {
     final admin = nsecEncode(List<int>.generate(32, (i) => i + 3));

@@ -205,9 +205,19 @@ class CollectionBookPool {
     o.lastUse = DateTime.now().millisecondsSinceEpoch;
     _perf['bookUses'] = _perf['bookUses']! + 1;
     try {
-      return await fn(await o.book);
+      final XprsCollectionBook b;
+      try {
+        b = await o.book;
+      } catch (_) {
+        // A book that failed to open is dropped, whatever the reason was; the
+        // next use opens it again. Kept, a list looked at a moment before it
+        // arrived was "not there" for as long as the app ran (2026-12-29: zx
+        // has an exception of its own for a missing file).
+        if (identical(_open[abs], o)) _close(abs);
+        rethrow;
+      }
+      return await fn(b);
     } catch (e) {
-      // A book that failed to open is dropped; the next use opens it again.
       if (e is FileSystemException || e is FormatException) _close(abs);
       rethrow;
     } finally {
