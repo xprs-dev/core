@@ -159,7 +159,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     // holders serve them: index data (names, sizes, hashes), never files.
     RnsService.instance.addFileSource(this);
     _sub ??= XprsCollectionFollows.instance.changes.listen((f) {
-      if (f.indexOnly) unawaited(_index(f));
+      if (f.indexOnly) _run(_index(f));
     });
     // What was announced before a restart: its catalog brought up to date
     // (it may never have arrived), then indexed.
@@ -170,6 +170,17 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     }
   }
 
+  /// What is being read and indexed now: waited for when the index closes, so
+  /// that nothing writes into stores that are gone.
+  final Set<Future<void>> _work = {};
+  void _run(Future<void> work) {
+    late final Future<void> w;
+    w = work.catchError((Object e) {
+      LogService.instance.add('collections index: $e');
+    }).whenComplete(() => _work.remove(w));
+    _work.add(w);
+  }
+
   Future<void> stop() async {
     await _sub?.cancel();
     _sub = null;
@@ -178,6 +189,13 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     }
     _retry.clear();
     _tries.clear();
+    for (var k = 0; k < 4 && _work.isNotEmpty; k++) {
+      await Future.wait(_work.toList()).timeout(const Duration(seconds: 3), onTimeout: () => const []);
+    }
+    for (final t in _retry.values) {
+      t.cancel();
+    }
+    _retry.clear();
     if (XprsFileIndex.instance.onRecord == _record) XprsFileIndex.instance.onRecord = null;
     if (XprsArchive.instance.onNamed == _named) XprsArchive.instance.onNamed = null;
     if (XprsHistoryServer.instance.keptCollection == listing) {
@@ -365,7 +383,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     final count = int.tryParse(p['count'] ?? '') ?? 0;
     final name = (p['m'] ?? '').split(':').first.trim();
     final x6 = torrentInTags(p['tag']);
-    unawaited(() async {
+    _run(() async {
       final gen = await x.noteCollection(ref, holder,
           name: name, files: count, archiveBytes: size);
       if (gen < 0) {
@@ -438,7 +456,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
   void _longer(String x6, String ref, int bytes, String partner) {
     final d = dir;
     if (d == null || !enabled() || !answersFor(x6) || xprsFileSha(ref) == null) return;
-    unawaited(_keep(ref, partner, '$d/${ref.replaceAll('.zx', '')}.zx'));
+    _run(_keep(ref, partner, '$d/${ref.replaceAll('.zx', '')}.zx'));
   }
 
   /// A list kept here whose torrent does not name this archive (any more).
@@ -482,7 +500,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
         return;
       }
       retried++;
-      unawaited(_keep(ref, holder, path));
+      _run(_keep(ref, holder, path));
     });
   }
 
@@ -543,7 +561,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
       if (!ours) {
         await _forget(f);
       } else if (again) {
-        unawaited(_index(f));
+        _run(_index(f));
       }
     }
   }

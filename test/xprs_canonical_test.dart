@@ -77,7 +77,10 @@ void main() {
     final asked = <String>[];
     final n = _Net('X3ME')..hears(['X3N5K5']);
     n.declared.remove('X3N5K5');
-    n.c.askNamed = (c, _) async => asked.add(c);
+    n.c.askNamed = (c, _) async {
+      if (c == 'X3N5K5') asked.add(c);
+      if (c == 'X3OLD') n.declared[c] = ['X3FAR'];
+    };
     await n.c.reconsider();
     await n.c.reconsider();
     expect(asked, ['X3N5K5'], reason: 'once, not at every sweep');
@@ -92,12 +95,14 @@ void main() {
     n.hears(['X3N5K5']);
     await n.c.reconsider();
     expect(asked, hasLength(3), reason: 'once a day: hub1 may name others');
+    await pumpEventQueue();
+    expect(n.c.chain(), ['X3OLD', 'X3FAR'], reason: 'whom its archives named goes on after them');
   });
 
   test('gone: its newest declaration is asked for before anybody stands in', () async {
     final n = _Net('X3ME')..hears(['X3N5K5']);
     n.c.askNamed = (c, first) async {
-      if (first.contains('X3N5K5')) return; // it is not there to say
+      if (c != 'X3N5K5' || first.contains('X3N5K5')) return; // it is not there to say
       expect(first, unorderedEquals(['X3OLD', 'X3MID', 'X3NEW']));
       n.declared['X3N5K5'] = ['X3NEW', 'X3MID', 'X3FAR'];
     };

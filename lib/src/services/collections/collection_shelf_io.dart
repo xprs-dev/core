@@ -1862,7 +1862,7 @@ class XprsCollectionShelf {
   static const int downloadMax = 5000;
 
   /// Files of a followed torrent this device has anyway, in a torrent of its
-  /// own: not downloaded again, and held as much as a downloaded one.
+  /// own or downloaded with another: not fetched again, and held as much.
   final Map<String, Set<String>> _hereAnyway = {};
 
   /// How many files of [x6] are here, and which.
@@ -1870,8 +1870,13 @@ class XprsCollectionShelf {
         for (final d in downloads.of(x6))
           if (d.state == TorrentState.done) d.shaHex,
         for (final h in _hereAnyway[x6] ?? const <String>{})
-          if (_byRef(h) != null) h,
+          if (_hasAnyway(h, x6)) h,
       };
+
+  bool _hasAnyway(String shaHex, String x6) {
+    final d = downloads.byHash(shaHex);
+    return (d != null && d.x6 != x6 && d.state == TorrentState.done) || _byRef(shaHex) != null;
+  }
 
   Future<({int files, int bytes})> _downloadUnder(
       String id, String prefix, PieceOrder order, {bool hosted = false}) async {
@@ -1883,9 +1888,9 @@ class XprsCollectionShelf {
       after = page.last.path;
       for (final e in page) {
         final had = downloads.byHash(e.shaHex);
-        if (had?.state == TorrentState.done) continue;
-        if (_byRef(e.shaHex) != null) {
-          (_hereAnyway[id] ??= {}).add(e.shaHex); // this device's own file
+        if (had?.x6 == id && had?.state == TorrentState.done) continue;
+        if (_hasAnyway(e.shaHex, id)) {
+          (_hereAnyway[id] ??= {}).add(e.shaHex);
           continue;
         }
         final d = await _download(id, e, order: order, hosted: hosted);
@@ -2023,7 +2028,7 @@ class XprsCollectionShelf {
       }
       final had = {
         for (final e in all)
-          if (_byRef(e.shaHex) != null && downloads.byHash(e.shaHex) == null) e.shaHex
+          if (downloads.byHash(e.shaHex)?.x6 != f.id && _hasAnyway(e.shaHex, f.id)) e.shaHex
       };
       if (had.isNotEmpty) {
         _hereAnyway[f.id] = had;
@@ -2186,13 +2191,21 @@ class XprsCollectionShelf {
           final path = pathOf(x6) ??
               XprsCollectionFollows.instance.follows.where((f) => f.id == x6).firstOrNull?.keepPath;
           final of = path == null ? 0 : _seen[File(path).absolute.path]?.files ?? 0;
-          final calls = <String>{...?_keptBy[x6]?.keys, ..._knownHolders(x6)};
+          // An archive names the holders and holds nothing (12.9.2): none of the
+          // torrent's own is asked, one more that is out of reach is no copy.
+          final archives = {
+            for (final a in XprsArchive.instance.holdersFor(x6)) _call(a),
+          };
+          final calls = <String>{
+            ...?_keptBy[x6]?.keys,
+            for (final c in _knownHolders(x6)) if (!archives.contains(c)) c,
+          };
           if (path != null) {
             final ref = await CollectionBookPool.instance.use(path, (b) => b.id());
             if (ref != null) {
               await TorrentTracker.instance
                   .holders(ref, (call, _) => calls.add(_call(call)))
-                  .timeout(const Duration(seconds: 20), onTimeout: () {})
+                  .timeout(const Duration(seconds: 8), onTimeout: () {})
                   .catchError((_) {});
             }
           }
@@ -2200,7 +2213,10 @@ class XprsCollectionShelf {
           final here = held(x6);
           final rows = await Future.wait([
             for (final c in calls.take(24))
-              askHeld(c, x6).catchError((_) => null).then((h) => {
+              askHeld(c, x6)
+                  .timeout(const Duration(seconds: 20), onTimeout: () => null)
+                  .catchError((_) => null)
+                  .then((h) => {
                     'call': c,
                     if (h == null) 'away': true,
                     if (h != null) 'whole': h.whole,
@@ -2208,11 +2224,6 @@ class XprsCollectionShelf {
                     if (_keptBy[x6]?[c] != null) 'answer': _keptBy[x6]![c],
                   })
           ]);
-          // An archive names the holders and holds nothing (12.9.2): one that did
-          // not answer is no copy out of reach.
-          final archives = {
-            for (final a in XprsArchive.instance.holdersFor(x6)) _call(a),
-          };
           rows.removeWhere((r) =>
               r['away'] == true &&
               r['answer'] == null &&

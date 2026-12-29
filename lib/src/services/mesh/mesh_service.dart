@@ -1613,7 +1613,7 @@ class MeshService {
         // already chose a source.
         RnsService.instance.fileServeSource ??= MediaFileSource(mediaArchive);
         _wireDirectory(mediaArchive);
-        XprsLineLane.instance.onClientUp = _onLineUp;
+        XprsLineLane.instance.onClientUp = (c) => unawaited(_onLineUp(c));
         RnsService.instance.onUplinkUp = () {
           XprsLineLane.instance.nudge();
           // A chosen archiver reached over the internet may be back.
@@ -3548,9 +3548,14 @@ class MeshService {
 
   /// A socket to an archiver came up: ask how much mail it holds for us
   /// (9.12.3, the cheapest ask) and let the catch-up run its ladder.
-  void _onLineUp(XprsLineClient c) {
+  ///
+  /// Step by step, with a turn of the event loop between: the signatures, the
+  /// catch-up and everything that waited for a lane in one go held the thread
+  /// that draws for 108 ms at each connection (stall gate, 2026-12-29).
+  Future<void> _onLineUp(XprsLineClient c) async {
     final self = NostrCrypto.bareCallsign(tableCallsign);
     if (self.isEmpty) return;
+    Future<void> turn() => Future<void>.delayed(Duration.zero);
     // The key first, then the declaration, then the ask. The archiver puts
     // a station on its socket only once a signed line verifies against a
     // key it holds (XprsTcp), and a phone that met it only through this
@@ -3559,18 +3564,23 @@ class MeshService {
     final pub = XprsPublisher.instance;
     final identity = pub.ownIdentityWire();
     if (identity != null) c.send(identity);
+    await turn();
     final hold = XprsCatchup.instance.mailboxHoldCsv();
     pub.mailboxWires(hold).forEach(c.send);
+    await turn();
     var ask = XprsPacket.of({
       't': 'request', 'f': self, 'd': c.callsign, 'ts': xprsNowTs(), 'q': 'mail', 'only': self,
     });
     final d = xprsProfileScalar();
-    if (d != null) ask = xprsSign(ask, d);
+    if (d != null) ask = await xprsSignAway(ask, d);
     c.send(ask.encode());
     unawaited(XprsCatchup.instance.tick(self));
+    await turn();
     // What was composed with nowhere to put it goes now.
     pub.flushDeferredDeposits();
+    await turn();
     unawaited(XprsMailbox.instance.flushWaiting());
+    await turn();
     unawaited(XprsPersonCopies.instance.flush());
   }
 

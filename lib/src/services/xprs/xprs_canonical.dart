@@ -157,7 +157,7 @@ class XprsCanonical {
       final due = _named().isEmpty ? askEvery : learnEvery;
       if (_askedNamedAt == 0 || at - _askedNamedAt >= due.inMilliseconds) {
         _askedNamedAt = at;
-        unawaited(_learn([primary]));
+        unawaited(_learnAll());
       }
     }
     if (primaryHeard) {
@@ -179,18 +179,27 @@ class XprsCanonical {
     }
   }
 
-  Future<void> _learn(List<String> first) async {
+  Future<void> _learn(String call, List<String> first) async {
     try {
-      await askNamed?.call(primary, first).timeout(const Duration(seconds: 40));
+      await askNamed?.call(call, first).timeout(const Duration(seconds: 40));
     } catch (_) {
       // what is held goes on
+    }
+  }
+
+  /// hub1's three, and the ones each of them named: the order goes on with
+  /// those when all three are gone, so everybody has to have them.
+  Future<void> _learnAll() async {
+    await _learn(primary, [primary]);
+    for (final c in _named()) {
+      if (c != _b(self())) await _learn(c, [c, primary]);
     }
   }
 
   Future<void> _decide() async {
     final me = _b(self());
     // Its archives hold the newest declaration it made.
-    if (_standIn == null) await _learn(_named().where((c) => c != me).toList());
+    if (_standIn == null) await _learn(primary, _named().where((c) => c != me).toList());
     final named = _named();
     if (named.isEmpty) return; // hub1 named nobody: nobody can stand in
     Future<Map<String, int>> asking(Iterable<String> l) async {

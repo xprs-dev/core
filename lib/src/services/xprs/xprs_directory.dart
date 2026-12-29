@@ -585,7 +585,8 @@ class XprsDirectoryConsumer {
           return;
         }
         fetched++;
-        (store ?? _defaultStore)(from, entries);
+        final st = store;
+        st != null ? st(from, entries) : await _keepPointers(from, entries);
         final idx = read.index;
         if (idx != null) onIndex?.call(from, idx);
         // Inline holder lines: an archive from before the keys file.
@@ -679,7 +680,7 @@ class XprsDirectoryConsumer {
       (sha: XprsDirectory.shaOf(text), held: XprsDirectory.holdersIn(text));
 
   /// Holder lines told at once.
-  static const int _tellAtOnce = 250;
+  static const int _tellAtOnce = 100;
 
   Future<void> _tell(
       String from, List<XprsHolderLine> held, bool primary) async {
@@ -690,9 +691,19 @@ class XprsDirectoryConsumer {
     }
   }
 
-  static void _defaultStore(String archiver, List<XprsDirectoryEntry> entries) =>
-      XprsGossip.instance.notePointers(
-          archiver, [for (final e in entries) (e.call, e.tsMs)]);
+  /// A few lines a transaction and a turn of the event loop after each: the
+  /// 3,002 lines of hub1 in one held the thread that draws for 206 ms on TANK2
+  /// (stall gate, 2026-12-29).
+  static const int _pointersAtOnce = 50;
+  static Future<void> _keepPointers(String archiver, List<XprsDirectoryEntry> entries) async {
+    for (var i = 0; i < entries.length; i += _pointersAtOnce) {
+      final to = i + _pointersAtOnce;
+      XprsGossip.instance.notePointers(archiver, [
+        for (final e in entries.sublist(i, to > entries.length ? entries.length : to)) (e.call, e.tsMs)
+      ]);
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
 
   void debugReset() {
     _seen.clear();
