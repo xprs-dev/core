@@ -373,8 +373,22 @@ void main() {
     }
     expect(await words.find('films'), isNotEmpty);
 
-    // And names others again: the files are forgotten, the record stays.
+    // Whose it is is not known (this archive was emptied): nothing is thrown
+    // away, and it is asked for.
     named = false;
+    var known = false;
+    final where = <String>[];
+    ix
+      ..declared = ((_) => known)
+      ..askWhere = where.add;
+    ix.offer(said('collection'));
+    await settle(() => where.isNotEmpty);
+    expect(where.first, x6);
+    expect(x.collection(ref)!.files, 30);
+    expect(ix.forgotten, 0);
+
+    // And names others now: the files are forgotten, the record stays.
+    known = true;
     ix.offer(said('collection'));
     await settle(() => ix.forgotten > 0);
     expect(x.collection(ref)!.files, 0);

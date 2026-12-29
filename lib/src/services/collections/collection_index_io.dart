@@ -32,6 +32,7 @@ import '../preferences_service.dart';
 import '../reticulum/rns_service.dart';
 import '../../profile/storage_paths.dart' show activeProfileRoot;
 import '../xprs/xprs_archive.dart';
+import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_file_index.dart';
 import '../xprs/xprs_files.dart' show xprsFileSha;
 import '../xprs/xprs_history_server.dart';
@@ -419,6 +420,13 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
 
   static final RegExp _x6 = RegExp(r'^X6[A-Z0-9]{2,5}$');
 
+  /// Is a declaration of torrent [x6] here, whomever it names?
+  bool Function(String x6) declared = (x6) => XprsArchive.instance.holdersFor(x6).isNotEmpty;
+
+  /// Ask where torrent [x6] keeps its things.
+  void Function(String x6) askWhere = (x6) =>
+      unawaited(XprsFetch.instance.requestMailbox(x6, reason: 'its list is kept here'));
+
   final Set<String> _namedSoon = {};
 
   /// Torrent [call] named this archive. Its declaration may arrive after the
@@ -431,6 +439,10 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     Timer(const Duration(seconds: 3), () {
       _namedSoon.remove(c);
       if (dir == null || !answersFor(c)) return;
+      // A list kept from before it was known whose it is.
+      for (final f in XprsCollectionFollows.instance.indexed) {
+        if (f.admin case final k? when collectionCallsignOf(k) == c) _run(_index(f));
+      }
       for (final h in XprsArchive.instance.holdersFor(c).take(4)) {
         for (final r in XprsArchive.instance.query(from: h, types: const ['file'], limit: 200)) {
           final p = XprsPacket.parse('${r['wire'] ?? ''}');
@@ -536,7 +548,14 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
           final key = NostrCrypto.decodeNpub(npub).toLowerCase();
           final x6 = collectionCallsignOf(key);
           if (!isSelf(f.holder) && !answersFor(x6)) {
-            ours = false;
+            // No declaration of it is here (the archive was emptied, or it is
+            // still on its way): whose list this is is not known, and what is
+            // not known is not thrown away. [_named] looks again.
+            if (declared(x6)) {
+              ours = false;
+            } else {
+              askWhere(x6);
+            }
             return;
           }
           _byX6[x6] = (ref: f.id, key: key);
