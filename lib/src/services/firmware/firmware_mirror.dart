@@ -322,8 +322,17 @@ class FirmwareMirrorService extends BackgroundService {
       lastError = 'feed unreadable';
       return;
     }
-    final feed = FirmwareFeed.parse(
-        doc, Uint8List.fromList(HEX.decode(publisherKeyHex)));
+    final key = Uint8List.fromList(HEX.decode(publisherKeyHex));
+    // The signatures first, on the crypto worker: forty of them one after
+    // another held the thread that draws for 400 ms (2026-12-29).
+    await Future.wait([
+      for (final v in doc.values)
+        if (v is Map && v['wires'] is List)
+          for (final w in v['wires'] as List)
+            if (w is String)
+              if (XprsPacket.parse(w) case final p?) xprsWarmVerdict(p, key),
+    ]);
+    final feed = FirmwareFeed.parse(doc, key);
     refused += feed.dropped;
     if (feed.channels.isEmpty) {
       lastError = 'nothing in the feed verified';
