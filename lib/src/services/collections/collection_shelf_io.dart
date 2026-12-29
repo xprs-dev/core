@@ -33,6 +33,7 @@ import '../../profile/profile_service.dart';
 import '../../profile/storage_paths.dart';
 import '../../storage/store_db.dart';
 import '../events/wapp_event_broker.dart';
+import '../flash/flash_catalog_io.dart' show flashSha256OfFile;
 import '../log_service.dart';
 import '../power_state.dart';
 import '../xprs/xprs_archive.dart';
@@ -151,7 +152,8 @@ class ShelfRow {
   /// `<b64u>.zx`, or '' for an own collection without seals yet.
   final String id;
 
-  /// own, kept or followed.
+  /// own, kept, followed, or looked (read, and nothing more:
+  /// [CollectionFollow.looked]).
   final String role;
   String name;
   final String holder;
@@ -680,7 +682,7 @@ class XprsCollectionShelf {
       final s = kp == null ? null : _seen[File(kp).absolute.path];
       out.add(ShelfRow(
           id: f.id,
-          role: f.keepFiles && kp != null ? 'kept' : 'followed',
+          role: f.looked ? 'looked' : f.keepFiles && kp != null ? 'kept' : 'followed',
           name: s?.name ?? f.name,
           holder: f.holder,
           prefix: f.prefix,
@@ -717,6 +719,8 @@ class XprsCollectionShelf {
           own++;
         case 'kept':
           kept++;
+        case 'looked':
+          continue;
         default:
           followed++;
       }
@@ -770,6 +774,15 @@ class XprsCollectionShelf {
     final a = await c.future;
     if (a['error'] case final e?) throw StateError('$e');
     return a;
+  }
+
+  /// [work] answers request [req], when it is done.
+  Future<void> answerLater(String req, Future<Object?> Function() work) async {
+    try {
+      _answer(req, await work());
+    } catch (e) {
+      _fail(req, e);
+    }
   }
 
   void _answer(String req, Object? value) {
@@ -1595,28 +1608,51 @@ class XprsCollectionShelf {
   /// `{"found":req,"rows":[..]}`.
   void find(String req, String query) => unawaited(() async {
         try {
-          final q = query.trim();
-          if (q.length < 2) throw StateError('two letters at least');
-          var last = const <TorrentFound>[];
-          final r = await TorrentFinder.instance.find(q, (all) {
-            last = all;
+          final r = await lookFor(query, (all) {
             publish(changedTopic, jsonEncode({'found': req, 'n': all.length}));
             _partly[req] = jsonEncode(
                 {'rows': [for (final f in all.take(pageMax)) f.toJson()], 'more': true});
           });
           _partly.remove(req);
-          _answer(req, {
-            'rows': [for (final f in last.take(pageMax)) f.toJson()],
-            'asked': r.asked,
-            'answered': r.answered,
-            if (r.silent.isNotEmpty) 'silent': r.silent.take(20).toList(),
-          });
+          _answer(req, r);
         } catch (e) {
           _partly.remove(req);
           _fail(req, e);
         }
       }());
   final Map<String, String> _partly = {};
+
+  /// Torrents and files by words, at the archives: `{rows, asked, answered,
+  /// silent?}`. [found]: what there is so far.
+  Future<Map<String, Object?>> lookFor(String query, [void Function(List<TorrentFound> all)? found]) async {
+    final q = query.trim();
+    if (q.length < 2) throw StateError('two letters at least');
+    var last = const <TorrentFound>[];
+    final r = await TorrentFinder.instance.find(q, (all) {
+      last = all;
+      found?.call(all);
+    });
+    return {
+      'rows': [for (final f in last.take(pageMax)) f.toJson()],
+      'asked': r.asked,
+      'answered': r.answered,
+      if (r.silent.isNotEmpty) 'silent': r.silent.take(20).toList(),
+    };
+  }
+
+  /// Who has the file at [path] of this device, and, for a picture, what looks
+  /// like it (`alike`, the same shape).
+  Future<Map<String, Object?>> lookForFile(String path) async {
+    final file = File(path);
+    final r = await lookFor(await offThread(flashSha256OfFile, path));
+    if (await file.length() > 32 << 20) return r;
+    final b = BytesBuilder(copy: false);
+    await for (final part in file.openRead()) {
+      b.add(part);
+    }
+    final like = await offThread(pictureHash, b.takeBytes(), debugLabel: 'picture-hash');
+    return like == null ? r : {...r, 'alike': await lookFor('like:$like')};
+  }
 
   /// What to search for pictures like [path] of torrent [id]: `{"q":"like:.."}`.
   void likeness(String req, String id, String path) => unawaited(() async {
@@ -1791,6 +1827,7 @@ class XprsCollectionShelf {
       {bool now = false, PieceOrder order = PieceOrder.any, bool hosted = false}) async {
     final ph = await CollectionBookPool.instance
         .use(_localPath(id), (b) => b.pieceListOf(e.path));
+    await _calledAs(id, e);
     return downloads.add(
         x6: id,
         name: _nameOf(id),
@@ -1882,6 +1919,41 @@ class XprsCollectionShelf {
     return (d != null && d.x6 != x6 && d.state == TorrentState.done) || _byRef(shaHex) != null;
   }
 
+  /// The file [e] of torrent [id] is here, or on its way: under the name the
+  /// torrent has for it now, and as often as the torrent lists it.
+  Future<void> _calledAs(String id, CollectionEntry e) async {
+    final d = downloads.byHash(e.shaHex);
+    if (d == null || d.goesTo(id, e.path)) return;
+    if (d.x6 != id || await _names(id, d.renamed ?? d.path, d.shaHex)) {
+      await downloads.alsoAt(d, id, _nameOf(id), e.path);
+    } else {
+      await downloads.calledNow(d, e.path);
+    }
+  }
+
+  Future<bool> _names(String id, String path, String shaHex) async =>
+      (await CollectionBookPool.instance.use(_localPath(id), (b) => b.describe(path)))
+          ?.file.shaHex.toLowerCase() ==
+      shaHex;
+
+  /// A new version of torrent [id]: what is here of it is called as it is there.
+  Future<void> _namesOf(String id) async {
+    for (final d in downloads.of(id).toList()) {
+      if (await _names(id, d.renamed ?? d.path, d.shaHex)) continue;
+      final to = await CollectionBookPool.instance.use(_localPath(id), (b) => b.pathOfSha([
+            for (var i = 0; i + 1 < d.shaHex.length; i += 2)
+              int.parse(d.shaHex.substring(i, i + 2), radix: 16)
+          ]));
+      if (to != null) {
+        await downloads.calledNow(d, to);
+      } else if (!d.over) {
+        // Gone from the torrent: nobody keeps it any more, and it would be
+        // looked for without end. What is here whole stays.
+        await downloads.remove(d.shaHex);
+      }
+    }
+  }
+
   /// What was added, and how many files were here already.
   Future<({int files, int bytes, int here})> _downloadUnder(
       String id, String prefix, PieceOrder order, {bool hosted = false}) async {
@@ -1894,10 +1966,12 @@ class XprsCollectionShelf {
       for (final e in page) {
         final had = downloads.byHash(e.shaHex);
         if (had?.x6 == id && had?.state == TorrentState.done) {
+          await _calledAs(id, e);
           here++;
           continue;
         }
         if (_hasAnyway(e.shaHex, id)) {
+          await _calledAs(id, e);
           (_hereAnyway[id] ??= {}).add(e.shaHex);
           here++;
           continue;
@@ -1918,7 +1992,9 @@ class XprsCollectionShelf {
         if (path == null || f.private) return;
         await _look(path);
         try {
+          final was = f.version;
           await _newsOf(f, path);
+          if (f.version != was) await _namesOf(f.id);
           _listChanged();
           if (f.keepFiles) {
             if (_tooLarge(f)) {
@@ -1993,14 +2069,14 @@ class XprsCollectionShelf {
   /// Takes files of the followed torrent [f] for others, the rarest first, as
   /// far as this device's room goes.
   Future<void> _hostNow(CollectionFollow f) async {
-    if (f.private || f.alone || f.keepFiles || f.check == 'broken' || f.prefix.isNotEmpty) return;
+    if (f.private || f.alone || f.looked || f.keepFiles || f.check == 'broken' || f.prefix.isNotEmpty) return;
     if (!_hosting.add(f.id)) return;
     _hostedAt[f.key] = (DateTime.now().millisecondsSinceEpoch, f.version);
     try {
       if (hostRoom() <= 0 || !await hostsNow()) return;
       final hosted = {
         for (final x in XprsCollectionFollows.instance.follows)
-          if (!x.private && !x.alone && !x.keepFiles) x.id
+          if (!x.private && !x.alone && !x.looked && !x.keepFiles) x.id
       };
       var others = 0, mine = 0;
       for (final d in downloads.all) {
@@ -2140,7 +2216,7 @@ class XprsCollectionShelf {
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final f in XprsCollectionFollows.instance.follows) {
       final was = _hostedAt[f.key];
-      if (f.keepPath == null || (was != null && was.$2 == f.version && now - was.$1 < 6 * 3600000)) continue;
+      if (f.looked || f.keepPath == null || (was != null && was.$2 == f.version && now - was.$1 < 6 * 3600000)) continue;
       if (f.keepFiles) {
         // Kept whole: what is missing, and what is here with another torrent
         // (known only while the app runs).
@@ -2305,6 +2381,10 @@ class XprsCollectionShelf {
     f.version = now;
     await XprsCollectionFollows.instance.save();
   }
+
+  /// This device gives torrent [x6] to others from now on (a program that
+  /// said nothing of it before, [XprsServedCollection.stays]).
+  void sayHolding(String x6) => _onHolding(x6);
 
   /// This device has bytes of torrent [x6]: it serves its list too and says
   /// so to the archives, as every holder does.

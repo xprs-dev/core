@@ -14,7 +14,12 @@
  *   - A small file has no piece list (TorrentLists.from): it is read from
  *     one holder at a time, resumed, and checked whole.
  *
- * Who uses it says where files go ([root]) and hears of changes on
+ *   - The folder looks like the torrent: a file that lies at its place
+ *     already with the right hash is taken as it is, one the torrent calls
+ *     something else now is called that here, and one it lists twice is here
+ *     twice ([calledNow], [alsoAt]).
+ *
+ * Who uses it says where files go ([root], [place]) and hears of changes on
  * [changes]; it never sees a lane or a holder it has to choose.
  */
 import 'dart:async';
@@ -43,6 +48,8 @@ import 'torrent_tracker.dart';
 /// loading, checking, done, paused; failed: the disk refused it.
 enum TorrentState { waiting, finding, loading, checking, done, paused, failed }
 
+typedef TorrentAlso = ({String x6, String name, String path, String file});
+
 class TorrentDownload {
   TorrentDownload({
     required this.x6,
@@ -61,7 +68,7 @@ class TorrentDownload {
   }) : addedMs = addedMs ?? DateTime.now().millisecondsSinceEpoch;
 
   /// The torrent, what it is called, and the file's path in it.
-  final String x6, name, path;
+  String x6, name, path;
   final String shaHex, ext;
   final int size;
 
@@ -69,7 +76,33 @@ class TorrentDownload {
   final String? pieceList;
 
   /// Where it goes on this device.
-  final String file;
+  String file;
+
+  /// What the torrent calls it since it was added: its place once it is whole.
+  String? renamed;
+
+  /// Where else it is on this device, because this torrent lists it twice or
+  /// another one that is here lists it too: the torrent, its name, the path in
+  /// it, the file ('' until it is there).
+  List<TorrentAlso> also = const [];
+
+  /// Its path in torrent [x6] is [path] here already, or will be.
+  bool goesTo(String x6, String path) =>
+      (x6 == this.x6 && path == (renamed ?? this.path)) ||
+      also.any((a) => a.x6 == x6 && a.path == path);
+
+  /// The folder its torrent's folder lies in: [file] without the torrent and
+  /// the path.
+  String get under {
+    var at = file;
+    final up = path.split('/').where((s) => s.isNotEmpty).length + 1;
+    for (var i = 0; i < up; i++) {
+      final cut = at.lastIndexOf('/');
+      if (cut <= 0) return at;
+      at = at.substring(0, cut);
+    }
+    return at;
+  }
   PieceOrder order;
   TorrentState state;
 
@@ -103,6 +136,8 @@ class TorrentDownload {
         'state': state.name,
         'have': have,
         if (hosted) 'hosted': true,
+        if (renamed != null) 'renamed': renamed,
+        if (also.isNotEmpty) 'also': [for (final a in also) [a.x6, a.name, a.path, a.file]],
         'at': addedMs,
       };
 
@@ -128,7 +163,13 @@ class TorrentDownload {
       have: (j['have'] as num?)?.toInt() ?? 0,
       hosted: j['hosted'] == true,
       addedMs: (j['at'] as num?)?.toInt(),
-    );
+    )
+      ..renamed = j['renamed'] as String?
+      ..also = [
+        for (final a in (j['also'] as List? ?? const []))
+          if (a is List && a.length == 4)
+            (x6: '${a[0]}', name: '${a[1]}', path: '${a[2]}', file: '${a[3]}')
+      ];
   }
 
   /// What a list draws of it.
@@ -173,6 +214,21 @@ class _Run {
   void poke() {
     if (!wake.isCompleted) wake.complete();
   }
+
+  final Completer<void> _halt = Completer<void>();
+
+  /// Ends it, whatever it waits for: a holder that says nothing kept a file
+  /// that was paused, removed or moved busy for a minute and a half.
+  void stop() {
+    stopped = true;
+    swarm?.cancel();
+    poke();
+    if (!_halt.isCompleted) _halt.complete();
+  }
+
+  /// [answer], or null as soon as this run was stopped.
+  Future<T?> or<T>(Future<T?> answer) =>
+      Future.any([answer, _halt.future.then((_) => null)]);
 }
 
 class TorrentDownloads implements AsyncRangedFileSource {
@@ -204,6 +260,18 @@ class TorrentDownloads implements AsyncRangedFileSource {
   /// command does not: what it had begun to take goes at its start, before
   /// anything is fetched.
   bool takesForOthers = true;
+
+  /// Is [root] a folder a person chose? Then it is never made here: when it is
+  /// missing its disk is not there, and nothing goes to the disk under it.
+  bool rootChosen = false;
+
+  /// Is a file that is here with one torrent put into the folder of another
+  /// that lists it too (the same bytes, or a copy where the disk knows no
+  /// links)? A phone does not: its shared storage knows none.
+  bool wholeFolders = false;
+
+  /// Torrents that lie somewhere else than in [root].
+  final Map<String, String> _places = {};
 
   String? dir;
   final List<TorrentDownload> _all = [];
@@ -278,7 +346,35 @@ class TorrentDownloads implements AsyncRangedFileSource {
   Iterable<TorrentDownload> of(String x6) => _all.where((d) => d.x6 == x6);
   bool holdsAny(String x6) => of(x6).any((d) => d.have > 0);
 
+  /// Every place of torrent [x6] a download is for: one file may be in it twice,
+  /// or have come with another torrent.
+  Iterable<({TorrentDownload d, String path})> placesOf(String x6) sync* {
+    for (final d in _all) {
+      if (d.x6 == x6) yield (d: d, path: d.renamed ?? d.path);
+      for (final a in d.also) {
+        if (a.x6 == x6) yield (d: d, path: a.path);
+      }
+    }
+  }
+
   String get _root => root?.call() ?? '$dir/files';
+
+  /// The folder the folder of torrent [x6] is made in.
+  String rootOf(String x6) => _places[x6] ?? _root;
+
+  /// The downloads that lie in another folder than [root] now, and were not
+  /// sent there ([place]).
+  List<TorrentDownload> get elsewhere => [
+        for (final d in _all)
+          if (d.under != _root && d.under != _places[d.x6]) d
+      ];
+
+  /// Torrent [x6] goes to [folder] from now on; null: where all of them go.
+  /// What is here of it stays where it is.
+  void place(String x6, String? folder) {
+    folder == null || folder == _root ? _places.remove(x6) : _places[x6] = folder;
+    _save();
+  }
 
   Future<void> start(String dir) async {
     if (_started) return;
@@ -291,6 +387,9 @@ class TorrentDownloads implements AsyncRangedFileSource {
         final d = TorrentDownload.fromJson(j);
         if (d != null) _all.add(d);
       }
+      for (final e in (st.get('places') as Map? ?? const {}).entries) {
+        _places['${e.key}'] = '${e.value}';
+      }
     } catch (e) {
       LogService.instance.add('torrents: downloads not read: $e');
     }
@@ -301,9 +400,12 @@ class TorrentDownloads implements AsyncRangedFileSource {
       }
       _save();
     }
-    // A finished file its owner deleted or moved is not a download any more.
+    // A finished file its owner deleted or moved is not a download any more;
+    // one on a disk that is not there now still is.
     for (final d in _all.toList()) {
-      if (d.state == TorrentState.done && !await File(d.file).exists()) {
+      if (d.state == TorrentState.done &&
+          !await File(d.file).exists() &&
+          (!rootChosen || await Directory(d.under).exists())) {
         _all.remove(d);
       }
     }
@@ -317,10 +419,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
   Future<void> stop() async {
     player.stop();
     for (final r in _runs.values) {
-      r
-        ..stopped = true
-        ..swarm?.cancel()
-        ..poke();
+      r.stop();
     }
     for (final s in _subs) {
       await s.cancel();
@@ -333,6 +432,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
     _saveSoon?.cancel();
     if (_started) _saveNow();
     _all.clear();
+    _places.clear();
     RnsService.instance.removeFileSource(this);
     _started = false;
   }
@@ -354,11 +454,6 @@ class TorrentDownloads implements AsyncRangedFileSource {
     final sha = shaHex.toLowerCase();
     var d = byHash(sha);
     if (d == null) {
-      final segments = [
-        torrentSafeName(name.trim().isEmpty ? x6 : name),
-        for (final s in path.split('/'))
-          if (s.isNotEmpty) torrentSafeName(s)
-      ];
       d = TorrentDownload(
           x6: x6,
           name: name,
@@ -369,7 +464,8 @@ class TorrentDownloads implements AsyncRangedFileSource {
           pieceList: pieceList,
           order: order,
           hosted: hosted,
-          file: _free('$_root/${segments.join('/')}'));
+          // What lies there on the disk is looked at first (_there).
+          file: _free(_placeOf(rootOf(x6), x6, name, path), disk: false));
       now ? _all.insert(0, d) : _all.add(d);
     } else {
       if (!hosted) d.hosted = false; // asked for now: it stays
@@ -392,15 +488,33 @@ class TorrentDownloads implements AsyncRangedFileSource {
     return d;
   }
 
-  /// A path nothing is at: `name (2).ext` when another file has it.
-  String _free(String want) {
+  /// The folder of [file] below [root]. A [rootChosen] that is missing is a
+  /// disk that is away: nothing goes to the disk under it.
+  Future<void> _folderFor(String file, String root) async {
+    if (rootChosen && !await Directory(root).exists()) {
+      throw StateError('the folder $root is not there');
+    }
+    await File(file).parent.create(recursive: true);
+  }
+
+  static String _placeOf(String root, String x6, String name, String path) => [
+        root,
+        torrentSafeName(name.trim().isEmpty ? x6 : name),
+        for (final s in path.split('/'))
+          if (s.isNotEmpty) torrentSafeName(s)
+      ].join('/');
+
+  /// A path nothing is at: `name (2).ext` when another file has it. [but]:
+  /// this one's own place counts as free; [disk]: also what lies there and is
+  /// no download.
+  String _free(String want, {TorrentDownload? but, bool disk = true}) {
     var p = want;
     final slash = want.lastIndexOf('/');
     final dot = want.lastIndexOf('.');
     final cut = dot > slash + 1 ? dot : want.length;
     for (var n = 2;
-        _all.any((d) => d.file == p) ||
-            FileSystemEntity.typeSync(p) != FileSystemEntityType.notFound;
+        _all.any((d) => !identical(d, but) && (d.file == p || d.also.any((a) => a.file == p))) ||
+            (disk && FileSystemEntity.typeSync(p) != FileSystemEntityType.notFound);
         n++) {
       p = '${want.substring(0, cut)} ($n)${want.substring(cut)}';
     }
@@ -414,10 +528,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
       ..state = TorrentState.paused
       ..speed = 0
       ..sources = const [];
-    _runs[d.shaHex]
-      ?..stopped = true
-      ..swarm?.cancel()
-      ..poke();
+    _runs[d.shaHex]?.stop();
     _say(d);
     _save();
     _next();
@@ -435,11 +546,31 @@ class TorrentDownloads implements AsyncRangedFileSource {
     _next();
   }
 
+  /// Holders of [sha] are looked for now, not when the wait is over.
+  void lookNow(String sha) => _runs[sha.toLowerCase()]?.poke();
+
   /// Takes [sha] off the list; what is not finished is deleted, a finished
   /// file only when [deleteFile].
   Future<void> remove(String sha, {bool deleteFile = false}) async {
     final d = byHash(sha);
     if (d == null) return;
+    // Another torrent has it here too: it stays, as that one's.
+    final others = [for (final a in d.also) if (a.x6 != d.x6) a];
+    final other = others.where((a) => a.file.isNotEmpty).firstOrNull;
+    if (d.state == TorrentState.done && other != null) {
+      final gone = [d.file, for (final a in d.also) if (a.x6 == d.x6) a.file];
+      d
+        ..also = [for (final a in d.also) if (a.x6 != d.x6 && a != other) a]
+        ..x6 = other.x6
+        ..name = other.name
+        ..path = other.path
+        ..file = other.file;
+      _saveNow();
+      // Two torrents of one name have it at one place.
+      if (deleteFile) await _delete(gone.toSet().difference({d.file, for (final a in d.also) a.file}));
+      _say(d);
+      return;
+    }
     pause(sha);
     player.gone(d.shaHex);
     _all.remove(d);
@@ -447,19 +578,205 @@ class TorrentDownloads implements AsyncRangedFileSource {
     await _ended[d.shaHex]?.future;
     await _erase(d, whole: deleteFile);
     _say(d);
+    if (others.isEmpty) return;
+    // It was on its way for another torrent too.
+    final (:x6, :name, :path, file: _) = others.first;
+    add(x6: x6, name: name, path: path, shaHex: d.shaHex, size: d.size, ext: d.ext,
+        pieceList: d.pieceList, order: d.order, hosted: d.hosted)
+      .also = others.sublist(1);
+    _saveNow();
+  }
+
+  /// Nothing of torrent [x6] is wanted here any more: how many files that were.
+  /// What another torrent has too stays with that one.
+  Future<int> removeFrom(String x6, {bool deleteFile = false}) async {
+    final n = placesOf(x6).length;
+    for (final d in [for (final p in placesOf(x6)) p.d].toSet()) {
+      if (d.x6 == x6) {
+        await remove(d.shaHex, deleteFile: deleteFile);
+        continue;
+      }
+      final gone = {for (final a in d.also) if (a.x6 == x6) a.file};
+      d.also = [for (final a in d.also) if (a.x6 != x6) a];
+      if (deleteFile) await _delete(gone.difference({d.file, for (final a in d.also) a.file}));
+      _say(d);
+    }
+    _saveNow();
+    return n;
   }
 
   /// What is not finished of [d], and its finished file when [whole].
-  static Future<void> _erase(TorrentDownload d, {bool whole = false}) async {
-    for (final p in [
-      '${d.file}.part',
-      TorrentPart.haveOf('${d.file}.part'),
-      if (whole) d.file
-    ]) {
+  static Future<void> _erase(TorrentDownload d, {bool whole = false}) => _delete([
+        '${d.file}.part',
+        TorrentPart.haveOf('${d.file}.part'),
+        if (whole) d.file,
+        if (whole)
+          for (final a in d.also) a.file
+      ]);
+
+  static Future<void> _delete(Iterable<String> paths) async {
+    for (final p in paths) {
+      if (p.isEmpty) continue;
       try {
         await File(p).delete();
       } catch (_) {/* not there */}
     }
+  }
+
+  // ── The folder looks like the torrent ───────────────────────────────────
+
+  /// Torrent [d] is of calls the file [path] now: it is called that here.
+  Future<void> calledNow(TorrentDownload d, String path) async {
+    d.renamed = path == d.path ? null : path;
+    if (d.state == TorrentState.done) {
+      try {
+        final root = d.under, was = d.file, to = _named(d);
+        if (to != was) await _move(was, to, root);
+        _nameIs(d, to);
+        await _leaveEmpty(was, root);
+      } catch (e) {
+        LogService.instance.add('torrents: ${_tag(d)}: not called $path here: $e');
+      }
+    }
+    // One on its way takes the name when it is whole (_finish).
+    _save();
+    _say(d);
+  }
+
+  /// The place of [d] by the name its torrent has for it now.
+  String _named(TorrentDownload d) =>
+      _free(_placeOf(d.under, d.x6, d.name, d.renamed ?? d.path), but: d);
+  static void _nameIs(TorrentDownload d, String file) => d
+    ..path = d.renamed ?? d.path
+    ..renamed = null
+    ..file = file;
+
+  /// Torrent [x6], called [name], lists the file of [d] at [path] too.
+  Future<void> alsoAt(TorrentDownload d, String x6, String name, String path) async {
+    if (!wholeFolders || d.goesTo(x6, path)) return;
+    d.also = [...d.also, (x6: x6, name: name, path: path, file: '')];
+    if (d.state == TorrentState.done) await _putAlso(d);
+    _save();
+  }
+
+  Future<void> _putAlso(TorrentDownload d) async {
+    for (final a in d.also) {
+      if (a.file.isNotEmpty) continue;
+      final root = a.x6 == d.x6 ? d.under : rootOf(a.x6);
+      final want = _placeOf(root, a.x6, a.name, a.path);
+      var to = want;
+      try {
+        if (await _same(want, d)) {
+          // It lies there already.
+        } else {
+          to = _free(want);
+          await _folderFor(to, root);
+          await _link(d.file, to);
+        }
+        d.also = [
+          for (final x in d.also)
+            x == a ? (x6: a.x6, name: a.name, path: a.path, file: to) : x
+        ];
+      } catch (e) {
+        LogService.instance.add('torrents: ${_tag(d)}: not at ${a.path} too: $e');
+      }
+    }
+  }
+
+  /// The same bytes under a second name, or a copy where the disk has no links.
+  static Future<void> _link(String from, String to) async {
+    if (!Platform.isWindows) {
+      try {
+        final r = await Process.run('ln', [from, to]);
+        if (r.exitCode == 0) return;
+      } on ProcessException {
+        // No such program: a copy.
+      }
+    }
+    await File(from).copy('$to.part');
+    await File('$to.part').rename(to);
+  }
+
+  /// Moves a file to its place below [root], also to another disk.
+  Future<void> _move(String from, String to, String root) async {
+    await _folderFor(to, root);
+    try {
+      await File(from).rename(to);
+    } on FileSystemException {
+      if (!await File(from).exists()) rethrow;
+      await File(from).copy('$to.new');
+      await File('$to.new').rename(to);
+      await File(from).delete();
+    }
+  }
+
+  /// The folders [file] lay in below [root], when nothing is in them any more.
+  static Future<void> _leaveEmpty(String file, String root) async {
+    for (var at = File(file).parent; at.path.length > root.length && at.path.startsWith(root); at = at.parent) {
+      try {
+        await at.delete();
+      } on FileSystemException {
+        return; // something else is in it
+      }
+    }
+  }
+
+  /// Is the file at [path] the one [d] is?
+  static Future<bool> _same(String path, TorrentDownload d) async {
+    final f = File(path);
+    if (!await f.exists() || await f.length() != d.size) return false;
+    return await offThread(flashSha256OfFile, path) == d.shaHex;
+  }
+
+  /// The downloads [which] go to [folder], one file after another:
+  /// killed in between, each is where its download says. What could not be
+  /// moved stays, and is answered with the reason. [each]: how many are left.
+  Future<List<String>> moveAll(Iterable<TorrentDownload> which, String folder,
+      {void Function(int left)? each}) async {
+    final mine = [...which];
+    final kept = <String>[];
+    var left = mine.length;
+    for (final d in mine) {
+      each?.call(left--);
+      if (_placeOf(folder, d.x6, d.name, d.path) == d.file) continue; // it is there
+      final went = _runs.containsKey(d.shaHex);
+      if (went) {
+        pause(d.shaHex);
+        await _ended[d.shaHex]?.future;
+      }
+      try {
+        final from = d.under, was = d.file;
+        final want = _placeOf(folder, d.x6, d.name, d.path);
+        final done = d.state == TorrentState.done;
+        final there = done && await _same(want, d);
+        final to = there ? want : _free(want, but: d);
+        for (final end in done ? const [''] : const ['.part', '.part.have']) {
+          if (there || !await File('$was$end').exists()) continue;
+          await _move('$was$end', '$to$end', folder);
+        }
+        if (there) await _delete([was]);
+        d.file = to;
+        _saveNow();
+        await _leaveEmpty(was, from);
+        final also = <TorrentAlso>[];
+        for (final a in d.also) {
+          if (a.file.startsWith('$from/')) {
+            await _delete([a.file]);
+            await _leaveEmpty(a.file, from);
+            also.add((x6: a.x6, name: a.name, path: a.path, file: ''));
+          } else {
+            also.add(a);
+          }
+        }
+        d.also = also;
+        await _putAlso(d);
+      } catch (e) {
+        kept.add('${d.file}: ${torrentDiskFault(e)}');
+      }
+      if (went) resume(d.shaHex);
+    }
+    _saveNow();
+    return kept;
   }
 
   void setOrder(String sha, PieceOrder order, {int? fromByte}) {
@@ -547,7 +864,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
       if (!run.stopped) {
         d
           ..state = TorrentState.failed
-          ..error = '$e';
+          ..error = torrentDiskFault(e);
       }
     }).whenComplete(() {
       _runs.remove(d.shaHex);
@@ -567,8 +884,10 @@ class TorrentDownloads implements AsyncRangedFileSource {
   Future<void> _fetch(TorrentDownload d, _Run run) async {
     await CoreHost.requestHub(
         'torrent:${_tag(d)}', const Duration(minutes: 30));
+    if (await _there(d, run)) return;
+    if (run.stopped) return;
     final part = '${d.file}.part';
-    await File(d.file).parent.create(recursive: true);
+    await _folderFor(d.file, d.under);
     for (var n = 0; !run.stopped;) {
       if (d.state == TorrentState.waiting) d.state = TorrentState.finding;
       _say(d);
@@ -598,6 +917,39 @@ class TorrentDownloads implements AsyncRangedFileSource {
           lookAgain[min(n++, lookAgain.length - 1)],
           onTimeout: () {});
     }
+  }
+
+  /// Lies [d] at its place already (the program with the window put it there,
+  /// a disk was plugged in again)? Then nothing is fetched. A different file
+  /// that has the name keeps it.
+  Future<bool> _there(TorrentDownload d, _Run run) async {
+    if (await FileSystemEntity.type(d.file) == FileSystemEntityType.notFound) return false;
+    d.state = TorrentState.checking;
+    _say(d);
+    if (await _same(d.file, d)) {
+      if (run.stopped) return true;
+      await _delete(['${d.file}.part', TorrentPart.haveOf('${d.file}.part')]);
+      LogService.instance.add('torrents: ${d.path}: here already');
+      await _isHere(d);
+      return true;
+    }
+    final was = d.file;
+    d.file = _free(was);
+    for (final end in const ['.part', '.part.have']) {
+      if (await File('$was$end').exists()) await _move('$was$end', '${d.file}$end', d.under);
+    }
+    if (!run.stopped) d.state = TorrentState.waiting;
+    return false;
+  }
+
+  /// [d] is here, whole and checked.
+  Future<void> _isHere(TorrentDownload d) async {
+    d
+      ..state = TorrentState.done
+      ..have = d.size;
+    player.whole(d.shaHex);
+    await _putAlso(d);
+    onHolding?.call(d.x6);
   }
 
   /// Looks for holders and adds each to [to] as soon as it can be reached.
@@ -644,9 +996,9 @@ class TorrentDownloads implements AsyncRangedFileSource {
     }
 
     final finding = _find(d, run, to).whenComplete(found.end);
-    await Future.any([first.future, finding]);
+    await run.or(Future.any([first.future, finding]));
     if (run.stopped || found.all.isEmpty) return false;
-    final hashes = await _listOf(d, found);
+    final hashes = await run.or(_listOf(d, found));
     if (run.stopped || hashes == null) return false;
 
     final pieceSize = pieceSizeForFile(d.size);
@@ -658,6 +1010,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
     d.have = run.pieces.fold(0, (n, i) => n + bytesOf(i));
     if (d.have > 0) onHolding?.call(d.x6);
     final rate = _Rate(d.have);
+    Object? refused;
     try {
       final s = swarm = run.swarm = swarmFor(
           fileHash: _bytes(d.shaHex),
@@ -667,7 +1020,12 @@ class TorrentDownloads implements AsyncRangedFileSource {
           already: run.pieces,
           order: d.order,
           verify: (i, bytes) async {
-            if (!await out.put(i, bytes)) return false;
+            try {
+              if (!await out.put(i, bytes)) return false;
+            } catch (e) {
+              refused = e; // the disk, not whoever gave the piece
+              rethrow;
+            }
             if (run.pieces.add(i)) {
               if (player.plays(d.shaHex)) player.piece(d.shaHex, i);
               final had = d.have;
@@ -695,7 +1053,9 @@ class TorrentDownloads implements AsyncRangedFileSource {
           await _find(d, run, (x) => s.add([x]));
         }
       }());
-      return await s.run(patience: const Duration(seconds: 20));
+      final whole = await s.run(patience: const Duration(seconds: 20));
+      if (refused case final e? when !run.stopped) throw e;
+      return whole;
     } finally {
       run.swarm = null;
       run.poke();
@@ -791,7 +1151,8 @@ class TorrentDownloads implements AsyncRangedFileSource {
       }
       d.have = at;
       if (at == d.size) return true;
-      final w = await _first(found, tried, d.shaHex, d.size, at);
+      final w = await run.or(_first(found, tried, d.shaHex, d.size, at));
+      if (run.stopped) return false;
       if (w == null) {
         run.wrong.clear(); // nobody else had it
         return false;
@@ -816,8 +1177,8 @@ class TorrentDownloads implements AsyncRangedFileSource {
           _sayBytes(d);
           bytes = null;
           if (at < d.size && !run.stopped) {
-            final r = await rangeOf(w.$1.identity, _bytes(d.shaHex), at,
-                min(1 << 20, d.size - at));
+            final r = await run.or(rangeOf(w.$1.identity, _bytes(d.shaHex), at,
+                min(1 << 20, d.size - at)));
             if (r != null && r.bytes.isNotEmpty && r.size == d.size) bytes = r.bytes;
           }
         }
@@ -852,16 +1213,16 @@ class TorrentDownloads implements AsyncRangedFileSource {
       }
       return false;
     }
-    await File(part).rename(d.file);
-    try {
-      await File(TorrentPart.haveOf(part)).delete();
-    } catch (_) {/* a small file has none */}
-    d
-      ..state = TorrentState.done
-      ..have = d.size;
-    player.whole(d.shaHex);
+    // Where the torrent has it now, and never over a file that came to lie
+    // there meanwhile.
+    final root = d.under, was = d.file, to = _named(d);
+    await _folderFor(to, root);
+    await File(part).rename(to);
+    await _delete([TorrentPart.haveOf(part)]); // a small file has none
+    _nameIs(d, to);
+    if (to != was) await _leaveEmpty(was, root);
     LogService.instance.add('torrents: ${d.path}: ${d.size} bytes, complete');
-    onHolding?.call(d.x6);
+    await _isHere(d);
     return true;
   }
 
@@ -962,7 +1323,8 @@ class TorrentDownloads implements AsyncRangedFileSource {
     if (at == null) return;
     try {
       CollectionState.at(at)
-          .put('downloads', [for (final d in _all) d.toJson()]);
+        ..put('downloads', [for (final d in _all) d.toJson()])
+        ..put('places', _places);
     } catch (e) {
       LogService.instance.add('torrents: downloads not saved: $e');
     }
@@ -974,6 +1336,19 @@ class TorrentDownloads implements AsyncRangedFileSource {
         for (var i = 0; i + 1 < hex.length; i += 2)
           int.parse(hex.substring(i, i + 2), radix: 16)
       ]);
+}
+
+/// What a person reads when the disk refuses a file.
+String torrentDiskFault(Object e) {
+  if (e is StateError) return e.message;
+  if (e is! FileSystemException) return '$e';
+  return switch (e.osError?.errorCode) {
+    28 || 122 || 112 => 'the disk is full',
+    30 => 'the disk is read only',
+    1 || 13 => 'this program may not write there',
+    5 => 'the disk reports an error',
+    _ => e.osError?.message ?? e.message,
+  };
 }
 
 /// Bytes a second over the last ten seconds or so.

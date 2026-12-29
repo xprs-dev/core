@@ -13,12 +13,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../log_service.dart';
 import '../../station/ssh/ssh_client.dart';
 import '../../station/ssh/ssh_client_io.dart';
 import 'xprs_command.dart';
 import 'xprs_rns_line_io.dart';
 import 'xprs_self_update_io.dart';
-import 'xprs_torrents_io.dart';
+import 'torrent_keeper_client_io.dart';
+import 'torrent_keeper_io.dart';
 
 class XprsCommand {
   final String programVersion;
@@ -37,8 +39,14 @@ class XprsCommand {
   /// Keeps this program up to date where nothing else does; null elsewhere.
   final XprsSelfUpdate? updates;
 
+  /// Starts the Torrents wapp in the background program, and is the process its
+  /// module runs in: the program's, the core runs no WebAssembly.
+  final TorrentWappMaker? torrentsWapp;
+  final Future<void> Function()? module;
+
   XprsCommand({this.programVersion = '', this.dataDir,
       this.answerWithin = const Duration(seconds: 60), this.updates,
+      this.torrentsWapp, this.module,
       Stdin? input,
       IOSink? output, IOSink? errors})
       : _in = input ?? stdin,
@@ -325,19 +333,33 @@ class XprsCommand {
       _out.write(XprsCommandLine.usage);
       return 0;
     }
+    // Beside the desktop program's folder, never in it.
+    final home = '${dataDir ?? defaultDataDir()}-command';
+    if (cl.keeper == 'keeper') return _keep(home);
+    if (cl.keeper == 'module') {
+      await module?.call();
+      return 1;
+    }
     final torrent = cl.torrent;
-    if (torrent != null) {
-      // Beside the desktop program's folder, never in it.
+    if (torrent != null || cl.keeper.isNotEmpty) {
       // Who only uses these gets a newer version of the program too.
       final late = Timer(const Duration(seconds: 5), _lookForUpdate);
       try {
-        final code = await XprsTorrents('${dataDir ?? defaultDataDir()}-command',
-                out: identical(_out, stdout) ? null : _out,
-                err: identical(_err, stderr) ? null : _err,
-                verbose: Platform.environment['XPRS_LOG'] == '1')
-            .run(torrent);
+        final c = XprsTorrentCommand(home,
+            version: programVersion,
+            out: _out,
+            err: _err,
+            verbose: Platform.environment['XPRS_LOG'] == '1');
+        final code = torrent != null
+            ? await c.run(args, torrent)
+            : cl.keeper == 'stop'
+                ? await c.stop()
+                : await _torrents(c, cl.line);
         if (!_ending) await _finishUpdate();
         return code;
+      } on StateError catch (e) {
+        _err.writeln('xprs: ${e.message}.');
+        return 1;
       } finally {
         late.cancel();
       }
@@ -366,6 +388,37 @@ class XprsCommand {
       _waited();
       await _keyboardOff();
     }
+  }
+
+  /// The Torrents wapp in this terminal: every key goes there.
+  Future<int> _torrents(XprsTorrentCommand c, String line) async {
+    // A line for a script, with nobody at the keyboard: nothing is read that a
+    // command after it may want.
+    final typed = _in.hasTerminal || line.isEmpty;
+    if (typed) _keyboardOn();
+    try {
+      return await c.shell(
+          line: line,
+          keys: (to) => _toSession = to,
+          resized: Platform.isWindows ? null : ProcessSignal.sigwinch.watch());
+    } finally {
+      if (typed) await _keyboardOff();
+    }
+  }
+
+  /// Is the program that has the torrents, until nothing is left to do. Whoever
+  /// started it reads one word of it and may be gone after that, so nothing
+  /// more is written there, and a fault nobody caught goes to its log.
+  Future<int> _keep(String home) {
+    final done = Completer<int>();
+    runZonedGuarded(() async {
+      final code = await XprsTorrentKeeper(home, version: programVersion, wapp: torrentsWapp)
+          .run(_out.writeln);
+      if (!done.isCompleted) done.complete(code);
+    }, (e, s) {
+      LogService.instance.add('keeper: $e\n$s');
+    }, zoneSpecification: ZoneSpecification(print: (_, _, _, line) => LogService.instance.add(line)));
+    return done.future.then((code) => exit(code));
   }
 
   // ---- a newer version of this program ----

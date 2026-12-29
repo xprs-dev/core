@@ -48,6 +48,7 @@ class TorrentTracker {
       }.toList();
   Future<void> Function(String wire) send =
       (w) => XprsPublisher.instance.publishWire(w);
+  Future<void> Function(String archive) whenAskable = _whenAskable;
   Future<RnsIdentity?> Function(String call, String namedBy) reach = _reach;
   int Function(String call) tierOf = tierOfStation;
 
@@ -86,6 +87,7 @@ class TorrentTracker {
           });
           final id = xprsIdentifier(ask);
           final done = Completer<void>();
+          await whenAskable(a);
           _waiting[id] = (p) {
             void name(String c) {
               final b = c.split('-').first.trim().toUpperCase();
@@ -110,6 +112,27 @@ class TorrentTracker {
     ]);
     await round(to);
     if (seen.isEmpty && others.isNotEmpty) await round(others.take(asks).toList());
+  }
+
+  /// How long an archive may take to come into reach before it is asked
+  /// anyway.
+  static Duration askableWithin = const Duration(seconds: 40);
+
+  /// Now, or as soon as the address of [archive] and a way to it are known. A
+  /// program that was just started knows neither for some seconds: a question
+  /// put then went nowhere, and the first torrent somebody looked for took two
+  /// minutes to be found (2026-12-29).
+  static Future<void> _whenAskable(String archive) async {
+    final rns = RnsService.instance;
+    if (!rns.isUp || rns.reachableByCallsign(archive)) return;
+    final there = Completer<void>();
+    void look() => unawaited(rns.awaitReachable(archive, askableWithin).then((ok) {
+          if (ok && !there.isCompleted) there.complete();
+        }, onError: (_) {}));
+    final sub = rns.peerLearned.where((c) => c.toUpperCase() == archive).listen((_) => look());
+    look();
+    await there.future.timeout(askableWithin, onTimeout: () {});
+    await sub.cancel();
   }
 
   /// The names in this answer are holders of the file, not archives to ask.

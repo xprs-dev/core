@@ -69,7 +69,8 @@ class TorrentPart {
         if (m[2] == null) {
           c?.complete(m[1] as bool);
         } else {
-          c?.completeError(FileSystemException('${m[2]}', part));
+          c?.completeError(FileSystemException('${m[2]}', part,
+              m[3] == null ? null : OSError('${m[2]}', m[3] as int)));
         }
       } else if (m == null) {
         // The worker is gone: whoever waits is told.
@@ -135,7 +136,7 @@ class TorrentPart {
         final h = crypto.sha256.convert(bytes).bytes;
         for (var k = 0; k < 32; k++) {
           if (h[k] != hashes[i * 32 + k]) {
-            out.send([id, false, null]);
+            out.send([id, false, null, null]);
             return;
           }
         }
@@ -144,9 +145,12 @@ class TorrentPart {
           ..writeFromSync(bytes);
         have.writeFromSync(
             (ByteData(4)..setUint32(0, i)).buffer.asUint8List());
-        out.send([id, true, null]);
+        out.send([id, true, null, null]);
+      } on FileSystemException catch (e) {
+        // With its number: a full disk is told as one.
+        out.send([id, false, e.osError?.message ?? e.message, e.osError?.errorCode]);
       } catch (e) {
-        out.send([id, false, '$e']);
+        out.send([id, false, '$e', null]);
       }
     });
   }

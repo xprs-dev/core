@@ -140,6 +140,29 @@ class TermLine {
     _resting = null;
   }
 
+  Completer<void>? _holding;
+
+  /// Wait inside a command for [over], or until the person gives up with Ctrl-C
+  /// (false). Whatever else is typed meanwhile is taken up after the command.
+  Future<bool> hold(Future<void> over) async {
+    if (_stopped) return false;
+    final c = _holding = Completer<void>();
+    var came = false;
+    unawaited(over.then((_) {
+      came = true;
+      if (!c.isCompleted) c.complete();
+    }));
+    await c.future;
+    if (identical(_holding, c)) _holding = null;
+    return came;
+  }
+
+  /// One command, run without a line being typed: a program was started with it.
+  Future<void> once(Future<void> Function() command) async {
+    _busy = true;
+    await command();
+  }
+
   void _oneKey(int r) {
     final k = String.fromCharCode(r).toLowerCase();
     final mine = r > 32 && _keys!.contains(k);
@@ -211,6 +234,13 @@ class TermLine {
       if (_resting case final c?) {
         if (!c.isCompleted) c.complete();
         return;
+      }
+      if (r == 3) {
+        if (_holding case final c?) {
+          if (!c.isCompleted) c.complete();
+          _ahead.clear();
+          return write('^C\r\n');
+        }
       }
       if (_ahead.length < aheadMax) _ahead.add(r);
       return;

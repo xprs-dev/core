@@ -2395,6 +2395,25 @@ the one rule for a packet's chat room, read through the codec.
   music) belong in `SshClient` and `SshConnection` as one generic stream
   kind, not one channel type per feature.
 
+## A wapp in the terminal of the person's own computer (core, 2026-12-29)
+
+- `WappShell` (`services/terminal/wapp_shell.dart`): the shell of one wapp with no
+  station and nobody logged in: `start()` for a person, `once(line)` for a program that
+  was started with one command, `failed` says whether that worked, `leave` is what `cd ..`
+  out of it does. Any other wapp can be offered as `xprs <wapp>` this way.
+- `TermShell.asks` is a prompt of its own, `byNumber` takes a typed number as the line of
+  the list and never as the beginning of a name. `TermLine.hold(future)` waits inside a
+  command and ends with Ctrl-C.
+- `XprsTorrentKeeper` / `TalkEnd` (`terminal/client/torrent_keeper_io.dart`,
+  `torrent_talk.dart`): one program in the background per person, started by the first
+  command that needs it, JSON lines over a socket only this person can open, a lock that
+  says when it is up and when it is going. The shape for anything else a command leaves
+  running.
+- `TorrentDesk` (`services/collections/torrent_desk_io.dart`): the torrents of a computer
+  one line each, and what a person does with one, for any screen that is not the phone.
+- `typedPath(typed, home:, cwd:)` (`util/typed_path.dart`): `~`, `..`, quotes and
+  relative paths as people type them.
+
 ## A terminal over any line (2026-12-27)
 
 - **`DoorSeats`** (`services/terminal/door_connection.dart`): seats, login

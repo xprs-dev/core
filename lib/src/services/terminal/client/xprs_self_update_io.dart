@@ -20,6 +20,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:hex/hex.dart';
 
+import '../../../util/this_program_io.dart';
 import '../../station/station_api.dart';
 import '../../updates/app_release_signed.dart';
 import '../../updates/update_models.dart';
@@ -104,7 +105,7 @@ class XprsSelfUpdate {
     if (package != 'termux' ||
         version.isEmpty ||
         !prefix.endsWith('/com.termux/files/usr') ||
-        !Platform.resolvedExecutable.startsWith('$prefix/')) {
+        !ThisProgram.now.folder.startsWith('$prefix/')) {
       return null;
     }
     return XprsSelfUpdate(

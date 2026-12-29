@@ -1109,7 +1109,13 @@ class RnsService {
   static const Duration _announceSlow = Duration(
     minutes: 5,
   ); // battery / cellular
+  /// A program that knows better how often it has to be said that it is there
+  /// (the keeper of the `xprs` command: a hub forgets nobody for an hour, and
+  /// a public one mutes who says it all the time). Null: the pace below.
+  Duration? announceEvery;
+
   Duration _announceInterval() {
+    if (announceEvery case final d?) return d;
     final g = CapacityGovernor.instance;
     final goodNet = g.lastNet == NetKind.wifi || g.lastNet == NetKind.ethernet;
     // A phone on battery with no hub: the wide announce reaches only the

@@ -582,6 +582,19 @@ class PreferencesService {
   String get xprsKeepFor => _prefs.getString('torrents.keepFor') ?? '';
   set xprsKeepFor(String v) => _prefs.setString('torrents.keepFor', v);
 
+  /// The folder its owner chose for torrents; '' while nobody did.
+  String get torrentsFolder => _prefs.getString('torrents.folder') ?? '';
+  set torrentsFolder(String v) => _prefs.setString('torrents.folder', v);
+
+  /// The torrents of the `xprs` command in the order they came (their X6), so
+  /// that each keeps its number.
+  List<String> get torrentsOrder => _prefs.getStringList('torrents.order') ?? const [];
+  set torrentsOrder(List<String> v) => _prefs.setStringList('torrents.order', v);
+
+  /// The torrents the `xprs` command shares on by itself (their X6).
+  List<String> get torrentsOn => _prefs.getStringList('torrents.on') ?? const [];
+  set torrentsOn(List<String> v) => _prefs.setStringList('torrents.on', v);
+
   /// Megabytes this device gives to files of the torrents it follows, for
   /// others to download (XprsCollectionShelf._hostNow). A phone gives little.
   int get torrentHostMb =>

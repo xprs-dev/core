@@ -6,7 +6,7 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/collections/collection_state_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_downloads_io.dart';
 import 'package:xprs_core/src/services/preferences_service.dart';
-import 'package:xprs_core/src/services/terminal/client/xprs_torrents_io.dart';
+import 'package:xprs_core/src/services/terminal/client/torrent_station_io.dart';
 
 void main() {
   test('looking into a torrent takes nothing of it for others', () async {
@@ -14,7 +14,7 @@ void main() {
     // is hosting, and all of its files came into the current folder.
     final prefs = await PreferencesService.instance();
     expect(prefs.xprsHosting, isTrue, reason: 'as the app does');
-    await XprsTorrents.onlyWhatIsAsked(prefs);
+    await XprsTorrentStation.onlyWhatIsAsked(prefs);
     expect(prefs.xprsHosting, isFalse);
     expect(prefs.xprsArchivers, isNotEmpty);
   });

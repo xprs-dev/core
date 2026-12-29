@@ -166,7 +166,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// the archives once a run, not with every file.
   static Future<void> sayHolding(XprsServedCollection c) async {
     final myId = c.id;
-    if (myId == null || c._stopped || !_saidHolding.add(myId)) return;
+    if (myId == null || c._stopped || !stays(c.path) || !_saidHolding.add(myId)) return;
     await c._announce(myId, await File(c.path).length());
   }
 
@@ -352,7 +352,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
     // files are listed, or whoever looks finds an empty torrent.
     if (!closed && _count == 0) return;
     if (!closed && holdsFiles?.call(path) == false) return;
-    if (!stays) return;
+    if (!stays(path)) return;
     if (!announceDue(done[myId], closed ? 0 : generation, nowMs, force: force)) return;
     final self = dev.ready
         ? dev.callsign
@@ -451,10 +451,12 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// Announced, and no archive has confirmed it yet, by id.
   static final Set<String> _owed = {};
 
-  /// False on a device that fetches something and leaves (`xprs get`): it
-  /// names itself to nobody. The archives named eight such for a file, all of
-  /// them gone, and not the one that was there (2026-12-28).
-  static bool stays = true;
+  /// Is the torrent whose catalog is at [path] here for others from now on?
+  /// Not on a device that fetches something and leaves (`xprs get`): it names
+  /// itself to nobody. The archives named eight such for a file, all of them
+  /// gone, and not the one that was there (2026-12-28).
+  static bool Function(String path) stays = _always;
+  static bool _always(String path) => true;
 
   /// How long after an announcement it is asked for, then again after each
   /// that did not help; the last one repeats while any is owed.

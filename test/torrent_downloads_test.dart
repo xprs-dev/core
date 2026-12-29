@@ -358,4 +358,264 @@ void main() {
     expect(b.file, endsWith('/Films/Old/A trip (2).mp4'));
     await t.stop();
   });
+
+  // ── The folder looks like the torrent (plan-torrents-terminal.md 4) ──
+
+  test('a file that lies there with the right hash is taken, not fetched', () async {
+    final at = File('${dir.path}/collections/files/Films/Old/A trip.mp4')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(bytes);
+    final t = await open();
+    final holding = <String>[];
+    t.onHolding = holding.add;
+    final d = film(t);
+    await until(() => d.state == TorrentState.done, 'done');
+    expect(d.file, at.path);
+    expect(asked, isEmpty, reason: 'nobody is asked for it');
+    expect(seeds[0].given + seeds[1].given, 0);
+    expect(holding, contains('X6FILM'));
+    await t.stop();
+  });
+
+  test('another file of that name keeps it', () async {
+    final at = File('${dir.path}/collections/files/Films/Old/A trip.mp4')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(Uint8List(bytes.length));
+    final t = await open();
+    final d = film(t);
+    await until(() => d.state == TorrentState.done, 'done');
+    expect(d.file, endsWith('/Films/Old/A trip (2).mp4'));
+    expect(File(d.file).readAsBytesSync(), bytes);
+    expect(at.readAsBytesSync(), Uint8List(bytes.length));
+    await t.stop();
+  });
+
+  test('a file that came to lie there while it loads is not written over', () async {
+    seeds[0].msEach = seeds[1].msEach = 25;
+    final t = await open();
+    final d = film(t);
+    await until(() => d.have > 1 << 20, 'some of it');
+    final at = File(d.file)..writeAsStringSync('mine');
+    await until(() => d.state == TorrentState.done, 'done');
+    expect(at.readAsStringSync(), 'mine');
+    expect(d.file, endsWith('/A trip (2).mp4'));
+    expect(File(d.file).readAsBytesSync(), bytes);
+    await t.stop();
+  });
+
+  test('called something else in the torrent: also here, whole or on its way', () async {
+    final t = await open();
+    final d = film(t);
+    await until(() => d.state == TorrentState.done, 'done');
+    final was = d.file;
+    await t.calledNow(d, 'New/Deep/The trip.mp4');
+    expect(d.file, endsWith('/files/Films/New/Deep/The trip.mp4'));
+    expect(File(d.file).readAsBytesSync(), bytes);
+    expect(File(was).existsSync(), isFalse);
+    expect(File(was).parent.existsSync(), isFalse, reason: 'an empty folder goes');
+    expect(d.under, endsWith('/files'));
+    await t.remove(sha, deleteFile: true);
+
+    seeds[0].msEach = seeds[1].msEach = 25;
+    final e = film(t);
+    await until(() => e.have > 1 << 20, 'some of it');
+    await t.calledNow(e, 'The trip.mp4');
+    expect(e.goesTo('X6FILM', 'The trip.mp4'), isTrue);
+    await until(() => e.state == TorrentState.done, 'done');
+    expect(e.path, 'The trip.mp4');
+    expect(e.file, endsWith('/files/Films/The trip.mp4'));
+    expect(Directory('${dir.path}/collections/files/Films/Old').existsSync(), isFalse);
+    await t.stop();
+  });
+
+  test('in the torrent twice, and in another one: here as often', () async {
+    var t = await open()
+      ..wholeFolders = true;
+    var d = film(t);
+    await t.alsoAt(d, 'X6FILM', 'Films', 'Best/One.mp4');
+    await until(() => d.state == TorrentState.done, 'done');
+    final twin = File('${dir.path}/collections/files/Films/Best/One.mp4');
+    await until(() => twin.existsSync(), 'the second place');
+    await t.alsoAt(d, 'X6OTHR', 'Holiday', 'Trip.mp4');
+    final other = File('${dir.path}/collections/files/Holiday/Trip.mp4');
+    expect(twin.readAsBytesSync(), bytes);
+    expect(other.readAsBytesSync(), bytes);
+    await t.stop();
+
+    // Kept over a restart; the first torrent goes, the other keeps its file.
+    t = await open()
+      ..wholeFolders = true;
+    d = t.byHash(sha)!;
+    expect(d.also.map((a) => a.path), ['Best/One.mp4', 'Trip.mp4']);
+    final was = d.file;
+    await t.remove(sha, deleteFile: true);
+    expect(File(was).existsSync() || twin.existsSync(), isFalse);
+    expect(t.byHash(sha)!.x6, 'X6OTHR');
+    expect(t.byHash(sha)!.file, other.path);
+    expect(other.readAsBytesSync(), bytes);
+    await t.stop();
+  });
+
+  test('two torrents of one name have it at one place: one goes, the file stays', () async {
+    final t = await open()
+      ..wholeFolders = true;
+    final d = film(t);
+    await until(() => d.state == TorrentState.done, 'done');
+    await t.alsoAt(d, 'X6TWIN', 'Films', 'Old/A trip.mp4');
+    expect(d.also.single.file, d.file);
+    expect(t.placesOf('X6TWIN').single.path, 'Old/A trip.mp4');
+    expect(await t.removeFrom('X6TWIN', deleteFile: true), 1);
+    expect(d.also, isEmpty);
+    expect(File(d.file).readAsBytesSync(), bytes);
+
+    await t.alsoAt(d, 'X6TWIN', 'Films', 'Old/A trip.mp4');
+    expect(await t.removeFrom('X6FILM', deleteFile: true), 1);
+    expect(t.byHash(sha)!.x6, 'X6TWIN');
+    expect(File(t.byHash(sha)!.file).readAsBytesSync(), bytes);
+    expect(await t.removeFrom('X6TWIN', deleteFile: true), 1);
+    expect(t.all, isEmpty);
+    expect(File(d.file).existsSync(), isFalse);
+    await t.stop();
+  });
+
+  test('on its way for two torrents: one goes, it comes for the other', () async {
+    final t = await open()
+      ..wholeFolders = true;
+    seeds[0].msEach = seeds[1].msEach = 40;
+    final d = film(t);
+    await until(() => d.have > 1 << 20, 'some of it');
+    await t.alsoAt(d, 'X6OTHR', 'Holiday', 'Trip.mp4');
+    await t.removeFrom('X6FILM');
+    expect(t.placesOf('X6FILM'), isEmpty);
+    await until(() => t.byHash(sha)?.state == TorrentState.done, 'done');
+    expect(File('${dir.path}/collections/files/Holiday/Trip.mp4').readAsBytesSync(), bytes);
+    expect(Directory('${dir.path}/collections/files/Films/Old').listSync(), isEmpty);
+    await t.stop();
+  });
+
+  test('another folder: what is here goes there, also what is on its way', () async {
+    final small = Uint8List.fromList(bytes.sublist(0, 700000));
+    final smallSha = hex(crypto.sha256.convert(small).bytes);
+    final t = await open();
+    final real = t.rangeOf;
+    t.rangeOf = (id, h, o, n) async => hex(h) == smallSha
+        ? (bytes: Uint8List.fromList(small.sublist(o, min(o + n, small.length))), size: small.length)
+        : real(id, h, o, n);
+    final a = t.add(x6: 'X6FILM', name: 'Films', path: 'note.pdf', shaHex: smallSha,
+        size: small.length, ext: 'pdf');
+    await until(() => a.state == TorrentState.done, 'the small one');
+    seeds[0].msEach = seeds[1].msEach = 40;
+    final d = film(t);
+    await until(() => d.have > 1 << 20, 'some of the large one');
+    final from = '${dir.path}/collections/files', to = '${dir.path}/other disk';
+    Directory(to).createSync();
+    t.root = () => to;
+    seeds[0].given = seeds[1].given = 0;
+    final had = d.have;
+    expect(t.elsewhere.map((d) => d.under), [from, from]);
+    expect(await t.moveAll(t.elsewhere, to), isEmpty);
+    expect(t.elsewhere, isEmpty);
+    // To where it is already: nothing happens to it.
+    expect(await t.moveAll([a], to), isEmpty);
+    expect(File(a.file).readAsBytesSync(), small);
+    expect(File('$to/Films/note.pdf').readAsBytesSync(), small);
+    await until(() => d.state == TorrentState.done, 'the large one');
+    expect(d.file, '$to/Films/Old/A trip.mp4');
+    expect(File(d.file).readAsBytesSync(), bytes);
+    expect(seeds[0].given + seeds[1].given, lessThan(bytes.length - had + (6 << 18)),
+        reason: 'what was here is not fetched again');
+    expect(Directory('$from/Films').existsSync(), isFalse, reason: 'nothing left behind');
+    await t.stop();
+  });
+
+  test('a holder that says nothing holds up neither pause nor another folder', () async {
+    // 2026-12-29: `folder DIR` moved nothing for a minute and a half, until the
+    // question to a holder that had gone was given up.
+    final t = await open();
+    final silent = Completer<void>();
+    var asks = 0;
+    t.rangeOf = (id, h, o, n) async {
+      asks++;
+      await silent.future;
+      return null;
+    };
+    addTearDown(() => silent.isCompleted ? null : silent.complete());
+    final d = film(t);
+    await until(() => asks > 0, 'somebody was asked');
+    final to = '${dir.path}/other disk';
+    Directory(to).createSync();
+    t.root = () => to;
+    expect(await t.moveAll(t.elsewhere, to).timeout(const Duration(seconds: 2)), isEmpty);
+    expect(d.under, to);
+    t.pause(d.shaHex);
+    await until(() => d.state == TorrentState.paused, 'paused');
+    await t.stop().timeout(const Duration(seconds: 2));
+  });
+
+  test('a disk that is away: nothing goes under its name', () async {
+    final disk = Directory('${dir.path}/disk')..createSync();
+    final t = await open()
+      ..rootChosen = true
+      ..root = (() => disk.path);
+    disk.deleteSync();
+    final d = film(t);
+    await until(() => d.state == TorrentState.failed, 'told');
+    expect(d.error, 'the folder ${disk.path} is not there');
+    expect(disk.existsSync(), isFalse);
+    // Nor by what else touches the folder.
+    d.state = TorrentState.done;
+    t.wholeFolders = true;
+    await t.calledNow(d, 'New/The trip.mp4');
+    await t.alsoAt(d, 'X6OTHR', 'Holiday', 'Trip.mp4');
+    expect(disk.existsSync(), isFalse);
+    d
+      ..also = const []
+      ..renamed = null
+      ..state = TorrentState.failed;
+    t.wholeFolders = false;
+    disk.createSync();
+    t.resume(sha);
+    await until(() => d.state == TorrentState.done, 'there again');
+    // What is on it is still known when it is away at a start.
+    await t.stop();
+    disk.renameSync('${disk.path} away');
+    final u = TorrentDownloads.debugFresh()
+      ..rootChosen = true
+      ..root = (() => disk.path);
+    await u.start('${dir.path}/collections');
+    expect(u.byHash(sha)?.state, TorrentState.done);
+    await u.stop();
+  });
+
+  test('a disk that refuses says why, and it is not looked for again', () async {
+    // /dev/full takes nothing: every write to it finds the disk full.
+    if (!File('/dev/full').existsSync()) return;
+    expect(torrentDiskFault(const FileSystemException('x', 'y', OSError('No space', 28))),
+        'the disk is full');
+    final t = await open();
+    final d = t.add(x6: 'X6FILM', name: 'Films', path: 'note.pdf', shaHex: 'ab' * 32,
+        size: 700000, ext: 'pdf');
+    t.rangeOf = (id, h, o, n) async => (bytes: Uint8List(min(n, 700000 - o)), size: 700000);
+    // Its place on the way is that device.
+    Directory(File(d.file).parent.path).createSync(recursive: true);
+    Link('${d.file}.part').createSync('/dev/full');
+    await until(() => d.state == TorrentState.failed, 'told');
+    expect(d.error, 'the disk is full');
+    await t.stop();
+  });
+
+  test('a torrent with a place of its own', () async {
+    var t = await open();
+    final there = Directory('${dir.path}/usb')..createSync();
+    t.place('X6FILM', there.path);
+    final d = film(t);
+    await until(() => d.state == TorrentState.done, 'done');
+    expect(d.file, '${there.path}/Films/Old/A trip.mp4');
+    expect(d.under, there.path);
+    await t.stop();
+    t = await open();
+    expect(t.rootOf('X6FILM'), there.path);
+    expect(t.rootOf('X6OTHR'), endsWith('/files'));
+    await t.stop();
+  });
 }

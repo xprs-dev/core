@@ -110,6 +110,7 @@ class CollectionFollow {
       this.private = false,
       this.unsure = false,
       this.pinned = false,
+      this.lookedMs = 0,
       this.alone = false,
       this.keptFor = '',
       this.rival,
@@ -207,6 +208,13 @@ class CollectionFollow {
   /// says changes whose torrent this is.
   bool pinned;
 
+  /// When somebody last looked into it without wanting it (0: it is wanted):
+  /// its list is here to be read, nothing is asked for it by itself, nothing
+  /// of it is taken for others, and it is forgotten after [lookedFor].
+  int lookedMs;
+  bool get looked => lookedMs > 0;
+  static const Duration lookedFor = Duration(days: 7);
+
   /// Another key (hex) that signs as this X6. Followed by its short name
   /// alone, whose torrent was meant cannot be known then: said to the person.
   String? rival;
@@ -238,6 +246,7 @@ class CollectionFollow {
         if (unsure) 'unsure': true,
         if (knocking) 'refused': true,
         if (pinned) 'pinned': true,
+        if (looked) 'looked': lookedMs,
         if (alone) 'alone': true,
         if (keptFor.isNotEmpty) 'keptFor': keptFor,
         if (rival != null) 'rival': rival,
@@ -270,6 +279,7 @@ class CollectionFollow {
       private: j['private'] == true,
       unsure: j['unsure'] == true,
       pinned: j['pinned'] == true,
+      lookedMs: (j['looked'] as num?)?.toInt() ?? 0,
       rival: j['rival'] as String?,
       news: [
         for (final n in (j['news'] as List? ?? const []))
@@ -417,6 +427,7 @@ class XprsCollectionFollows {
       bool private = false,
       bool unsure = false,
       bool? alone,
+      bool looked = false,
       String key = ''}) async {
     // The whole key was named: this one and no other goes by the X6 here.
     if (key.isNotEmpty) {
@@ -427,8 +438,12 @@ class XprsCollectionFollows {
             'Stop following that one first');
       }
     }
+    final known = _follows.containsKey('$id|$prefix');
     final f = _follows.putIfAbsent('$id|$prefix',
         () => CollectionFollow(id: id, holder: holder, prefix: prefix, mode: mode));
+    if (!looked || !known || f.looked) {
+      f.lookedMs = looked ? DateTime.now().millisecondsSinceEpoch : 0;
+    }
     // An X6 alone (a link names nothing else) keeps the holder found.
     if (holder.isNotEmpty || f.holder.isEmpty) f.holder = holder;
     f.mode = mode;
@@ -517,6 +532,15 @@ class XprsCollectionFollows {
     if (f != null) _changes.add(f);
   }
 
+  /// Torrent [key] was only looked at, and is wanted now.
+  Future<void> want(String key) async {
+    final f = _follows[key];
+    if (f == null || !f.looked) return;
+    f.lookedMs = 0;
+    await _save();
+    _changes.add(f);
+  }
+
   /// Changes what a follow does with news.
   Future<void> setMode(String key, CollectionFetchMode mode) async {
     final f = _follows[key];
@@ -566,6 +590,10 @@ class XprsCollectionFollows {
   /// next is asked too: a person waits for it, an archive's index does not.
   static Duration nextAfter = const Duration(seconds: 2);
   static Duration nextAfterIndex = const Duration(seconds: 12);
+
+  /// How long the others may still take to have more, once one of them has as
+  /// much of the list as is here.
+  static Duration lastWord = const Duration(seconds: 3);
 
   /// How long after a question nobody could answer it is asked again: a
   /// torrent just shared reaches the archives a little later.
@@ -672,7 +700,12 @@ class XprsCollectionFollows {
       for (final h in <String>{f.holder, ...f.alt})
         if (h.isNotEmpty) (reachHolder ?? _reachHolder)(h, arch.isEmpty ? '' : arch.first)
     ]).timeout(const Duration(seconds: 3), onTimeout: () => const []);
-    final ok = await keepNow(f.key, also: arch.take(whereAsks).toList());
+    // Being read already, perhaps from somebody who does not answer and since
+    // before there was something new: after that one, once more, or with the
+    // one that began meanwhile. It counted as a no, and `xprs get` told a
+    // person that nothing had changed (2026-12-29).
+    await _reading[f.key];
+    final ok = await (_reading[f.key] ?? keepNow(f.key, also: arch.take(whereAsks).toList()));
     if (ok) {
       _whereTimers.remove(f.key)?.cancel();
       _whereTries.remove(f.key);
@@ -903,11 +936,17 @@ class XprsCollectionFollows {
   }
 
   void _askReachable() {
-    final cut = DateTime.now().millisecondsSinceEpoch - reachRetry.inMilliseconds;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final cut = now - reachRetry.inMilliseconds;
     for (final f in _follows.values) {
-      if (f.askedMs < cut) unawaited(askNow(f.key));
+      if (f.askedMs < cut && _asks(f, now)) unawaited(askNow(f.key));
     }
   }
+
+  /// One that is only looked at is asked for while somebody may still wait
+  /// for its list, and not by itself after that.
+  static bool _asks(CollectionFollow f, int now) =>
+      !f.looked || now - f.lookedMs < const Duration(minutes: 10).inMilliseconds;
 
   void _tick() {
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -915,7 +954,7 @@ class XprsCollectionFollows {
     _tickAt = now;
     final cut = now - cadence.inMilliseconds;
     for (final f in _follows.values) {
-      if (f.askedMs < cut) unawaited(askNow(f.key));
+      if (f.askedMs < cut && _asks(f, now)) unawaited(askNow(f.key));
     }
   }
 
@@ -1088,6 +1127,9 @@ class XprsCollectionFollows {
 
   final Set<String> _keeping = {};
 
+  /// The lists being read now, by their follow: what [keepNow] will answer.
+  final Map<String, Future<bool>> _reading = {};
+
   /// A keeper's step: fetch what the holder has past this copy's end into
   /// `<copy>.tail` (resumed after a break), check the admin's signatures
   /// and the data of the new versions from the last trusted seal (the copy
@@ -1098,7 +1140,19 @@ class XprsCollectionFollows {
   /// [also]: other stations to read the catalog from, in order, when the
   /// holder is not reached (an archiver's index copy; what they send is
   /// checked like the holder's).
-  Future<bool> keepNow(String key, {List<String> also = const []}) async {
+  Future<bool> keepNow(String key, {List<String> also = const []}) {
+    if (_keeping.contains(key)) return Future.value(false);
+    final r = _keepOnce(key, also);
+    if (_keeping.contains(key)) {
+      _reading[key] = r;
+      unawaited(r.whenComplete(() {
+        if (identical(_reading[key], r)) _reading.remove(key);
+      }));
+    }
+    return r;
+  }
+
+  Future<bool> _keepOnce(String key, List<String> also) async {
     final f = _follows[key];
     final path = f?.keepPath;
     final ref = f?.archive;
@@ -1128,7 +1182,7 @@ class XprsCollectionFollows {
       // answer when nobody has more.
       String? src;
       var size = 0;
-      final more = Completer<void>();
+      final more = Completer<void>(), some = Completer<void>();
       Future<void> askOne(String c) async {
         final head = await read(c, ref, 0, 1);
         if (head == null) {
@@ -1165,7 +1219,11 @@ class XprsCollectionFollows {
           src = c;
           size = head.$2;
         }
-        if (size > have) more.complete();
+        if (size > have) {
+          more.complete();
+        } else if (!some.isCompleted) {
+          some.complete();
+        }
       }
 
       final asked = <Future<void>>[];
@@ -1178,7 +1236,15 @@ class XprsCollectionFollows {
             .timeout(f.indexOnly ? nextAfterIndex : nextAfter, onTimeout: () {});
         if (more.isCompleted) break;
       }
-      await Future.any([more.future, Future.wait(asked)]);
+      // Somebody has as much as this copy: the others get a moment to have
+      // more. One that has, and answers later, is read after this (above). An
+      // archive that was gone kept the answer of the holder itself waiting for
+      // 40 s (2026-12-29).
+      await Future.any([
+        more.future,
+        Future.wait(asked),
+        some.future.then((_) => Future<void>.delayed(lastWord)),
+      ]);
       if (!more.isCompleted) more.complete();
       final by = src;
       if (by == null) {
@@ -1430,9 +1496,10 @@ class XprsCollectionFollows {
       final st = CollectionState.at(File(p).parent.path);
       await st.open();
       final j = await st.getOrImport('follows', p);
+      final old = DateTime.now().subtract(CollectionFollow.lookedFor).millisecondsSinceEpoch;
       for (final x in (j is List ? j : const [])) {
         final c = CollectionFollow.fromJson(x);
-        if (c != null) _follows[c.key] = c;
+        if (c != null && !(c.looked && c.lookedMs < old)) _follows[c.key] = c;
       }
     } catch (e) {
       LogService.instance.add('collections: follows not read: $e');

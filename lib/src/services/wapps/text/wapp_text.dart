@@ -165,11 +165,14 @@ class WappText {
   bool get _pages => _tree?.getBool('pages') == true;
   List<String> _at0 = const [];
 
-  Future<void> _draws({int most = 0}) => _send({
+  Future<void> _draws({int most = 0}) async {
+    await _send({
         'command': 'cli.open', 'cli': _tree!.name!, 'args': _at0.join('/'), 'room': '',
         if (most > 0) 'most': '$most',
         'cols': '${sh.width}', 'rows': '${sh.height}', 'colors': sh.color ? '256' : '0',
       });
+    await _untilOver();
+  }
 
   /// The wapp's answer to a Tab.
   List<Map> _tab = const [];
@@ -178,6 +181,25 @@ class WappText {
   String? _select;
 
   bool _working = false;
+
+  /// The last command did not work, the wapp said (`cli.bad`).
+  bool failed = false;
+
+  /// The wapp said that its answer takes longer than the call (`cli.wait`): done
+  /// when it says so (`cli.over`).
+  Completer<void>? _over;
+
+  /// How long that may be. A person can give up sooner, with Ctrl-C.
+  static Duration longest = const Duration(minutes: 6);
+
+  Future<void> _untilOver() async {
+    final c = _over;
+    if (c == null) return;
+    final came = await sh.line.hold(c.future.timeout(longest, onTimeout: () {}));
+    if (came) return;
+    if (identical(_over, c)) _over = null;
+    await wapp.send({'command': 'cli.stop'}); // it asks for nothing more
+  }
 
   static Object? _plain(GeoUiValue v) => switch (v) {
         GeoUiString s => s.value,
@@ -360,6 +382,17 @@ class WappText {
           _pause = (ms: ms.clamp(0, pauseMax), again: m['again'] == true);
           _held = [];
         }
+      case 'cli.bad':
+        failed = true;
+        _line(sh.paint(TermShell.red, sh.wrap(TermShell.safe(f('text')), 0)));
+      case 'cli.wait':
+        _over ??= Completer<void>();
+        final t = _safeWords(f('text'));
+        if (t.isNotEmpty && !quiet) _line(t);
+      case 'cli.over':
+        final c = _over;
+        _over = null;
+        if (c != null && !c.isCompleted) c.complete();
       case 'cli.next':
         _next = m;
       case 'cli.at':
@@ -455,6 +488,7 @@ class WappText {
       'prompt_input': typed,
       'prompt_toggle': ?on,
     });
+    await _untilOver();
   }
 
   Future<bool> _yes(String q) async {
@@ -638,6 +672,9 @@ class WappText {
 
   /// The commands a wapp wants known first (`"intro": true`), said once.
   bool _met = false;
+
+  /// Nothing is explained: a program asked for one command, no person came in.
+  void meet() => _met = true;
   Set<String> get intro => {
         for (final c in wapp.commands)
           if (c.getBool('intro') == true) c.name ?? ''
@@ -810,7 +847,8 @@ class WappText {
       };
 
   Future<void> _cli(String what, String name, String args,
-          {bool quiet = false, bool next = false}) => _send({
+      {bool quiet = false, bool next = false}) async {
+    await _send({
         'command': what, 'cli': name, 'args': args, 'room': _open,
         // An answer to what the wapp asked for, not a command typed anew.
         if (next) 'next': '1',
@@ -818,6 +856,8 @@ class WappText {
         // that draws (`cli.print` with `ink`).
         'cols': '${sh.width}', 'rows': '${sh.height}', 'colors': sh.color ? '256' : '0',
       }, quiet: quiet);
+    await _untilOver();
+  }
 
   /// Run a command of the wapp. As long as each answer says what comes next
   /// (`cli.next`, sdk/wapp_cli.h) the person stays with the wapp: a key or a
@@ -882,6 +922,7 @@ class WappText {
     _rows = null;
     _tall = 0;
     _running = true;
+    failed = false;
     try {
       await _cli('cli.run', name, args, next: next);
       await _play();

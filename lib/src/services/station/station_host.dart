@@ -90,6 +90,29 @@ String? _stationNpub() {
   return npub.startsWith('npub1') ? npub : null;
 }
 
+XprsPacket? _signAsStation(String canonical) {
+  final p = XprsPacket.parse(canonical);
+  final dev = DeviceIdentity.instance;
+  final d = dev.ready ? dev.scalar : xprsProfileScalar();
+  return p == null || d == null ? null : xprsSign(p, d);
+}
+
+/// The API of a program that has torrents and is no station otherwise (the
+/// `xprs` command): it proves who it is and says what it has of a torrent.
+/// Everything else stays out of it, and out of the program.
+WebChatApi torrentHolderApi() => WebChatApi(
+    publicRows: ({sinceMs, untilMs, required types, from, visitor, room, required limit}) => const [],
+    held: (_) => 0,
+    receive: (_) {},
+    mayAir: (_) => false,
+    selfCallsign: () => XprsArchive.instance.archiverName,
+    keyOf: stationKeyFor,
+    appPath: () => null,
+    signAsStation: _signAsStation)
+  ..ownIdentity = (() =>
+      XprsPublisher.instance.deviceIdentityWire() ?? XprsPublisher.instance.ownIdentityWire())
+  ..torrentHeld = ((x6) => StationHost.torrentHeld?.call(x6));
+
 /// The visitor API of this node, with hosted rooms (galleries, music, files,
 /// chat rooms, forums). [store] keeps the administrator and the settings
 /// across restarts; [appPath] is the download page when this copy can be
@@ -170,12 +193,7 @@ WebChatApi stationWebChatApi({
       // XPRS.md 10.10: the node is the group of its own rooms. Its key signs
       // the administrator's acts, and they go out like any of its packets.
       groups: XprsGroups.instance,
-      signAsStation: (canonical) {
-        final p = XprsPacket.parse(canonical);
-        final dev = DeviceIdentity.instance;
-        final d = dev.ready ? dev.scalar : xprsProfileScalar();
-        return p == null || d == null ? null : xprsSign(p, d);
-      },
+      signAsStation: _signAsStation,
       publish: (w) => unawaited(XprsPublisher.instance.publishWire(w)),
       // Rooms the node hosts (XPRS.md 10.10.1): founded by the station with
       // its own key, naming itself their chosen archiver, and run with it;

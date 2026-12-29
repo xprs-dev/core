@@ -157,6 +157,14 @@ class XprsCommandLine {
   /// Torrents: files over Reticulum, no station to log in to.
   final TorrentWords? torrent;
 
+  /// The program that keeps them on this computer (torrent_keeper_io.dart):
+  /// `shell` the Torrents wapp in this terminal, `stop`, or `keeper` and
+  /// `module`, to be it and the process its wapp runs in.
+  final String keeper;
+
+  /// What is asked of the wapp, for one command of it; '': its terminal.
+  final String line;
+
   /// Not understood: said to the person with the usage.
   final String error;
   const XprsCommandLine(
@@ -167,6 +175,8 @@ class XprsCommandLine {
       this.update = false,
       this.autoUpdate,
       this.torrent,
+      this.keeper = '',
+      this.line = '',
       this.error = ''});
 
   static const String usage = '''
@@ -188,12 +198,18 @@ four (X6ABCD) are read too, but somebody else can have the same four:
   xprs find field day         torrents and files called like that
   xprs find photo.jpg         who shares that file, and pictures like it
   xprs files X6ABCD           what is in it
-  xprs get X6ABCD             all of it, into a folder of its name here
+  xprs get X6ABCD             all of it, into the folder of your torrents
   xprs get X6ABCD Films       one folder of it, or one file
   xprs get X6ABCD --to DIR    somewhere else
   xprs get X6ABCD --keep      and go on sharing it until Ctrl+C
   xprs share FOLDER           share a folder of this computer until Ctrl+C
-  A download that was cut short goes on where it was.
+  xprs torrents               all your torrents: list, find, get, pause, keep,
+                              remove. help shows the commands
+  xprs torrents pause 2       one of those commands, for a script
+  xprs torrents folder DIR    keep your torrents there
+  xprs torrents stop          end what goes on in the background
+  Close the terminal and downloads go on in the background. Ctrl+C stops one;
+  the same command goes on where it was.
 
 Options:
   --rns        only over Reticulum
@@ -213,7 +229,19 @@ password you set or your private key (nsec).
 Inside a session, Enter then ~. closes a connection that hangs.
 ''';
 
+  static XprsCommandLine _keeper(List<String> args) => switch (args) {
+        ['--keeper'] => const XprsCommandLine(keeper: 'keeper'),
+        ['--module'] => const XprsCommandLine(keeper: 'module'),
+        ['stop'] => const XprsCommandLine(keeper: 'stop'),
+        // The words again as they were typed, for the shell to take apart.
+        _ => XprsCommandLine(keeper: 'shell', line: [
+            for (final a in args) _quoted.hasMatch(a) ? "'${a.replaceAll("'", "'\\''")}'" : a
+          ].join(' ')),
+      };
+  static final RegExp _quoted = RegExp(r"""[\s'"\\*?\[\]]|^$""");
+
   static XprsCommandLine parse(List<String> args) {
+    if (args.isNotEmpty && args.first == 'torrents') return _keeper(args.sublist(1));
     if (args.length > 1 && TorrentWords.verbs.contains(args.first)) {
       final t = TorrentWords.parse(args);
       return t.error.isEmpty

@@ -212,7 +212,13 @@ class TermShell {
 
   /// An answer that something went wrong, one that it went well, and one that
   /// only tells.
-  void bad(String s) => say('${paint(red, wrap(s, 0))}\n');
+  /// The shell said so of the last line: no such command, no such folder.
+  bool wrong = false;
+  void bad(String s) {
+    wrong = true;
+    say('${paint(red, wrap(s, 0))}\n');
+  }
+
   void good(String s) => say('${paint(green, wrap(s, 0))}\n');
   void tell(String s) => say('${rich(wrap(s, 0))}\n');
 
@@ -309,7 +315,17 @@ class TermShell {
       ? path
       : '/${[...cwd.take(cwd.length - 1), placeName].join('/')}';
 
-  String prompt() => talk != null
+  /// Another prompt than user, station and path: a shell of one wapp on the
+  /// computer of the person has none of them.
+  String Function()? asks;
+
+  /// Is a number typed where a name goes the number of a line in the list shown
+  /// last, and never the beginning of a name (`cd 20`, beside a folder "2026")?
+  bool byNumber = false;
+
+  String prompt() => asks != null && talk == null
+      ? '${paint(blue, asks!())}${paint(bold, '>')} '
+      : talk != null
       ? '${paint(yellow, talk!.prompt)}${paint(cyan, '>')} '
       : '${paint(green, user.toLowerCase())}${paint(dim, '@${host.toLowerCase()}')}:'
           '${paint(blue, _place)}${paint(bold, '\$')} ';
@@ -536,9 +552,10 @@ class TermShell {
       }
     }
 
-    part('Moving around. Every feature is a folder.', const {
+    part(asks == null ? 'Moving around. Every feature is a folder.' : 'Moving around', {
       'ls': 'shows what is here. ls *radio* shows only matching names.',
-      'cd': 'cd chat opens a folder. cd .. goes back. cd / goes to the top. cd - returns to the last folder.',
+      'cd': '${asks == null ? 'cd chat opens a folder' : 'cd 2 opens number 2 of the list, a name does too'}. '
+          'cd .. goes back. cd / goes to the top. cd - returns to the last folder.',
     });
     if (talk != null) {
       say('${paint(cyan, 'This is a room')}\n');
@@ -555,17 +572,21 @@ class TermShell {
       }
     }
     part(talk == null ? 'Here' : 'Commands here', extraHelp);
-    part('Settings', const {
-      'cat': 'cat /settings/name shows the value.',
-      'set': 'set /settings/name NewName changes the value.',
-    });
+    if (asks == null) {
+      part('Settings', const {
+        'cat': 'cat /settings/name shows the value.',
+        'set': 'set /settings/name NewName changes the value.',
+      });
+    }
     part('Your account', ownHelp);
-    part('Other commands', const {
+    part('Other commands', {
       'clear': 'clears the screen.',
       'history': 'shows what you typed before.',
-      'whoami': 'shows your callsign.',
+      if (asks == null) 'whoami': 'shows your callsign.',
       'pwd': 'shows where you are.',
-      'exit': 'closes the connection. Ctrl-D does the same.',
+      'exit': asks == null
+          ? 'closes the connection. Ctrl-D does the same.'
+          : 'leaves. Ctrl-D does the same.',
     });
     say('${paint(yellow, 'Tab')} ${wrap('completes names and commands.', 4)}\n'
         '${paint(yellow, 'Up')} ${wrap('brings back what you typed.', 3)}\n');
@@ -607,6 +628,10 @@ class TermShell {
     final out = <String>[];
     for (final n in path) {
       final names = [for (final e in await tree.list(out) ?? const <TermEntry>[]) e.name];
+      if (byNumber && RegExp(r'^\d+$').hasMatch(n)) {
+        out.add(n);
+        continue;
+      }
       final low = n.toLowerCase();
       final same = [for (final e in names) if (e.toLowerCase() == low) e];
       final begins = [for (final e in names) if (e.toLowerCase().startsWith(low)) e];
