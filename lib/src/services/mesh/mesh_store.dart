@@ -798,7 +798,7 @@ class MeshStore {
   /// five times without a receipt waits two hours: its reader has it and the
   /// receipt was lost, or cannot be reached this way, and letters two weeks
   /// old went out again six times an hour, each as several encrypted packets
-  /// (performance.md 8.58). A reader who was away and is back does not wait
+  /// (performance.md 8.62). A reader who was away and is back does not wait
   /// for that ([releaseAfresh]).
   static int releaseBackoffS(int attempts, {bool own = false}) =>
       switch (attempts) {

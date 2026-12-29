@@ -373,7 +373,7 @@ class _ReticulumBearer implements XprsBearer {
         // With no hub in between the LXMF copy alone is enough: it is sent
         // again until the recipient proves it (LxmfRouter.onProved). The
         // second copy cost each end a key exchange and a signature for every
-        // packet on the home network (performance.md 8.58).
+        // packet on the home network (performance.md 8.62).
         if (RnsService.instance.lxmfPathIsLocal(hex)) {
           return await lxmf ? XprsSendResult.sent : XprsSendResult.queued;
         }

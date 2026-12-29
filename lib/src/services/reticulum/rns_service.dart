@@ -5269,7 +5269,7 @@ class RnsService {
         // no caller, until the charger is in (applyPowerProfile publishes
         // what waited). A lookup is somebody's wish: with nobody looking, a
         // wanted file is asked of the holders the archives named, and no
-        // further (performance.md 8.58).
+        // further (performance.md 8.62).
         _files?.dht
           ?..takesPart = (() => PowerState.instance.worksForOthers)
           ..asksAround = (() =>
