@@ -791,6 +791,10 @@ class AppReleaseFinder {
           .timeout(askWithin, onTimeout: () {})
           .catchError((_) {});
     }
+    if (signedDescribed == null) {
+      await XprsFileCatalog.instance.warm(kAppReleasePublisher, _publisherPub,
+          tag: kAppUpdateTag, name: (n) => versionFromAssetName(n) != null);
+    }
     final signed = <String, XprsFileFound>{};
     for (final f in (signedDescribed ?? defaultSignedDescribed)()) {
       signed.putIfAbsent(f.shaHex, () => f);

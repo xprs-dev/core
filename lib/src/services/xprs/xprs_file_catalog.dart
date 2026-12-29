@@ -118,6 +118,25 @@ class XprsFileCatalog {
     return true;
   }
 
+  /// The signatures of what [described] would check, worked out on the crypto
+  /// worker: forty descriptions checked here held the thread that draws for
+  /// 1.4 s on TANK2 (stall gate, 2026-12-29). [described] is a lookup after it.
+  Future<void> warm(String publisher, Uint8List key,
+      {String? tag, bool Function(String name)? name}) async {
+    final call = publisher.trim().toUpperCase();
+    final rows = rowsOf?.call(call) ??
+        XprsArchive.instance
+            .query(only: call, types: const ['file'], limit: readLimit);
+    for (final r in rows) {
+      final p = XprsPacket.parse('${r['wire'] ?? ''}');
+      final f = p == null ? null : XprsFileFound.of(p);
+      if (p == null || f == null || f.publisher != call) continue;
+      if (tag != null && f.tag != tag) continue;
+      if (name != null && !name(f.name)) continue;
+      await xprsWarmVerdict(p, key);
+    }
+  }
+
   /// The verified descriptions held here from [publisher], newest first,
   /// filtered by [tag] and [name].
   List<XprsFileFound> described(String publisher, Uint8List key,
@@ -158,9 +177,11 @@ class XprsFileCatalog {
       bool Function(String name)? name,
       bool fresh = false,
       List<String> first = const []}) async {
+    await warm(publisher, key, tag: tag, name: name);
     var found = described(publisher, key, tag: tag, name: name);
     if (found.isEmpty || fresh) {
       await refresh(publisher, first: first);
+      await warm(publisher, key, tag: tag, name: name);
       found = described(publisher, key, tag: tag, name: name);
     }
     return found.isEmpty ? null : found.first;
