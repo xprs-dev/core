@@ -53,6 +53,7 @@ import 'xprs_id.dart';
 import 'xprs_monitor.dart';
 import 'xprs_packet.dart';
 import 'xprs_presence.dart' show xprsNetworkOf;
+import 'xprs_canonical.dart';
 import 'xprs_primary.dart';
 import 'xprs_publisher.dart';
 import 'xprs_vocab.dart';
@@ -280,7 +281,7 @@ class XprsFetch {
     // keeps every account's record and serves only the key that holds
     // each callsign.
     if (kind == _kIdentity) {
-      for (final a in primaryArchives?.call() ?? const [kXprsPrimaryCallsign]) {
+      for (final a in primaryArchives?.call() ?? XprsCanonical.instance.archives) {
         add(a);
       }
     }

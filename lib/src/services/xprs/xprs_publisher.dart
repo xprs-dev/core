@@ -59,6 +59,7 @@ import 'xprs_mailbox.dart';
 import 'xprs_archiver_push.dart';
 import 'xprs_packet.dart';
 import 'xprs_parts.dart';
+import 'xprs_canonical.dart';
 import 'xprs_primary.dart';
 import 'xprs_qos.dart';
 import 'xprs_sealed_command.dart';
@@ -1391,11 +1392,12 @@ class XprsPublisher {
       // primary directory every station looks a callsign up in (6.4.2).
       final record = (p.type == 'identity' || p.type == 'mailbox') &&
           XprsSelf.instance.isMine(p['f'] ?? '');
-      final archivers = record &&
-              !chosen.any((c) => xprsIsPrimary(c)) &&
-              !xprsIsPrimary(XprsArchive.instance.archiverName)
-          ? [...chosen, kXprsPrimaryCallsign]
-          : chosen;
+      final archivers = [
+        ...chosen,
+        if (record && !xprsIsPrimary(XprsArchive.instance.archiverName))
+          for (final a in XprsCanonical.instance.archives)
+            if (!chosen.any((c) => NostrCrypto.bareCallsign(c).toUpperCase() == a)) a,
+      ];
       if (archivers.isEmpty) continue;
       final d = (p['d'] ?? '').trim();
       if (d.isNotEmpty) {
@@ -1741,11 +1743,11 @@ class XprsPublisher {
     // a mailbox declaration evicted the discovery beacon from the air.
     final air = await _fanOut(wires, slot: 'mailbox');
     final report = air.report;
-    final carriedBy = air.carriedBy;
-    if (carriedBy != null) {
-      for (final w in wires) {
-        XprsIngest.own(w, bearer: carriedBy);
-      }
+    // Filed here whether a bearer took it or not: a server has none that
+    // counts, so the declaration of hub1 stood in no archive and no other
+    // archive could learn who stands in for it (6.4.2; found 2026-12-29).
+    for (final w in wires) {
+      XprsIngest.own(w, bearer: air.carriedBy ?? 'none');
     }
     // And a copy addressed to every archive it names: the declaration is
     // their admission ticket (13.12) and what tells each one who else holds

@@ -52,6 +52,7 @@ import 'xprs_own_devices.dart';
 import 'xprs_packet.dart';
 import 'xprs_callsign.dart';
 import 'xprs_presence.dart';
+import 'xprs_canonical.dart';
 import 'xprs_primary.dart';
 import 'xprs_publisher.dart';
 import 'xprs_vocab.dart';
@@ -1228,7 +1229,7 @@ class XprsCatchup {
     _directoryWanted = {
       // hub1 first: its directory names the keys file every station takes
       // the holders of callsigns from (6.4.2).
-      ...primaryOverride?.call() ?? const [kXprsPrimaryCallsign],
+      ...primaryOverride?.call() ?? XprsCanonical.instance.archives,
       ...named,
       ...[...announced, ...heard].map(_base).where(_isStationCall),
     }

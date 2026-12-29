@@ -86,6 +86,10 @@ class StationVisits {
   /// each proves to be another station.
   static const int otherTries = 3;
 
+  /// How a visit to a station whose address is known ended: what the choice of
+  /// archives is made from (XprsArchiverChoice.noteVisit).
+  void Function(String call, bool answered)? onVisited;
+
   Future<StationVisit?> _visit(String c) async {
     // A callsign's address comes from an announce that names it, and that
     // is a claim: the device there may prove to be another station (seen on
@@ -94,7 +98,10 @@ class StationVisits {
     // and the next one the callsign is known by is tried.
     for (var i = 0; ; i++) {
       final (v, other) = await _visitOnce(c);
-      if (v != null || !other || i + 1 >= otherTries) return v;
+      if (v != null || !other || i + 1 >= otherTries) {
+        if (v != null || _fault[c] != 'unknown') onVisited?.call(c, v != null);
+        return v;
+      }
     }
   }
 
@@ -119,6 +126,10 @@ class StationVisits {
       // The first try asked for the path; just after a start the answer is
       // often a few seconds behind it (measured: no link, then proven on the
       // next tap). Once more on a fresh link, before the person is told.
+      // And on another way when there is one: the path that brought nothing is
+      // forgotten and asked for again. It used to be tried a second time, for
+      // hours, through a hub that carries no links (2026-12-29).
+      rns.stationPathFailed(c);
       rns.dropStationRequests(c);
       link = rns.stationRequests(c);
       up = link != null && await link.open(timeout: const Duration(seconds: 20));

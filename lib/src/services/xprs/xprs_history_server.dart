@@ -820,7 +820,7 @@ class XprsHistoryServer {
       ];
     }
     final more = paged.until != null;
-    final page = _withArchiverObservations(archive, rows);
+    final page = _withArchiverObservations(archive, rows, bearer: bearer);
     // The keys ride the same page (12.9.4): an observation about the asked
     // callsign is signed by its OBSERVER, and an asker who has never met
     // that observer cannot verify it — so a page of sightings without the
@@ -1785,7 +1785,7 @@ class XprsHistoryServer {
       return out;
     }
     if (paged.until != null) _left206(from, cmd, paged.until!, now);
-    final records = _withArchiverObservations(archive, rows);
+    final records = _withArchiverObservations(archive, rows, bearer: bearer);
     for (final w in records) {
       bytesServed += w.length;
     }
@@ -1803,8 +1803,17 @@ class XprsHistoryServer {
   /// held of the same station when that observation claims `serve:archive`
   /// (13.0.5): what an archiver offers and what keeps it going, in one
   /// answer, so a reader never asks each archiver for the second half.
+  ///
+  /// And how to call it: its key, and the Reticulum identity it stated
+  /// (6.3.3). A device that had just started was given the names of twelve
+  /// archives and could call one, the one it had in its configuration
+  /// (measured 2026-12-29): the others announce rarely, and a hub does not
+  /// pass announces on. Not over a radio bearer, where the asker could not
+  /// use the address and every packet costs the street its air.
   List<String> _withArchiverObservations(
-      XprsArchive archive, Iterable<Map<String, dynamic>> rows) {
+      XprsArchive archive, Iterable<Map<String, dynamic>> rows,
+      {String bearer = 'lan'}) {
+    final card = !(bearer.startsWith('ble') || bearer == 'lora');
     final out = <String>[];
     final seen = <String>{};
     for (final r in rows) {
@@ -1813,6 +1822,11 @@ class XprsHistoryServer {
       if (r['type'] != 'service') continue;
       final f = (r['from'] as String? ?? '').trim();
       if (f.isEmpty || !seen.add(f)) continue;
+      if (card) {
+        for (final iw in _cardOf(archive, f)) {
+          if (!out.contains(iw)) out.add(iw);
+        }
+      }
       final obs = archive.query(from: f, types: const ['observation'], limit: 1);
       if (obs.isEmpty) continue;
       final ow = obs.first['wire'] as String;
@@ -1822,6 +1836,21 @@ class XprsHistoryServer {
       }
     }
     return out;
+  }
+
+  /// The newest binding of [f]'s key and its newest statement of a Reticulum
+  /// identity, as [f] signed them; empty for what is not held.
+  static List<String> _cardOf(XprsArchive archive, String f) {
+    String? key, address;
+    for (final r in archive.query(from: f, types: const ['identity'], limit: 24)) {
+      final p = XprsPacket.parse('${r['wire'] ?? ''}');
+      if (p == null || !p.has('sig')) continue;
+      final kind = (p['idtype'] ?? '').trim().toLowerCase();
+      if (kind.isEmpty && p.has('k')) key ??= p.encode();
+      if (kind == XprsIdType.reticulum) address ??= p.encode();
+      if (key != null && address != null) break;
+    }
+    return [?key, ?address];
   }
 
   /// Put one wire of the answer on air.

@@ -73,6 +73,8 @@ import '../xprs/xprs_observation.dart';
 import '../xprs/xprs_shared_position.dart';
 import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_passphrases.dart';
+import '../station/station_visits.dart';
+import '../xprs/xprs_canonical.dart';
 import '../xprs/xprs_primary.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_archiver_push.dart';
@@ -1328,6 +1330,8 @@ class MeshService {
         // operator's choice and stands itself down.
         _adoptedArchivers = prefs.xprsArchiversAdopted;
         XprsArchiverChoice.instance.importSeen(prefs.xprsArchiverSeen);
+        XprsArchiverChoice.instance.importVisits(prefs.xprsArchiverVisits);
+        StationVisits.instance.onVisited = _archiveVisited;
         // ── The archiver in the middle (12.7, 12.8.1) ────────────────────
         //
         // Three joins, and the message that started this was lost because none
@@ -1854,6 +1858,7 @@ class MeshService {
       // network should not spend five of them with nowhere to leave its mail.
       _reconsiderArchiver();
       lap('archiver');
+      unawaited(XprsCanonical.instance.reconsider());
       _dialArchivers();
       lap('dial');
       if (sw.elapsedMilliseconds >= 250) {
@@ -2786,6 +2791,59 @@ class MeshService {
   /// digest over the cheap lane, bounded to [maxBytes] and streamed in.
   Future<String?> _fetchListing(String archiver, String sha, String ext,
       int maxBytes, MediaArchive archive) async {
+    // What hub1 said is signed and named by its hash, so whoever read it can
+    // give it (6.4.2). While hub1 is silent the others are asked first.
+    final ours = xprsIsPrimary(archiver);
+    if (ours && !XprsCanonical.instance.primaryHeard) {
+      final t = await _listingFromOthers(sha, ext, maxBytes, archive);
+      if (t != null) return t;
+    }
+    final t = await _fetchListingOf(archiver, sha, ext, maxBytes, archive);
+    if (t != null || !ours) return t;
+    return _listingFromOthers(sha, ext, maxBytes, archive);
+  }
+
+  /// The listing [sha] from another archive than the one that made it: the
+  /// ones hub1 named, then the ones this station leans on, then those it knows.
+  Future<String?> _listingFromOthers(
+      String sha, String ext, int maxBytes, MediaArchive archive) async {
+    final b64 = MediaRef.hexToB64u(sha);
+    if (b64 == null) return null;
+    final me = NostrCrypto.bareCallsign(tableCallsign).toUpperCase();
+    final from = <String>{
+      ...XprsCanonical.instance.chain(),
+      ...?PreferencesService.instanceSync?.xprsArchivers,
+      ..._spareArchivers(),
+    }.map((c) => NostrCrypto.bareCallsign(c).trim().toUpperCase()).where((c) =>
+        c.isNotEmpty && c != me && !xprsIsPrimary(c) && !DeviceIdentity.instance.isDevice(c));
+    for (final a in from.toSet().take(6)) {
+      try {
+        final v = await StationVisits.instance.to(a);
+        if (v == null) continue;
+        final b = BytesBuilder(copy: false);
+        final st = await v.fileParts('$b64.$ext', (part, offset, size) async {
+          if (size > maxBytes || offset != b.length || b.length + part.length > maxBytes) {
+            throw const FormatException('not this listing');
+          }
+          b.add(part);
+        });
+        if (st != 200 || b.isEmpty) continue;
+        final bytes = b.takeBytes();
+        final text = utf8.decode(bytes, allowMalformed: true);
+        if (await offThread(XprsDirectory.shaOf, text) != sha) continue;
+        // Kept and offered, as the one read from hub1 itself is.
+        await archive.putBytesAsync(bytes, ext, name: 'directory of $kXprsPrimaryCallsign');
+        LogService.instance.add('XPRS: the listing of $kXprsPrimaryCallsign taken from $a (6.4.2)');
+        return text;
+      } catch (_) {
+        // the next one
+      }
+    }
+    return null;
+  }
+
+  Future<String?> _fetchListingOf(String archiver, String sha, String ext,
+      int maxBytes, MediaArchive archive) async {
     final self = NostrCrypto.bareCallsign(tableCallsign);
     if (self.isEmpty) return null;
     final path = await XprsFileFetch.instance.fetch(
@@ -2945,8 +3003,61 @@ class MeshService {
       ..mayFetchKeys = ((archiver, primary) =>
           !RnsService.instance.onMeteredNetwork);
     // This archive is hub1: it goes by what it heard (6.4.2).
-    XprsPeople.instance.selfIsPrimary =
-        xprsIsPrimary(XprsArchive.instance.archiverName);
+    XprsPeople.instance
+      ..selfIsPrimary = xprsIsPrimary(XprsArchive.instance.archiverName)
+      ..standIn = (() => XprsCanonical.instance.standIn)
+      ..deputies = (() => XprsArchive.instance.holdersFor(kXprsPrimaryCallsign).toSet());
+    XprsCanonical.instance
+      ..self = (() => XprsArchive.instance.archiverName)
+      ..announcedMs = _announcedMs
+      ..holdersOf = ((c) => XprsArchive.instance.holdersFor(c))
+      ..firstHeardMs = ((c) => XprsPeople.instance.primarySinceMs(c))
+      ..askAnnounced = _askAnnounced;
+  }
+
+  /// When the newest `t:service` held of [call] was made; of hub1 only one
+  /// its own key signed.
+  int? _announcedMs(String call) {
+    final rows = XprsArchive.instance
+        .query(from: call, types: const ['service'], limit: 1);
+    if (rows.isEmpty) return null;
+    final p = XprsPacket.parse('${rows.first['wire'] ?? ''}');
+    return p == null ? null : _serviceAt(call, p);
+  }
+
+  static int? _serviceAt(String call, XprsPacket p) {
+    if (p.type != 'service' ||
+        NostrCrypto.bareCallsign(p['f'] ?? '').toUpperCase() != call.toUpperCase()) {
+      return null;
+    }
+    if (xprsIsPrimary(call) &&
+        xprsVerifyUnder(p, xprsPrimaryPub()) != XprsSigState.verified) {
+      return null;
+    }
+    return xprsParseTs(p['ts']);
+  }
+
+  /// The newest announcement of [call] at [archive], asked over a direct
+  /// link: when it was made, 0 when that archive holds none, null when it was
+  /// not reached. A newer one than ours is taken in, so whoever asks this
+  /// station next hears of it.
+  Future<int?> _askAnnounced(String archive, String call) async {
+    final v = await StationVisits.instance.to(archive);
+    final r = await v?.call('GET', '/api/xprs/history',
+        {'call': call, 'kind': 'service', 'limit': '1'});
+    if (r == null || !r.ok) return null;
+    var newest = 0;
+    for (final row in (r.json['rows'] as List? ?? const [])) {
+      final p = row is Map ? XprsPacket.parse('${row['wire'] ?? ''}') : null;
+      final at = p == null ? null : _serviceAt(call, p);
+      if (at == null || at <= newest) continue;
+      newest = at;
+      if (at > (_announcedMs(call) ?? 0)) {
+        XprsArchive.instance.admit(p!, bearer: 'internet', tier: Tier.stranger);
+        XprsDirectoryConsumer.instance.offer(p);
+      }
+    }
+    return newest;
   }
 
   String? _keysRef, _keysSha;
@@ -2996,7 +3107,7 @@ class MeshService {
   /// a fresh station's groups ranking stayed empty with X3PTZM's in hand.
   static List<String> _readFrom() => [
         // hub1, the primary directory (6.4.2), whoever else is named.
-        kXprsPrimaryCallsign,
+        ...XprsCanonical.instance.archives,
         ...?PreferencesService.instanceSync?.xprsArchivers,
         ...XprsCatchup.instance.directoryAsked,
       ];
@@ -3417,6 +3528,7 @@ class MeshService {
         hops: hops,
         metres: k?.metresFrom(here),
         seenSlots: XprsArchiverChoice.instance.seenSlots(c, now),
+        reach: XprsArchiverChoice.instance.reachOf(c, now),
         looksAlwaysOn: xprsLooksAlwaysOn(
           callsign: c,
           services: const ['archive'],
@@ -3561,6 +3673,7 @@ class MeshService {
       // This device's own X3 keeps everything already: it is the archive
       // the list is in addition to.
       exclude: {if (dev.ready) dev.callsign},
+      unansweredSinceMs: XprsArchiverChoice.instance.unansweredSinceMs,
       nowMs: now,
       adopt: (calls) {
         final gone = adoptedNow.where((c) => !calls.contains(c)).toList();
@@ -3588,6 +3701,41 @@ class MeshService {
       },
     );
     archiversSet(before, prefs.xprsArchivers);
+    _measureArchive(offers, self, now);
+  }
+
+  bool _measuring = false;
+
+  /// One visit a minute at most, to an archive this station might lean on or
+  /// does: whether it answers decides more than what it says of itself. On
+  /// mobile data or a low battery nothing is measured.
+  void _measureArchive(List<ArchiverOffer> offers, String self, int now) {
+    final prefs = PreferencesService.instanceSync;
+    if (_measuring || prefs == null || !prefs.xprsArchiverAuto) return;
+    if (RnsService.instance.onMeteredNetwork || !RnsService.instance.isUp) return;
+    final dev = DeviceIdentity.instance;
+    final next = XprsArchiverChoice.instance.toMeasure(offers,
+        selfBase: self, nowMs: now, exclude: {if (dev.ready) dev.callsign});
+    if (next == null) return;
+    _measuring = true;
+    unawaited(StationVisits.instance
+        .to(next)
+        .then((v) {
+          // Not known where it is: that is no answer either, or it would be
+          // tried first again every minute.
+          if (v == null && StationVisits.instance.faultOf(next) == 'unknown') {
+            _archiveVisited(next, false);
+          }
+        })
+        .catchError((_) {})
+        .whenComplete(() => _measuring = false));
+  }
+
+  void _archiveVisited(String call, bool answered) {
+    XprsArchiverChoice.instance
+        .noteVisit(call, answered, DateTime.now().millisecondsSinceEpoch);
+    PreferencesService.instanceSync?.xprsArchiverVisits =
+        XprsArchiverChoice.instance.exportVisits();
   }
 
   /// When each archiver of the list was last reachable, kept across

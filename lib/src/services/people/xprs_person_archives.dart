@@ -28,7 +28,7 @@ import '../log_service.dart';
 import '../station/station_api.dart';
 import '../station/station_visits.dart';
 import '../xprs/xprs_fetch.dart';
-import '../xprs/xprs_primary.dart';
+import '../xprs/xprs_canonical.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_id.dart';
 import '../xprs/xprs_packet.dart';
@@ -55,9 +55,9 @@ class XprsPersonArchives {
   static Future<void> _askAll(String c) async {
     await Future.wait([
         XprsFetch.instance.requestMailbox(c,
-            reason: 'login', first: const [kXprsPrimaryCallsign]),
+            reason: 'login', first: XprsCanonical.instance.archives),
         XprsFetch.instance.requestKeys(c,
-            reason: 'login', first: const [kXprsPrimaryCallsign]),
+            reason: 'login', first: XprsCanonical.instance.archives),
       ]);
   }
 

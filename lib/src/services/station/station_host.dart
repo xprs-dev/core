@@ -513,6 +513,22 @@ class StationHost {
     return ok;
   }
 
+  /// This station announces itself as an archive for everybody.
+  static bool Function() isArchive =
+      () => PreferencesService.instanceSync?.xprsPublicArchiver ?? false;
+
+  /// A question to the archive (what it keeps, a file, a key session, a
+  /// packet left with it), not to the page or the rooms of its owner.
+  ///
+  /// The switch of the page used to close this too: a phone announced
+  /// `serve:archive`, other archives came to it, and were told "not here"
+  /// (three of the twelve asked on 2026-12-29). Who announces an archive
+  /// answers as one.
+  static bool asksArchive(Object? data) {
+    final p = data is Map ? '${data['p'] ?? ''}' : '';
+    return p.startsWith('/api/xprs/') || p == '/api/session' || p == '/api/services';
+  }
+
   /// Answer visitors over Reticulum links, or stop. Needs [api].
   ///
   /// [claim]: the owner of this device becomes the administrator first (a
@@ -542,7 +558,7 @@ class StationHost {
       final rns = RnsService.instance;
       rns.serveRequests(kXprsApiRequestPath, (data, link) async {
         final a = _api;
-        if (!serving || a == null) {
+        if (a == null || !(serving || (isArchive() && asksArchive(data)))) {
           refused++;
           return {'s': 404, 't': 'application/json', 'b': utf8.encode('{"ok":false,"error":"not here"}')};
         }
@@ -551,7 +567,7 @@ class StationHost {
       });
       rns.serveRequests(kXprsProveRequestPath, (data, link) async {
         final a = _api;
-        if (!serving || a == null) return null;
+        if (a == null || !(serving || isArchive())) return null;
         return webChatLinkProof(a, data, link.linkId);
       });
     }

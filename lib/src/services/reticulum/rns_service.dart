@@ -6610,6 +6610,16 @@ class RnsService {
     );
   }
 
+  /// A link to [call] got no answer although a path was held: the path is
+  /// forgotten and asked for again.
+  void stationPathFailed(String call) {
+    final id = _apiClients[_bareUpper(call)]?.peer;
+    final t = _transport;
+    if (id == null || t == null) return;
+    final dest = RnsDestination.hash(id, _app, _aspectsWapp);
+    if (t.hasPath(dest)) t.pathFailed(dest, reason: 'no link');
+  }
+
   /// Close the link to [call]'s API and forget it.
   void dropStationRequests(String call) =>
       _apiClients.remove(_bareUpper(call))?.close();
@@ -6728,7 +6738,31 @@ class RnsService {
     return true;
   }
 
+  /// Packets that could not be read: damaged, or sealed with a key that is
+  /// not the one of their link. Anybody can send one, so it costs a count and
+  /// nothing else.
+  int unreadable = 0;
+
+  /// Every packet from every interface. What a handler throws ends here: the
+  /// callers do not wait for the answer, so an error would be nobody's, and a
+  /// program without an error zone of its own ended with it (the `xprs`
+  /// command, 2026-12-29: one packet with a wrong HMAC closed it).
   Future<void> _onInbound(Uint8List raw, String via) async {
+    try {
+      await _handleInbound(raw, via);
+    } catch (e) {
+      unreadable++;
+      if (unreadable == 1 || unreadable % 100 == 0) {
+        LogService.instance.add('RNS: a packet via $via could not be read '
+            '(${e.runtimeType}), $unreadable so far');
+      }
+    }
+  }
+
+  @visibleForTesting
+  Future<void> debugInbound(Uint8List raw, String via) => _onInbound(raw, via);
+
+  Future<void> _handleInbound(Uint8List raw, String via) async {
     final p = RnsPacket.parse(raw);
     if (p == null) return;
     // Liveness for the hub-uplink watchdog: only a hub uplink ('tcp' or

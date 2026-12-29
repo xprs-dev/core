@@ -44,6 +44,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:reticulum/reticulum.dart' show MediaRef;
 
+import '../../platform/off_thread.dart';
 import '../log_service.dart';
 import 'xprs_gossip.dart';
 import 'xprs_packet.dart';
@@ -566,23 +567,23 @@ class XprsDirectoryConsumer {
           _seen.remove(key); // the next announcement may try again
           return;
         }
-        if (XprsDirectory.shaOf(text) != sha) {
+        final read = await offThread(_readListing, text);
+        if (read.sha != sha) {
           failed++;
           return; // not the bytes the announcement named
         }
-        final entries = XprsDirectory.parse(text);
+        final entries = read.entries;
         if (entries == null) {
           failed++;
           return;
         }
         fetched++;
         (store ?? _defaultStore)(from, entries);
-        final idx = XprsDirectory.indexShaIn(text);
+        final idx = read.index;
         if (idx != null) onIndex?.call(from, idx);
         // Inline holder lines: an archive from before the keys file.
-        final held = XprsDirectory.holdersIn(text);
-        if (held.isNotEmpty) onHolders?.call(from, held, primary);
-        final keys = XprsDirectory.keysShaIn(text);
+        if (read.held.isNotEmpty) await _tell(from, read.held, primary);
+        final keys = read.keys;
         if (keys != null && _keysRead[from] != keys) {
           if (_keysPending.length >= _seenMax && !_keysPending.containsKey(from)) {
             _keysPending.remove(_keysPending.keys.first);
@@ -630,7 +631,8 @@ class XprsDirectoryConsumer {
     unawaited(() async {
       try {
         final text = await fetch(from, want.sha);
-        if (text == null || XprsDirectory.shaOf(text) != want.sha) {
+        final read = text == null ? null : await offThread(_readKeys, text);
+        if (read == null || read.sha != want.sha) {
           keysFailed++;
           return; // the next announcement tries again
         }
@@ -639,9 +641,9 @@ class XprsDirectoryConsumer {
           _keysRead.remove(_keysRead.keys.first);
         }
         _keysRead[from] = want.sha;
-        final held = XprsDirectory.holdersIn(text);
+        final held = read.held;
         keysFetched++;
-        onHolders?.call(from, held, want.primary);
+        await _tell(from, held, want.primary);
         LogService.instance.add('XPRS: keys of $from read (${held.length} '
             'holder(s)${want.primary ? ', primary' : ''}) — 6.4.2');
       } catch (e) {
@@ -651,6 +653,34 @@ class XprsDirectoryConsumer {
         _keysInFlight.remove(from);
       }
     }());
+  }
+
+  /// The listing of a large archive names tens of thousands of callsigns, and
+  /// reading it held the thread that draws for 232 ms (TANK2, 2026-12-28): it
+  /// is hashed and taken apart on another, and told on in pieces with a turn
+  /// of the event loop between them.
+  static ({String sha, List<XprsDirectoryEntry>? entries, String? index,
+      String? keys, List<XprsHolderLine> held}) _readListing(String text) => (
+        sha: XprsDirectory.shaOf(text),
+        entries: XprsDirectory.parse(text),
+        index: XprsDirectory.indexShaIn(text),
+        keys: XprsDirectory.keysShaIn(text),
+        held: XprsDirectory.holdersIn(text),
+      );
+
+  static ({String sha, List<XprsHolderLine> held}) _readKeys(String text) =>
+      (sha: XprsDirectory.shaOf(text), held: XprsDirectory.holdersIn(text));
+
+  /// Holder lines told at once.
+  static const int _tellAtOnce = 250;
+
+  Future<void> _tell(
+      String from, List<XprsHolderLine> held, bool primary) async {
+    for (var i = 0; i < held.length; i += _tellAtOnce) {
+      if (i > 0) await Future<void>.delayed(Duration.zero);
+      onHolders?.call(from,
+          held.sublist(i, i + _tellAtOnce > held.length ? held.length : i + _tellAtOnce), primary);
+    }
   }
 
   static void _defaultStore(String archiver, List<XprsDirectoryEntry> entries) =>

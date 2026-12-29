@@ -47,7 +47,7 @@ void main() {
         'X3N5K5');
   });
 
-  test('reconsider keeps the adopted archivers and fills up to two', () {
+  test('reconsider keeps the adopted archivers and fills up to the target', () {
     final changes = <List<String>>[];
     final list = XprsArchiverChoice.instance.reconsider(
         offers: [o('X32Z4T', 'rns', up: 99999), o('X3THRD', 'rns')],
@@ -57,10 +57,10 @@ void main() {
         adoptedNow: const ['X3N5K5'],
         nowMs: now,
         adopt: changes.add);
-    expect(list, ['X3N5K5', 'X32Z4T'],
-        reason: 'the one adopted stays first, the best offer joins it');
+    expect(list, ['X3N5K5', 'X32Z4T', 'X3THRD'],
+        reason: 'the one adopted stays first, the best offers join it');
     expect(changes, [
-      ['X3N5K5', 'X32Z4T']
+      ['X3N5K5', 'X32Z4T', 'X3THRD']
     ]);
 
     changes.clear();
@@ -76,8 +76,8 @@ void main() {
     expect(changes, isEmpty);
   });
 
-  group('three places: the device X3 and two archives besides it', () {
-    test('a fresh station adopts the two best it can address', () {
+  group('four places: the device X3 and three archives besides it', () {
+    test('a fresh station adopts the three best it can address', () {
       expect(
           XprsArchiverChoice.fill(
               [o('X3A', 'rns'), o('X3B', 'rns', up: 500), o('X3C', 'ble')],
@@ -85,7 +85,7 @@ void main() {
               nowMs: now,
               named: const [],
               adoptedNow: const []),
-          ['X3B', 'X3A']);
+          ['X3B', 'X3A', 'X3C']);
     });
 
     test('never the device own X3, never one with no room', () {
@@ -108,7 +108,7 @@ void main() {
           ['X3OK']);
     });
 
-    test('archives the operator named count toward the two', () {
+    test('archives the operator named count toward the three', () {
       final offers = [o('X3A', 'rns'), o('X3B', 'rns')];
       expect(
           XprsArchiverChoice.fill(offers,
@@ -116,12 +116,12 @@ void main() {
               nowMs: now,
               named: const ['X3HOME'],
               adoptedNow: const []),
-          ['X3A']);
+          ['X3A', 'X3B']);
       expect(
           XprsArchiverChoice.fill(offers,
               selfBase: 'X1ME',
               nowMs: now,
-              named: const ['X3HOME', 'X3WORK'],
+              named: const ['X3HOME', 'X3WORK', 'X3CLUB'],
               adoptedNow: const ['X3A']),
           isEmpty,
           reason: 'named enough: the automatic pick stands down');
@@ -202,7 +202,7 @@ void main() {
           lastReachMs: {'X3MINE': now, 'X3LIVE': now + 5 * week},
           nowMs: now + 5 * week + 1000,
           adopt: (_) {});
-      expect(list, ['X3MINE', 'X3LIVE']);
+      expect(list, ['X3MINE', 'X3LIVE', 'X3NEW']);
     });
 
     test('a replaced pick is replaced by the best one in reach', () {
@@ -219,7 +219,7 @@ void main() {
               named: const [],
               adoptedNow: const ['X3GONE', 'X3LIVE'],
               lastReachMs: {'X3GONE': now, 'X3LIVE': t}),
-          ['X3LIVE', 'X3NET']);
+          ['X3LIVE', 'X3NET', 'X3RADIO']);
     });
 
     test('a fresh pick gives way to a clearly better archive within the hour',
@@ -235,14 +235,14 @@ void main() {
           named: const [],
           adoptedNow: const ['X3BOARD', 'X3PI'],
           adoptedAtMs: {'X3BOARD': now - 60000, 'X3PI': now - 60000});
-      expect(settling, ['X3SERVER', 'X3PI']);
+      expect(settling, ['X3SERVER', 'X3PI', 'X3BOARD']);
       final settled = XprsArchiverChoice.fill(offers,
           selfBase: 'X1ME',
           nowMs: now,
           named: const [],
           adoptedNow: const ['X3BOARD', 'X3PI'],
           adoptedAtMs: {'X3BOARD': now - 2 * 3600000, 'X3PI': now - 60000});
-      expect(settled, ['X3BOARD', 'X3SERVER'],
+      expect(settled, ['X3BOARD', 'X3SERVER', 'X3PI'],
           reason: 'X3BOARD has settled; X3PI is still young and gives way');
     });
 
@@ -391,5 +391,70 @@ void main() {
             selfBase: 'X1ME', nowMs: now),
         'X3GRID',
         reason: 'room:no is never chosen over one with room');
+  });
+
+  group('an archive is chosen by whether it answered', () {
+    late XprsArchiverChoice c;
+    const hour = 3600 * 1000;
+    ArchiverOffer v(String call, {int up = 100}) => ArchiverOffer(
+        callsign: call, lastHeardMs: now - 1000, bearer: 'rns', uptimeS: up,
+        reach: c.reachOf(call, now));
+    setUp(() => c = XprsArchiverChoice.instance..importVisits(''));
+
+    test('one that answered goes before one that says more of itself', () {
+      c.noteVisit('X3QUIET', false, now - 2 * hour);
+      c.noteVisit('X3QUIET', false, now - hour);
+      c.noteVisit('X3THERE', true, now - hour);
+      final r = XprsArchiverChoice.ranked(
+          [v('X3QUIET', up: 999999), v('X3NEVER'), v('X3THERE')], selfBase: 'X1ME', nowMs: now);
+      expect([for (final o in r) o.callsign], ['X3THERE', 'X3NEVER', 'X3QUIET']);
+    });
+
+    test('one failure is a bad moment, not a verdict', () {
+      c.noteVisit('X3A', true, now - hour);
+      c.noteVisit('X3A', false, now);
+      expect(c.reachOf('X3A', now), 1);
+      c.noteVisit('X3A', false, now);
+      expect(c.reachOf('X3A', now), -1);
+      c.noteVisit('X3A', true, now);
+      expect(c.reachOf('X3A', now), 1);
+    });
+
+    test('a pick that did not answer for a day gives way to one that does', () {
+      c.noteVisit('X3QUIET', false, now - 25 * hour);
+      c.noteVisit('X3QUIET', false, now - hour);
+      List<String> fill(List<ArchiverOffer> offers) => XprsArchiverChoice.fill(offers,
+          selfBase: 'X1ME', nowMs: now, named: const [], adoptedNow: const ['X3QUIET', 'X3A', 'X3B'],
+          unansweredSinceMs: c.unansweredSinceMs);
+      expect(fill([v('X3NEVER')]), ['X3QUIET', 'X3A', 'X3B'], reason: 'nobody better is known');
+      c.noteVisit('X3THERE', true, now);
+      expect(fill([v('X3NEVER'), v('X3THERE')]), ['X3THERE', 'X3A', 'X3B']);
+    });
+
+    test('they are visited one after another, and again twelve hours later', () {
+      final offers = [v('X3A', up: 3), v('X3B', up: 2), v('X3C', up: 1)];
+      final order = <String?>[];
+      for (var i = 0; i < 4; i++) {
+        final n = c.toMeasure(offers, selfBase: 'X1ME', nowMs: now, exclude: {'X3C'});
+        order.add(n);
+        if (n != null) c.noteVisit(n, true, now);
+      }
+      expect(order, ['X3A', 'X3B', null, null]);
+      final later = now + 13 * hour;
+      expect(
+          c.toMeasure([for (final x in ['X3A', 'X3B']) ArchiverOffer(callsign: x, lastHeardMs: later, bearer: 'rns')],
+              selfBase: 'X1ME', nowMs: later),
+          'X3A');
+    });
+
+    test('kept between starts', () {
+      c.noteVisit('X3A', true, now);
+      c.noteVisit('X3B', false, now);
+      c.noteVisit('X3B', false, now);
+      final line = c.exportVisits();
+      c.importVisits(line);
+      expect(c.reachOf('X3A', now), 1);
+      expect(c.reachOf('X3B', now), -1);
+    });
   });
 }

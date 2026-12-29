@@ -283,6 +283,9 @@ class XprsPeople {
   XprsPeople._();
   static final XprsPeople instance = XprsPeople._();
 
+  /// Another one, for a test that must not share the instance.
+  static XprsPeople debugFresh() => XprsPeople._();
+
   /// Identities of one type kept per holder: the newest and best stay.
   static const int perType = 8;
 
@@ -1040,6 +1043,20 @@ class XprsPeople {
   /// Set by the host from the archive's own name.
   bool selfIsPrimary = false;
 
+  /// The archive standing in for hub1 while it is gone (XprsCanonical), or
+  /// null.
+  String? Function()? standIn;
+
+  /// On hub1 alone: the archives it named, which recorded new callsigns while
+  /// it was away. What they heard and hub1 has no holder for is taken over
+  /// with the date they heard it first (6.4.2); every other line of theirs
+  /// stays testimony.
+  Set<String> Function()? deputies;
+
+  /// When hub1 first heard [callsign], as its keys file says: what orders its
+  /// stand-ins.
+  int? primarySinceMs(String callsign) => _primary[_leaseKey(callsign)]?.sinceMs;
+
   /// Whether [callsign] is held by lease: every callsign with a key, which
   /// is all of them but a group's (`X5`).
   static bool isLeased(String callsign) {
@@ -1189,6 +1206,11 @@ class XprsPeople {
     if (!selfIsPrimary) {
       final p = primaryHolder(c);
       if (p != null) return p;
+      // hub1 says nothing of it and is gone: the archive standing in for it
+      // answers in its place (6.4.2, XprsCanonical).
+      final s = standIn?.call();
+      final l = s == null ? null : _witness[c]?[s];
+      if (l != null && now - l.lastMs <= leaseFor.inMilliseconds) return l.holder;
     }
     final own = _leases[c];
     final live = own != null && now - own.lastMs <= leaseFor.inMilliseconds;
@@ -1309,6 +1331,14 @@ class XprsPeople {
     final was = by[a];
     by[a] = XprsLease(who, sinceMs, lastMs);
     witnessed++;
+    if (selfIsPrimary && (deputies?.call().contains(a) ?? false)) {
+      final own = _leases[c];
+      if (own == null || now - own.lastMs > leaseFor.inMilliseconds) {
+        final l = _leases[c] = XprsLease(who, sinceMs, lastMs);
+        _index1(c, who);
+        _saveLease(c, l);
+      }
+    }
     // The same words again are not written again: a directory is read
     // every time it changes, and most of its lines have not.
     if (was != null &&
