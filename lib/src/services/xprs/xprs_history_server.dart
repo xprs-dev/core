@@ -1164,7 +1164,12 @@ class XprsHistoryServer {
       notFound++;
       // Not held here: an X6 says who to ask (its `t:mailbox hold:`, 9.12),
       // so a link that names only the X6 still reaches its holder.
-      final tries = askedX6 ? tryFor(p['only']!, selfBase: selfBase, asker: from) : const <String>[];
+      // Held, and nothing new since: that names nobody else. A holder that
+      // named the archives of its torrent there was left by its followers for
+      // one of them (desktop to desktop, 2026-12-29).
+      final tries = askedX6 && lines == null
+          ? tryFor(p['only']!, selfBase: selfBase, asker: from)
+          : const <String>[];
       // With it the keys kept here of the torrent and of who holds it: what
       // the asker needs next, and asked for one by one, each behind other
       // questions to the same archive, it took minutes (2026-12-28). Asked

@@ -1021,7 +1021,22 @@ class XprsCollectionFollows {
     // Not there: who to ask instead (12.9, the X6's own `hold:` first). A
     // holder found, or moved, is asked at once.
     final tries = code == 404 ? xprsTryCallsigns(p['m']) : const <String>[];
-    final next = tries.where((t) => t.toUpperCase() != f.holder.toUpperCase()).firstOrNull;
+    // An X6 names its device and then its archives (10.11). The holder this
+    // follow has is still one of them: it did not move, and the others are
+    // whom to ask beside it.
+    final here = f.holder.split('-').first.toUpperCase();
+    final still = here.isNotEmpty && tries.any((t) => t.split('-').first.toUpperCase() == here);
+    if (still) {
+      f.alt
+        ..clear()
+        ..addAll({
+          for (final t in tries)
+            if (t.split('-').first.toUpperCase() != here) t.split('-').first.toUpperCase()
+        });
+    }
+    final next = still
+        ? null
+        : tries.where((t) => t.toUpperCase() != f.holder.toUpperCase()).firstOrNull;
     // Another archiver named it first: nothing more to do with this one.
     if (ask.where && f.holder.isNotEmpty) return;
     if (next != null) {

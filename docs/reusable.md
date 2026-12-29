@@ -2519,8 +2519,10 @@ archive replays other people's packets unchanged.
 - `TorrentFinder` (`collections/torrent_search_io.dart`): a search in two steps,
   the directory first (which archives answer for which torrents), then the
   fewest that cover them, each once; answers handed on as they come, `silent`
-  names the ones that did not answer. `TorrentDirectory` and `torrentCover`
-  (`collections/torrent_directory.dart`) are the directory and the cover, pure.
+  names the ones that did not answer. By words, by a file hash, or `like:` and a
+  `pictureHash` (`collections/torrent_picture.dart`). `TorrentDirectory` and
+  `torrentCover` (`collections/torrent_directory.dart`) are the directory and the
+  cover, pure.
 - `TorrentTracker.known(archive, ref)`: did an announcement arrive. Anything
   said once to an archive and never acknowledged can be checked this way.
 - `XprsFetch` asks an archive that said `429 busy` again by itself; a caller

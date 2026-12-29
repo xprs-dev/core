@@ -289,8 +289,8 @@ similarity) and compare their versions. Every other large archive keeps only
 the record of the `X6`: its key, its name and its three archives. No archive
 collects the hashes of all collections, and none is given the files. For the
 files a person names devices whose owners agreed. Where the lines below say
-that every archive reads the list of a collection announced, they describe the
-code of today. `app/docs/plan-three-archives.md` is the plan.
+that every archive reads the list of a collection announced, they describe what
+was replaced on 2026-12-29. `app/docs/plan-three-archives.md` is the plan.
 
 ### 2d.1 What an archive keeps
 
