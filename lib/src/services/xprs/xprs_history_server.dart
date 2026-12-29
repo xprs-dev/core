@@ -30,13 +30,16 @@ import 'package:reticulum/reticulum.dart';
 import '../log_service.dart';
 import '../mesh/mesh_store.dart';
 import '../preferences_service.dart';
+import '../collections/xprs_keep_for.dart';
 import '../people/xprs_people.dart';
 import 'xprs_archive.dart';
+import 'xprs_archivers_known.dart' show kXprsArchiverStaleAfter;
 import 'xprs_conditions.dart';
 import 'xprs_files.dart';
 import 'xprs_folder.dart' show xprsFileShaOf;
 import '../social/archiver_service.dart';
 import 'xprs_gossip.dart';
+import 'xprs_hosting.dart';
 import 'xprs_group_read.dart';
 import 'xprs_group_index.dart' show xprsIsOpenGroupName;
 import 'xprs_groups.dart';
@@ -105,10 +108,16 @@ class XprsHistoryServer {
 
   /// A private collection's history for [who] (a callsign a session
   /// proved), as its door answers a member: null when [who] is not one, or
-  /// it is not held here. [invite] (a secret from an invitation link) makes
-  /// [who] a member first when it is valid. Set by the collections.
-  Future<List<XprsPacket>?> Function(String x6, String who, int? sinceMs, {String invite})?
+  /// it is not held here. Set by the collections.
+  Future<List<XprsPacket>?> Function(String x6, String who, int? sinceMs)?
       memberCollectionHistory;
+
+  /// The listing of a public collection whose catalog this archive keeps
+  /// as the index of who holds what (12.9.2), for when its holder is away:
+  /// the lines [collectionHistory] gives and what the described files are.
+  /// Null when no such catalog is kept. Set by the collections.
+  Future<({List<XprsPacket> lines, Map<String, XprsPacket> about})?> Function(String x6)?
+      keptCollection;
 
   /// What the described files of collection [x6] are (XPRS.md 7.7.1): by
   /// file hash (hex), a `t:file` with the title and description in `m:`
@@ -182,8 +191,102 @@ class XprsHistoryServer {
   /// page beside its ordinary page (12.9.9).
   static const int kCoHeldFirstPage = 48;
 
+  /// Records added to an answer because they came after the asker's last
+  /// ask although written before it (11.2.1, [_cameLate]).
+  int lateServed = 0;
+
+  /// At most this many of them ride one answer; the rest ride the next ones.
+  static const int kLateFirstPage = 24;
+
+  /// Older than this they are history, which is asked for on purpose.
+  static const Duration lateReach = Duration(days: 30);
+
+  /// Taken off the asker's `since:` when it is read as a moment here: two
+  /// clocks, and the seconds before a row that came is written down.
+  static const Duration _lateSlack = Duration(minutes: 1);
+
+  /// Where the last answer to an asker stopped when more had come late than
+  /// it could carry. Bounded; lost with a restart.
+  final Map<String, ({int at, String id})> _lateOwed = {};
+  static const int _lateOwedMax = 512;
+
+  /// The bearers whose airtime everybody in range shares: asked over one of
+  /// these, an answer keeps to the window by the date of writing.
+  static const Set<String> _slowBearers = {
+    'ble', 'ble5', 'lora', 'espnow', 'halow', 'vhf', 'uhf', 'hf', 'cb', 'pmr',
+    'custody',
+  };
+
+  /// What came in after [sinceMs] although it was written before it: words
+  /// left with this station hours after they were said. An asker's `since:`
+  /// is when it last asked, so by the date of writing it was never told of
+  /// them. Only for the conversation ask itself; an ask with an `until:` is
+  /// a window by the date of writing and gets that and nothing else, which
+  /// is also how a station short of bandwidth asks.
+  List<Map<String, dynamic>> _cameLate(XprsPacket p,
+      {required String from,
+      required String bearer,
+      required int? sinceMs,
+      required int now,
+      required List<String> kinds,
+      required bool ownOnly,
+      required Set<String> shared}) {
+    if (sinceMs == null ||
+        p.has('until') ||
+        _slowBearers.contains(bearer.trim().toLowerCase())) {
+      return const [];
+    }
+    final key = '$from|${kinds.join(',')}';
+    final owed = _lateOwed[key];
+    var at = sinceMs - _lateSlack.inMilliseconds, id = '';
+    if (owed != null && owed.at < at) (:at, :id) = owed;
+    final out = <Map<String, dynamic>>[];
+    var full = false;
+    const step = 32;
+    var more = true;
+    while (more && !full) {
+      final some = XprsArchive.instance.cameLate(
+          fromMs: at,
+          afterId: id,
+          beforeMs: sinceMs,
+          writtenSinceMs: now - lateReach.inMilliseconds,
+          types: ownOnly ? kinds.where(roomTalk.contains) : kinds,
+          limit: step);
+      more = some.length == step;
+      for (final l in some) {
+        if (out.length >= kLateFirstPage) {
+          full = true;
+          break;
+        }
+        (at, id) = (l.at, l.id);
+        final to = '${l.row['to'] ?? ''}'.toUpperCase();
+        final by = '${l.row['from'] ?? ''}'.toUpperCase();
+        // Said to everybody, to the asker, or by or to somebody both hold
+        // for. Anybody else's mail is nobody's here (12.1).
+        if (to.isNotEmpty &&
+            (ownOnly || to != from) &&
+            !shared.contains(to) &&
+            !shared.contains(by)) {
+          continue;
+        }
+        // Its scope keeps it off this lane (9.11): left out here, or an answer
+        // of nothing else would be a 403 and the asker's window never close.
+        if (_admitted(l.row, bearer)) out.add(l.row);
+      }
+    }
+    _lateOwed.remove(key);
+    if (full) {
+      if (_lateOwed.length >= _lateOwedMax) {
+        _lateOwed.remove(_lateOwed.keys.first);
+      }
+      _lateOwed[key] = (at: at, id: id);
+    }
+    return out;
+  }
+
   Map<String, dynamic> statusJson() => {
         'coHeldServed': coHeldServed,
+        'lateServed': lateServed,
         'notHolderWithheld': notHolderWithheld,
         'partners': XprsArchive.instance.partners(max: 8),
         // Who answers as the archiver: the device's X3 where the install has
@@ -472,8 +575,8 @@ class XprsHistoryServer {
       // still "serves its own publications to whoever asks" (12): a zero-
       // archiver configuration is private, not mute. What changes is the
       // SCOPE — see `_ownOnlyFor` below.
-      // (Followed rows are never served to a stranger: the follow list stays
-      // on the device, 16.2, and answering from it would publish it.)
+      // (What is followed here is served too, asked for by name: following is
+      // hosting, 12.9.2, except what is followed privately, 16.2.)
       // A question about a collection reads the collection, not the spool.
       if (!archive.ready &&
           !((p.has('file') || (p['only'] ?? '').startsWith('X6')) &&
@@ -549,7 +652,24 @@ class XprsHistoryServer {
       if (_collectionAskAt.length > 4096) {
         _collectionAskAt.remove(_collectionAskAt.keys.first);
       }
-      unawaited(_answerCollection(collections, p, selfBase, from, cmdId, askedX6: askedX6));
+      unawaited(_answerCollection(collections, p, selfBase, from, cmdId,
+          askedX6: askedX6, bearer: bearer));
+      return;
+    }
+    // A torrent to keep whole, for somebody the owner of this device allowed: the
+    // device fetches it itself (XprsKeepFor). An agreement between two people
+    // about one device, so neither who may use the archive nor the hour's budget
+    // for strangers has a say: over that budget it answered 429, which reads "no
+    // room for you" (bench 2026-12-29). Its own meter: one a second.
+    if (cmd == 'put' && XprsKeepFor.isAbout(p)) {
+      if (now - (_keepAskAt[from] ?? 0) < 1000) return;
+      _keepAskAt[from] = now;
+      if (_keepAskAt.length > 1024) _keepAskAt.remove(_keepAskAt.keys.first);
+      final ok = p.has('sig') &&
+          xprsVerify(p, archive.keyResolver?.call(from)) == XprsSigState.verified;
+      unawaited(XprsKeepFor.instance
+          .asked(p, from: from, verified: ok, cmdId: cmdId)
+          .then((r) => _airControl(selfBase, from, cmdId, r.code, m: r.m, size: r.size)));
       return;
     }
     // The next page of an answer this station left at 206 is the same
@@ -719,7 +839,7 @@ class XprsHistoryServer {
       ];
     }
     final more = paged.until != null;
-    final page = _withArchiverObservations(archive, rows);
+    final page = _withArchiverObservations(archive, rows, bearer: bearer);
     // The keys ride the same page (12.9.4): an observation about the asked
     // callsign is signed by its OBSERVER, and an asker who has never met
     // that observer cannot verify it — so a page of sightings without the
@@ -1032,7 +1152,7 @@ class XprsHistoryServer {
       String selfBase,
       String from,
       String cmdId,
-      {bool askedX6 = false}) async {
+      {bool askedX6 = false, String bearer = 'lan'}) async {
     List<XprsPacket>? lines;
     try {
       lines = await collections(askedX6 ? p['only']! : p['file'] ?? '',
@@ -1044,7 +1164,38 @@ class XprsHistoryServer {
       notFound++;
       // Not held here: an X6 says who to ask (its `t:mailbox hold:`, 9.12),
       // so a link that names only the X6 still reaches its holder.
-      final tries = askedX6 ? tryFor(p['only']!, selfBase: selfBase, asker: from) : const <String>[];
+      // Held, and nothing new since: that names nobody else. A holder that
+      // named the archives of its torrent there was left by its followers for
+      // one of them (desktop to desktop, 2026-12-29).
+      final tries = askedX6 && lines == null
+          ? tryFor(p['only']!, selfBase: selfBase, asker: from)
+          : const <String>[];
+      // With it the keys kept here of the torrent and of who holds it: what
+      // the asker needs next, and asked for one by one, each behind other
+      // questions to the same archive, it took minutes (2026-12-28). Asked
+      // for the key alone (`kind:identity`), that is the answer.
+      if (askedX6) {
+        final x6 = _base(p['only']!);
+        final keys = [
+          for (final c in [x6, ...tries])
+            ..._identitiesFor(p, c, selfBase: selfBase, from: from, bearer: bearer)
+        ];
+        for (final (i, w) in keys.indexed) {
+          unawaited(_air('xprs-coll:$cmdId:k$i', w,
+              const Duration(seconds: 60), to: from));
+        }
+        final kinds = _kinds(p);
+        if (keys.isNotEmpty && kinds != null && kinds.every((k) => k == 'identity')) {
+          answered++;
+          _airControl(selfBase, from, cmdId, 200);
+          return;
+        }
+      }
+      // Nothing to say of it yet: the next ask is not one too many (a torrent
+      // just shared is asked for before its announcement is here).
+      if (tries.isEmpty) {
+        _collectionAskAt.remove('$from|${p['file']}|${p['only'] ?? ''}');
+      }
       _airControl(selfBase, from, cmdId, 404, m: tries.isEmpty ? null : 'try ${tries.join(',')}');
       return;
     }
@@ -1070,6 +1221,36 @@ class XprsHistoryServer {
           const Duration(seconds: 60), to: from));
     }
     _airControl(selfBase, from, cmdId, lines.length > pageSize ? 206 : 200);
+  }
+
+  /// The `t:identity` packets of [call] this archive would serve [from] for
+  /// `cmd:history kind:identity only:[call]`, by the same rules.
+  List<String> _identitiesFor(XprsPacket ask, String call,
+      {required String selfBase, required String from, required String bearer}) {
+    final archive = XprsArchive.instance;
+    if (!archive.ready) return const [];
+    final p = XprsPacket.of({
+      't': 'command',
+      'f': ask['f'] ?? from,
+      'd': ask['d'] ?? selfBase,
+      'cmd': 'history',
+      'kind': 'identity',
+      'only': call,
+    });
+    final rows = _page(p,
+            from: from,
+            person: selfBase,
+            selfBase: selfBase,
+            servingRoom: false,
+            onlyBase: call,
+            bearer: bearer,
+            now: DateTime.now().millisecondsSinceEpoch,
+            size: 4)
+        .rows;
+    return [
+      for (final r in rows)
+        if (r['wire'] case final String w when w.isNotEmpty) w
+    ];
   }
 
   /// The most acts of a group's record one first page carries, and the most
@@ -1204,6 +1385,29 @@ class XprsHistoryServer {
               ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
       }
     }
+    // What this device follows it hosts (12.9.2): asked for by name, the
+    // public words of somebody followed here are served to anybody, though
+    // this station is no archive for others. Never their mail, and nothing
+    // of whom its owner follows privately.
+    if (ownOnly && onlyBase.isNotEmpty && XprsHosting.instance.hosts(onlyBase)) {
+      final have = {for (final r in raw) r['id']};
+      raw
+        ..addAll([
+          for (final r in archive.query(
+              sinceMs: sinceMs,
+              untilMs: untilMs,
+              from: onlyBase,
+              types: kinds,
+              to: const [''],
+              limit: size + 1))
+            if (have.add(r['id'])) r
+        ])
+        ..sort((a, b) =>
+            ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
+    }
+    if (!_isOwn(from, selfBase)) {
+      raw.removeWhere((r) => XprsHosting.instance.hides('${r['from'] ?? ''}'));
+    }
     // The other holder of the same people (12.9.9): somebody who named both
     // this station and the asker as their archives is served to the asker,
     // their words and their mail, public archiver or not. Their own signed
@@ -1211,8 +1415,17 @@ class XprsHistoryServer {
     // dropped from their newest one, gets nothing of it. Each row still
     // verifies on its author's key and passes the asker's own admission.
     var coHeld = const <Map<String, dynamic>>[];
-    if (!servingRoom && onlyBase.isEmpty) {
+    var late_ = const <Map<String, dynamic>>[];
+    if (!servingRoom && onlyBase.isEmpty && mailbox.isEmpty) {
       final shared = archive.sharedWith(from, nowMs: now);
+      late_ = _cameLate(p,
+          from: from,
+          bearer: bearer,
+          sinceMs: sinceMs,
+          now: now,
+          kinds: kinds,
+          ownOnly: ownOnly,
+          shared: shared);
       if (shared.isNotEmpty) {
         coHeld = archive.query(
             sinceMs: sinceMs,
@@ -1366,6 +1579,16 @@ class XprsHistoryServer {
         }
       }
       coHeldServed += covered.where((r) => ids.contains(r['id'])).length;
+    }
+    // Beside the page, like the shared people's: the cursor is the page's.
+    if (late_.isNotEmpty) {
+      final have = {for (final r in covered) r['id']};
+      for (final r in late_) {
+        if (have.add(r['id'])) {
+          covered.add(r);
+          lateServed++;
+        }
+      }
     }
     if (beside) {
       final fixes = archive.correctionsIn(onlyBase);
@@ -1522,6 +1745,14 @@ class XprsHistoryServer {
   List<String> serveInline(XprsPacket cmd,
       {required String selfBase, String bearer = 'lan'}) {
     if (cmd.type != 'command' || (cmd['cmd'] ?? '') != 'history') return [];
+    // A question about a torrent is answered from the torrent
+    // ([_answerCollection], which the same line reached first), not from the
+    // spool: the spool's empty 404 went out beside the real answer and the
+    // asker took it as final (2026-12-27).
+    if (collectionHistory != null &&
+        (cmd.has('file') || (cmd['only'] ?? '').startsWith('X6'))) {
+      return [];
+    }
     // Where an answer's time goes, said when it is felt (the stall watch
     // named this handler holding the Pi's server for seconds, 2026-11-23).
     final sw = Stopwatch()..start();
@@ -1601,7 +1832,7 @@ class XprsHistoryServer {
       return out;
     }
     if (paged.until != null) _left206(from, cmd, paged.until!, now);
-    final records = _withArchiverObservations(archive, rows);
+    final records = _withArchiverObservations(archive, rows, bearer: bearer);
     for (final w in records) {
       bytesServed += w.length;
     }
@@ -1619,8 +1850,17 @@ class XprsHistoryServer {
   /// held of the same station when that observation claims `serve:archive`
   /// (13.0.5): what an archiver offers and what keeps it going, in one
   /// answer, so a reader never asks each archiver for the second half.
+  ///
+  /// And how to call it: its key, and the Reticulum identity it stated
+  /// (6.3.3). A device that had just started was given the names of twelve
+  /// archives and could call one, the one it had in its configuration
+  /// (measured 2026-12-29): the others announce rarely, and a hub does not
+  /// pass announces on. Not over a radio bearer, where the asker could not
+  /// use the address and every packet costs the street its air.
   List<String> _withArchiverObservations(
-      XprsArchive archive, Iterable<Map<String, dynamic>> rows) {
+      XprsArchive archive, Iterable<Map<String, dynamic>> rows,
+      {String bearer = 'lan'}) {
+    final card = !(bearer.startsWith('ble') || bearer == 'lora');
     final out = <String>[];
     final seen = <String>{};
     for (final r in rows) {
@@ -1629,6 +1869,11 @@ class XprsHistoryServer {
       if (r['type'] != 'service') continue;
       final f = (r['from'] as String? ?? '').trim();
       if (f.isEmpty || !seen.add(f)) continue;
+      if (card) {
+        for (final iw in _cardOf(archive, f)) {
+          if (!out.contains(iw)) out.add(iw);
+        }
+      }
       final obs = archive.query(from: f, types: const ['observation'], limit: 1);
       if (obs.isEmpty) continue;
       final ow = obs.first['wire'] as String;
@@ -1638,6 +1883,52 @@ class XprsHistoryServer {
       }
     }
     return out;
+  }
+
+  /// Every archive this one knows of, as it signed itself: its announcement,
+  /// what keeps it going, its key and where to reach it. What another archive or
+  /// a new device needs to look for them itself (13.0.5).
+  List<String> archiveCards({int max = 60}) {
+    final archive = XprsArchive.instance;
+    if (!archive.ready) return const [];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final rows = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    for (final r in archive.query(types: const ['service'], limit: max * 6)) {
+      final p = XprsPacket.parse('${r['wire'] ?? ''}');
+      final f = (r['from'] as String? ?? '').trim();
+      // One that has said nothing for three hours is not passed on as there.
+      if (p == null || !xprsServices(p).contains('archive') || f.isEmpty) continue;
+      if (now - (xprsParseTs(p['ts']) ?? 0) > kXprsArchiverStaleAfter.inMilliseconds) continue;
+      if (!seen.add(f)) continue;
+      rows.add(r);
+      if (rows.length >= max) break;
+    }
+    return _withArchiverObservations(archive, rows);
+  }
+
+  /// The newest binding of [f]'s key and its newest statement of a Reticulum
+  /// identity, as [f] signed them; empty for what is not held.
+  static List<String> _cardOf(XprsArchive archive, String f) {
+    String? key, address;
+    for (final r in archive.query(from: f, types: const ['identity'], limit: 24)) {
+      final p = XprsPacket.parse('${r['wire'] ?? ''}');
+      if (p == null || !p.has('sig')) continue;
+      final kind = (p['idtype'] ?? '').trim().toLowerCase();
+      if (kind.isEmpty && p.has('k')) key ??= p.encode();
+      if (kind == XprsIdType.reticulum) address ??= p.encode();
+      if (key != null && address != null) break;
+    }
+    return [?key, ?address];
+  }
+
+  final Map<String, int> _keepAskAt = {};
+
+  /// A torrent this device was asked to keep is here whole: the last word on
+  /// that ask (11.2).
+  void keptWhole(String keyHex, String selfBase) {
+    final o = XprsKeepFor.instance.whole(keyHex);
+    if (o != null) _airControl(selfBase, o.$1, o.$2, 200);
   }
 
   /// Put one wire of the answer on air.
@@ -2051,10 +2342,17 @@ class XprsHistoryServer {
     final torrent = a.startsWith('X6');
     final want = torrent ? max + 4 : max;
     final out = <String>[];
+    final declared = XprsArchive.instance.holdersFor(a);
     for (final c in [
-      ...XprsArchive.instance.holdersFor(a),
-      ...XprsGossip.instance.keepersOf(a, max: max + 2),
-      ...XprsGossip.instance.tryCandidates(a, selfBase: self, max: max + 2),
+      ...declared,
+      // Whose directory lists a torrent's name, or who heard it, does not
+      // hold its files: named only when nobody declared that they do.
+      if (!torrent || declared.isEmpty) ...[
+        // Then the devices that follow it and host it (12.9.2).
+        ...XprsHosting.instance.hostsOf(a, max: max + 2),
+        ...XprsGossip.instance.keepersOf(a, max: max + 2),
+        ...XprsGossip.instance.tryCandidates(a, selfBase: self, max: max + 2),
+      ],
     ]) {
       final b = _base(c);
       if (b.isEmpty || b == self || b == who || b == a || out.contains(b)) {
@@ -2094,6 +2392,8 @@ class XprsHistoryServer {
   void reset() {
     _answeredIds.clear();
     _open206.clear();
+    _lateOwed.clear();
+    lateServed = 0;
     _asksBy.clear();
     _asksNearBy.clear();
     _asksGlobal.clear();

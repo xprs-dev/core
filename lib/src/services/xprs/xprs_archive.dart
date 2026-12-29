@@ -25,6 +25,7 @@
  * Reticulum-borne traffic may enter at all — see XprsIngest for the rule.
  */
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 
@@ -33,6 +34,7 @@ import 'package:reticulum/reticulum.dart';
 import '../log_service.dart';
 import '../receive/core_state.dart';
 import 'xprs_id.dart';
+import 'xprs_hosting.dart';
 import 'xprs_archive_policy.dart';
 import 'xprs_archiver_access.dart';
 import 'xprs_archive_writer.dart';
@@ -273,6 +275,79 @@ class XprsArchive {
 
   static const List<String> _roomNames = ['local', 'regional', 'global'];
 
+  // ── What reached this station long after it was written ─────────────────
+  //
+  // Somebody writes with no way out and the words get here hours later. An
+  // asker's `since:` is when it last asked, and by the date of writing the
+  // packet is older than that: it was named to nobody, ever (one public
+  // packet in ten on n5, 2026-12-28). So a packet of a conversation that
+  // comes more than [lateAfter] after its `ts:` is also listed by when it
+  // came, for the answer to add (XPRS.md 11.2.1, XprsHistoryServer).
+  static const Duration lateAfter = Duration(minutes: 1);
+
+  /// The list is kept this long: an ask reaches back a month at most.
+  static const Duration lateKept = Duration(days: 35);
+
+  static const Set<String> lateKinds = {...kXprsTalk, 'moderate'};
+
+  static const String _lateSql = 'CREATE TABLE IF NOT EXISTS late('
+      'id TEXT PRIMARY KEY, type TEXT NOT NULL, at INTEGER NOT NULL, '
+      'pts INTEGER NOT NULL)';
+  static const String _lateIndexSql =
+      'CREATE INDEX IF NOT EXISTS idx_late_at ON late(at, id)';
+  static const String _lateSet =
+      'INSERT OR REPLACE INTO late(id,type,at,pts) VALUES(?,?,?,?)';
+
+  /// The rows of [types] written before [beforeMs] that came from [fromMs]
+  /// on, in the order they came: at most [limit]. [afterId]: where an
+  /// earlier answer stopped, among those of the same moment. An index range
+  /// on when they came, then each row by its key.
+  List<({int at, String id, Map<String, dynamic> row})> cameLate({
+    required int fromMs,
+    required int beforeMs,
+    required Iterable<String> types,
+    String afterId = '',
+    int writtenSinceMs = 0,
+    int limit = 25,
+  }) {
+    final db = _db;
+    final kinds = {...types}.intersection(lateKinds);
+    if (db == null || kinds.isEmpty || limit < 1) return const [];
+    final out = <({int at, String id, Map<String, dynamic> row})>[];
+    final row = db.prepare('${_rowCols}WHERE id = ?');
+    try {
+      var at = fromMs, id = afterId;
+      // To the end of the list if it must be ([lateKept] bounds it): an
+      // answer cut short here would leave the rest untold.
+      while (out.length < limit) {
+        final lines = db.select(
+            'SELECT id,type,at,pts FROM late INDEXED BY idx_late_at '
+            'WHERE at >= ? ORDER BY at, id LIMIT ?',
+            [at, 256]);
+        var moved = false;
+        for (final l in lines) {
+          final lAt = (l['at'] as num).toInt(), lId = '${l['id']}';
+          if (lAt == at && id.isNotEmpty && lId.compareTo(id) <= 0) continue;
+          at = lAt;
+          id = lId;
+          moved = true;
+          final pts = (l['pts'] as num).toInt();
+          if (pts >= beforeMs || pts < writtenSinceMs) continue;
+          if (!kinds.contains(l['type'])) continue;
+          // Gone since, or another packet under the same six characters.
+          final r = row.select([lId]).firstOrNull;
+          if (r == null || (r['pts'] as num).toInt() != pts) continue;
+          out.add((at: lAt, id: lId, row: _rowOf(r)));
+          if (out.length >= limit) break;
+        }
+        if (!moved || lines.length < 256) break;
+      }
+    } finally {
+      row.dispose();
+    }
+    return out;
+  }
+
   /// Bumped by every [init] and [close]: a reply from the thread of a store
   /// that has since been closed is not applied to the next one.
   int _gen = 0;
@@ -426,6 +501,8 @@ class XprsArchive {
         _fillHeardBy(db);
         _heardBy = true;
       }
+      db.execute(_lateSql);
+      db.execute(_lateIndexSql);
       db.execute(_roomOfSql);
       _roomList = storeExists(
           db, "SELECT 1 FROM zx_schema WHERE name = 'idx_room_of'");
@@ -903,6 +980,7 @@ class XprsArchive {
           'INSERT OR IGNORE INTO withdrawn(id,fromc,ts) VALUES(?,?,?)');
       final hears = db.prepare(_heardBySet);
       final rooms = db.prepare(_roomOfSet);
+      final late_ = db.prepare(_lateSet);
       // Where the rows' time goes, kept only while a slice is being timed:
       // the check of the signature, the withdrawn lookups, the row itself,
       // and the one row that cost the most (its type, never its words).
@@ -1018,6 +1096,11 @@ class XprsArchive {
               kXprsTalk.contains(p.type)) {
             rooms.execute([id, _roomOf(p), p.type, pts]);
           }
+          if (res['heard'] == 1 &&
+              e.nowMs - pts > lateAfter.inMilliseconds &&
+              lateKinds.contains(p.type)) {
+            late_.execute([id, p.type, e.nowMs, pts]);
+          }
           if (_isWriter) {
             _notes
               ..add(p.type)
@@ -1066,6 +1149,7 @@ class XprsArchive {
         tomb.dispose();
         hears.dispose();
         rooms.dispose();
+        late_.dispose();
         oldTier.dispose();
         sameId.dispose();
       }
@@ -2398,6 +2482,8 @@ class XprsArchive {
         db.execute(
             'DELETE FROM mailbox_decl WHERE until IS NOT NULL AND until < ?',
             [now]);
+        db.execute('DELETE FROM late WHERE at < ?',
+            [now - lateKept.inMilliseconds]);
         // A year is far longer than any copy is held or replayed.
         db.execute('DELETE FROM withdrawn WHERE ts < ?',
             [now - 365 * 86400000]);
@@ -2667,7 +2753,10 @@ class XprsArchive {
       if (k != null) _opKeys[fromc] = k;
       _op(['decl', p.encode(), nowMs ?? DateTime.now().millisecondsSinceEpoch]);
       if ((p['remove'] ?? '') == 'mailbox') return (p['r'] ?? '').trim().isNotEmpty;
-      return _holdPos(p) >= 0;
+      final named = _holdPos(p) >= 0;
+      if (named) _wasNamed(fromc);
+      onDeclared?.call(fromc);
+      return named;
     }
     final state = xprsVerify(p, keyResolver?.call(fromc));
     if (state != XprsSigState.verified) return false;
@@ -2698,6 +2787,8 @@ class XprsArchive {
           xprsParseTs(p['ts']) ?? now,
           p.encode(),
         ]);
+    if (pos >= 0) _wasNamed(fromc);
+    onDeclared?.call(fromc);
     return pos >= 0;
   }
 
@@ -2729,7 +2820,10 @@ class XprsArchive {
     final parts = [
       for (final r in rows)
         if (r['ts'] == rows.first['ts'] && r['until'] == rows.first['until'])
-          XprsPacket.parse(r['wire'] as String)?['hold'] ?? ''
+          switch (XprsPacket.parse(r['wire'] as String)) {
+            final p? => xprsArchivesCsv(p),
+            _ => '',
+          }
     ]..sort((a, b) => b.length.compareTo(a.length));
     return {
       for (final h in parts)
@@ -2759,6 +2853,129 @@ class XprsArchive {
         'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
         'LIMIT 1',
         [_base(baseCallsign), now, now]).isNotEmpty;
+  }
+
+  /// Everybody whose declaration names this station and another archive: who
+  /// [XprsTriplicate] looks after. Read from [coHeld], so asked per packet.
+  Set<String> get coHeldPeople {
+    final m = coHeld();
+    if (!identical(m, _coHeldFrom)) {
+      _coHeldFrom = m;
+      _coHeldPeople = {for (final s in m.values) ...s};
+    }
+    return _coHeldPeople;
+  }
+
+  Map<String, Set<String>>? _coHeldFrom;
+  Set<String> _coHeldPeople = const {};
+
+  /// The newest declaration of [call] as it was signed, or null.
+  String? declarationOf(String call) {
+    final db = _db;
+    if (db == null) return null;
+    final r = db.select(
+        'SELECT wire FROM mailbox_decl WHERE fromc=? ORDER BY ts DESC LIMIT 1', [_base(call)]);
+    return r.isEmpty ? null : r.first['wire'] as String;
+  }
+
+  /// The kinds a person's archives compare (12.9.9): their words, their mail
+  /// and what is said of both.
+  static const Set<String> copyKinds = {'message', 'reaction', 'status', 'blog'};
+
+  /// Whether [p] is one of the records the archives of a person all have:
+  /// signed (or a part of a signed one), let onto the internet by its scope,
+  /// and no e-mail, which stays with its gateway.
+  static bool isCopied(XprsPacket p) =>
+      copyKinds.contains(p.type) &&
+      (p.has('sig') || p.has('n')) &&
+      !(p['f'] ?? '').contains('@') &&
+      !(p['d'] ?? '').contains('@') &&
+      xprsReachAdmits(xprsScopeReach(p), XprsReach.global);
+
+  final Map<String, bool> _copiedMemo = {};
+
+  /// The identifiers of the records of [person] held here, said between
+  /// [sinceMs] and [untilMs], by their own date: the same list at every
+  /// archive that has them all.
+  ///
+  /// A page at a time, oldest first (the order of the index: newest first took
+  /// seventeen times as long), with a turn of the event loop after each. The
+  /// archive is on the thread that serves everybody, and one person of 45,000
+  /// records held it for 1.3 s (320,000 records, 2026-12-29).
+  Future<List<(String, int)>> copiesOf(String person,
+      {required int sinceMs, required int untilMs, int limit = 20000}) async {
+    final who = _base(person);
+    if (_db == null || who.isEmpty) return const [];
+    flushBeforeRead(nowMs: DateTime.now().millisecondsSinceEpoch);
+    final out = <String, int>{};
+    for (final col in const ['fromc', 'toc']) {
+      for (final t in copyKinds) {
+        var from = sinceMs, page = _copyPage;
+        while (out.length < limit) {
+          final db = _db;
+          if (db == null) return const []; // closed meanwhile
+          final rows = db.select(
+              'SELECT id, pts, wire FROM packets WHERE $col = ? AND type = ? '
+              'AND pts >= ? AND pts < ? ORDER BY pts ASC LIMIT ?',
+              [who, t, from, untilMs, page]);
+          for (final r in rows) {
+            final id = r['id'] as String;
+            // A packet never changes, so it is read once, not at every comparison.
+            var yes = _copiedMemo[id];
+            if (yes == null) {
+              final p = XprsPacket.parse(r['wire'] as String);
+              yes = p != null && isCopied(p);
+              if (_copiedMemo.length >= 20000) _copiedMemo.remove(_copiedMemo.keys.first);
+              _copiedMemo[id] = yes;
+            }
+            if (yes) out[id] = r['pts'] as int;
+          }
+          if (rows.length < page) break;
+          await Future<void>.delayed(Duration.zero);
+          // On from the last date, which more records may share: read again,
+          // and in a larger page when one date fills this one.
+          final last = rows.last['pts'] as int;
+          page = last == from ? page * 4 : _copyPage;
+          from = last;
+        }
+      }
+    }
+    return [for (final e in out.entries) (e.key, e.value)];
+  }
+
+  static const int _copyPage = 200;
+
+  /// The newest active declaration of each torrent (`X6`, 10.11) held here.
+  Iterable<XprsPacket> torrentDeclarations({int limit = 20000, int? nowMs}) sync* {
+    final db = _db;
+    if (db == null) return;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    var last = '';
+    // A range of the index on the author, newest first within each.
+    for (final r in db.select(
+        "SELECT fromc, wire FROM mailbox_decl WHERE fromc >= 'X6' AND fromc < 'X7' "
+        'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
+        'ORDER BY fromc, (until IS NULL) ASC, ts DESC LIMIT ?', [now, now, limit])) {
+      if (r['fromc'] == last) continue;
+      last = r['fromc'] as String;
+      if (XprsPacket.parse(r['wire'] as String) case final p?) yield p;
+    }
+  }
+
+  /// The newest `t:identity` of each torrent held here: its key and its name.
+  Iterable<XprsPacket> torrentIdentities({int limit = 20000}) sync* {
+    final db = _db;
+    if (db == null) return;
+    var last = '';
+    for (final r in db.select(
+        "SELECT fromc, wire FROM packets WHERE fromc >= 'X6' AND fromc < 'X7' "
+        "AND type = 'identity' ORDER BY fromc, pts DESC LIMIT ?", [limit])) {
+      if (r['fromc'] == last) continue;
+      final p = XprsPacket.parse(r['wire'] as String);
+      if (p == null || p.has('idtype')) continue;
+      last = r['fromc'] as String;
+      yield p;
+    }
   }
 
   /// The holders of the same people, read from the active declarations that
@@ -2805,6 +3022,30 @@ class XprsArchive {
   Map<String, Set<String>>? _coHeld;
   int _coHeldAtMs = 0;
   static const Duration _coHeldFor = Duration(minutes: 5);
+
+  /// Whether the newest declaration of [call] names this station among its
+  /// archives (9.12): a person's, a station's or a torrent's (10.11).
+  bool namesUs(String call, {int? nowMs}) {
+    final me = {
+      for (final n in [archiverName, selfCallsign, ...selfAlsoKnownAs]) _base(n),
+    }..remove('');
+    return holdersFor(_base(call), nowMs: nowMs).any(me.contains);
+  }
+
+  void _wasNamed(String call) {
+    // Who shares whom is read again soon, not in five minutes: a person who
+    // just chose this archive is looked after from their first words on.
+    final soon = DateTime.now().millisecondsSinceEpoch -
+        _coHeldFor.inMilliseconds + 15000;
+    if (_coHeldAtMs > soon) _coHeldAtMs = soon;
+    onNamed?.call(call);
+  }
+
+  /// A declaration was taken, whomever it names: whose.
+  void Function(String call)? onDeclared;
+
+  /// A verified declaration that names this station was taken: whose.
+  void Function(String call)? onNamed;
 
   /// The people whose words and mail [holder] may be served here as their
   /// other holder (12.9.9): they named both this station and [holder].
@@ -2941,7 +3182,7 @@ class XprsArchive {
   /// name it answers to (the person, or the device's X3: DeviceIdentity),
   /// or -1.
   int _holdPos(XprsPacket p) {
-    final hold = (p['hold'] ?? '')
+    final hold = xprsArchivesCsv(p)
         .split(',')
         .map(_base)
         .where((c) => c.isNotEmpty)
@@ -3079,7 +3320,10 @@ class XprsArchive {
       final was = out[v.call];
       if (was == null || v.lastMs > was) out[v.call] = v.lastMs;
     }
-    final calls = out.keys.toList()..sort();
+    final calls = [
+      for (final c in out.keys)
+        if (!XprsHosting.instance.hides(c)) c
+    ]..sort();
     return [
       for (final c in calls.take(limit)) XprsDirectoryEntry(c, out[c]!),
     ];
@@ -3209,6 +3453,48 @@ class XprsArchive {
           'kind=${fromKind?.name ?? ''} rank=${rankFor != null})');
     }
     return rows;
+  }
+
+  /// What was filed after [after], in the order it was filed, whenever it was
+  /// written: how a reader that keeps its place reads each row once, instead
+  /// of the newest hundred again at every look. [types]: those alone.
+  ///
+  /// `next` is the place to ask from next time; `more` when there is more to
+  /// read now ([limit] rows, or [walk] rows of any type passed). `reset`: this
+  /// archive does not know the place (a first ask, or the store was made
+  /// anew), so nothing is answered, and `next` is where it ends now.
+  ///
+  /// The place is in the file and holds over a restart; [filedAfter] knows
+  /// the last thousand rows of this run, for a page that asks every second.
+  ({List<Map<String, dynamic>> rows, int next, bool more, bool reset})
+      filedSince(int after,
+          {List<String>? types, int limit = 60, int walk = 2000}) {
+    final db = _db;
+    if (db == null) return (rows: const [], next: after, more: false, reset: false);
+    // By rowid, the order of filing: a range, never a walk of the spool.
+    final top = (db
+            .select('SELECT rowid AS seq FROM packets ORDER BY rowid DESC LIMIT 1')
+            .firstOrNull?['seq'] as int?) ??
+        0;
+    if (after < 0 || after > top) {
+      return (rows: const [], next: top, more: false, reset: true);
+    }
+    final to = math.min(top, after + walk);
+    final want = types ?? const <String>[];
+    final lim = limit.clamp(1, 200);
+    final got = db.select(
+        'SELECT rowid AS seq,id,ts,pts,type,fromc,toc,bearer,rssi,mine,own,sig,heard,wire '
+        'FROM packets WHERE rowid > ? AND rowid <= ? '
+        '${want.isEmpty ? '' : 'AND type IN (${List.filled(want.length, '?').join(',')}) '}'
+        'ORDER BY rowid LIMIT ?',
+        [after, to, ...want, lim]);
+    final next = got.length < lim ? to : got.last['seq'] as int;
+    return (
+      rows: [for (final r in got) _rowOf(r)],
+      next: next,
+      more: next < top,
+      reset: false,
+    );
   }
 
   /// The most (person, type) pairs answered by an index range each.

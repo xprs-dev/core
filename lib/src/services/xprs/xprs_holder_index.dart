@@ -208,6 +208,24 @@ class XprsHolderIndex {
   }
 
   /// Drops holders not confirmed since [maxAge], and what only they held.
+  /// The collections listed here that have file [shaHex], by their reference.
+  List<String> collectionsWith(String shaHex, {int max = 10}) {
+    final db = _db, sha = _shaBytes(shaHex);
+    if (db == null || sha == null) return const [];
+    final out = <String>[];
+    for (final r in db.select('SELECT coll FROM members WHERE sha = ? LIMIT ?', [sha, max])) {
+      final c = db.select('SELECT ref FROM colls WHERE id = ? LIMIT 1', [r['coll']]);
+      if (c.isNotEmpty) out.add(c.first['ref'] as String);
+    }
+    return out;
+  }
+
+  Future<int> _unlist(String ref) async => _int(await _write('unlist', {'ref': ref}));
+
+  /// The files of collection [ref] are forgotten; that it exists and who holds
+  /// it stays. For one whose archives are others (12.9.2). How many went.
+  Future<int> unlist(String ref) => _unlist(ref);
+
   Future<int> prune({int? nowMs}) async {
     final cut = (nowMs ?? DateTime.now().millisecondsSinceEpoch) - maxAge.inMilliseconds;
     final r = await _write('prune', {'cut': cut});
@@ -215,6 +233,19 @@ class XprsHolderIndex {
   }
 
   // ── What readers ask ──
+
+  /// The list of files (its ref) of the torrent with this key (hex), when one
+  /// is indexed here: a torrent is asked for by its whole key as a file is by
+  /// its hash (the indexer says).
+  static String? Function(String keyHex)? listOfKey;
+
+  /// [holdersOf] a file, or of the torrent whose key [hex] is.
+  List<XprsHolding> holdersOfAny(String hex) {
+    final found = holdersOf(hex);
+    if (found.isNotEmpty) return found;
+    final sha = xprsFileSha(listOfKey?.call(hex.toLowerCase()) ?? '');
+    return sha == null ? const [] : holdersOf(sha);
+  }
 
   /// Who holds [shaHex], newest confirmed first, at most [max].
   List<XprsHolding> holdersOf(String shaHex, {int? max}) {
@@ -400,6 +431,20 @@ class XprsHolderIndex {
           LogService.instance.add('holder index: members not written: $e');
         }
         return null;
+      case 'unlist':
+        final c = db.select('SELECT id FROM colls WHERE ref = ? LIMIT 1', [a['ref']]);
+        if (c.isEmpty) return 0;
+        db.execute('BEGIN');
+        try {
+          final n = _changes(db, 'DELETE FROM members WHERE coll = ?', [c.first['id']]);
+          db.execute('UPDATE colls SET files = 0, bytes = 0, gen = 0 WHERE id = ?', [c.first['id']]);
+          db.execute('COMMIT');
+          return n;
+        } catch (e) {
+          db.execute('ROLLBACK');
+          LogService.instance.add('holder index: files not forgotten: $e');
+        }
+        return 0;
       case 'prune':
         final cut = a['cut'] as int;
         var n = 0;

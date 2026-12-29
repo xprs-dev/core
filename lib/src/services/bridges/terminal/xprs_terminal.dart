@@ -21,6 +21,7 @@ import '../../wapps/text/text_wapp.dart';
 import '../../people/xprs_new_identity.dart';
 import '../../people/xprs_persons.dart';
 import '../../preferences_service.dart';
+import '../../terminal/station_text.dart';
 import '../../terminal/terminal_door.dart';
 import '../../terminal/terminal_doors_io.dart';
 import '../../terminal/terminal_keys.dart';
@@ -139,6 +140,14 @@ class XprsTerminal {
       ),
     );
   }
+
+  /// The text screens of those wapps for visitors who are on a device of
+  /// their own (`POST /api/text`): the same people the door lets in.
+  late final StationText text = StationText(
+      wapps: (who) => XprsTerminal.wapps(who),
+      allow: mayEnter,
+      host: deviceCall,
+      keyOf: (c) => XprsArchive.instance.keyResolver?.call(c));
 
   /// The wapps this host runs as text; set by a host that has an engine for
   /// them (the server).

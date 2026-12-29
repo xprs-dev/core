@@ -103,6 +103,13 @@ class PreferencesService {
   int get remoteApiPort => _prefs.getInt('remoteApi.port') ?? 3456;
   set remoteApiPort(int v) => _prefs.setInt('remoteApi.port', v);
 
+  /// Files between two devices behind a hub go over a direct lane when the
+  /// two can reach each other (reticulum-dart direct_lanes.dart). On by
+  /// default: it is faster and spares the hub. Off, nobody a file is shared
+  /// with learns this device's IP address from it.
+  bool get directLanes => _prefs.getBool('rns.directLanes') ?? true;
+  set directLanes(bool v) => _prefs.setBool('rns.directLanes', v);
+
   // Run the pure-Dart I2P node as a background process (device-to-device sharing
   // across NATs). Off by default — it reseeds + builds tunnels (network/CPU), so
   // it's opt-in. Governed by the task monitor + PowerGovernor (auto-paused on
@@ -566,6 +573,37 @@ class PreferencesService {
   String get xprsArchiverSeen => _prefs.getString('xprs.archiverSeen') ?? '';
   set xprsArchiverSeen(String v) => _prefs.setString('xprs.archiverSeen', v);
 
+  /// Give others what is kept of whom this device follows (XprsHosting).
+  bool get xprsHosting => _prefs.getBool('xprs.hosting') ?? true;
+  set xprsHosting(bool v) => _prefs.setBool('xprs.hosting', v);
+
+  /// Whose torrents this device keeps whole, and up to what size
+  /// (XprsKeepFor.export).
+  String get xprsKeepFor => _prefs.getString('torrents.keepFor') ?? '';
+  set xprsKeepFor(String v) => _prefs.setString('torrents.keepFor', v);
+
+  /// Megabytes this device gives to files of the torrents it follows, for
+  /// others to download (XprsCollectionShelf._hostNow). A phone gives little.
+  int get torrentHostMb =>
+      _prefs.getInt('torrents.hostMb') ?? (platform.isAndroid || platform.isIOS ? 2000 : 10000);
+  set torrentHostMb(int v) => _prefs.setInt('torrents.hostMb', v < 0 ? 0 : v);
+
+  /// The callsigns followed privately: kept for the owner of this device alone.
+  List<String> get xprsPrivateFollows => _prefs.getStringList('xprs.privateFollows') ?? const [];
+  set xprsPrivateFollows(List<String> v) => _prefs.setStringList('xprs.privateFollows', v);
+
+  /// Who hosts what, where this station is an archive (XprsHosting.export).
+  String get xprsHosts => _prefs.getString('xprs.hosts') ?? '';
+  set xprsHosts(String v) => _prefs.setString('xprs.hosts', v);
+
+  /// What the last comparisons of copies found (XprsTriplicate.export).
+  String get xprsCopiesState => _prefs.getString('xprs.copies') ?? '';
+  set xprsCopiesState(String v) => _prefs.setString('xprs.copies', v);
+
+  /// Which archives answered a visit (XprsArchiverChoice.exportVisits).
+  String get xprsArchiverVisits => _prefs.getString('xprs.archiverVisits') ?? '';
+  set xprsArchiverVisits(String v) => _prefs.setString('xprs.archiverVisits', v);
+
   Map<String, int> get xprsArchiverReachMs => _msMap('xprs.archiverReachMs');
   set xprsArchiverReachMs(Map<String, int> v) =>
       _setMsMap('xprs.archiverReachMs', v);
@@ -596,6 +634,14 @@ class PreferencesService {
   set xprsArchiverAuto(bool v) => _prefs.setBool('xprs.archiverAuto', v);
 
   // ── The line lane (XPRS.md 13.0.2) ───────────────────────────────────────
+
+  /// The main station: where the wapps that are played with everybody are
+  /// played (the text screen of Games), by callsign. Empty: hub1, the
+  /// station behind xprs.chat (xprsPrimaryCallsign).
+  String get xprsMainStation =>
+      (_prefs.getString('xprs.mainStation') ?? '').trim().toUpperCase();
+  set xprsMainStation(String v) =>
+      _prefs.setString('xprs.mainStation', v.trim().toUpperCase());
 
   /// Our own `dial:`: where THIS station answers a TCP connection under the
   /// one-port rule, announced on the observation beacons while it is a
@@ -743,6 +789,14 @@ class PreferencesService {
       _prefs.getBool('xprs.catchupRoomsAsked') ?? false;
   set xprsCatchupRoomsAsked(bool v) =>
       _prefs.setBool('xprs.catchupRoomsAsked', v);
+
+  /// Ask archives only for what was WRITTEN since the last ask, not also for
+  /// what reached them late (XPRS.md 11.2.1): for a station whose link cannot
+  /// take every message. Off unless its operator says so.
+  bool get xprsCatchupWrittenOnly =>
+      _prefs.getBool('xprs.catchupWrittenOnly') ?? false;
+  set xprsCatchupWrittenOnly(bool v) =>
+      _prefs.setBool('xprs.catchupWrittenOnly', v);
 
   /// Per-station catch-up marks: base callsign -> epoch seconds of the end of
   /// the last window that station answered for.

@@ -113,6 +113,11 @@ abstract class NamesDns {
   /// Removes the label's A and AAAA.
   Future<void> remove(String label);
 
+  /// What the zone's public name servers show for the label now: the A and
+  /// AAAA of each server that answered (null: none), nothing when no server
+  /// did. The API can hold a record its name servers never got (2026-12-28).
+  Future<List<(String?, String?)>> shown(String label);
+
   /// Puts the apex CAA record (only Let's Encrypt may issue) when missing.
   Future<void> ensureCaa();
 }
@@ -206,6 +211,24 @@ class NamesKeeper {
   /// what DNS no longer holds (2026-12-21: x3n5k5 kept a temporary IPv6
   /// address in DNS that its record no longer named, so no write was due).
   final Set<String> _ownWritten = {};
+
+  /// When a label is next compared with what the name servers show (ms):
+  /// each label once after a write, our own ones again and again.
+  final Map<String, int> _checkAt = {};
+
+  /// Repairs in a row that did not help, per label: each waits longer.
+  final Map<String, int> _repairs = {};
+
+  /// A write shows after a minute or three; our own names, which every other
+  /// name of this station hangs on, are looked at this often afterwards.
+  static const Duration checkAfterWrite = Duration(minutes: 4);
+  static const Duration checkOwnEvery = Duration(minutes: 5);
+  static const Duration _checkAtMost = Duration(hours: 1);
+
+  /// One change of the zone at a time, in the order asked: a slow write of
+  /// an old address never lands after the new one.
+  Future<void> _dnsTurn = Future.value();
+  bool _sweeping = false;
 
   /// The reply shape of the HTTP API: a status and a JSON body.
   (int, Map<String, Object?>) _no(int status, String why,
@@ -352,7 +375,7 @@ class NamesKeeper {
     }
     r.dnsDirty = true;
     store.put(r);
-    final written = await _write(r);
+    final written = await _write(label);
     log('names: $label -> ${r.v4 ?? ''} ${r.v6 ?? ''}'
         '${written ? '' : ' (DNS pending)'}');
     return (
@@ -381,19 +404,93 @@ class NamesKeeper {
 
   int _nextSecs() => const Duration(days: 7).inSeconds;
 
-  Future<bool> _write(NamesRecord r) async {
+  Future<T> _inTurn<T>(Future<T> Function() change) {
+    final done = _dnsTurn.then((_) => change());
+    _dnsTurn = done.then((_) {}, onError: (_) {});
+    return done;
+  }
+
+  /// Writes what the record of [label] says when its turn comes.
+  Future<bool> _write(String label) => _inTurn(() async {
+        final r = store.get(label);
+        if (r == null) return true;
+        final v4 = r.v4, v6 = r.v6;
+        try {
+          await dns.set(label, v4: v4, v6: v6);
+        } on NamesDnsBusy {
+          log('names: the zone\'s API asked to wait; $label is written from the sweep');
+          return false;
+        } catch (e) {
+          log('names: DNS write for $label failed: $e');
+          return false;
+        }
+        final now = store.get(label);
+        if (now != null && now.v4 == v4 && now.v6 == v6) {
+          now.dnsDirty = false;
+          store.put(now);
+        }
+        _checkLater(label, checkAfterWrite * (1 << (_repairs[label] ?? 0)));
+        return true;
+      });
+
+  void _checkLater(String label, Duration d) => _checkAt[label] =
+      now().add(d > _checkAtMost ? _checkAtMost : d).millisecondsSinceEpoch;
+
+  bool _isOwn(String label) =>
+      label == ownLabel || label == ownCallsign.toLowerCase();
+
+  /// Compares [label] with what the public name servers show. What they lack
+  /// is taken out of the zone and, from the next sweep, written again:
+  /// writing the same value once more is no change, so nothing would be
+  /// published (2026-12-28: x3n5k5 without its A for two hours, right in the
+  /// API all along). No answer from a server is no reason to touch anything.
+  Future<void> _check(String label) async {
+    _checkAt.remove(label);
+    final r = store.get(label);
+    if (r == null || r.dnsDirty) return; // gone, or its write arms the check
+    final List<(String?, String?)> seen;
     try {
-      await dns.set(r.label, v4: r.v4, v6: r.v6);
-      r.dnsDirty = false;
-      store.put(r);
-      return true;
-    } on NamesDnsBusy {
-      log('names: the zone\'s API asked to wait; ${r.label} is written from the sweep');
-      return false;
-    } catch (e) {
-      log('names: DNS write for ${r.label} failed: $e');
-      return false;
+      seen = await dns.shown(label);
+    } catch (_) {
+      _checkLater(label, checkOwnEvery);
+      return;
     }
+    if (seen.isEmpty) {
+      _checkLater(label, checkOwnEvery);
+      return;
+    }
+    final v4 = r.v4, v6 = r.v6;
+    final v4Right = seen.every((s) => _sameAddress(s.$1, v4));
+    final v6Right = seen.every((s) => _sameAddress(s.$2, v6));
+    if (v4Right && v6Right) {
+      if (_repairs.remove(label) != null) {
+        log('names: $label is shown right again');
+      }
+      if (_isOwn(label)) _checkLater(label, checkOwnEvery);
+      return;
+    }
+    final cur = store.get(label);
+    if (cur == null || cur.v4 != v4 || cur.v6 != v6 || cur.dnsDirty) return;
+    log('names: the name servers do not show $label as '
+        '${v4 ?? '-'} ${v6 ?? '-'}; taken out and written again');
+    _repairs[label] = min((_repairs[label] ?? 0) + 1, 4);
+    cur.dnsDirty = true; // first, so a stop in between loses nothing
+    store.put(cur);
+    try {
+      await _inTurn(() => dns.set(label,
+          v4: v4Right ? v4 : null, v6: v6Right ? v6 : null));
+    } catch (e) {
+      log('names: cannot take $label out: ${e is NamesDnsBusy ? 'asked to wait' : e}');
+    }
+  }
+
+  static bool _sameAddress(String? a, String? b) {
+    if (a == null || b == null) return a == b;
+    final x = normalizeAddress(a), y = normalizeAddress(b);
+    if (x == y) return true;
+    if (!x.contains(':') || !y.contains(':')) return false;
+    final g = _v6Groups(x), h = _v6Groups(y);
+    return g != null && h != null && g.join(':') == h.join(':');
   }
 
   /// The keeper's own addresses: `names` and its own callsign point here.
@@ -401,7 +498,16 @@ class NamesKeeper {
   /// only when something changed. Returns the names to certify and serve:
   /// the station's own first (its published link), then `names.<zone>`,
   /// which every station dials over HTTPS to claim.
+  ///
+  /// No [v4] means none was SEEN: the line is down, or the lookup got no
+  /// answer. The last one stays until another is seen (2026-12-28: half an
+  /// hour without IPv4 took the address off xprs.chat). [v6] comes tested
+  /// from outside, so none means none.
   Future<List<String>> keepOwn({String? v4, String? v6}) async {
+    if (v4 == null) {
+      final had = store.get(ownCallsign.toLowerCase());
+      if (had != null && had.key == ownKeyHex) v4 = had.v4;
+    }
     _ownV4 = v4;
     _ownV6 = v6;
     if (!_caaDone) {
@@ -432,7 +538,7 @@ class NamesKeeper {
         r.v6 = v6;
         r.dnsDirty = true;
         store.put(r);
-        if (await _write(r)) {
+        if (await _write(label)) {
           _ownWritten.add(label);
           log('names: own $label -> ${r.v4 ?? '-'} ${r.v6 ?? '-'}');
         }
@@ -454,8 +560,25 @@ class NamesKeeper {
 
   /// Housekeeping, once a minute or so: pending DNS writes, labels silent
   /// for 90 days lose their records in DNS, labels silent for six months are
-  /// free again.
+  /// free again. Then the names due for it are compared with what the public
+  /// name servers show.
   Future<void> sweep() async {
+    if (_sweeping) return;
+    _sweeping = true;
+    try {
+      await _sweep();
+      final nowMs = now().millisecondsSinceEpoch;
+      for (final label in [
+        for (final e in _checkAt.entries) if (e.value <= nowMs) e.key,
+      ]) {
+        await _check(label);
+      }
+    } finally {
+      _sweeping = false;
+    }
+  }
+
+  Future<void> _sweep() async {
     final nowMs = now().millisecondsSinceEpoch;
     for (final r in store.all()) {
       final silent = nowMs - r.last;
@@ -463,7 +586,8 @@ class NamesKeeper {
         await _forget(r, 'free again after six months of silence');
       } else if (silent > dnsLife.inMilliseconds && (r.v4 != null || r.v6 != null)) {
         try {
-          await dns.remove(r.label);
+          await _inTurn(() => dns.remove(r.label));
+          _checkAt.remove(r.label);
           r.v4 = null;
           r.v6 = null;
           r.dnsDirty = false;
@@ -473,7 +597,7 @@ class NamesKeeper {
           log('names: cannot remove ${r.label}: $e');
         }
       } else if (r.dnsDirty) {
-        await _write(r);
+        await _write(r.label);
       }
     }
   }
@@ -490,12 +614,16 @@ class NamesKeeper {
 
   Future<void> _forget(NamesRecord r, String why) async {
     try {
-      if (r.v4 != null || r.v6 != null) await dns.remove(r.label);
+      if (r.v4 != null || r.v6 != null) {
+        await _inTurn(() => dns.remove(r.label));
+      }
     } catch (e) {
       log('names: cannot remove ${r.label} from DNS: $e');
       return;
     }
     store.remove(r.label);
+    _checkAt.remove(r.label);
+    _repairs.remove(r.label);
     log('names: ${r.label} $why');
   }
 

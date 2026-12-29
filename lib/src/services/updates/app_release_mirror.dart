@@ -74,22 +74,14 @@ import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_file_catalog.dart';
 import '../xprs/xprs_files.dart';
 import '../xprs/xprs_folder.dart';
-import '../xprs/xprs_fw_folder.dart'
-    show kXprsFirmwarePublisher, kXprsFirmwarePublisherKey;
 import '../xprs/xprs_history_server.dart';
-import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_sig.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs;
+import 'app_release_signed.dart';
 import 'update_models.dart';
 
-/// The `tag:` of an update record: a value of an existing key (7.7.1).
-const String kAppUpdateTag = 'update';
-
-/// Who signs the releases: the project's publisher, the key that signs the
-/// firmware folder (one key, pinned in every build).
-const String kAppReleasePublisher = kXprsFirmwarePublisher;
-const String kAppReleasePublisherKey = kXprsFirmwarePublisherKey;
+export 'app_release_signed.dart';
 
 /// The key descriptions must verify against (hex, x-only); a test signs
 /// with a key of its own.
@@ -97,22 +89,6 @@ String appReleasePublisherKeyHex = kAppReleasePublisherKey;
 
 Uint8List get _publisherPub =>
     Uint8List.fromList(HEX.decode(appReleasePublisherKeyHex));
-
-/// The publisher's description of one release file, if [wire] is one: a
-/// `t:file f:<publisher> tag:update` naming a release asset, verified
-/// against [pub]. Pure.
-XprsPacket? appReleaseDescription(String wire, Uint8List pub) {
-  final p = XprsPacket.parse(wire);
-  if (p == null || p.type != 'file' || p['d'] != null || p['kind'] != null) {
-    return null;
-  }
-  if ((p['f'] ?? '').toUpperCase() != kAppReleasePublisher) return null;
-  if ((p['tag'] ?? '') != kAppUpdateTag) return null;
-  if (versionFromAssetName(p['name'] ?? '') == null) return null;
-  if (xprsFileShaOf(p['file'] ?? '') == null) return null;
-  if (xprsVerify(p, pub) != XprsSigState.verified) return null;
-  return p;
-}
 
 /// The files of [r] the publisher signed, digest -> signed wire, from a
 /// feed document's `wires` (written beside `assets` by the site's sync).
@@ -814,6 +790,10 @@ class AppReleaseFinder {
                   .then((_) {}))(list)
           .timeout(askWithin, onTimeout: () {})
           .catchError((_) {});
+    }
+    if (signedDescribed == null) {
+      await XprsFileCatalog.instance.warm(kAppReleasePublisher, _publisherPub,
+          tag: kAppUpdateTag, name: (n) => versionFromAssetName(n) != null);
     }
     final signed = <String, XprsFileFound>{};
     for (final f in (signedDescribed ?? defaultSignedDescribed)()) {

@@ -9,12 +9,18 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
+import 'package:xprs_core/src/profile/device_identity.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart';
+import 'package:xprs_core/src/services/collections/torrent_tracker.dart';
+import 'package:xprs_core/src/services/preferences_service.dart';
 import 'package:xprs_core/src/services/station/station_web_server_io.dart';
 import 'package:xprs_core/src/services/web_chat_api.dart';
 import 'package:xprs_core/src/services/xprs/xprs_files.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart' show xprsIdentifier;
+import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/xprs/xprs_publisher.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
 import 'package:zx/zx.dart' show nsecEncode;
 
@@ -254,4 +260,98 @@ void main() {
     expect(lines[1], contains('tag:collection m:Field days'));
     await served.stop();
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('said before there was a path is said again when there is one', () {
+    const t = 1000000;
+    const lost = (at: t, reached: <String>{});
+    const heard = (at: t, reached: {'X3ARCH'});
+    bool already(({int at, Set<String> reached})? s, int ms, [String? to]) =>
+        XprsServedCollection.saidAlready(s, t + ms, to: to);
+    expect(already(null, 0, 'X3ARCH'), isFalse, reason: 'never said');
+    expect(already(lost, 2000, 'X3ARCH'), isFalse, reason: 'nobody got it');
+    expect(already(heard, 2000, 'x3arch'), isTrue);
+    expect(already(heard, 2000, 'X3SECD'), isFalse, reason: 'the other one did not');
+    expect(already(lost, 2000), isTrue, reason: 'no new archiver: not twice at once');
+    expect(already(heard, 130000), isFalse);
+  });
+
+  test('an announcement that got lost is said again until the archive knows it',
+      () async {
+    final keys = NostrKeyGenerator.generateKeyPair();
+    DeviceIdentity.instance
+      ..resetForTest()
+      ..adoptForTest(keys.nsec);
+    final prefs = await PreferencesService.instance();
+    final had = prefs.xprsArchivers;
+    prefs.xprsArchivers = ['X3ARCH'];
+    final admin = nsecEncode(List<int>.generate(32, (i) => i + 1));
+    final p = '${dir.path}/day.zx';
+    File('${dir.path}/a.txt').writeAsStringSync('a');
+    final b = await XprsCollectionBook.create(p, name: 'Day', signKey: admin);
+    await b.add([('${dir.path}/a.txt', 'a.txt')], signKey: admin);
+    final id = (await b.id())!;
+    await b.close();
+
+    // The archive hears nothing at first; then what is said reaches it.
+    final tracker = TorrentTracker.instance;
+    final was = (tracker.self, tracker.send, XprsServedCollection.confirmAfter);
+    var way = false, asked = 0, said = 0;
+    final knows = <String>{};
+    XprsPublisher.instance.depositTo = (call, wire) {
+      final w = XprsPacket.parse(wire)!;
+      if (w.type != 'file') return;
+      said++;
+      if (way) knows.add(w['file']!);
+    };
+    tracker
+      ..self = (() => 'X3SELF')
+      ..send = (wire) async {
+        asked++;
+        final q = XprsPacket.parse(wire)!;
+        if (!way && asked.isOdd) return; // the question is lost too
+        XprsIngest.dispatchResult(XprsPacket.of({
+          't': 'result', 'f': 'X3ARCH', 'd': 'X3SELF', 'ts': q['ts'],
+          'r': xprsIdentifier(q), 'code': '404',
+          if (knows.contains(q['file'])) 'size': '77',
+          // An archive that does not know it names other archives.
+          if (!knows.contains(q['file'])) 'm': 'try X3OTHR',
+        }));
+      };
+    TorrentTracker.within = const Duration(milliseconds: 50);
+    XprsServedCollection.confirmAfter = const [Duration(milliseconds: 60)];
+    XprsServedCollection.stateDir = dir.path;
+    addTearDown(() {
+      prefs.xprsArchivers = had;
+      tracker
+        ..self = was.$1
+        ..send = was.$2;
+      TorrentTracker.within = const Duration(seconds: 12);
+      XprsServedCollection.confirmAfter = was.$3;
+      XprsServedCollection.stateDir = null;
+      XprsPublisher.instance.depositTo = null;
+      DeviceIdentity.instance.resetForTest();
+    });
+    Map state() =>
+        (jsonDecode(File('${dir.path}/collections-announced.json').readAsStringSync())
+            as Map)[id] as Map;
+    Future<void> until(bool Function() f) async {
+      for (var i = 0; i < 200 && !f(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    }
+
+    final served = XprsServedCollection(p);
+    await served.start();
+    addTearDown(served.stop);
+    await until(() => said >= 3);
+    expect(said, greaterThanOrEqualTo(3), reason: 'nobody confirmed: said again');
+    expect(state()['ok'], isFalse);
+    way = true;
+    await until(() => File('${dir.path}/collections-announced.json').existsSync() &&
+        state()['ok'] == true);
+    expect(state()['ok'], isTrue);
+    final (n, a) = (said, asked);
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    expect((said, asked), (n, a), reason: 'confirmed: silence');
+  }, timeout: const Timeout(Duration(minutes: 1)));
 }

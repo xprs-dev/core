@@ -60,6 +60,8 @@ import 'xprs_mailbox.dart';
 import 'xprs_archiver_push.dart';
 import 'xprs_packet.dart';
 import 'xprs_parts.dart';
+import 'xprs_canonical.dart';
+import 'xprs_triplicate_io.dart';
 import 'xprs_primary.dart';
 import 'xprs_qos.dart';
 import 'xprs_sealed_command.dart';
@@ -1404,13 +1406,18 @@ class XprsPublisher {
       // The account's record (its key, the identities it states, its
       // decoration, its preferred archives) goes to hub1 as well, the
       // primary directory every station looks a callsign up in (6.4.2).
+      // So does a torrent's: its X6 is a callsign as any other, found in the
+      // same directory (10.11), and its key is here.
+      final f = p['f'] ?? '';
       final record = (p.type == 'identity' || p.type == 'mailbox') &&
-          XprsSelf.instance.isMine(p['f'] ?? '');
-      final archivers = record &&
-              !chosen.any((c) => xprsIsPrimary(c)) &&
-              !xprsIsPrimary(XprsArchive.instance.archiverName)
-          ? [...chosen, kXprsPrimaryCallsign]
-          : chosen;
+          (XprsSelf.instance.isMine(f) ||
+              (what == 'collection' && f.toUpperCase().startsWith('X6')));
+      final archivers = [
+        ...chosen,
+        if (record && !xprsIsPrimary(XprsArchive.instance.archiverName))
+          for (final a in XprsCanonical.instance.archives)
+            if (!chosen.any((c) => NostrCrypto.bareCallsign(c).toUpperCase() == a)) a,
+      ];
       if (archivers.isEmpty) continue;
       final d = (p['d'] ?? '').trim();
       if (d.isNotEmpty) {
@@ -1756,11 +1763,11 @@ class XprsPublisher {
     // a mailbox declaration evicted the discovery beacon from the air.
     final air = await _fanOut(wires, slot: 'mailbox');
     final report = air.report;
-    final carriedBy = air.carriedBy;
-    if (carriedBy != null) {
-      for (final w in wires) {
-        XprsIngest.own(w, bearer: carriedBy);
-      }
+    // Filed here whether a bearer took it or not: a server has none that
+    // counts, so the declaration of hub1 stood in no archive and no other
+    // archive could learn who stands in for it (6.4.2; found 2026-12-29).
+    for (final w in wires) {
+      XprsIngest.own(w, bearer: air.carriedBy ?? 'none');
     }
     // And a copy addressed to every archive it names: the declaration is
     // their admission ticket (13.12) and what tells each one who else holds
@@ -1976,7 +1983,7 @@ class XprsPublisher {
       for (final l in XprsMailbox.pieces(hold, self: me, since: since))
         xprsSign(
             XprsPacket.of({
-              't': 'mailbox', 'f': me, 'ts': ts, 'hold': l.join(','), 'since': since,
+              't': 'mailbox', 'f': me, 'ts': ts, ...xprsArchiveFields(l.join(',')), 'since': since,
             }),
             d).encode()
     ];
@@ -2375,6 +2382,25 @@ class XprsPublisher {
   /// Wires to a Telegram chat kept off the air (see [publishWire]).
   int foreignHeld = 0;
 
+  /// [publishWire] for a question this device asks by itself (what is new, a
+  /// directory, a key): signed on the crypto worker first. The answer to one ask
+  /// brings the next, in the same turn of the thread that draws, and the two
+  /// signatures held it for up to 187 ms (TANK2, 2026-12-28).
+  Future<Map<String, String>> publishAsk(String wireIn) async {
+    var wire = wireIn;
+    final p = XprsPacket.parse(wireIn);
+    if (p != null && !p.has('sig') && xprsSignsByDefault(p)) {
+      final from = (p['f'] ?? '').toUpperCase();
+      final d = XprsSelf.instance.isMine(from)
+          ? xprsProfileScalar()
+          : DeviceIdentity.instance.ready && DeviceIdentity.instance.isDevice(from)
+              ? DeviceIdentity.instance.scalar
+              : null;
+      if (d != null) wire = (await xprsSignAway(p, d)).encode();
+    }
+    return publishWire(wire);
+  }
+
   Future<Map<String, String>> publishWire(String wireIn,
       {String? slot,
       Duration? ttl,
@@ -2690,6 +2716,7 @@ class XprsPublisher {
     if (ours && !datagram) {
       final own = XprsPacket.parse(wire);
       if (own != null) XprsArchiverPush.instance.offer(own, bearer: 'own');
+      if (own != null) triplicateOffer(own);
     }
     // A wire we wrote that references a file we hold says so to the network,
     // as every other send path does (XprsSend.onFileShared): the hash is

@@ -22,6 +22,7 @@
  */
 import '../people/xprs_persons.dart';
 import '../../profile/device_identity.dart';
+import 'xprs_triplicate_io.dart';
 import 'xprs_self.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -720,6 +721,7 @@ class XprsIngest {
     final publicAct = _publicAct(p) || _openGroupAct(p);
     // 12.9.8: what an always-on archiver takes first-hand, the others get.
     XprsArchiverPush.instance.offer(p, bearer: bearer);
+    triplicateOffer(p); // 12.9.9: the other archives of its people
     if (p.type == 'file') XprsFileIndex.instance.offer(p);
 
     // The preference governs the ARCHIVER — other people's traffic. A packet
@@ -1250,6 +1252,9 @@ class XprsIngest {
       XprsOutbox.instance
           .noteSent(xprsIdentifier(p), (p['d'] ?? '').trim().toUpperCase());
     }
+    // Whom we named as our archives counts here as at any other station: this
+    // device is one of them, and keeps in step with the others (12.9.9).
+    if (p.type == 'mailbox') XprsArchive.instance.recordMailboxDecl(p);
     // Our own, always — except our own beacons, which are chatter whoever
     // sent them and were 139 of the newest 200 rows on the bench.
     final shelf = xprsAdmitTier(
@@ -1448,6 +1453,7 @@ class XprsIngest {
     }
     final publicAct = _publicAct(p) || _openGroupAct(p);
     XprsArchiverPush.instance.offer(p, bearer: 'rns');
+    triplicateOffer(p); // 12.9.9: the other archives of its people
     if (p.type == 'file') XprsFileIndex.instance.offer(p);
 
     // A RECEIPT OFF THE INTERNET LANE. This branch did not exist, so a

@@ -27,7 +27,7 @@ void main() {
       ..nowMs = (() => now)
       ..keyFor = ((c) => keys[c])
       ..ask = ((c) => asked.add(c))
-      ..seal = ((dest, text, replyTo) {
+      ..seal = ((dest, text, replyTo, tag) {
         if (keys[dest.split('-').first] == null) return '';
         sealed.add('$dest:$text');
         return 'abc123';
@@ -56,7 +56,7 @@ void main() {
 
   test('a held reply still answers its parent when it goes', () {
     final got = <String>[];
-    w.seal = (dest, text, replyTo) {
+    w.seal = (dest, text, replyTo, tag) {
       got.add('$dest:$text:$replyTo');
       return 'abc123';
     };
@@ -79,7 +79,7 @@ void main() {
     // Join test B, 2026-12-14: written before the group's record arrived,
     // the post waited for a key a non-member never gets.
     final id = w.hold('X5ROOM', 'please add me');
-    w.seal = (dest, text, replyTo) => XprsKeyWait.notMember;
+    w.seal = (dest, text, replyTo, tag) => XprsKeyWait.notMember;
     w.groupsChanged();
     expect(reports, ['$id|X5ROOM|notmember|']);
     expect(w.isHeld(id), isFalse);
@@ -89,7 +89,7 @@ void main() {
     w.hold('X1BOA3', 'hello');
     final g = w.hold('X5ROOM', 'words');
     final tried = <String>[];
-    w.seal = (dest, text, replyTo) {
+    w.seal = (dest, text, replyTo, tag) {
       tried.add(dest);
       return 'abc123';
     };

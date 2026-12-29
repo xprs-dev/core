@@ -52,6 +52,7 @@ import '../xprs/xprs_sig.dart'
 import '../receive/packet_gateway.dart';
 import '../receive/core_state.dart';
 import '../receive/wapp_delivery.dart';
+import '../xprs/xprs_hosting.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_group_act.dart';
 import '../xprs/xprs_profiles.dart';
@@ -59,6 +60,7 @@ import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_monitor.dart';
 import '../xprs/xprs_qos.dart' show xprsTsEpoch;
 import '../xprs/xprs_presence.dart';
+import '../xprs/xprs_primary.dart' show kXprsPrimaryHost;
 import '../xprs/xprs_tcp.dart';
 import '../xprs/xprs_vocab.dart';
 import 'package:reticulum/reticulum.dart';
@@ -733,7 +735,11 @@ class RnsService {
       }
       // Whoever held something for this key (a sealed message that came
       // before it) opens it now, whichever way the key arrived.
-      if (fresh) XprsIngest.onKeyLearned?.call(c);
+      if (fresh) {
+        final beacon = _lxWaiting.remove(_bareUpper(c));
+        if (beacon != null) noteSignedLx(beacon);
+        XprsIngest.onKeyLearned?.call(c);
+      }
       // Learning a followed callsign's key may unblock fetching its profile.
       _maybeFetchFollowedProfile(c);
       // ...and it is what a message waiting in the outbox for this person
@@ -848,6 +854,7 @@ class RnsService {
     final had = XprsArchive.instance.followed;
     if (want.length == had.length && want.containsAll(had)) return;
     XprsArchive.instance.followed = want;
+    XprsHosting.instance.changed();
     XprsArchive.instance.retier(
       promoted: want.difference(had),
       demoted: had.difference(want),
@@ -1263,7 +1270,7 @@ class RnsService {
   /// and true when its announce arrives, or what is held after [within].
   Future<bool> pathTo(String destHex, {Duration within = const Duration(seconds: 12)}) async {
     if (hasPathTo(destHex)) return true;
-    if (!requestPathIfUnknown(destHex)) return hasPathTo(destHex);
+    if (!requestPathIfUnknown(destHex, waiting: true)) return hasPathTo(destHex);
     final c = Completer<bool>();
     final key = destHex.toLowerCase();
     (_pathWaiters[key] ??= []).add(c);
@@ -1280,15 +1287,16 @@ class RnsService {
   ///
   /// Fed by the XPRS beacon's `lx:` field: a neighbour we can hear but cannot
   /// address. Already-known destinations cost nothing here, and the transport's
-  /// per-destination backoff bounds the rest.
-  bool requestPathIfUnknown(String destHex) {
+  /// per-destination backoff bounds the rest. [waiting]: somebody waits for it
+  /// now, so it goes before those asked for in advance.
+  bool requestPathIfUnknown(String destHex, {bool waiting = false}) {
     final t = _transport;
     final bytes = _hexToBytes(destHex);
     if (t == null || bytes == null || bytes.length != kRnsDestHashBytes) {
       return false;
     }
     if (t.hasPath(bytes)) return false;
-    t.requestPath(bytes);
+    t.requestPath(bytes, force: waiting);
     return true;
   }
 
@@ -1320,7 +1328,7 @@ class RnsService {
     final dest = lxmfDestForCallsign(callsign);
     final dh = dest.isEmpty ? null : _hexToBytes(dest);
     if (dh == null || !_up) return false;
-    requestPathIfUnknown(dest);
+    requestPathIfUnknown(dest, waiting: true);
     return _awaitPathFor(dh, within);
   }
 
@@ -1701,10 +1709,10 @@ class RnsService {
   /// neither a callsign nor a key. Hidden from every list and every count —
   /// naming is what makes a device addressable — but counted here, so the
   /// strictness is visible instead of silent.
-  int _unnamedXprsCount(int nowMs) {
+  int _unnamedXprsCount(int nowMs, List<XprsDevice> present) {
     final hubIds = _hubIdentities(nowMs);
     final named = <String>{
-      for (final d in xprsPresence(nowMs: nowMs))
+      for (final d in present)
         if (d.identityHex.isNotEmpty) d.identityHex,
     };
     var n = 0;
@@ -2050,6 +2058,11 @@ class RnsService {
   /// [_bleBeacon].
   RnsBleInterface? _ble;
 
+  /// Whether this program may carry traffic for others when it runs on a
+  /// machine that could (it then opens the hub port). Not for one that ends
+  /// in a minute, beside the program whose port that is.
+  bool mayBeHub = true;
+
   /// Bring up this node's BLE radio as an EDGE interface and turn on scoped
   /// edge-bridge relaying, so BLE-only peers (no internet) become reachable from
   /// across the world through us (A —BLE→ us —TCP→ hubs → C). Only the
@@ -2080,9 +2093,11 @@ class RnsService {
   /// come back down the links this node already established. Whether it dialled
   /// out or was dialled decides nothing about routing; it only decides who can
   /// open the next connection.
+
   Future<void> _applyHubRole(bool unlimited) async {
     final t = _transport;
     if (t == null || _id == null) return;
+    if (!mayBeHub) unlimited = false;
     if (unlimited && !_hubPromoted) {
       t
         ..transportId = _id!.hash
@@ -3148,17 +3163,29 @@ class RnsService {
     _lxmfAlias[call] = dest;
   }
 
-  /// A station's own signed wire that came over LXMF says where to write to
-  /// that station: the LXMF envelope authenticates the source address, the
+  /// A station's own answer that came over LXMF says where to write to that
+  /// station: the LXMF envelope authenticates the source address, the
   /// signature the station name. This is how an internet-only asker learns
   /// the address of a phone's X3, the archiver, which no announce names.
-  /// Only the originator's own packet (no `via:`), and the signature is
-  /// checked only when the pairing would change (docs/performance.md 8.15).
-  void _noteStationSender(String sourceHex, String wire) {
+  ///
+  /// Only a fresh `t:result` to this device counts. Any other packet may be
+  /// a replay: an archive hands on what others signed unchanged and without
+  /// a `via:`, so every station it told of got the archive's own address,
+  /// and what was meant for them ended there (2026-12-27: a torrent's
+  /// holders, on three desktops and TANK2). A result is never archived
+  /// ([kXprsNeverArchived]). The signature is checked only when the pairing
+  /// would change (docs/performance.md 8.15).
+  @visibleForTesting
+  void noteStationSender(String sourceHex, String wire) {
     final src = sourceHex.trim().toLowerCase();
     if (src.length != 32) return;
     final p = XprsPacket.parse(wire);
-    if (p == null || p.has('via') || !p.has('sig')) return;
+    if (p == null || p.type != 'result' || p.has('via') || !p.has('sig')) {
+      return;
+    }
+    final sent = xprsTsEpoch(p['ts']) ?? 0;
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if ((nowSec - sent).abs() > 300) return;
     final f = _bareUpper(p['f'] ?? '');
     if (!_isStationCall(f) || _lxmfAlias[f] == src) return;
     // A station whose announce names it is found that way already.
@@ -3200,7 +3227,17 @@ class RnsService {
         held != null && held.lx == lx && at - held.at < _lxSaidStepSec;
     if (paired && current) return;
     final key = XprsArchive.instance.keyResolver?.call(f);
-    if (key == null || xprsVerify(p, key) != XprsSigState.verified) return;
+    if (key == null) {
+      // Replayed before the station's key (newest first): read again when
+      // the key is learned.
+      _lxWaiting.remove(f);
+      if (_lxWaiting.length >= 256) {
+        _lxWaiting.remove(_lxWaiting.keys.first);
+      }
+      _lxWaiting[f] = p;
+      return;
+    }
+    if (xprsVerify(p, key) != XprsSigState.verified) return;
     // A time ahead of ours would shut out every true statement after it.
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     if (at > 0 && at <= nowSec + 300) {
@@ -3215,6 +3252,9 @@ class RnsService {
     XprsPeople.instance
         .noteForCall(f, XprsIdType.lxmf, lx, evidence: XprsIdEvidence.signed);
   }
+
+  /// Beacons whose sender's key is not held yet ([noteSignedLx]).
+  final Map<String, XprsPacket> _lxWaiting = {};
 
   /// Callsign -> the LXMF address its newest verified beacon named, and when
   /// that beacon was written. A callsign can have several addresses on
@@ -3401,8 +3441,24 @@ class RnsService {
 
     // A station's second name on an address it shares with its person (a
     // phone's X3, the archiver): no announce names it, its signed `lx:` does.
+    final phone = _wappStation[want];
+    if (phone != null &&
+        (_observed[phone.hexHash]?.services.contains('lxmf') ?? false)) {
+      _wappStation.remove(want); // its message announce came second
+      _writesByLxmf(want, phone);
+    }
     final alias = _lxmfAlias[want];
     if (alias != null) return alias;
+
+    // Known by the Reticulum identity it stated and signed (6.3.3): its
+    // address is worked out from that alone, as every destination of a node
+    // is. An archive that names a station hands this statement over with it.
+    for (final h in XprsPeople.instance.reachCall(want, XprsIdType.reticulum,
+        min: XprsIdEvidence.signed)) {
+      if (_notStation.contains('$want|$h')) continue;
+      final d = destOfIdentityHash(h, kLxmfApp, kLxmfDeliveryAspects);
+      if (d != null) return d;
+    }
 
     // Off the air right now, or announced with no app-data we could parse.
     // The on-disk directory is the last resort and is NOT authoritative over a
@@ -3910,8 +3966,10 @@ class RnsService {
     // on a screen whose entire subject is who does. What a reader wants from a
     // hub is "how many of MY people are behind it", which is usually nought,
     // one or two.
+    // From the list above: made three times per snapshot, it was most of what
+    // a redraw of the Mesh page cost (stall gate, 2026-12-28).
     final xprsIdentities = <String>{
-      for (final d in xprsPresence(nowMs: nowMs))
+      for (final d in present)
         if (d.identityHex.isNotEmpty) d.identityHex,
     };
     for (final n in _observed.values) {
@@ -4178,7 +4236,7 @@ class RnsService {
         // Nodes running our software that we cannot name, so cannot show and
         // will not count. Reported so a real device never disappears without
         // trace and the strict rule stays auditable.
-        'unnamed': _unnamedXprsCount(nowMs),
+        'unnamed': _unnamedXprsCount(nowMs, present),
       },
       'passive': _transport?.passive ?? false,
       // Persistent all-time counts from the on-disk cache (total/xprs/oldest).
@@ -4554,6 +4612,8 @@ class RnsService {
                 // Pin an outbound file link to its dest's path interface (the LAN) up
                 // front, so our GET_FILE/resource traffic can't be flipped onto a slow
                 // hub by a proof copy arriving there.
+                pathFailed: (h) =>
+                    _transport?.pathFailed(h, reason: 'file link'),
                 onLinkOpened: (linkId, destHash) {
                   final via = _transport?.pathFor(destHash)?.via;
                   if (via != null) _transport?.noteLinkIface(linkId, via);
@@ -4584,78 +4644,7 @@ class RnsService {
                   }
                 },
                 // Store-and-forward Blossom hosting: a peer asks us to keep a blob.
-                onDepositOffer: (sha, size, ext, pubHex, sigHex, linkIdHex) {
-                  if (!hostingActive) {
-                    return const DepositVerdict.reject('not hosting');
-                  }
-                  final src = fileServeSource;
-                  if (src is! MediaFileSource) {
-                    return const DepositVerdict.reject('no archive');
-                  }
-                  // Verify the compact NOSTR auth binds this depositor to this blob.
-                  final shaHex = _hex(sha);
-                  final msg = depositAuthMessageHex(shaHex);
-                  if (!NostrCrypto.schnorrVerify(msg, sigHex, pubHex)) {
-                    return const DepositVerdict.reject('bad deposit auth');
-                  }
-                  final tier = tierOf(
-                    pubHex,
-                    selfPubHex: selfPubHex,
-                    followsHex: _mirroredAuthors,
-                  );
-                  final totals = src.archive.hostedTotals();
-                  final u = _relayStore?.hostUsage();
-                  final d = admit(
-                    tier,
-                    size,
-                    isMedia: true,
-                    totalHostedBytes: totals.totalHostedBytes,
-                    strangerHostedBytes: totals.strangerBytes,
-                    strangerNotesThisMonth: u?.strangerNotesThisMonth ?? 0,
-                    q: hostQuota(),
-                  );
-                  if (!d.ok) return DepositVerdict.reject(d.reason);
-
-                  // The Archiver's own contract with its owner, on top of the host
-                  // quota. The LINK matters here: a peer that reached us over the LAN,
-                  // Bluetooth or LoRa has no route to anywhere else, and its data dies
-                  // if we refuse it — so those links get in on the strength of the
-                  // link alone, if the owner offered them. Everything else has to be
-                  // something the owner actually volunteered for (docs/NOSTR.md).
-                  final policy = ArchiverService.instance.policy;
-                  if (policy.isArchiving) {
-                    // The link IS the policy. We recorded the arrival interface when
-                    // the packet came in (_noteLinkVia), so a peer that reached us
-                    // over the LAN, Bluetooth or LoRa is recognised as what it is: a
-                    // peer with no route to anywhere else, whose data dies if we
-                    // refuse it. An unknown link is read as "the internet" — the
-                    // conservative default, because the direct-link exception is
-                    // generous and must never be granted by accident.
-                    final via = ArchiverService.arrivedOver(
-                      linkIdHex.isEmpty ? null : interfaceOfLink(linkIdHex),
-                    );
-                    final verdict = admitToArchive(
-                      policy: policy,
-                      tier: tier,
-                      bytes: size,
-                      usedBytes: totals.totalHostedBytes,
-                      via: via,
-                      // A station that chose this archiver (its
-                      // `t:mailbox hold:` names us) hands it the files of
-                      // its public posts once, for the others to copy
-                      // (archiver.md, "Attachments of public messages").
-                      authorFollowed: tier == Tier.followed ||
-                          XprsArchive.instance
-                              .hasActiveDecl(_derivedCallsign(pubHex)),
-                    );
-                    if (!verdict.accept) {
-                      // A refusal always says why: a node that goes silent when it is
-                      // full teaches its neighbours nothing, and they keep trying.
-                      return DepositVerdict.reject(verdict.reason);
-                    }
-                  }
-                  return DepositVerdict.accept(tier.index, pubHex, ext);
-                },
+                onDepositOffer: _depositOffer,
                 onDepositStore: (sha, bytes, originPubHex, tier, ext) {
                   final src = fileServeSource;
                   if (src is! MediaFileSource) return;
@@ -4679,6 +4668,7 @@ class RnsService {
               // of them — so the caller wakes the box on mains rather than a phone
               // on a metered plan (docs/NOSTR.md).
               ..holderHint = _holderHintFor;
+        _files!.plane = await _startFilePlane(_files!);
         _lxmf = LxmfRouter(
           identity: _id!,
           send: (raw) => _transport?.sendLinkAware(raw),
@@ -4757,7 +4747,7 @@ class RnsService {
                 PacketGateway.instance.receiveInternet(
                     _hex(m.sourceHash),
                     Uint8List.fromList(utf8.encode(xprsWire)));
-                _noteStationSender(_hex(m.sourceHash), xprsWire);
+                noteStationSender(_hex(m.sourceHash), xprsWire);
               } catch (_) {}
               // A wire the funnel cannot parse is still not correspondence, so
               // it stops here either way. Count it and say so ONCE per run of
@@ -5301,6 +5291,8 @@ class RnsService {
               // their data back to them is the whole reason we kept it. Everyone
               // else shares one budget, and on cellular that budget is zero.
               q.trustOf = _requesterTrust;
+              q.onPurpose = (sha) =>
+                  sharedOnPurpose?.call(HEX.encode(sha)) ?? false;
               q.strangerDailyBudgetBytes = p.capacity == kCapCellular
                   ? 0
                   : (PreferencesService.instanceSync?.strangerServeMb ?? 512) *
@@ -5834,6 +5826,120 @@ class RnsService {
   /// Announce our FILES and DHT destinations so transport nodes (rnsd) learn a
   /// route to them and peers can open file/DHT links to us across the network.
   /// (The chat dest is announced separately by [announce] with the callsign.)
+  /// Store-and-forward hosting: a peer asks us to keep a blob.
+  DepositVerdict _depositOffer(Uint8List sha, int size, String ext,
+      String pubHex, String sigHex, String linkIdHex) {
+    if (!hostingActive) {
+      return const DepositVerdict.reject('not hosting');
+    }
+    final src = fileServeSource;
+    if (src is! MediaFileSource) {
+      return const DepositVerdict.reject('no archive');
+    }
+    // Verify the compact NOSTR auth binds this depositor to this blob.
+    final shaHex = _hex(sha);
+    final msg = depositAuthMessageHex(shaHex);
+    if (!NostrCrypto.schnorrVerify(msg, sigHex, pubHex)) {
+      return const DepositVerdict.reject('bad deposit auth');
+    }
+    final tier = tierOf(
+      pubHex,
+      selfPubHex: selfPubHex,
+      followsHex: _mirroredAuthors,
+    );
+    final totals = src.archive.hostedTotals();
+    final u = _relayStore?.hostUsage();
+    final d = admit(
+      tier,
+      size,
+      isMedia: true,
+      totalHostedBytes: totals.totalHostedBytes,
+      strangerHostedBytes: totals.strangerBytes,
+      strangerNotesThisMonth: u?.strangerNotesThisMonth ?? 0,
+      q: hostQuota(),
+    );
+    if (!d.ok) return DepositVerdict.reject(d.reason);
+
+    // The Archiver's own contract with its owner, on top of the host
+    // quota. The LINK matters here: a peer that reached us over the LAN,
+    // Bluetooth or LoRa has no route to anywhere else, and its data dies
+    // if we refuse it — so those links get in on the strength of the
+    // link alone, if the owner offered them. Everything else has to be
+    // something the owner actually volunteered for (docs/NOSTR.md).
+    final policy = ArchiverService.instance.policy;
+    if (policy.isArchiving) {
+      // The link IS the policy. We recorded the arrival interface when
+      // the packet came in (_noteLinkVia), so a peer that reached us
+      // over the LAN, Bluetooth or LoRa is recognised as what it is: a
+      // peer with no route to anywhere else, whose data dies if we
+      // refuse it. An unknown link is read as "the internet" — the
+      // conservative default, because the direct-link exception is
+      // generous and must never be granted by accident.
+      final via = ArchiverService.arrivedOver(
+        linkIdHex.isEmpty ? null : interfaceOfLink(linkIdHex),
+      );
+      final verdict = admitToArchive(
+        policy: policy,
+        tier: tier,
+        bytes: size,
+        usedBytes: totals.totalHostedBytes,
+        via: via,
+        // A station that chose this archiver (its
+        // `t:mailbox hold:` names us) hands it the files of
+        // its public posts once, for the others to copy
+        // (archiver.md, "Attachments of public messages").
+        authorFollowed: tier == Tier.followed ||
+            XprsArchive.instance
+                .hasActiveDecl(_derivedCallsign(pubHex)),
+      );
+      if (!verdict.accept) {
+        // A refusal always says why: a node that goes silent when it is
+        // full teaches its neighbours nothing, and they keep trying.
+        return DepositVerdict.reject(verdict.reason);
+      }
+    }
+    return DepositVerdict.accept(tier.index, pubHex, ext);
+  }
+
+  /// The port a server answers "from where do you see me?" on
+  /// (stun_server_io.dart), the usual one.
+  static const int stunPort = 3478;
+
+  /// Who tells a device how it is seen from outside: our own hub.
+  static const List<String> directStun = ['$kXprsPrimaryHost:$stunPort'];
+
+  /// The owner's switch for direct lanes ([PreferencesService.directLanes]).
+  /// Off closes what is open.
+  void setDirectLanes(bool on) {
+    PreferencesService.instanceSync?.directLanes = on;
+    _files?.plane?.direct = on;
+  }
+
+  /// Everything that carries file bytes in an isolate of its own
+  /// (reticulum-dart file_plane.dart, docs/performance.md 8.45): this one
+  /// draws. Null in a browser, where the node does it here.
+  Future<FilePlane?> _startFilePlane(FileTransferNode node) => FilePlane.spawn(
+        FilePlaneHost(
+          identity: node.identity,
+          transport: _transport!,
+          source: node.source,
+          quota: node.serveQuota,
+          onPacket: _onInbound,
+          requestPath: node.requestPath,
+          onServed: node.onServed,
+          onDepositOffer: _depositOffer,
+          onDepositStore: node.onDepositStore,
+          onProgress: node.noteProgress,
+          partialDir: partialStoreDir,
+          direct: PreferencesService.instanceSync?.directLanes ?? true,
+          stun: directStun,
+          log: (m) => LogService.instance.add('RNS/$m'),
+          onLoad: (l) => LogService.instance.add('perf: rns-files '
+              'busy=${l.busyMs}ms in=${l.inBytes} pieces=${l.ranges} '
+              'served=${l.served} (its own isolate)'),
+        ),
+      );
+
   Future<void> _announceServiceDests() async {
     if (!_up || _id == null) return;
     // No xprs/dht announce: DHT RPC rides the chat dest now (the dht dest is
@@ -6343,7 +6449,7 @@ class RnsService {
 
   void _bindStation(String call, RnsIdentity id) {
     final n = _observed[id.hexHash];
-    if (n != null && n.services.contains('lxmf')) return;
+    if (n != null && n.services.contains('lxmf')) return _writesByLxmf(call, id);
     final had = _wappStation.remove(call);
     if (_wappStation.length >= _wappStationMax) {
       _wappStation.remove(_wappStation.keys.first);
@@ -6353,6 +6459,15 @@ class RnsService {
       LogService.instance.add('RNS: $call is a station on the xprs/wapp lane '
           '(identity ${id.hexHash.substring(0, 8)})');
     }
+  }
+
+  /// [call] is a device with messages of its own (a phone, a desktop): it is
+  /// written to there, at the address its key gives. Known only as "not a
+  /// board", an answer to what a phone asked as its device went nowhere: the
+  /// list of a torrent was sent and refused in the same moment (2026-12-28).
+  void _writesByLxmf(String call, RnsIdentity id) {
+    if (!_isStationCall(call) || _lxmfAlias.containsKey(call)) return;
+    _noteLxmfAlias(call, _hex(RnsDestination.hash(id, kLxmfApp, kLxmfDeliveryAspects)));
   }
 
   /// Whether [p], carried by [id]'s xprs/wapp announce, is the station
@@ -6404,6 +6519,7 @@ class RnsService {
     // Its wapp announce can beat its LXMF one: a phone is not a station.
     if (_observed[id.hexHash]?.services.contains('lxmf') ?? false) {
       _wappStation.remove(call);
+      _writesByLxmf(call, id);
       return false;
     }
     if (wire.length > kRnsEncryptedMdu) return false;
@@ -6447,6 +6563,11 @@ class RnsService {
     _requests?.register(path, handler);
   }
 
+  /// The channel of [link], one of the links [serveRequests] answers on: for
+  /// a handler that starts a conversation (RnsRequestServer.channelOf).
+  RnsChannel? requestChannel(RnsLink link) => _requests?.channelOf(link);
+  void closeRequestLink(RnsLink link) => _requests?.closeLink(link);
+
   /// The identity [_requests] was made for.
   RnsIdentity? _requestsFor;
 
@@ -6464,6 +6585,9 @@ class RnsService {
       identity: me,
       destHash: dest,
       send: (raw) => _transport?.sendLinkAware(raw),
+      // Terminals stay for as long as somebody sits there (at most
+      // TerminalRns.maxSessions); visitors keep the 16 they had.
+      maxLinks: 40,
       log: (m) => LogService.instance.add('RNS/api: $m'),
     );
     _requestHandlers.forEach(r.register);
@@ -6512,6 +6636,16 @@ class RnsService {
       requestPath: (h) => _transport?.requestPath(h, force: true),
       log: (m) => LogService.instance.add('RNS/visit: $m'),
     );
+  }
+
+  /// A link to [call] got no answer although a path was held: the path is
+  /// forgotten and asked for again.
+  void stationPathFailed(String call) {
+    final id = _apiClients[_bareUpper(call)]?.peer;
+    final t = _transport;
+    if (id == null || t == null) return;
+    final dest = RnsDestination.hash(id, _app, _aspectsWapp);
+    if (t.hasPath(dest)) t.pathFailed(dest, reason: 'no link');
   }
 
   /// Close the link to [call]'s API and forget it.
@@ -6625,14 +6759,38 @@ class RnsService {
     // a station's own wire says where to write to that station.
     if (tag == 'xprs') {
       try {
-        _noteStationSender(
+        noteStationSender(
             _hex(m.sourceHash), utf8.decode(bytes, allowMalformed: true));
       } catch (_) {}
     }
     return true;
   }
 
+  /// Packets that could not be read: damaged, or sealed with a key that is
+  /// not the one of their link. Anybody can send one, so it costs a count and
+  /// nothing else.
+  int unreadable = 0;
+
+  /// Every packet from every interface. What a handler throws ends here: the
+  /// callers do not wait for the answer, so an error would be nobody's, and a
+  /// program without an error zone of its own ended with it (the `xprs`
+  /// command, 2026-12-29: one packet with a wrong HMAC closed it).
   Future<void> _onInbound(Uint8List raw, String via) async {
+    try {
+      await _handleInbound(raw, via);
+    } catch (e) {
+      unreadable++;
+      if (unreadable == 1 || unreadable % 100 == 0) {
+        LogService.instance.add('RNS: a packet via $via could not be read '
+            '(${e.runtimeType}), $unreadable so far');
+      }
+    }
+  }
+
+  @visibleForTesting
+  Future<void> debugInbound(Uint8List raw, String via) => _onInbound(raw, via);
+
+  Future<void> _handleInbound(Uint8List raw, String via) async {
     final p = RnsPacket.parse(raw);
     if (p == null) return;
     // Liveness for the hub-uplink watchdog: only a hub uplink ('tcp' or
@@ -7104,6 +7262,39 @@ class RnsService {
       return null;
     }
   }
+
+  /// [readRangeFromCallsign] from a holder known by its identity.
+  Future<({Uint8List bytes, int size})?> readRangeOf(
+      RnsIdentity id, Uint8List fileHash, int offset, int length) async {
+    final f = _files;
+    if (!_up || f == null) return null;
+    return f.readRange(id, fileHash, offset, length);
+  }
+
+  /// A download in pieces over this node (FileTransferNode.pieceSwarm), or
+  /// null while Reticulum is down.
+  PieceSwarm? torrentSwarm({
+    required Uint8List fileHash,
+    required int size,
+    required int pieceSize,
+    required Uint8List hashes,
+    required Future<bool> Function(int piece, Uint8List bytes) verify,
+    Iterable<int> already = const [],
+    PieceOrder order = PieceOrder.any,
+    void Function()? onProgress,
+  }) =>
+      !_up
+          ? null
+          : _files?.pieceSwarm(
+              fileHash: fileHash,
+              size: size,
+              pieceSize: pieceSize,
+              hashes: hashes,
+              verify: verify,
+              accept: (_, _) async {},
+              already: already,
+              order: order,
+              onProgress: onProgress);
 
   /// The Reticulum identity of [callsign], from whatever taught it: its chat
   /// or station announce, or any other announce, beacon or signed word that
@@ -8041,6 +8232,11 @@ class RnsService {
     final bytes = await MediaDiskCache.instance.fetch(url, maxBytes: maxBytes);
     return (bytes: bytes, source: bytes == null ? 'none' : 'internet');
   }
+
+  /// Is the file with this hash (hex) one of a torrent made on this device
+  /// (the shelf says)? Then it is given to whoever asks, not from the budget
+  /// for strangers.
+  bool Function(String shaHex)? sharedOnPurpose;
 
   /// The serving budget / anti-abuse guard (null until the node has started).
   ServeQuota? get serveQuota => _files?.serveQuota;
@@ -10989,6 +11185,7 @@ class RnsService {
         : had.where((c) => c != g).toList();
     if (next.length != had.length) prefs.xprsFollowedGroups = next;
     XprsArchive.instance.followedGroups = next.toSet();
+    XprsHosting.instance.changed();
     // Somebody is looking at it now: what was said is asked for at once.
     if (on) XprsCatchup.instance.askNow(g);
     return true;
@@ -14183,6 +14380,7 @@ class RnsService {
     _server = null;
     _gateway = null;
     _lan = null;
+    _files?.plane?.close();
     _files = null;
     _ifaces.clear();
     _transport?.close(); // kill the transport engine isolate

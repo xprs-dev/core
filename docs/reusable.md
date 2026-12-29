@@ -32,6 +32,22 @@ in portal/page/xprs_packet.js and the firmware in common/xprs_codec.
 Anything that takes a callsign from a person or a packet asks these rather than
 writing its own regex.
 
+### Naming archives: `xprsArchivesOf` / `xprsArchiveFields` — `archive:` and `hold:`
+
+`lib/src/services/xprs/xprs_archive_key.dart`, exported with `xprs_packet.dart`.
+The archives a person, a bot, a group or a collection names are one field
+under two keys (XPRS.md 9.12): `archive:` since 2026-12-28, `hold:` before.
+
+- **Reading:** `xprsArchivesOf(p)` (the list), `xprsArchivesCsv(p)` (as
+  written), `xprsNamesArchives(p)` (has either). `archive:` when it is there,
+  `hold:` otherwise, for good. Never read `p['hold']` yourself.
+- **Writing:** spread `...xprsArchiveFields(csv)` into the map given to
+  `XprsPacket.of`: both keys, `hold:` first, the same list. Where both may
+  not fit 250 bytes, try that first and fall back to
+  `xprsArchiveFields(csv, both: false)` (`XprsGroupAct.found`, `identities`).
+  `XprsMailbox.pieces` cuts a long list counting both keys.
+- Plain functions with no singleton: they run on worker isolates.
+
 ### `xprs_id` — packet identity
 
 `xprsIdentifier(packet)`: XPRS.md §5, the first 6 hex characters of sha256 of
@@ -761,7 +777,12 @@ topic to the wapp that shows it (`routeCoreNotification`,
   its store. `isClaimableAddress` / `normalizeAddress` are the public-address
   rules for any service that takes an address from a client.
 - `DesecDns` (`desec_dns_io.dart`) — `NamesDns` over deSEC's bulk RRset
-  API, 429 as `NamesDnsBusy`; the token never leaves it.
+  API, 429 as `NamesDnsBusy`; the token never leaves it. `shown(label)` asks
+  the public name servers themselves (through `EmailDns`): what the API holds
+  is not always what they show (2026-12-28). The keeper compares after each
+  write, and its own names every five minutes; what is missing is taken out
+  and written again, since the same value once more publishes nothing. Its
+  own IPv4 stays while none is seen (`keepOwn`).
 - `NamesClient` (`names_client_io.dart`) — the station side: one claim per
   address family over a connection of that family (`HttpClient.connectionFactory`
   pinned to a looked-up address), which is how any client proves it can
@@ -1129,6 +1150,19 @@ where there is no worker and through `call` where there is, and keep what
 needs main-isolate state (a ledger, a hook) as a cheap second step on the
 answer (`MeshStore.choose`). `MeshStore.pendingForOffThread` is the
 example; data crosses as maps (`MeshCandidate.toMap`/`fromMap`).
+
+## Reading each packet once: `XprsArchive.filedSince(after)` (2026-12-28)
+
+What was filed after a place, oldest first, whenever it was written: a rowid
+range, 0.5 ms a thousand rows passed, and the place holds over a restart. A
+wapp asks with `after` in `hal_xprs_history` and keeps the `next` it is given
+(Status, `catch_up`). Use it instead of "the newest N again" wherever a reader
+mirrors packets. `filedAfter(cursor)` is its sibling in memory, for a page that
+asks every second.
+
+`ActivityArchive` (the feed) is the example of a store whose writes are said
+anywhere, gathered for one turn, written by a `StoreWorker` that skips what is
+held, and announced on `written`.
 
 ## What a carrier carries: XprsMailbox.worthCarrying
 
@@ -1767,16 +1801,8 @@ not say which it is.
 (`Photos/Saturday/`) or null (nothing): the one rule the door
 (`CollectionDoor`), the station API (`memberCollectionHistory`,
 `XprsFileServer.memberFile`) and `members()` share. `_let` is the one way in
-(by name or by link). Files are checked by their path with
+(by callsign). Files are checked by their path with
 `collectionPathUnder`; a folder guest never gets the archive.
-
-## Invitation links: `makeLink` / `cancelLink` (2026-12-09)
-
-A random 16-byte secret after `#invite=` in `<webGateway>/in/<holder>/<x6>`;
-only its SHA-256 is kept, with the folder and a use count. Reuse the same
-shape (secret in the fragment, hash at the holder, redeemed with a proven
-`t:session` callsign) for any other "anybody with this link" invitation, e.g.
-groups, instead of a new mechanism.
 
 ## Where is a callsign held: `t:mailbox hold:` + `m:try` (2026-12-09)
 
@@ -2362,16 +2388,197 @@ the one rule for a packet's chat room, read through the codec.
   goes here once.
 - `SshClient` (`ssh_client.dart`): the client half, pure like
   `SshConnection` (bytes in through `feed`, out through `send`). It asks its
-  host three things through `SshClientAsk` (is this the station, the
-  password, a line to show) and says how it went through `shellOpen` and
+  host through `SshClientAsk` (is this the station, as whom to log in once
+  the station proved its key, the password, a line to show) and says how it went through `shellOpen` and
   `done`. `SshClientIo.connect` is its socket. A test of anything on the
   terminal door can use it in place of the OpenSSH program.
 - `XprsTarget.parse` (`services/terminal/client/xprs_command.dart`): what
   `x1watt@host:2222`, `x1watt` or `xprs.chat` means; `KnownStations`: the
-  accepted keys as text, the file is the caller's; `TypedLine`: a line typed
+  accepted keys as text, with the callsigns agreed for a login with the
+  identity of the computer, the file is the caller's; `LocalIdentities`: the
+  profiles of the desktop program read from the text of `profiles.json`
+  (`choose(name)`, `keyFile(id)`, `keyOf(text)`), for any program beside the
+  app that acts as the person of this computer; `TypedLine`: a line typed
   key by key, backspace taking a whole character.
 - `XprsCommand` (`xprs_command_io.dart`): the keyboard read in one place,
   questions and the session taking keys in turn; `dart:io` only.
 - Candidate for reuse later: further channels beside the terminal (files,
   music) belong in `SshClient` and `SshConnection` as one generic stream
   kind, not one channel type per feature.
+
+## A terminal over any line (2026-12-27)
+
+- **`DoorSeats`** (`services/terminal/door_connection.dart`): seats, login
+  deadline and idle end for one door, whatever carries it. A new way in calls
+  `take(place, peer, send:, hangUp:)`, feeds the connection and says `lost`.
+  Users: `DoorListener` (TCP), `TerminalRns` (Reticulum).
+- **`SshLine`** (`station/ssh/ssh_client_io.dart`): what carries an
+  `SshClient`. `SshClientIo.dial` is the socket, `XprsRnsLine.open` a
+  Reticulum link found by a hub and a callsign.
+
+## What happened to a person: `XprsNotices` (core, 2026-12-27)
+
+`services/people/xprs_notices.dart`. Likes, answers and mentions of the callsigns the
+host asks for (`wanted`), noted as they are heard, with a signature check; `of(call)` the
+newest first, `add` for what the host saw itself (a place lost in a game), `seen` and
+`setSeen` locked with the key of the person. `TerminalNotices`
+(`services/terminal/terminal_notices.dart`) puts them together with the mail of somebody
+logged in, groups them and says each in one sentence (`say`). A page or a bell elsewhere
+uses these two, not a search of the archive.
+
+`XprsPersonArchives.keep(rows, of:, only:, tier:)`: files what another station answered,
+signed and not here yet, and says how much of it was new.
+
+## A wapp of a station as a text screen, from any device (core, 2026-12-27)
+
+A person plays a wapp on the main station from their own phone or desktop,
+with the text and keys of the terminal, and without SSH: the visit the
+device already has (StationVisits, `/xprs/api` over Reticulum), a session
+proven by signature, and one route.
+
+- `services/terminal/station_text.dart` `StationText`: the station end,
+  behind `POST /api/text` (`WebChatApi.textScreen`, API-HTTP.md). One
+  `TermShell` per visitor and wapp over an `XprsHome(only: wapp)`; a call
+  may wait for news (no poll); idle screens close by a deadline each call
+  pushes back.
+- `XprsPerson.visitor(call, pubHex, kvLock:)`: somebody whose key is not
+  here. `hasKey` is false; `post` hands what was asked to `onDevicePost`
+  (their device says it through `XprsSend.post`, signed with their key:
+  `StationTextClient.sayAsMe`), and refuses with a notice when no device is
+  there. Use it for anything
+  a proven visitor does on a station.
+- `services/people/person_kv_lock.dart` `personKvLock(keyHex)`: the one
+  lock of what a wapp keeps per person on a station; the device makes it and
+  sends it in place of the key (the server's `PersonKv.lockOf` calls it).
+- `services/terminal/station_text_client.dart` `StationTextClient`: the
+  device end. `open(cols, rows)`, `type(keys)`, `size`, `close`; `onOut`,
+  `onState` (`connecting`, `open`, `offline`, `refused`, `ended`). Tries
+  again on `RnsService.uplinkUps` or a key, never on a clock. The main
+  station is `PreferencesService.xprsMainStation`, else `kXprsPrimaryCallsign`.
+- `services/terminal/term_screen.dart` `TermScreen`: a pure model of what a
+  terminal shows (rows, colours, cursor, scroll back) for a screen that
+  draws the text itself. `write(text)`, `runsOf(row)`, `text`.
+
+## Torrents: files by hash, from everybody who has them (2026-12-27)
+
+XPRS says who has what; the bytes move over Reticulum, in pieces.
+
+- `services/collections/torrent_downloads_io.dart`, `TorrentDownloads`: the
+  one download queue. `add(x6:, name:, path:, shaHex:, size:, pieceList:,
+  order:, now:)`, `pause`, `resume`, `remove`, `setOrder`, `changes`. Pieces
+  from every holder at once to `<file>.part`, resumed after a break or a
+  restart, served to others while the rest comes.
+- `torrent_tracker.dart`, `TorrentTracker.holders(ref, found)`: asks the
+  archives `q:have file:<hash>` and gives each holder they name; `reach`
+  makes it a Reticulum identity; `tierOf` what it costs to ask it (mobile
+  data and battery last).
+- `torrent_part_io.dart`, `TorrentPart`: a partial file whose pieces are
+  hashed and written on a worker, `<part>.have` appended four bytes a piece.
+- `torrent_lists_io.dart`, `TorrentLists` / `PieceCutter`: the piece list
+  (`.xpl`, XPRS.md 7.7.2) cut while a file is hashed.
+- `XprsCollectionFollows.catalogNow`: the list of a torrent's files, read by
+  the torrent's KEY as a file is by its hash; no question to its holder.
+- reticulum-dart `files/piece_swarm.dart`, `PieceSwarm`: the scheduler alone
+  (sources join and leave, tiers, `PieceOrder.any` / `.sequential` with
+  `head`), tested without a network.
+- `tool/scratch`-style bench: two seeders and a reader over a public hub is
+  the only test that finds a hub dropping links; do not trust the LAN.
+
+A station's address comes from its own fresh `t:result`, its signed `lx:` or
+its stated `idtype:reticulum`, never from who handed its packet over: an
+archive replays other people's packets unchanged.
+
+## Direct lanes and STUN (2026-12-27)
+
+- reticulum-dart `reticulum/direct_lanes.dart`, `DirectLanes`: a WebRTC data
+  channel between two devices as a Reticulum interface; `offer` / `answer` /
+  `accept` with one small signal each way over any link they already have.
+  The file plane owns it, `RnsService.setDirectLanes` is the owner's switch,
+  `FileDirect` tells the file node when it is worth it. Anything that moves much between two devices behind a
+  hub can offer one the same way.
+- `reticulum/stun_server_io.dart`, `StunServer.start(port)` and the pure
+  `stunAnswer`: "from which address do you see me?", without a third party.
+
+## File bytes off the main isolate (2026-12-28)
+
+- reticulum-dart `files/file_plane.dart`, `FilePlane`: links that carry files,
+  their encryption, pieces and hashes in the isolate `rns-files`. Use
+  `FileTransferNode` as before (`fetch`, `readRange`, `pieceSwarm`,
+  `deposit`); with its `plane` set nothing heavy runs here.
+- `RnsTransportClient.attach(port)`: another isolate sends, asks for paths and
+  registers interfaces at the same transport engine without passing main.
+- `RnsCrypto.fullHashOf([a, b])`: SHA-256 over parts, nothing joined.
+
+## A station without a screen, from Dart (2026-12-28)
+
+- `terminal/client/xprs_torrents_io.dart`, `XprsTorrents._start`: the least it
+  takes to run the engine in a command: `FileKeyValueStore`
+  (`platform/file_key_value_store_io.dart`, settings in one JSON file, also
+  for the server), `useStorageRoot(dir)`, a station identity, mesh, follows,
+  shelf, hubs.
+- `XprsCollectionShelf.answerTo((req) => shelf.browse(req, id, path))`: any of
+  the calls of the shelf (written for wapps, answered by a request name) as a
+  future; what went wrong is a `StateError` in words a person can read.
+- `XprsCollectionShelf.listChanges`, `nameOf`, `sharedFrom(folder)`, `jobOf`.
+- `TorrentWords.parse`: a torrent by address, callsign or link, with the place
+  in it.
+- `torrentAddressOf(key)`, `TorrentRef.address`, `parseTorrentRef(text)`
+  (`collections/collection_ref.dart`): the address of a torrent, `X6` and the
+  whole key. Never write or read one by hand, and never put a domain before
+  one; `parseTorrentRef` finds it in a sentence and refuses a mistyped one.
+  Nothing secret is ever part of one: who asks is known by their key.
+- `TorrentFinder` (`collections/torrent_search_io.dart`): a search in two steps,
+  the directory first (which archives answer for which torrents), then the
+  fewest that cover them, each once; answers handed on as they come, `silent`
+  names the ones that did not answer. By words, by a file hash, or `like:` and a
+  `pictureHash` (`collections/torrent_picture.dart`). `TorrentDirectory` and
+  `torrentCover` (`collections/torrent_directory.dart`) are the directory and the
+  cover, pure.
+- `TorrentTracker.known(archive, ref)`: did an announcement arrive. Anything
+  said once to an archive and never acknowledged can be checked this way.
+- `XprsFetch` asks an archive that said `429 busy` again by itself; a caller
+  only awaits.
+
+## Something waits for a path: ask first (2026-12-28)
+
+`RnsService.pathTo` and `awaitReachable` ask before the paths nobody waits
+for. Use them; `requestPath` stands at the end of a line that is minutes long
+on a phone. What was said to a station with no path to it yet is said again on
+`RnsService.peerLearned`.
+
+## What came late (2026-12-28)
+
+- `XprsArchive.cameLate(fromMs:, beforeMs:, types:)`: the packets written
+  before a moment that reached this station after it, in the order they came
+  (table `late`, filled at the flush). For anything that asks "what is new
+  since my last look": a `since:` by the date of writing never names them.
+  `XprsHistoryServer` adds them to a history answer (XPRS.md 11.2.1).
+
+## Three archives and no server (2026-12-29)
+
+`app/docs/plan-three-archives.md` is the design. Do not write a second one of any
+of these; each takes its lanes and its store as functions, so it runs in a test
+as in a station.
+
+| piece | what it answers |
+|---|---|
+| `XprsCanonical.instance.archives` (`xprs/xprs_canonical.dart`) | whom to ask who holds a callsign, and to leave an account's record with: hub1, or before it whoever stands in while hub1 is gone. Never write `kXprsPrimaryCallsign` in a list of archives to ask |
+| `xprsPrimaryCallsign`, `xprsSetPrimary` (`xprs/xprs_primary.dart`) | the canonical index this network goes by; a network of its own sets another (`index:` in the server config) |
+| `XprsTriplicate` (`xprs/xprs_triplicate.dart`, station side `_io`) | the archives of the same people hand on what is new and compare per week; `of(call)` says where somebody's copies are and what each lacks |
+| `XprsArchive.copiesOf`, `isCopied`, `copyKinds`, `namesUs`, `coHeldPeople` | what is compared, whether a declaration names this station, whose other archives it shares |
+| `XprsArchiverChoice.noteVisit`, `reachOf`, `toMeasure` | whether an archive answered a visit; choose by that, not by being heard |
+| `MeshService.threeArchives()` | this archive and two others, for somebody who chose none |
+| `XprsHosting` (`xprs/xprs_hosting.dart`) | what this device hosts of whom it follows, who hosts a callsign at an archive (`hostsOf`), and private follows (`isPrivate`, `setPrivate`, `hides`) |
+| `torrentHostPick`, `torrentHostRoom` (`collections/torrent_hosting.dart`) | which files of a torrent a follower takes: the rarest, up to its room. Pure |
+| `XprsKeepFor` (`collections/xprs_keep_for.dart`) | whose torrents this device keeps whole, up to what size, and the answers to `cmd:put` for a collection |
+| `RnsService.stationPathFailed` | a path that brought no link is forgotten and asked for again |
+
+`XprsHistoryServer._cardOf`: the key and the Reticulum identity of a station as it
+signed them, sent with every announcement in an answer about archives. A name
+without them is a name nobody can call.
+
+Every packet that cannot be read ends in `RnsService._onInbound`; a program built
+on the core needs no error zone for them.
+
+A bench of seven stations with no way out: `portal/test/interop_three_archives.py`,
+with a server built with `-DXPRS_BENCH_FAST=true`.

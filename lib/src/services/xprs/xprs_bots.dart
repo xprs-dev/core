@@ -597,7 +597,7 @@ class XprsBots {
       for (final l in XprsMailbox.pieces(list, self: c, since: scope))
         xprsSign(
             XprsPacket.of({
-              't': 'mailbox', 'f': c, 'ts': ts, 'hold': l.join(','), 'scope': scope,
+              't': 'mailbox', 'f': c, 'ts': ts, ...xprsArchiveFields(l.join(',')), 'scope': scope,
             }),
             d).encode()
     ];

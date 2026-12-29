@@ -281,6 +281,17 @@ holds no torrent, it points at where the pieces can be collected.
 This replaces §5 and every line above that has an archive keep a
 collection's files (§2, §2b.5 "stations keep copies", §5's pinning).
 
+**Amended (owner, 2026-12-29).** The split stays: archives index, people hold.
+What changes is WHICH archives index a collection. An `X6` works like an `X1`:
+it names three archives, by default those of the `X1` that made it. Those three
+keep its zx (the catalog, a database that answers by name, hash, metadata and
+similarity) and compare their versions. Every other large archive keeps only
+the record of the `X6`: its key, its name and its three archives. No archive
+collects the hashes of all collections, and none is given the files. For the
+files a person names devices whose owners agreed. Where the lines below say
+that every archive reads the list of a collection announced, they describe what
+was replaced on 2026-12-29. `app/docs/plan-three-archives.md` is the plan.
+
 ### 2d.1 What an archive keeps
 
 - **Which device holds which file**: rows of (file SHA-256, its exact
@@ -432,12 +443,21 @@ tags, a photo's caption and place, a document's title and text.
 
 ### 2d.4 Followers hold the catalog
 
+**And host the files (owner, 2026-12-29).** Following a collection is being
+willing to host it: the catalog whole, the files up to the limit of the device,
+the pieces the fewest others have first, and the device is listed as a host at
+the three archives of the `X6`. The switches of the follower below say on which
+network, no longer whether. `app/docs/plan-three-archives.md` §9.
+
 - A follower downloads the collection's catalog, not only the news (today
   at most 500 lines), so browse, describe and search work on the follower's
   device, and open fetches the file by hash as in §2d.3.
 
 ### 2d.5 Keeping is a person's copy
 
+- **On the device of somebody else** (owner, 2026-12-29): a person may name
+  devices that keep their collection, when the owner of each allowed that
+  callsign up to a size. The device then does what "Keep" does here.
 - "Keep" makes a real copy: the catalog and every file, downloaded into a
   folder the person chooses (on Wi-Fi by default, resumable, within a
   budget), then served by reference like the owner's (§2c) and announced as
@@ -591,6 +611,32 @@ a file lives beside the catalog.
 - **Making a torrent public keeps its access list**, unused, for when it is
   made private again.
 
+## 2g. A torrent is a torrent (owner, 2026-12-27)
+
+What was built of §2d.7 and §2f, and the rule behind it: a reader starts from
+a hash (or the torrent's key), never from a device. XPRS messages carry the
+small things (who holds a hash, that a torrent has a new version); every byte
+of a file moves over Reticulum. The packet lane's small files are not used by
+Torrents.
+
+- **The list** of a torrent's files is read by the torrent's key on the files
+  lane, from its holders or an archive that keeps it, and checked by its
+  seals. Every open torrent followed has it (§2d.4).
+- **Holders** of a file: `q:have` to three archives, `404 m:try`. A holder
+  without a known key: `kind:identity only:<it>` to the archive that named it.
+- **Piece lists** from 4 MiB up, cut in the pass that hashes the file, their
+  hash in `xprs_refs.ph`, so the X6's seal covers them.
+- **Everybody seeds**: verified pieces are served while the rest is fetched,
+  and a follower announces itself with its first bytes.
+- **Best source first**: tiers from 13.0.4 (mobile data and capped plans last,
+  then battery); within a tier the faster link gets more by itself.
+- **Order** per download: any (rarest first) or in sequence.
+- **A hub forgets links**: a silent link is opened again after 12 s. Measured
+  over hub1: 1 GB from two seeders, one stopped at 404 MB, 24 links lost, whole.
+
+Not yet: playing while it loads, a direct lane between two devices (WebRTC
+under Reticulum, hub as the fallback), private torrents by pieces.
+
 ## 3. On the wire: existing XPRS words only
 
 No new word and no new value is needed (owner, 2026-11-30). Each need below
@@ -652,7 +698,8 @@ version, refused with `hide:message`.
 - **Archives are asked, not the heard table** (the rule that discovery goes
   through archives). An archive answers "which collections match these
   words" from the catalogs it keeps, using each catalog's full-text index. It
-  adds no service of its own.
+  adds no service of its own. Since 2026-12-29 the directory says first which
+  archives keep which `X6`, and only those are asked.
 - **Following a collection** replaces plan-file-sharing §2.3's XFL1 following:
   - A keeper fetches the new tail (§3.2), which carries the new and changed
     files themselves. It checks the Seal and is up to date.

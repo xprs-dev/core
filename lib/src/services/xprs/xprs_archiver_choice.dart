@@ -29,14 +29,16 @@
  *      survives an outage, the uplink, an unlimited plan), from the cache
  *      of announcements (13.0.5). Reliability first (2026-12-19): a phone
  *      that says it has a battery outranked an always-on server on 13.0.4
- *      alone, and a phone moves and sleeps;
+ *      alone, and a phone moves and sleeps.
+ *      Before all of these, whether it answered when this station visited it
+ *      ([XprsArchiverChoice.reachOf], 2026-12-29);
  *   6. measured speed (`bw:`, 13.0.5), then fewer Reticulum hops, then
  *      less distance (`pos:` against this station's own place);
  *   7. longest uptime where it is stated (10.6), then freshest.
  *
- * How many (2026-12-19). A person's words live on their device's own `X3`
- * and on at least [XprsArchiverChoice.kAutoTarget] archives besides it, so
- * three places hold everything. Archives the operator named count toward
+ * How many (2026-12-19, three since 2026-12-29). A person's words live on their
+ * device's own `X3` and on [XprsArchiverChoice.kAutoTarget] archives besides it,
+ * so four places hold everything. Archives the operator named count toward
  * that; automatic picks fill what is left, and stand down when the operator
  * names enough of their own.
  *
@@ -70,7 +72,12 @@ class ArchiverOffer {
     this.metres,
     this.seenSlots = 0,
     this.looksAlwaysOn = false,
+    this.reach = 0,
   });
+
+  /// What visiting it over a direct link showed ([XprsArchiverChoice
+  /// .reachOf]): 1 it answered, 0 not tried, -1 it did not answer.
+  final int reach;
 
   final String callsign;
   final int lastHeardMs;
@@ -150,8 +157,10 @@ class XprsArchiverChoice {
   /// How stale a claim may be and still count as an offer.
   static const Duration kFreshFor = Duration(hours: 6);
 
-  /// Archives a person leans on besides their device's own `X3`.
-  static const int kAutoTarget = 2;
+  /// Archives a person leans on besides their device's own `X3`, which keeps
+  /// everything as well and does not count (XPRS.md 12.8.3: three and the
+  /// device, four places in all; two until 2026-12-29).
+  static const int kAutoTarget = 3;
 
   /// How long an automatic pick may stay out of reach, while another archive
   /// of the list is in reach, before its place is given to another.
@@ -172,10 +181,95 @@ class XprsArchiverChoice {
   static int compareConditions(ArchiverOffer a, ArchiverOffer b) {
     if (a.offGrid != b.offGrid) return a.offGrid ? 1 : -1;
     if (a.room != b.room) return a.room ? -1 : 1;
+    if (a.reach != b.reach) return b.reach.compareTo(a.reach);
     if (a.reliability != b.reliability) {
       return b.reliability.compareTo(a.reliability);
     }
     return b.rank.compareTo(a.rank);
+  }
+
+  // ── which archives this station can visit ──────────────────────────────
+  //
+  // Being heard is not being reachable. An announcement crosses many hubs and
+  // a direct link over the same way often does not come up: of 42 people,
+  // most named an archive that n5 could visit 9 times in 341 (2026-12-28).
+  // What a person's archives do for each other (compare copies, 12.9.9) and
+  // for a reader (search, files) needs the link, so the ones that answered
+  // are preferred, and one that never answers gives its place to one that
+  // does.
+
+  /// callsign -> when it last answered a visit, when it last did not, and
+  /// how often it did not since it last answered.
+  final Map<String, (int ok, int bad, int fails)> _visits = {};
+  static const int kVisitsMax = 64;
+
+  /// A measurement counts this long.
+  static const Duration kVisitFor = Duration(days: 3);
+
+  /// An automatic pick that did not answer for this long gives way to an
+  /// archive that does.
+  static const Duration kUnvisitable = Duration(days: 1);
+
+  void noteVisit(String callsign, bool ok, int nowMs) {
+    final c = callsign.trim().toUpperCase();
+    if (c.isEmpty) return;
+    final was = _visits.remove(c);
+    if (_visits.length >= kVisitsMax) _visits.remove(_visits.keys.first);
+    _visits[c] = ok
+        ? (nowMs, 0, 0)
+        : (was?.$1 ?? 0, was == null || was.$2 == 0 ? nowMs : was.$2, (was?.$3 ?? 0) + 1);
+  }
+
+  /// 1: it answered a visit lately; -1: twice or more in a row it did not;
+  /// 0: not known.
+  int reachOf(String callsign, int nowMs) {
+    final v = _visits[callsign.trim().toUpperCase()];
+    if (v == null) return 0;
+    if (v.$3 >= 2) return -1;
+    return nowMs - v.$1 <= kVisitFor.inMilliseconds ? 1 : 0;
+  }
+
+  /// Since when [callsign] did not answer; null when it did or nobody tried.
+  int? unansweredSinceMs(String callsign) {
+    final v = _visits[callsign.trim().toUpperCase()];
+    return v == null || v.$3 < 2 ? null : v.$2;
+  }
+
+  /// The archive to visit next, so that the choice is made from what was
+  /// measured: the best of [offers] nobody tried yet, then the one measured
+  /// longest ago. Null when the first few are known. Radio neighbours are not
+  /// asked: they are chosen by being heard.
+  String? toMeasure(List<ArchiverOffer> offers,
+      {required String selfBase, required int nowMs, Set<String> exclude = const {}, int among = 8}) {
+    String? oldest;
+    var at = nowMs - const Duration(hours: 12).inMilliseconds;
+    var n = 0;
+    for (final o in ranked(offers, selfBase: selfBase, nowMs: nowMs)) {
+      final c = o.callsign.trim().toUpperCase();
+      if (o.offGrid || !o.room || exclude.contains(c)) continue;
+      final v = _visits[c];
+      if (v == null) return c;
+      final last = v.$1 > v.$2 ? v.$1 : v.$2;
+      if (last < at) {
+        at = last;
+        oldest = c;
+      }
+      if (++n >= among) break;
+    }
+    return oldest;
+  }
+
+  String exportVisits() => [
+        for (final e in _visits.entries) '${e.key}=${e.value.$1}:${e.value.$2}:${e.value.$3}'
+      ].join(',');
+
+  void importVisits(String line) {
+    _visits.clear();
+    for (final kv in line.split(',')) {
+      final i = kv.indexOf('=');
+      final n = i <= 0 ? const <int?>[] : [for (final x in kv.substring(i + 1).split(':')) int.tryParse(x)];
+      if (n.length == 3 && !n.contains(null)) _visits[kv.substring(0, i)] = (n[0]!, n[1]!, n[2]!);
+    }
   }
 
   // ── how reliably each archive was there ────────────────────────────────
@@ -328,6 +422,7 @@ class XprsArchiverChoice {
     Map<String, int> adoptedAtMs = const {},
     Set<String> exclude = const {},
     int target = kAutoTarget,
+    int? Function(String call)? unansweredSinceMs,
   }) {
     String up(String c) => c.trim().toUpperCase();
     final self = up(selfBase);
@@ -365,6 +460,20 @@ class XprsArchiverChoice {
       keep.removeLast();
     }
     final best = ranked(offers, selfBase: self, nowMs: nowMs);
+    // One that has not answered a visit for a day gives its place to one that
+    // answers, if there is one.
+    for (var i = 0; i < keep.length; i++) {
+      final since = unansweredSinceMs?.call(keep[i]);
+      if (since == null || nowMs - since <= kUnvisitable.inMilliseconds) continue;
+      for (final o in best) {
+        final c = up(o.callsign);
+        if (o.reach <= 0 || !o.room || ex.contains(c) || namedU.contains(c) || keep.contains(c)) {
+          continue;
+        }
+        keep[i] = c;
+        break;
+      }
+    }
     // A pick still settling ([kSettle]) gives way to a clearly better offer,
     // in its own place. Without an offer for the pick there is no evidence
     // against it, and it stays.
@@ -413,6 +522,7 @@ class XprsArchiverChoice {
     Set<String> exclude = const {},
     int target = kAutoTarget,
     int? nowMs,
+    int? Function(String call)? unansweredSinceMs,
   }) {
     String up(String c) => c.trim().toUpperCase();
     final named = <String>[];
@@ -433,6 +543,7 @@ class XprsArchiverChoice {
             lastReachMs: lastReachMs,
             adoptedAtMs: adoptedAtMs,
             exclude: exclude,
+            unansweredSinceMs: unansweredSinceMs,
             target: target)
         : const <String>[];
     var same = before.length == after.length;

@@ -68,12 +68,46 @@ class StationVisits {
       return Future.value(StationHost.instance.own());
     }
     final have = _open[c];
-    if (have != null) return Future.value(have);
+    if (have != null) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - (_answeredMs[c] ?? 0) < _checkAfter.inMilliseconds) return Future.value(have);
+      return _checking[c] ??= _stillThere(c, have).whenComplete(() {
+        _checking.remove(c);
+      });
+    }
     // A block, not an arrow: whenComplete waits for a future its callback
     // returns, and `remove` returns this very future, which then never ends.
     return _opening[c] ??= _visit(c).whenComplete(() {
       _opening.remove(c);
     });
+  }
+
+  /// A link that was quiet this long is asked to prove itself before it is used.
+  /// The far end closes one that is idle, and nothing says so here: the first
+  /// question on it waited 25 seconds for nothing, and only the one after it got
+  /// a fresh link, so every other look at the copies of a torrent found nobody
+  /// (desktop and phone over public hubs, 2026-12-29).
+  static const Duration _checkAfter = Duration(seconds: 20);
+  static const Duration _checkFor = Duration(seconds: 8);
+  final Map<String, int> _answeredMs = {};
+  final Map<String, Future<Object?> Function(String nonce)> _prove = {};
+  final Map<String, Future<StationVisit?>> _checking = {};
+
+  Future<StationVisit?> _stillThere(String c, StationVisit have) async {
+    final ask = _prove[c];
+    final answer = ask == null
+        ? null
+        : await ask(_nonce()).timeout(_checkFor, onTimeout: () => null).catchError((_) => null);
+    if (answer != null) {
+      _answeredMs[c] = DateTime.now().millisecondsSinceEpoch;
+      return have;
+    }
+    if (identical(_open[c], have)) {
+      stale++;
+      LogService.instance.add('visit: $c: its link is gone, opening another');
+      leave(c);
+    }
+    return to(c);
   }
 
   /// The visit to [call] made for [who], somebody logged in on this station:
@@ -86,6 +120,10 @@ class StationVisits {
   /// each proves to be another station.
   static const int otherTries = 3;
 
+  /// How a visit to a station whose address is known ended: what the choice of
+  /// archives is made from (XprsArchiverChoice.noteVisit).
+  void Function(String call, bool answered)? onVisited;
+
   Future<StationVisit?> _visit(String c) async {
     // A callsign's address comes from an announce that names it, and that
     // is a claim: the device there may prove to be another station (seen on
@@ -94,7 +132,10 @@ class StationVisits {
     // and the next one the callsign is known by is tried.
     for (var i = 0; ; i++) {
       final (v, other) = await _visitOnce(c);
-      if (v != null || !other || i + 1 >= otherTries) return v;
+      if (v != null || !other || i + 1 >= otherTries) {
+        if (v != null || _fault[c] != 'unknown') onVisited?.call(c, v != null);
+        return v;
+      }
     }
   }
 
@@ -119,6 +160,10 @@ class StationVisits {
       // The first try asked for the path; just after a start the answer is
       // often a few seconds behind it (measured: no link, then proven on the
       // next tap). Once more on a fresh link, before the person is told.
+      // And on another way when there is one: the path that brought nothing is
+      // forgotten and asked for again. It used to be tried a second time, for
+      // hours, through a hub that carries no links (2026-12-29).
+      rns.stationPathFailed(c);
       rns.dropStationRequests(c);
       link = rns.stationRequests(c);
       up = link != null && await link.open(timeout: const Duration(seconds: 20));
@@ -164,8 +209,12 @@ class StationVisits {
     // A call that got no answer is the news: this visit is left, and the
     // next call opens and proves a fresh link.
     late final StationVisit v;
-    final watched = stationCarrierWatched(
-        stationLinkCarrier(link, timeout: const Duration(seconds: 25)), () {
+    final carry = stationLinkCarrier(link, timeout: const Duration(seconds: 25));
+    final watched = stationCarrierWatched((method, path, query, body, {headers = const {}}) async {
+      final r = await carry(method, path, query, body, headers: headers);
+      if (r != null) _answeredMs[c] = DateTime.now().millisecondsSinceEpoch;
+      return r;
+    }, () {
       if (!identical(_open[c], v)) return;
       stale++;
       LogService.instance.add('visit: $c: no answer on its link; a new one next time');
@@ -174,6 +223,9 @@ class StationVisits {
     v = StationVisit(c, watched, visitor: visitor())
       ..lastUsedMs = DateTime.now().millisecondsSinceEpoch;
     _open[c] = v;
+    final proven = link;
+    _answeredMs[c] = DateTime.now().millisecondsSinceEpoch;
+    _prove[c] = (nonce) => proven.request('/xprs/prove', nonce, timeout: _checkFor);
     _sweep ??= Timer(idle, _closeIdle);
     return (v, false);
   }
@@ -190,6 +242,8 @@ class StationVisits {
   /// Close the visit to [call] (its link and its session with it).
   void leave(String call) {
     final c = _bare(call);
+    _prove.remove(c);
+    _answeredMs.remove(c);
     if (_open.remove(c) != null) RnsService.instance.dropStationRequests(c);
   }
 

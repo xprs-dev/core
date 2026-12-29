@@ -148,7 +148,37 @@ class XprsProfiles {
     if (!_decorates(p)) return;
     final call = _base(p['f'] ?? from);
     if (call.isEmpty) return;
+    if (p.has('idtype') && _keyless(call)) _awaitKey(call, p);
     if (_apply(call, p, verify: true)) revision.value++;
+  }
+
+  /// Statements of another identity (6.3.3) whose signer's key is not held
+  /// yet, newest of each kind. An archive replays newest first, so the
+  /// statement comes before the `t:identity` that proves it: dropped, a
+  /// holder's Reticulum identity was never learned and its files never
+  /// reached (three fresh desktops, 2026-12-27).
+  final LinkedHashMap<String, Map<String, XprsPacket>> _waitingKey =
+      LinkedHashMap();
+  static const int _maxWaitingKey = 256;
+  static const int _maxWaitingKinds = 8;
+
+  bool _keyless(String call) =>
+      !call.startsWith('X5') &&
+      (keyResolver ?? XprsArchive.instance.keyResolver)?.call(call) == null;
+
+  void _awaitKey(String call, XprsPacket p) {
+    final kinds = _waitingKey.remove(call) ?? <String, XprsPacket>{};
+    final kind = p['idtype'] ?? '';
+    final had = kinds[kind];
+    if ((had == null && kinds.length < _maxWaitingKinds) ||
+        (had != null &&
+            (xprsParseTs(p['ts']) ?? 0) > (xprsParseTs(had['ts']) ?? 0))) {
+      kinds[kind] = p;
+    }
+    _waitingKey[call] = kinds;
+    if (_waitingKey.length > _maxWaitingKey) {
+      _waitingKey.remove(_waitingKey.keys.first);
+    }
   }
 
   /// Names and pictures this device was told by a network it holds an
@@ -205,6 +235,12 @@ class XprsProfiles {
   /// one that arrived before the key could not be checked then.
   void keyLearned(String call) {
     final c = _base(call);
+    final waiting = _waitingKey.remove(c);
+    if (waiting != null) {
+      for (final p in waiting.values) {
+        if (_apply(c, p, verify: true)) revision.value++;
+      }
+    }
     if (_loaded.remove(c)) {
       _deco.remove(c);
       _verdict.removeWhere((k, v) => !v);

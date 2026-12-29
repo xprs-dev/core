@@ -32,6 +32,13 @@ class XprsHistoryAsk {
   List<String>? types, to;
   int limit = 200;
 
+  /// Only what was filed after this place ([XprsArchive.filedSince]); -1 asks
+  /// where the archive ends now.
+  int? after;
+
+  /// The person is looking: ask the archives for what is new, too.
+  bool ask = false;
+
   XprsHistoryAsk.parse(String json) {
     try {
       final q = jsonDecode(json) as Map<String, dynamic>;
@@ -64,6 +71,8 @@ class XprsHistoryAsk {
       final sc = q['scope'];
       if (sc is String && sc.isNotEmpty) room = sc;
       limit = (q['limit'] as num?)?.toInt() ?? 200;
+      after = (q['after'] as num?)?.toInt();
+      ask = q['ask'] == true;
     } catch (_) {}
     limit = limit.clamp(1, 200);
   }
@@ -96,6 +105,21 @@ class XprsHistoryAsk {
           id: id,
           mailFor: reader,
           limit: limit);
+}
+
+/// What a wapp on a person's own device is answered: its rows, and for an ask
+/// with `after` a last element `{"next":N,"more":bool,"reset":bool}`, the
+/// place to ask from next time. A host that does not know `after` answers the
+/// newest rows without it.
+List<Map<String, dynamic>> xprsWappAnswer(XprsHistoryAsk q) {
+  final after = q.after;
+  if (after == null) return xprsWappRows(q.rows());
+  final got = XprsArchive.instance
+      .filedSince(after, types: q.types, limit: q.limit);
+  return [
+    ...xprsWappRows(got.rows),
+    {'next': got.next, 'more': got.more, 'reset': got.reset},
+  ];
 }
 
 /// Archive rows as a wapp reads them: one copy of each message, the packet

@@ -52,6 +52,7 @@ import 'xprs_own_devices.dart';
 import 'xprs_packet.dart';
 import 'xprs_callsign.dart';
 import 'xprs_presence.dart';
+import 'xprs_canonical.dart';
 import 'xprs_primary.dart';
 import 'xprs_publisher.dart';
 import 'xprs_vocab.dart';
@@ -156,7 +157,7 @@ class XprsCatchup {
   List<String> Function()? partnersOverride;
 
   /// The primary directory asked for its directory (6.4.2), for a test
-  /// (hub1, [kXprsPrimaryCallsign], otherwise).
+  /// (hub1, [xprsPrimaryCallsign], otherwise).
   @visibleForTesting
   List<String> Function()? primaryOverride;
 
@@ -601,6 +602,24 @@ class XprsCatchup {
     if (_selfCallsign.isNotEmpty) unawaited(tick(_selfCallsign));
   }
 
+  int _talkAskedMs = 0;
+
+  /// Somebody opened a page of what people say (Status): the archives they
+  /// chose are asked now, not at the next turn. As fast as an archive allows
+  /// and no faster: the floor and a refusal hold as for any ask, so opening
+  /// and closing a page all day costs nobody anything.
+  void askTalk() {
+    final now = nowMs();
+    if (now - _talkAskedMs < mailAskGap.inMilliseconds) return;
+    _talkAskedMs = now;
+    for (final c in PreferencesService.instanceSync?.xprsNamedArchivers ??
+        const <String>[]) {
+      _askedAtMs.remove(_base(c));
+    }
+    _talkTurn = true;
+    if (_selfCallsign.isNotEmpty) unawaited(tick(_selfCallsign));
+  }
+
   Future<void> _pullMail(String self, int now, PreferencesService prefs) async {
     final g = _base(emailBox?.call()?.gateway ?? '');
     if (g.isEmpty || g == _base(self) || DeviceIdentity.instance.isDevice(g)) {
@@ -685,9 +704,15 @@ class XprsCatchup {
   static const Duration askAtLeastEvery = Duration(minutes: 10);
   int _identityAtMs = 0;
 
+  /// Whether this program reads what it missed (rooms, mail, groups). Off in
+  /// one that is there for one job and has no room to show (`xprs get`): it
+  /// asked its archive for a month of public talk, a page every six seconds.
+  bool reads = true;
+
   /// Begin polling for [selfCallsign]. Fires once immediately, then settles
   /// into the period — a timer-only poll means a silent first minute
   /// (docs/performance.md section 6.5).
+
   void start(String selfCallsign) {
     _selfCallsign = selfCallsign;
     if (selfCallsign.isEmpty) return;
@@ -700,7 +725,7 @@ class XprsCatchup {
     unawaited(_airIdentity());
     unawaited(_airMailbox());
     unawaited(_airDecoration());
-    unawaited(tick(selfCallsign));
+    if (reads) unawaited(tick(selfCallsign));
     // Armed on any host that delivers a heartbeat: Android's native one, the
     // server's. Without this a server polled once at start, and on a fresh
     // install that one tick only sets the watermark (12.10.1 rule 2), so it
@@ -742,6 +767,7 @@ class XprsCatchup {
       _decorationAtMs = now;
       unawaited(_airDecoration());
     }
+    if (!reads) return;
     _ticking = true;
     unawaited(tick(_selfCallsign).whenComplete(() => _ticking = false));
   }
@@ -1203,7 +1229,7 @@ class XprsCatchup {
     _directoryWanted = {
       // hub1 first: its directory names the keys file every station takes
       // the holders of callsigns from (6.4.2).
-      ...primaryOverride?.call() ?? const [kXprsPrimaryCallsign],
+      ...primaryOverride?.call() ?? XprsCanonical.instance.archives,
       ...named,
       ...[...announced, ...heard].map(_base).where(_isStationCall),
     }
@@ -1595,7 +1621,12 @@ class XprsCatchup {
   Future<void> _ask(String self, String archiver, _Window w, int now) async {
     // An older window is bounded by where the newer one begins; the newest
     // window's first page needs no until:, the station's own now is the edge.
-    final untilMs = w.untilMs ?? (w.endMs < now - 1000 ? w.endMs : null);
+    // Without one the archive also adds what reached it late (11.2.1); a
+    // station that cannot take every message names the edge and is not.
+    final onlyWritten =
+        PreferencesService.instanceSync?.xprsCatchupWrittenOnly ?? false;
+    final untilMs = w.untilMs ??
+        (onlyWritten || w.endMs < now - 1000 ? w.endMs : null);
 
     // `kind:message` because the archive keeps EVERYTHING heard, beacons
     // included, and a page is twelve records newest-first. Measured on the
@@ -1661,7 +1692,7 @@ class XprsCatchup {
     _talkTurn = false;
     _talkAtMs = now;
 
-    final send = sendOverride ?? XprsPublisher.instance.publishWire;
+    final send = sendOverride ?? XprsPublisher.instance.publishAsk;
     await send(p.encode());
   }
 
@@ -2016,7 +2047,7 @@ class XprsCatchup {
         _directoryPending.remove(_directoryPending.keys.first);
       }
       _directoryPending[xprsIdentifier(asked)] = a;
-      final send = sendOverride ?? XprsPublisher.instance.publishWire;
+      final send = sendOverride ?? XprsPublisher.instance.publishAsk;
       await send(asked.encode());
       LogService.instance.add('XPRS: asked $a for its directory (12.9)');
       // One ask per sweep: the archivers are few and the period is long.
@@ -2358,7 +2389,7 @@ class XprsCatchup {
         followStation: station, followSinceMs: sinceMs, followUntilMs: untilMs);
     _followOldest.remove(k);
     followAsks++;
-    final send = sendOverride ?? XprsPublisher.instance.publishWire;
+    final send = sendOverride ?? XprsPublisher.instance.publishAsk;
     await send(p.encode());
     return true;
   }

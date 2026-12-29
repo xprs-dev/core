@@ -32,7 +32,7 @@ import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_id.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_presence.dart';
-import '../xprs/xprs_primary.dart';
+import '../xprs/xprs_canonical.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_vocab.dart';
 import '../../profile/device_identity.dart';
@@ -50,7 +50,7 @@ class XprsPersonCopies {
         holdersOf = holdersOf ?? ((c) => XprsArchive.instance.holdersFor(c)),
         askWhere = askWhere ??
             ((c) => XprsFetch.instance.requestMailbox(c,
-                reason: 'to leave a copy', first: const [kXprsPrimaryCallsign])),
+                reason: 'to leave a copy', first: XprsCanonical.instance.archives)),
         isHere = isHere ?? _thisStation,
         store = store ?? (() => PreferencesService.instanceSync?.store),
         nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
@@ -120,10 +120,10 @@ class XprsPersonCopies {
       await _leave(a, wires);
     }
     // Who they are, and where their mail goes, is looked up at hub1 (6.4.2).
-    if ((first.type == 'identity' || first.type == 'mailbox') &&
-        !isHere(kXprsPrimaryCallsign) &&
-        !mine.contains(kXprsPrimaryCallsign)) {
-      await _leave(kXprsPrimaryCallsign, wires);
+    if (first.type == 'identity' || first.type == 'mailbox') {
+      for (final a in XprsCanonical.instance.archives) {
+        if (!isHere(a) && !mine.contains(a)) await _leave(a, wires);
+      }
     }
     // An address is its gateway's, which the packet names in `relay:`.
     final to = _base(first['d'] ?? '');

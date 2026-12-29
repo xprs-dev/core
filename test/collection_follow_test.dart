@@ -2,6 +2,7 @@
 // history server what changed under a folder, gets news, fetches it when its
 // switch says so, asks again from the newest change it saw, and keeps its
 // follows across a restart.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -12,13 +13,15 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/profile/device_identity.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
+import 'package:xprs_core/src/services/collections/collection_ref.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart';
+import 'package:xprs_core/src/services/reticulum/rns_service.dart';
 import 'package:xprs_core/src/services/xprs/xprs_group_keys.dart';
 import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart' show xprsIdentifier;
-import 'package:xprs_core/src/services/xprs/xprs_sig.dart' show xprsVerify, XprsSigState;
+import 'package:xprs_core/src/services/xprs/xprs_sig.dart' show xprsSign, xprsVerify, XprsSigState;
 import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsParseTs, xprsNowTs;
 import 'package:zx/zx.dart' show nsecEncode, ZxArchive, ZxSource;
 
@@ -38,6 +41,22 @@ void main() {
     XprsGroupKeys.instance.close();
     DeviceIdentity.instance.resetForTest();
     dir.deleteSync(recursive: true);
+  });
+
+  test('a follow from before following was hosting gets its copy of the list', () async {
+    final follows = XprsCollectionFollows.instance;
+    await follows.start(path: '${dir.path}/follows.json');
+    follows.catalogPath = null;
+    final old = await follows.follow('X6OLDY', '');
+    final part = await follows.follow('X6PART', '', prefix: 'Talks/');
+    expect(old.keepPath, isNull);
+    follows.catalogPath = (id) => '${dir.path}/$id.zx';
+    await follows.giveLists();
+    expect(old.keepPath, '${dir.path}/X6OLDY.zx');
+    expect(part.keepPath, isNull, reason: 'one folder of it is no copy');
+    follows.catalogPath = null;
+    await follows.unfollow(old.key);
+    await follows.unfollow(part.key);
   });
 
   test('follow a folder: news, fetched by the switch, asked again from the newest',
@@ -120,9 +139,8 @@ void main() {
     final send = fol.sendOverride!;
     // The first archiver is a board that cannot answer for an X6: a bare
     // 404. The second names the holder.
-    // The archiver names two holders, best first; the first is gone (it
-    // never answers), so the follow asks the next one when its deadline
-    // passes.
+    // The archiver names two holders; the first is gone (it never answers),
+    // the second one's answer makes it the holder.
     fol.archivers = () => ['X3BORD', 'X3ARCH'];
     fol.answerWithin = const Duration(milliseconds: 300);
     final toGone = <String>[];
@@ -141,10 +159,8 @@ void main() {
     await settle(() => fw.holder.isNotEmpty);
     expect(toArchiver, hasLength(2), reason: 'both archivers asked at once');
     expect(toArchiver.every((w) => w.contains('only:$id')), isTrue);
-    expect(fw.holder, 'X3GONE', reason: 'the first named is asked first');
-    expect(fw.alt, [holder]);
     await settle(() => fw.holder == holder);
-    expect(toGone, hasLength(1), reason: 'asked once, then the next holder');
+    expect(toGone, hasLength(1), reason: 'both named holders are asked at once');
     expect(fw.alt, ['X3GONE'], reason: 'kept, behind the one that answered');
     await settle(() => fetched.isNotEmpty);
     expect([for (final n in fw.news) n.path], ['Talks/a.mp4']);
@@ -238,6 +254,16 @@ void main() {
     expect(await fol.keepNow(k.key), isFalse);
     expect(File(copy).existsSync() && File(copy).lengthSync() > 0, isFalse);
     k.admin = adminHex;
+    // A station that answers with nothing has no list: the next is read, and
+    // alone it is no success.
+    final real = fol.rangeOverride!;
+    var none = true;
+    fol.rangeOverride = (h, ref, off, len) async =>
+        h == 'X3HOLD' || none ? (Uint8List(0), 0) : await real(h, ref, off, len);
+    expect(await fol.keepNow(k.key), isFalse);
+    none = false;
+    expect(await fol.keepNow(k.key, also: ['X3NEXT']), isTrue);
+    fol.rangeOverride = real;
     expect(await fol.keepNow(k.key), isTrue);
     expect(File(copy).readAsBytesSync(), File(p).readAsBytesSync());
 
@@ -262,6 +288,78 @@ void main() {
     expect(File(copy).lengthSync(), len);
     expect(k.check, 'broken');
     expect(File('$copy.tail').existsSync(), isFalse);
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('the list of a torrent is read by its key: no question is sent to '
+      'the holder, and nobody has to answer one', () async {
+    XprsGroupKeys.instance.init('${dir.path}/groups.zx');
+    final g = XprsGroupKeys.instance.create(nick: 'Films', prefix: 'X6')!;
+    final id = g.callsign;
+    final admin = XprsGroupKeys.instance.nsecFor(id)!;
+    final keyHex = NostrCrypto.decodeNpub(XprsGroupKeys.instance.npubFor(id)!);
+    final p = '${dir.path}/films.zx';
+    File('${dir.path}/a.mp4').writeAsStringSync('a film');
+    final b = await XprsCollectionBook.create(p, name: 'Films', signKey: admin);
+    await b.add([('${dir.path}/a.mp4', 'Old/a.mp4')], signKey: admin);
+    await b.close();
+    final served = XprsServedCollection(p);
+    await served.start();
+    addTearDown(served.stop);
+    // The holder's side: its own file is named by the torrent's key.
+    final key = Uint8List.fromList(HEX.decode(keyHex));
+    expect((await served.pieceMaskAsync(key, 65536))!.size,
+        File(p).lengthSync());
+
+    final fol = XprsCollectionFollows.instance;
+    fol.self = () => 'X1FOLW';
+    fol.archivers = () => ['X3ARCH'];
+    fol.catalogPath = (id) => '${dir.path}/copy-$id.zx';
+    final got = <String>[];
+    fol.onCatalog = (f) => got.add(f.id);
+    final learned = <String>[], reached = <String>[];
+    fol.learnKey = (x6, from) async {
+      learned.add('$x6 $from');
+      XprsIngest.dispatchHeard(XprsPacket.parse(
+          await XprsServedCollection.historyAnswer(x6, '', null).then((l) =>
+              l!.firstWhere((p) => p.type == 'identity').encode()))!);
+    };
+    fol.reachHolder = (h, by) async => reached.add('$h $by');
+    fol.rangeOverride = (h, ref, off, len) async {
+      if (h != 'X3HOLD') return null; // the archive keeps no copy yet
+      final sha = Uint8List.fromList(base64Url.decode('${ref.split('.').first}='));
+      expect(sha, key);
+      final bytes = await served.readRangeAsync(sha, off, len);
+      return bytes == null ? null : (bytes, File(p).lengthSync());
+    };
+    final sent = <XprsPacket>[];
+    fol.sendOverride = (wire) async {
+      final q = XprsPacket.parse(wire)!;
+      sent.add(q);
+      if (q['d'] != 'X3ARCH') return; // the holder's answer never arrives
+      XprsIngest.dispatchResult(XprsPacket.of({
+        't': 'result', 'f': 'X3ARCH', 'd': 'X1FOLW', 'ts': xprsNowTs(),
+        'r': xprsIdentifier(q), 'code': '404', 'm': 'try X3HOLD',
+      }));
+    };
+    addTearDown(() => fol
+      ..catalogPath = null
+      ..onCatalog = null
+      ..learnKey = null
+      ..reachHolder = null
+      ..rangeOverride = null);
+    await fol.start(path: '${dir.path}/follows.json');
+    final f = await fol.follow(id, '');
+    for (var i = 0; i < 100 && got.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(got, isNotEmpty);
+    expect(learned.first, '$id X3ARCH');
+    expect(reached, contains('X3HOLD X3ARCH'));
+    expect(f.name, 'Films');
+    expect(f.check, 'ok');
+    final copy = await XprsCollectionBook.open(f.keepPath!);
+    expect([for (final e in await copy.filesUnder('')) e.path], ['Old/a.mp4']);
+    await copy.close();
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('a private collection is followed through its door alone: never asked '
@@ -344,6 +442,184 @@ void main() {
     expect(open.private, isFalse);
     expect(open.unsure, isFalse);
     expect(aired.single, contains('only:X6OPEN'));
+
+    // Or it is private, and the owner has yet to say yes: a message to this
+    // person is reason to knock again, and then it opens.
+    expect(open.check, 'closed');
+    await fol.unfollow(open.key);
+    await fol.unfollow(f.key);
+    final late = await fol.follow(id, 'X1OWNR', unsure: true);
+    await settle(() => late.check == 'closed');
+    expect(late.private, isFalse);
+    letIn = true;
+    final before = asked.length;
+    XprsIngest.heardListeners.toList().forEach((l) => l(XprsPacket.of(
+        {'t': 'message', 'f': 'X1OWNR', 'd': 'X5CLUB', 'ts': xprsNowTs(), 'm': 'hi'})));
+    expect(asked, hasLength(before), reason: 'a group talking is no answer');
+    late.askedMs -= 5000;
+    XprsIngest.heardListeners.toList().forEach((l) => l(XprsPacket.of(
+        {'t': 'message', 'f': 'X1OWNR', 'd': 'X1FOLW', 'ts': xprsNowTs(), 'x': 'sealed'})));
+    await settle(() => late.check == 'ok');
+    expect((late.private, late.check, late.name), (true, 'ok', 'Diary'));
     fol.doorHistoryOverride = null;
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a private one whose holder is not known: found, and only its door is asked, '
+      'one holder after another', () async {
+    final fol = XprsCollectionFollows.instance;
+    final was = (fol.self, fol.archivers, fol.reachable, fol.reachHolder);
+    final aired = <XprsPacket>[], doors = <String>[];
+    addTearDown(() {
+      fol
+        ..sendOverride = null
+        ..doorHistoryOverride = null
+        ..self = was.$1
+        ..archivers = was.$2
+        ..reachable = was.$3
+        ..reachHolder = was.$4;
+    });
+    fol
+      ..self = (() => 'X1FOLW')
+      ..archivers = (() => ['X3ARCH'])
+      ..reachable = ((_) => true)
+      ..reachHolder = ((_, _) async {})
+      ..doorHistoryOverride = ((h, x6, since) async {
+        doors.add(h);
+        return h == 'X3AWAY'
+            ? null
+            : [XprsPacket.of({'t': 'file', 'f': x6, 'ts': xprsNowTs(), 'file': '${'A' * 43}.zx'})];
+      })
+      ..sendOverride = ((wire) async {
+        final q = XprsPacket.parse(wire)!;
+        aired.add(q);
+        // The archive names who holds it; an open question to one of those
+        // would be answered with somebody else to try.
+        XprsIngest.dispatchResult(XprsPacket.of({
+          't': 'result', 'f': q['d'], 'd': 'X1FOLW', 'ts': q['ts'],
+          'r': xprsIdentifier(q), 'code': '404',
+          'm': q['d'] == 'X3ARCH' ? 'try X3AWAY,X3HOLD' : 'try X3ARCH',
+        }));
+      });
+    await fol.start(path: '${dir.path}/follows.json');
+    final f = await fol.follow('X6DEAR', '', private: true);
+    for (var i = 0; i < 60 && !doors.contains('X3HOLD'); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(f.private, isTrue);
+    expect(doors, containsAllInOrder(['X3AWAY', 'X3HOLD']));
+    expect(f.holder, 'X3HOLD');
+    expect({for (final q in aired) q['d']}, {'X3ARCH'}, reason: 'no holder asked in the open');
+  });
+
+  test('where is it: asked again the moment the archive can be reached', () async {
+    final fol = XprsCollectionFollows.instance;
+    final path = Completer<bool>();
+    final aired = <String>[];
+    var there = false;
+    final was = (fol.self, fol.archivers, fol.reachable, fol.untilReachable);
+    addTearDown(() {
+      fol
+        ..sendOverride = null
+        ..self = was.$1
+        ..archivers = was.$2
+        ..reachable = was.$3
+        ..untilReachable = was.$4;
+    });
+    fol
+      ..self = (() => 'X1FOLW')
+      ..archivers = (() => ['X3ARCH'])
+      ..reachable = ((_) => there)
+      ..untilReachable = ((_) => path.future)
+      ..sendOverride = (wire) async => aired.add(wire);
+    await fol.start(path: '${dir.path}/follows.json');
+    await fol.follow('X6WHER', '');
+    await pumpEventQueue();
+    expect(aired, hasLength(1));
+    there = true;
+    path.complete(true);
+    await pumpEventQueue();
+    expect(aired, hasLength(2));
+    expect(aired.last, contains('only:X6WHER'));
+    await pumpEventQueue();
+    expect(aired, hasLength(2), reason: 'reached: not a third time');
+  });
+
+  test('a key heard before is used at once, nobody is asked first', () async {
+    final hex = HEX.encode(XprsCrypto.publicKeyXOnly(BigInt.from(77777)));
+    final id = collectionCallsignOf(hex);
+    RnsService.instance.recordCallsignPubkey(id, hex);
+    final fol = XprsCollectionFollows.instance;
+    final was = (fol.self, fol.archivers);
+    final read = <String>[];
+    fol
+      ..self = (() => 'X1FOLW')
+      ..archivers = (() => ['X3ARCH'])
+      ..catalogPath = ((id) => '${dir.path}/copy-$id.zx')
+      ..learnKey = ((x6, from) => Completer<void>().future) // never answers
+      ..reachHolder = ((h, by) async {})
+      ..sendOverride = ((_) async {})
+      ..rangeOverride = (h, ref, off, len) async {
+        read.add('$h $ref');
+        return null;
+      };
+    addTearDown(() => fol
+      ..self = was.$1
+      ..archivers = was.$2
+      ..catalogPath = null
+      ..learnKey = null
+      ..reachHolder = null
+      ..sendOverride = null
+      ..rangeOverride = null);
+    await fol.start(path: '${dir.path}/follows.json');
+    await fol.follow(id, 'X3HOLD');
+    for (var i = 0; i < 40 && read.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(read.first, startsWith('X3HOLD '));
+  });
+
+  test('two keys with one short name: a link with the key is never led astray, '
+      'the short name says that it is in doubt', () async {
+    // Made by trying keys, as somebody who wants to imitate would: here with
+    // names of two characters, a thousand tries, not a million.
+    String hexOf(BigInt d) => HEX.encode(XprsCrypto.publicKeyXOnly(d));
+    final mine = BigInt.from(4242);
+    final x6 = torrentX6Of(hexOf(mine));
+    XprsPacket says(BigInt d, String nick) => xprsSign(
+        XprsPacket.parse('t:identity f:$x6 ts:${xprsNowTs()} '
+            'k:${NostrCrypto.encodeNpub(hexOf(d))} nick:$nick')!,
+        d);
+    final fol = XprsCollectionFollows.instance;
+    final was = (fol.self, fol.archivers);
+    fol
+      ..self = (() => 'X1FOLW')
+      ..archivers = (() => const [])
+      ..learnKey = ((x6, from) async {})
+      ..reachHolder = ((h, by) async {})
+      ..sendOverride = ((_) async {});
+    addTearDown(() => fol
+      ..self = was.$1
+      ..archivers = was.$2
+      ..learnKey = null
+      ..reachHolder = null
+      ..sendOverride = null);
+    await fol.start(path: '${dir.path}/follows.json');
+
+    await expectLater(fol.follow(x6, '', key: hexOf(BigInt.from(5))),
+        throwsArgumentError, reason: 'not of this key at all');
+    final f = await fol.follow(x6, '', key: hexOf(mine));
+    expect((f.admin, f.pinned), (hexOf(mine), true));
+    // An identity of a key the name does not come from changes nothing.
+    XprsIngest.dispatchHeard(says(BigInt.from(5), 'Fake'));
+    expect((f.admin, f.disputed, f.name), (hexOf(mine), false, ''));
+    XprsIngest.dispatchHeard(says(mine, 'Films'));
+    expect(f.name, 'Films');
+    f.rival = hexOf(BigInt.from(5));
+    expect(f.disputed, isFalse, reason: 'the link named the key');
+    f.pinned = false;
+    expect(f.disputed, isTrue, reason: 'by the short name nobody can know');
+    // Kept over a restart.
+    final again = CollectionFollow.fromJson(jsonDecode(jsonEncode(f.toJson())))!;
+    expect((again.rival, again.disputed), (f.rival, true));
+  });
 }

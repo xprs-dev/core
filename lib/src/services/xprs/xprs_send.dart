@@ -222,7 +222,8 @@ class XprsSend {
       String editOf = '',
       String replyTo = '',
       bool holdForKey = false,
-      bool joinRequest = false}) {
+      bool joinRequest = false,
+      String tag = ''}) {
     final dest = xprsDestOf(to);
     // Not simply the active callsign: a conversation keeps the callsign it
     // began under (XprsSelf), so somebody who wrote to EA/CT1ABC is answered
@@ -236,6 +237,7 @@ class XprsSend {
     if (self.isEmpty ||
         dest.isEmpty ||
         text.isEmpty ||
+        !tagOk(tag) ||
         (original.isNotEmpty && !_isId(original)) ||
         (parent.isNotEmpty && !_isId(parent))) {
       refused++;
@@ -244,7 +246,7 @@ class XprsSend {
 
     var head = _packet({
       't': 'message', 'f': self, 'd': dest, 'ts': _now(),
-      'edit': original, 'r': parent,
+      'edit': original, 'r': parent, 'tag': tag,
     });
     if (head == null) {
       refused++;
@@ -361,7 +363,7 @@ class XprsSend {
             _as == null &&
             original.isEmpty) {
           refused--;
-          final held = XprsKeyWait.instance.hold(dest, text, replyTo: parent);
+          final held = XprsKeyWait.instance.hold(dest, text, replyTo: parent, tag: tag);
           return XprsSendOutcome(form: 'h', id: held, parts: 0);
         }
         return XprsSendOutcome(form: '', id: '', parts: 0, refusal: gb.refusal);
@@ -456,7 +458,7 @@ class XprsSend {
           // Not a refusal after all: it waits, and the wait looks for the key
           // (the station's own q:identity and the archivers, XprsKeyWait).
           refused--;
-          final held = XprsKeyWait.instance.hold(dest, text, replyTo: parent);
+          final held = XprsKeyWait.instance.hold(dest, text, replyTo: parent, tag: tag);
           return XprsSendOutcome(form: 'h', id: held, parts: 0);
         }
         // Section 8 / 29.1: ask for the key rather than wait for the next
@@ -600,9 +602,9 @@ class XprsSend {
   ///
   /// No custody copy and no outbox row; see [airBroadcast] for why.
   XprsSendOutcome broadcast(String text,
-      {String scope = 'local', String replyTo = ''}) {
+      {String scope = 'local', String replyTo = '', String tag = ''}) {
     final self = _selfFor('');
-    if (self.isEmpty || text.trim().isEmpty) {
+    if (self.isEmpty || text.trim().isEmpty || !tagOk(tag)) {
       refused++;
       return XprsSendOutcome.malformed;
     }
@@ -634,6 +636,7 @@ class XprsSend {
       'size': lift.found ? lift.size?.toString() : null,
       'scope': word,
       'r': replyTo.trim().toLowerCase(),
+      'tag': tag,
     });
     if (h == null) {
       refused++;
@@ -708,6 +711,7 @@ class XprsSend {
     bool holdForKey = false,
     bool joinRequest = false,
     String kind = '',
+    String tag = '',
     XprsAuthor? as,
   }) {
     _as = as;
@@ -715,7 +719,8 @@ class XprsSend {
       return _post(
           to: to, scope: scope, text: text, replyTo: replyTo, react: react,
           editOf: editOf, withdraw: withdraw, private: private,
-          holdForKey: holdForKey, joinRequest: joinRequest, kind: kind);
+          holdForKey: holdForKey, joinRequest: joinRequest, kind: kind,
+          tag: tag.trim());
     } finally {
       _as = null;
     }
@@ -733,6 +738,7 @@ class XprsSend {
     required bool holdForKey,
     required bool joinRequest,
     required String kind,
+    required String tag,
   }) {
     if (kind == 'status' && react.isEmpty) {
       return _status(text, replyTo, editOf, withdraw);
@@ -809,24 +815,25 @@ class XprsSend {
           refused++;
           return XprsSendOutcome.malformed;
         }
-        return _plain('message', dest, reach, {'edit': original}, text);
+        return _plain('message', dest, reach, {'edit': original, 'tag': tag}, text);
       }
       if (dest.isEmpty) {
         return broadcast(text,
-            scope: reach.isEmpty ? 'local' : reach, replyTo: parent);
+            scope: reach.isEmpty ? 'local' : reach, replyTo: parent, tag: tag);
       }
       if (parent.isNotEmpty && !_isId(parent)) {
         refused++;
         return XprsSendOutcome.malformed;
       }
-      return _plain('message', dest, '', {'r': parent}, text);
+      return _plain('message', dest, '', {'r': parent, 'tag': tag}, text);
     }
     return message(dest, text,
         private: private,
         editOf: original,
         replyTo: xprsIsEmailDest(dest) ? replyTo : parent,
         holdForKey: holdForKey,
-        joinRequest: joinRequest);
+        joinRequest: joinRequest,
+        tag: tag);
   }
 
   /// A status (XPRS.md 16): published to anyone in range, a reply (`r:`),
@@ -885,7 +892,9 @@ class XprsSend {
   XprsSendOutcome _plain(String type, String dest, String reach,
       Map<String, String?> extra, String text) {
     final self = _selfFor(dest);
-    if (self.isEmpty || (dest.isEmpty && !scopeOk(reach))) {
+    if (self.isEmpty ||
+        (dest.isEmpty && !scopeOk(reach)) ||
+        !tagOk(extra['tag'] ?? '')) {
       refused++;
       return XprsSendOutcome.malformed;
     }
@@ -927,6 +936,12 @@ class XprsSend {
     sent++;
     return XprsSendOutcome(form: 'm', id: id, parts: built.packets.length);
   }
+
+  /// The labels of `tag:` (XPRS.md 4.5): lower-case letters, digits and `-`,
+  /// several with commas between them; '' for none. Whoever says something
+  /// chooses them, and a wapp knows its own by them (`game,dragon`).
+  static bool tagOk(String s) => s.isEmpty || _labels.hasMatch(s);
+  static final RegExp _labels = RegExp(r'^[a-z0-9-]+(,[a-z0-9-]+)*$');
 
   /// `local`, `regional`, `global`, or a comma list of ISO 3166-1 alpha-2
   /// codes (XPRS.md 9.11).

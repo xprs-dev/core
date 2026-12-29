@@ -31,6 +31,8 @@ import '../people/xprs_person_copies.dart';
 import '../people/xprs_people.dart';
 import '../web_chat_api.dart';
 import '../bridges/xprs_bridges.dart';
+import '../collections/torrent_directory.dart';
+import '../collections/torrent_search_io.dart';
 import '../linkcards/xprs_link_cards_io.dart';
 import '../xprs/xprs_bots.dart';
 import '../web_chat_rns.dart';
@@ -242,6 +244,15 @@ WebChatApi stationWebChatApi({
       // Link cards for the web chat page, made here as the phone's Link
       // cards wapp makes them (one maker, xprs_link_cards_io.dart).
       ..linkCard = xprsLinkCardJson
+      ..torrentSearch = torrentSearchReply
+      ..copies = ((who, query, body) async => StationHost.copies?.call(who, query, body))
+      ..torrentHeld = ((x6) => StationHost.torrentHeld?.call(x6))
+      ..archiveCards = (() => XprsHistoryServer.instance.archiveCards())
+      ..torrentArchives =
+          ((not) => TorrentDirectory.instance.reply(not: not, rank: torrentKeeperRank))
+      // The wapps this station runs as text, played by a visitor from their
+      // own device (StationText); a host without such wapps answers 404.
+      ..textScreen = ((call, q) => XprsTerminal.instance.text.ask(call, q))
       // A station that shares no world map reads one through a visit to an
       // archiver that does (WebChatApi.borrowMaps).
       ..mapSources = (() {
@@ -508,6 +519,31 @@ class StationHost {
     return ok;
   }
 
+  /// Compares copies with another archive of the same people
+  /// (XprsTriplicate, set when it starts).
+  static Future<Map<String, dynamic>?> Function(
+      String who, Map<String, String> query, Map<String, dynamic>? body)? copies;
+
+  /// What this device has of torrent [x6] (XprsCollectionShelf, once it runs). A
+  /// seam and not an import: this file is in the web build, and the shelf is not.
+  static Map<String, dynamic>? Function(String x6)? torrentHeld;
+
+  /// This station announces itself as an archive for everybody.
+  static bool Function() isArchive =
+      () => PreferencesService.instanceSync?.xprsPublicArchiver ?? false;
+
+  /// A question to the archive (what it keeps, a file, a key session, a
+  /// packet left with it), not to the page or the rooms of its owner.
+  ///
+  /// The switch of the page used to close this too: a phone announced
+  /// `serve:archive`, other archives came to it, and were told "not here"
+  /// (three of the twelve asked on 2026-12-29). Who announces an archive
+  /// answers as one.
+  static bool asksArchive(Object? data) {
+    final p = data is Map ? '${data['p'] ?? ''}' : '';
+    return p.startsWith('/api/xprs/') || p == '/api/session' || p == '/api/services';
+  }
+
   /// Answer visitors over Reticulum links, or stop. Needs [api].
   ///
   /// [claim]: the owner of this device becomes the administrator first (a
@@ -537,7 +573,7 @@ class StationHost {
       final rns = RnsService.instance;
       rns.serveRequests(kXprsApiRequestPath, (data, link) async {
         final a = _api;
-        if (!serving || a == null) {
+        if (a == null || !(serving || (isArchive() && asksArchive(data)))) {
           refused++;
           return {'s': 404, 't': 'application/json', 'b': utf8.encode('{"ok":false,"error":"not here"}')};
         }
@@ -546,7 +582,7 @@ class StationHost {
       });
       rns.serveRequests(kXprsProveRequestPath, (data, link) async {
         final a = _api;
-        if (!serving || a == null) return null;
+        if (a == null || !(serving || isArchive())) return null;
         return webChatLinkProof(a, data, link.linkId);
       });
     }

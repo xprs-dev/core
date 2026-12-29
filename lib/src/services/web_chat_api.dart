@@ -71,6 +71,7 @@ import 'xprs/xprs_folder.dart' show xprsFileRefOf, xprsFileShaOf;
 import 'xprs/xprs_group_mirror.dart';
 import 'xprs/xprs_groups.dart';
 import 'xprs/xprs_copies.dart';
+import 'xprs/xprs_hosting.dart';
 import 'xprs/xprs_id.dart';
 import 'names/names_keeper.dart';
 import 'xprs/xprs_history_server.dart' show XprsHistoryServer;
@@ -409,6 +410,36 @@ class WebChatApi {
   /// page then sends a link with no card. See xprsLinkCardJson.
   Future<Map<String, dynamic>> Function(String url)? linkCard;
 
+  /// Torrents and files by words, from the lists this archive indexes
+  /// (`GET /api/xprs/torrents?q=&n=`). Null, or answering null, where nothing
+  /// is indexed.
+  Future<Map<String, dynamic>?> Function(String q, int n)? torrentSearch;
+
+  /// The signed packets that say who the other archives are and how to reach
+  /// them (`GET /api/xprs/archives`).
+  List<String> Function()? archiveCards;
+
+  /// Two archives of the same people compare their copies and exchange what one
+  /// of them lacks (XPRS.md 12.9.9, `/api/xprs/copies`): [who] proved the key
+  /// of an archive. Null refuses. See XprsTriplicate.
+  Future<Map<String, dynamic>?> Function(
+      String who, Map<String, String> query, Map<String, dynamic>? body)? copies;
+
+  /// What this device has of torrent [x6], for whoever follows it and picks
+  /// what is rare (`GET /api/xprs/torrents?holds=`); null: nothing to say.
+  Map<String, dynamic>? Function(String x6)? torrentHeld;
+
+  /// Which archives answer for the torrents this one knows of, without those in
+  /// `not` (`GET /api/xprs/torrents?archives=1&not=`). Null where no archive is.
+  Map<String, dynamic> Function(Set<String> not)? torrentArchives;
+
+  /// The text screen of a wapp this station runs, for a visitor who proved
+  /// their key (`POST /api/text`, body `{session, wapp, id?, lock?, cols?,
+  /// rows?, in?, wait?}`): what they typed goes in, what the shell wrote
+  /// comes back as `{ok, id, out, ended}` (StationText). Null on a host
+  /// that runs no wapps as text.
+  Future<(int, Map<String, dynamic>)> Function(String call, Map<String, dynamic> ask)? textScreen;
+
   /// Cards asked per session in the current minute: a visitor may not turn
   /// this station into a fetcher of anything at any rate.
   final Map<String, ({int minute, int n})> _cardsAsked = {};
@@ -710,6 +741,91 @@ class WebChatApi {
       final r = groupRank!(by);
       return WebChatReply(200, {'ok': true, 'by': by, 'sources': r.sources, 'rows': r.rows});
     }
+    // The archives this one knows, each with what it takes to call it
+    // (XPRS.md 13.0.5).
+    if (method == 'GET' && path == '/api/xprs/archives' && archiveCards != null) {
+      return WebChatReply(200, {'ok': true, 'wires': archiveCards!()});
+    }
+    // The devices that follow a callsign and host it (XPRS.md 12.9.2), beside
+    // the archives it named.
+    if (method == 'GET' && path == '/api/xprs/hosts') {
+      final c = (query['call'] ?? '').trim().toUpperCase();
+      if (!RegExp(r'^[A-Z0-9/]{2,16}$').hasMatch(c)) {
+        return const WebChatReply(400, {'ok': false, 'error': 'call: a callsign'});
+      }
+      return WebChatReply(200, {
+        'ok': true,
+        'call': c,
+        'archives': holdersOf?.call(c) ?? const <String>[],
+        'hosts': XprsHosting.instance.hostsOf(c, max: 32),
+      });
+    }
+    // Another archive says what it follows and gives (12.9.2).
+    if (method == 'POST' && path == '/api/xprs/hosts') {
+      Object? j;
+      try {
+        j = jsonDecode(body);
+      } catch (_) {
+        // answered below
+      }
+      final calls = j is Map ? j['calls'] : null;
+      if (calls is! List) {
+        return const WebChatReply(400, {'ok': false, 'error': 'calls: a list of callsigns'});
+      }
+      final who = sessionCall('${(j as Map)['session'] ?? ''}');
+      if (who == null) {
+        return const WebChatReply(403, {'ok': false, 'error': 'prove your key first'});
+      }
+      return WebChatReply(200, {
+        'ok': true,
+        'took': XprsHosting.instance.toldBy(who, [
+          for (final c in calls.take(XprsHosting.linesMax))
+            if (c is String && c.length <= 16) c
+        ]),
+      });
+    }
+    if (path == '/api/xprs/copies' && copies != null) {
+      Map<String, dynamic>? j;
+      if (method == 'POST') {
+        try {
+          j = (jsonDecode(body) as Map).cast<String, dynamic>();
+        } catch (_) {
+          return const WebChatReply(400, {'ok': false, 'error': 'JSON expected'});
+        }
+      }
+      final who = sessionCall('${j?['session'] ?? query['session'] ?? ''}');
+      if (who == null) {
+        return const WebChatReply(403, {'ok': false, 'error': 'prove your key first'});
+      }
+      final r = await copies!(who, query, j);
+      return r == null
+          ? const WebChatReply(403, {'ok': false, 'error': 'no person named both archives'})
+          : WebChatReply(200, r);
+    }
+    if (method == 'GET' && path == '/api/xprs/torrents' && query['holds'] != null) {
+      final c = query['holds']!.trim().toUpperCase();
+      final r = RegExp(r'^X6[A-Z0-9]{2,5}$').hasMatch(c) ? torrentHeld?.call(c) : null;
+      return r == null
+          ? const WebChatReply(404, {'ok': false, 'error': 'not held here'})
+          : WebChatReply(200, r);
+    }
+    if (method == 'GET' && path == '/api/xprs/torrents' &&
+        query['archives'] == '1' && torrentArchives != null) {
+      return WebChatReply(200, torrentArchives!({
+        for (final c in (query['not'] ?? '').split(',').take(32))
+          if (c.trim().isNotEmpty) c.trim().toUpperCase()
+      }));
+    }
+    if (method == 'GET' && path == '/api/xprs/torrents' && torrentSearch != null) {
+      final q = (query['q'] ?? '').trim();
+      if (q.length < 2 || q.length > 100) {
+        return const WebChatReply(400, {'ok': false, 'error': 'q: 2 to 100 characters'});
+      }
+      final r = await torrentSearch!(q, int.tryParse(query['n'] ?? '') ?? 50);
+      return r == null
+          ? const WebChatReply(404, {'ok': false, 'error': 'nothing is indexed here'})
+          : WebChatReply(200, r);
+    }
     if (method == 'GET' && path == '/api/linkcard' && linkCard != null) {
       final token = query['session'];
       if (sessionCall(token) == null) {
@@ -723,6 +839,20 @@ class WebChatApi {
         return WebChatReply(429, {'ok': false, 'error': 'busy: too many cards asked'});
       }
       return WebChatReply(200, await linkCard!(query['url'] ?? ''));
+    }
+    if (method == 'POST' && path == '/api/text' && textScreen != null) {
+      Map<String, dynamic> j;
+      try {
+        j = (jsonDecode(body) as Map).cast<String, dynamic>();
+      } catch (_) {
+        return const WebChatReply(400, {'ok': false, 'error': 'JSON expected'});
+      }
+      final who = sessionCall('${j['session'] ?? query['session'] ?? ''}');
+      if (who == null) {
+        return const WebChatReply(403, {'ok': false, 'error': 'prove your key first'});
+      }
+      final (status, json) = await textScreen!(who, j);
+      return WebChatReply(status, json);
     }
     if (method == 'GET' && path == '/api/xprs/devices' && devices != null) {
       final rows = devices!();
@@ -1014,6 +1144,8 @@ class WebChatApi {
         'session': true,
         // And makes link cards for what they share (GET /api/linkcard).
         'linkcard': linkCard != null,
+        // And plays the wapps it runs as text for them (POST /api/text).
+        if (textScreen != null) 'text': true,
         // And tells them where their mail is kept and how much waits
         // (`holders`, `offer`, `mail` on `/api/session`), and takes their
         // signed `t:mailbox` and `t:receipt` through `/api/xprs/send`.
@@ -1024,6 +1156,8 @@ class WebChatApi {
         if (groups != null) 'moderation': true,
         // And ranks public groups (GET /api/xprs/groups, XPRS.md 12.9.7).
         if (groupRank != null) 'groups': true,
+        // And finds torrents by words (GET /api/xprs/torrents).
+        if (torrentSearch != null) 'torrents': true,
         if (app != null) 'app': app,
       },
     });
@@ -1329,24 +1463,30 @@ class WebChatApi {
   /// at /api/xprs/file/). 404 when it is not held here or is private (its
   /// members read it through its door, not the open API).
   /// A private one is read with a proven session (`session=`) by a member,
-  /// the part they were let into; `invite=` (the secret of an invitation
-  /// link) lets the session's callsign in first. Anybody else is answered as
-  /// if it were not here.
+  /// the part they were let into. Anybody else is answered as if it were not
+  /// here, and its owner sees that they asked.
   Future<WebChatReply> _torrentHistory(String x6, Map<String, String> q) async {
     final answer = XprsHistoryServer.instance.collectionHistory;
     var lines = answer == null ? null : await answer(x6, '', null);
     final who = sessionCall(q['session']);
     final member = XprsHistoryServer.instance.memberCollectionHistory;
     if (lines == null && who != null && member != null) {
-      lines = await member(x6, who, null, invite: (q['invite'] ?? '').trim());
+      lines = await member(x6, who, null);
     }
+    // Its catalog may be kept here as the index (12.9.2): a reader who asks
+    // for it (`kept=1`) sees what there is and who holds it, the holder away.
+    final kept = lines == null && q['kept'] == '1'
+        ? await XprsHistoryServer.instance.keptCollection?.call(x6)
+        : null;
+    lines ??= kept?.lines;
     if (lines == null) {
       return const WebChatReply(404, {'ok': false, 'error': 'that torrent is not here'});
     }
     // A described file's row also carries what it is (7.7.1): `about`, a
     // `t:file` with its title and description in `m:`; only on rows this
     // reader was given.
-    final about = await XprsHistoryServer.instance.collectionAbout?.call(x6) ?? const {};
+    final about = kept?.about ??
+        await XprsHistoryServer.instance.collectionAbout?.call(x6) ?? const {};
     final thumbed = await XprsHistoryServer.instance.collectionThumbed?.call(x6) ?? const <String>{};
     final rows = [
       for (final p in lines.take(torrentLinesMax))
@@ -1363,6 +1503,7 @@ class WebChatApi {
       'count': rows.length,
       'rows': rows,
       if (lines.length > torrentLinesMax) 'more': true,
+      if (kept != null) ...{'kept': true, 'holders': [...?holdersOf?.call(x6)]},
     });
   }
 
@@ -1428,6 +1569,14 @@ class WebChatApi {
           room: _room(q['room']),
           limit: limit,
         ));
+    // Whom the owner of this station follows privately is nobody else's to
+    // know (XPRS.md 16.2).
+    if (peer != 'self') {
+      rows = [
+        for (final r in rows)
+          if (!XprsHosting.instance.hides('${r['from'] ?? ''}')) r
+      ];
+    }
     if (shut.isNotEmpty) {
       rows = [
         for (final r in rows)
@@ -2758,7 +2907,7 @@ class WebChatApi {
       if (!call.startsWith('X5') || !_callRe.hasMatch(call) || !_keptKinds.contains(kind)) continue;
       // Founded by the station that hands it over, by the room's own word.
       if (id == null || _base(id['f'] ?? '') != call ||
-          !(id['hold'] ?? '').split(',').map(_base).contains(owner)) {
+          !xprsArchivesCsv(id).split(',').map(_base).contains(owner)) {
         continue;
       }
       final have = rooms[call];

@@ -34,7 +34,7 @@ import '../xprs/xprs_file_catalog.dart';
 import '../xprs/xprs_file_index.dart';
 import '../xprs/xprs_files.dart' show XprsFileServer;
 import '../xprs/xprs_packet.dart';
-import '../xprs/xprs_primary.dart' show kXprsPrimaryCallsign;
+import '../xprs/xprs_primary.dart' show xprsPrimaryCallsign;
 import 'login_file.dart';
 import 'terminal_keys.dart';
 import 'terminal_passwords.dart';
@@ -75,7 +75,7 @@ class TerminalLogins {
   /// may be none: hub1, and the public archives it knows.
   final List<String> Function() places;
   static List<String> _places() => [
-        kXprsPrimaryCallsign,
+        xprsPrimaryCallsign,
         ...XprsCatchup.instance.namesArchives,
       ];
 

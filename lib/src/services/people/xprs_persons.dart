@@ -13,8 +13,8 @@
  * declared as well as from this one, and what they do goes to those archives
  * ([XprsPersonArchives], XprsPersonCopies).
  *
- * Their private words are opened in memory for them alone. Nothing of theirs
- * is written to disk here in the clear, and nothing enters the message topics of the wapps
+ * Their private words are filed here sealed, as everybody's, and opened in
+ * memory for them alone. Nothing of theirs is written to disk in the clear, and nothing enters the message topics of the wapps
  * of this device: mail for its owner would count as delivered when a stranger
  * is the only one listening.
  */
@@ -31,6 +31,7 @@ import '../bridges/email/xprs_email_reader.dart';
 import '../bridges/email/xprs_email_sender.dart';
 import '../linkcards/xprs_card_line.dart';
 import '../log_service.dart';
+import '../mesh/mesh_service.dart';
 import '../preferences_service.dart';
 import '../receive/wapp_delivery.dart';
 import '../station/station_api.dart';
@@ -51,17 +52,42 @@ import '../xprs/xprs_send.dart';
 import '../xprs/xprs_sig.dart';
 import '../xprs/xprs_vocab.dart';
 import '../xprs/xprs_wapp_answers.dart';
+import 'xprs_notices.dart';
 import 'xprs_person_archives.dart';
 
 class XprsPerson {
-  XprsPerson(this.call, this.key,
+  XprsPerson(this.call, BigInt key,
       {this.api, this.onNotice, int Function()? nowMs, XprsPersonArchives? archives})
       : _archives = archives,
+        _key = key,
+        kvLock = null,
         pubHex = NostrCrypto.derivePublicKey(key.toRadixString(16).padLeft(64, '0')),
         _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
+  /// Somebody who visits this station from a device of their own (the
+  /// station API, a session proven with their key): the key stays there.
+  /// They read what a visitor reads and use what a wapp keeps for them
+  /// ([kvLock]); nothing is said or signed as them here ([hasKey]).
+  XprsPerson.visitor(this.call, this.pubHex,
+      {this.kvLock, this.api, this.onNotice, int Function()? nowMs})
+      : _key = null,
+        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+
   final String call;
-  final BigInt key;
+  final BigInt? _key;
+
+  /// Their private key, while they are logged in with it.
+  BigInt get key => _key ?? (throw StateError('$call is a visitor: their key is not here'));
+  bool get hasKey => _key != null;
+
+  /// What opens what their wapps keep here ([personKvLock]), given by a
+  /// visitor in place of the key it is made from; null: made from [key].
+  final Uint8List? kvLock;
+
+  /// A visitor's device, while it is there to say what they say here
+  /// (station_text.dart hands it over with the next answer). Null: nothing
+  /// is said for a visitor.
+  void Function(Map<String, dynamic> post)? onDevicePost;
   final String pubHex;
 
   /// The station door; tests give their own.
@@ -161,7 +187,7 @@ class XprsPerson {
         }
         if (n > 0 && first && !_gone) onArchive?.call(archive, n);
       }());
-    }, sinceMs: sinceMs);
+    }, sinceMs: sinceMs, talk: (l) => l.forEach(XprsNotices.instance.note));
     await Future.wait(work);
   }
 
@@ -177,11 +203,14 @@ class XprsPerson {
         sinceMs: _archivesAtMs - const Duration(minutes: 10).inMilliseconds));
   }
 
-  /// Names [archive] as where their words and their mail are kept (9.12): for
-  /// somebody whose identity was made here and has none yet.
+  /// Names [archive] as where their words and their mail are kept (9.12), and
+  /// two more it knows (12.8.3): for somebody whose identity was made here and
+  /// has none yet.
   Future<bool> keepAt(String archive) async {
+    final three = MeshService.instance.threeArchives();
+    final names = three.contains(archive.toUpperCase()) ? three : [archive, ...three.skip(1)];
     final p = xprsSign(
-        XprsPacket.of({'t': 'mailbox', 'f': call, 'ts': xprsNowTs(), 'hold': archive}),
+        XprsPacket.of({'t': 'mailbox', 'f': call, 'ts': xprsNowTs(), ...xprsArchiveFields(names.join(','))}),
         key);
     return p.fits && await _air([p.encode()]);
   }
@@ -384,6 +413,11 @@ class XprsPerson {
   /// beside this station and the archives they are for anyway.
   XprsSendOutcome post(Map<String, dynamic> j, {void Function(List<String> wires)? also}) {
     String f(String k) => (j[k] ?? '').toString();
+    if (!hasKey && onDevicePost == null) {
+      // A visitor signs on their own device; nothing is said for them here.
+      onNotice?.call('Writing to others works from your own device, or after a login with your key.');
+      return XprsSendOutcome.malformed;
+    }
     if (j['hide'] == true) {
       onNotice?.call('Hiding part of a message does not work in a terminal yet.');
       return XprsSendOutcome.malformed;
@@ -392,6 +426,14 @@ class XprsPerson {
     if (words && wait > 0) {
       onNotice?.call('You can send one message per minute. Please wait $wait seconds.');
       return XprsSendOutcome.malformed;
+    }
+    if (!hasKey) {
+      // Their key is on their device: it gets what was asked and says it
+      // there, composed and signed as everything they say is (XprsSend.post).
+      // Here it is on its way, as a message held for a key is.
+      onDevicePost!(j);
+      if (words) noteSaid();
+      return const XprsSendOutcome(form: 'h', id: '', parts: 1);
     }
     final want = (j['want'] as num?)?.toInt() ?? 0;
     final r = XprsSend.instance.post(
@@ -405,6 +447,7 @@ class XprsPerson {
         private: (want & 1) != 0,
         joinRequest: (want & 4) != 0,
         kind: f('kind').trim().toLowerCase(),
+        tag: f('tag'),
         as: XprsAuthor(
             call: call,
             key: key,
@@ -556,6 +599,8 @@ class XprsPerson {
     final from = name(p['f']);
     final to = name(p['d']);
     final mine = from == call;
+    // Sealed for them, or the notice of an e-mail: their own device opens it.
+    if (!hasKey && (p.has('x') || from.contains('@') || to.contains('@'))) return;
     // E-mail is sealed between the person and the gateway: the address at the
     // other end has no key (XPRS.md 9.11.5).
     final byMail = from.contains('@') || to.contains('@');
@@ -606,9 +651,11 @@ class XprsPerson {
         ..['inRange'] = true;
       // One about a message between two is wanted by a wapp opened later.
       if (to.isNotEmpty && !to.startsWith('X5') && !xprsIsOpenGroupName(to)) {
-        _hold('xprs.${whole.type}', xprsIdentifier(whole), row);
+        // Their own like, read back: Chat draws it where it was given. Heard now,
+        // it was drawn as they gave it.
+        _hold('xprs.${whole.type}', xprsIdentifier(whole), mine ? {...row, 'own': true} : row);
       }
-      _tell('xprs.${whole.type}', row);
+      _tell('xprs.${whole.type}', mine && replay ? {...row, 'own': true} : row);
       return;
     }
     if (mine && !replay) _raw(p);
@@ -638,6 +685,7 @@ class XprsPerson {
       'edit': p['edit'] ?? '',
       'remove': (p['remove'] ?? '') == 'message' ? (p['r'] ?? '') : '',
       'r': p.has('remove') ? '' : (p['r'] ?? ''),
+      'tag': whole['tag'] ?? p['tag'] ?? '',
       if (byMail) 'network': 'email',
       if (byMail) 'gateway': gateway,
       if (replay) 'history': true,
@@ -693,8 +741,29 @@ class XprsPerson {
   /// The packets a wapp in a terminal shows as they are heard.
   static const Set<String> _shown = {'message', 'reaction', 'status'};
 
-  /// How much of their mail is read back at login.
-  static const int mailRows = 60;
+  /// How much of their mail is opened at login, and of a conversation when they
+  /// go into it. The rest stays on disk.
+  static const int mailRows = 60, talkRows = 200;
+
+  /// The newest of what [other] and they said to each other, from the disk, for
+  /// the wapps that listen: what is shown already is not opened again.
+  Future<void> readWith(String other) async {
+    final a = XprsArchive.instance;
+    if (_gone || other.isEmpty || other.startsWith('#') || other.contains('@')) return;
+    await a.flushNow();
+    const types = ['message', 'reaction'];
+    final rows = [
+      ...a.query(types: types, from: other, to: [call], limit: talkRows),
+      ...a.query(types: types, from: call, to: [other], limit: talkRows),
+    ]..sort((x, y) => (x['ts'] as int).compareTo(y['ts'] as int));
+    for (final r in rows) {
+      if (_gone) return;
+      final p = XprsPacket.parse('${r['wire'] ?? ''}');
+      if (p == null || !_raw(p)) continue;
+      hear(p, bearer: '${r['bearer'] ?? ''}', replay: true);
+      await Future<void>(() {});
+    }
+  }
 
   Future<void>? _here;
 
@@ -726,12 +795,25 @@ class XprsPerson {
         }
       }();
 
+  /// When [row] was said, epoch ms: a message says it as a number, a like as its
+  /// packet does.
+  static int timeOf(Map<String, dynamic> row) => switch (row['ts']) {
+        final num n => n.toInt(),
+        final Object? t => xprsParseTs('${t ?? ''}') ?? 0,
+      };
+
+  /// Their mail as far as it was opened: (topic, row), theirs and to them.
+  Iterable<(String, Map<String, dynamic>)> get mail => _mail.values;
+
+  /// Done when what this station holds of it is opened.
+  Future<void> mailHere() => _readHere();
+
   /// What is known of their mail, for [who], a wapp just opened that listens
   /// ([listen]); what their archives add later comes as it arrives.
   Future<void> readMail({required Object who, bool Function()? while_}) async {
+    if (!hasKey) onNotice?.call('Private messages are sealed for you. Your own device opens them, in Chat.');
     await _readHere();
-    int ts(Map<String, dynamic> r) => (r['ts'] as num?)?.toInt() ?? 0;
-    final rows = _mail.values.toList()..sort((x, y) => ts(x.$2).compareTo(ts(y.$2)));
+    final rows = _mail.values.toList()..sort((x, y) => timeOf(x.$2).compareTo(timeOf(y.$2)));
     for (final (topic, row) in rows) {
       if (while_ != null && !while_()) return;
       final ear = _ears[who];
@@ -758,6 +840,7 @@ class XprsPersons {
   /// crypto worker first, once for everybody; handed over in a turn of its
   /// own, because the caller may be inside a wapp's host call.
   void offer(XprsPacket p, {required String bearer}) {
+    XprsNotices.instance.note(p);
     if (_here.isEmpty || !XprsPerson._shown.contains(p.type)) return;
     final key = p.has('sig')
         ? XprsArchive.instance.keyResolver

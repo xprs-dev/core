@@ -574,7 +574,7 @@ class XprsGroups {
         if (via.isNotEmpty && i.carriers.add(via)) _witnessChanged(g, id);
         return true;
       }
-      final i = _Ident(id, hex, ts, p['nick'], p.has('hold') ? xprsHoldOf(p) : null, p.has('file'));
+      final i = _Ident(id, hex, ts, p['nick'], xprsNamesArchives(p) ? xprsHoldOf(p) : null, p.has('file'));
       if (via.isNotEmpty) i.carriers.add(via);
       list.add(i);
       if (list.length > 16) list.removeAt(0);
@@ -1033,6 +1033,16 @@ class XprsGroups {
   /// shed. Checked here, a few hundred acts held the main isolate for
   /// seconds at every launch (17% of its first half minute on TANK2,
   /// 2026-12-13, performance.md 8.41).
+  /// The key a group's own identity names: it is signed with it (10.1).
+  static Uint8List? _ownKeyOf(XprsPacket p) {
+    try {
+      final hex = NostrCrypto.decodeNpub((p['k'] ?? '').trim());
+      return hex.length == 64 ? Uint8List.fromList(HEX.decode(hex)) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<int> hydrateSliced(List<String> wires, {int sliceMs = 10, int batch = 64}) async {
     var n = 0;
     final slice = Stopwatch()..start();
@@ -1041,9 +1051,18 @@ class XprsGroups {
         for (final w in wires.skip(i).take(batch))
           if (XprsPacket.parse(w) case final p?) p,
       ];
-      // The founding first: what the acts are judged against (10.1).
-      for (final p in all) {
-        if (p.type == 'identity' && offerIdentity(p)) n++;
+      // The founding first: what the acts are judged against (10.1). Its
+      // signature is checked on the crypto worker as those of the acts are: one
+      // for each group, on the thread that draws, was three seconds of every
+      // start on a phone with 28 groups (stall gate, 2026-12-29).
+      final said = [for (final p in all) if (p.type == 'identity') p];
+      await Future.wait([for (final p in said) xprsWarmVerdict(p, _ownKeyOf(p))]);
+      for (final p in said) {
+        if (offerIdentity(p)) n++;
+        if (slice.elapsedMilliseconds >= sliceMs) {
+          await Future<void>.delayed(Duration.zero);
+          slice.reset();
+        }
       }
       final acts = [for (final p in all) if (p.type == 'moderate') p];
       final resolve = keyResolver;

@@ -301,10 +301,18 @@ class TermShell {
 
   String get path => '/${cwd.join('/')}';
 
+  /// What the prompt calls the folder they are in, when its name in the path is
+  /// only a number (an e-mail: its title). `cd` and `pwd` go by the path.
+  String placeName = '';
+
+  String get _place => placeName.isEmpty || cwd.isEmpty
+      ? path
+      : '/${[...cwd.take(cwd.length - 1), placeName].join('/')}';
+
   String prompt() => talk != null
       ? '${paint(yellow, talk!.prompt)}${paint(cyan, '>')} '
       : '${paint(green, user.toLowerCase())}${paint(dim, '@${host.toLowerCase()}')}:'
-          '${paint(blue, path)}${paint(bold, '\$')} ';
+          '${paint(blue, _place)}${paint(bold, '\$')} ';
 
   void say(String s) => out(s.replaceAll('\n', '\r\n'));
 
@@ -712,10 +720,18 @@ class TermShell {
     String name(TermEntry e) => '${quote(e.name)}${e.dir ? '/' : ''}';
     int widest(Iterable<String> of) =>
         of.fold(0, (m, s) => s.runes.length > m ? s.runes.length : m);
-    final w = widest(entries.map(name)), t = widest(entries.map((e) => e.type));
+    // One long name must not push the rest of every line off the screen: it
+    // has a line of its own, and what it is stands under it.
+    final cap = width * 2 ~/ 5 < 20 ? 20 : width * 2 ~/ 5;
+    final w = widest(entries.map(name).where((n) => n.runes.length <= cap));
+    final t = widest(entries.map((e) => e.type));
     final dated = long && entries.any((e) => e.time != null);
     for (final e in entries) {
-      final n = name(e);
+      var n = name(e);
+      if (n.runes.length > cap && (t > 0 || e.info.isNotEmpty)) {
+        say('${paint(_style(e), n)}\n');
+        n = '';
+      }
       final lead = '${n.padRight(w)}${t == 0 ? '' : '  ${e.type.padRight(t)}'}'
           '${dated ? '  ${e.time == null ? ' ' * 16 : _when(e.time!)}' : ''}';
       final info = e.info.isEmpty && !e.dir && !e.runs && e.type.isNotEmpty ? '(empty)' : e.info;

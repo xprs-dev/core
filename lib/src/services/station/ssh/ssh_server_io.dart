@@ -9,6 +9,7 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 
+import '../../terminal/door_connection.dart';
 import '../../terminal/door_listener_io.dart';
 import 'ssh_connection.dart';
 
@@ -17,13 +18,18 @@ class SshServer {
   final DoorListener _listener;
 
   SshServer._(SshDoor door, SimpleKeyPair hostKey, this.hostPublic)
-      : _listener = DoorListener((send, hangUp, peer) => SshConnection(
-            peer: peer,
-            hostKey: hostKey,
-            hostPublic: hostPublic,
-            door: door,
-            send: send,
-            hangUp: hangUp));
+      : _listener = DoorListener(DoorSeats((send, hangUp, peer) =>
+            SshConnection(
+                peer: peer,
+                hostKey: hostKey,
+                hostPublic: hostPublic,
+                door: door,
+                send: send,
+                hangUp: hangUp)));
+
+  /// The seats of the door, for a client that comes another way than the port
+  /// (services/terminal/terminal_rns.dart).
+  DoorSeats get seats => _listener.seats;
 
   /// The host key from [keyFile] (a 32-byte Ed25519 seed, made on first use
   /// and readable by its owner only).

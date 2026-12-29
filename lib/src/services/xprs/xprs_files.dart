@@ -524,7 +524,7 @@ class XprsFileServer {
     final size = sizeOf(shaHex);
     if (size != null) {
       qHave++;
-      unawaited(XprsPublisher.instance.publishWire(XprsPacket.of({
+      unawaited(XprsPublisher.instance.publishAsk(XprsPacket.of({
         't': 'result',
         'f': selfBase,
         'd': from,
@@ -542,7 +542,7 @@ class XprsFileServer {
     // The size the index holds for it, whoever it names: a collection's
     // files are in the holder index, not among the loose holders.
     final known = holders.isEmpty && tries.isEmpty ? null : holderSize?.call(shaHex);
-    unawaited(XprsPublisher.instance.publishWire(XprsPacket.of({
+    unawaited(XprsPublisher.instance.publishAsk(XprsPacket.of({
       't': 'result',
       'f': selfBase,
       'd': from,
@@ -568,7 +568,7 @@ class XprsFileServer {
       'r': s.cmdId,
       'code': '200',
     }).encode();
-    unawaited(XprsPublisher.instance.publishWire(wire));
+    unawaited(XprsPublisher.instance.publishAsk(wire));
     LogService.instance.add('XPRS: cmd:file to ${s.to} complete (200)');
   }
 
@@ -808,7 +808,7 @@ class XprsFileFetch {
     _pending[id] = _Ask(h, sha, redirected: redirected);
     LogService.instance.add('XPRS: asking $h for ${sha.substring(0, 8)}'
         '${redirected ? ' (named by another holder)' : ''}');
-    unawaited(XprsPublisher.instance.publishWire(wire));
+    unawaited(XprsPublisher.instance.publishAsk(wire));
 
     // Race the internet middle. The XPRS bracket stays authoritative for
     // control, but the bytes take whichever lane delivers a verified copy
@@ -855,7 +855,7 @@ class XprsFileFetch {
       final reachable = XprsMonitor.instance.stations[h] != null;
       if (!XprsRetryLedger.instance.may(id, reachable: reachable)) return;
       XprsRetryLedger.instance.spend(id);
-      unawaited(XprsPublisher.instance.publishWire(wire));
+      unawaited(XprsPublisher.instance.publishAsk(wire));
     }));
     return true;
   }

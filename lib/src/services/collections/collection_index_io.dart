@@ -8,9 +8,14 @@
  * collection and keeps the collection's catalog (the archive, which for a
  * collection listed by reference holds names, sizes and hashes, never the
  * files) by fetching what it lacks from the holder, the way a keeper fetches
- * a tail. Each version it has not indexed yet adds its files to the index,
- * a version at a time. Nothing is served from that copy and nothing is
- * asked on a clock: the next announcement is the reason to look again.
+ * a tail. Only for a collection that names this archive (XPRS.md 10.11, since
+ * 2026-12-29): an X6 has three archives, as an X1 has, and they answer for its
+ * files. Of every other one the record alone is kept, the X6, its key, its
+ * archives and who holds it: an index of everything at every archive is work
+ * nobody asked for, and in practice it was one server that had it. Each version it has not indexed yet adds its files to the index,
+ * a version at a time. No file is served from that copy, only what there is
+ * and who holds it ([listing]), and nothing is asked on a clock: the next
+ * announcement is the reason to look again.
  *
  * Learns of change by: an announcement arriving (XprsFileIndex.offer, the
  * archive's funnel) and the copy growing (XprsCollectionFollows.changes).
@@ -19,21 +24,32 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, PieceMask;
+import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, NostrCrypto, PieceMask;
 
 import '../log_service.dart';
 import '../media/media_fetch.dart';
 import '../preferences_service.dart';
 import '../reticulum/rns_service.dart';
 import '../../profile/storage_paths.dart' show activeProfileRoot;
+import '../xprs/xprs_archive.dart';
+import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_file_index.dart';
 import '../xprs/xprs_files.dart' show xprsFileSha;
+import '../xprs/xprs_history_server.dart';
 import '../xprs/xprs_holder_index.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_presence.dart' show XprsKind, xprsKindOf;
-import '../xprs/xprs_vocab.dart' show xprsVia;
+import '../xprs/xprs_sig.dart';
+import '../xprs/xprs_vocab.dart' show xprsParseTs, xprsVia;
+import '../xprs/xprs_triplicate.dart';
+import 'collection_book_io.dart';
 import 'collection_follow_io.dart';
 import 'collection_pool_io.dart';
+import 'collection_served_io.dart' show XprsServedCollection, collectionCallsignOf;
+import 'torrent_picture.dart';
+import 'torrent_search_io.dart';
+import 'collection.dart';
+import '../../platform/off_thread.dart';
 
 class XprsCollectionIndexer implements AsyncRangedFileSource {
   XprsCollectionIndexer._();
@@ -48,6 +64,27 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
 
   /// Where the catalogs it indexes are kept.
   String? dir;
+
+  /// Does this station answer for torrent [x6]: does its own declaration name
+  /// this archive?
+  bool Function(String x6) answersFor = (x6) =>
+      XprsArchive.instance.ready && XprsArchive.instance.namesUs(x6);
+
+  /// And without its callsign, for an announcement of before 2026-12-29 that
+  /// does not carry it: has any torrent [holder] keeps named this archive?
+  bool Function(String holder) sharesWith = (holder) =>
+      XprsArchive.instance.ready &&
+      XprsArchive.instance.sharedWith(holder).any((c) => c.startsWith('X6'));
+
+  /// This station's own names: what it holds itself it always lists.
+  bool Function(String call) isSelf = (c) {
+    final b = c.split('-').first.toUpperCase(), a = XprsArchive.instance;
+    return b == a.archiverName.split('-').first.toUpperCase() ||
+        b == a.selfCallsign.split('-').first.toUpperCase();
+  };
+
+  /// Records of torrents whose archives are others.
+  int elsewhere = 0, forgotten = 0;
 
   StreamSubscription<CollectionFollow>? _sub;
   final Set<String> _indexing = {};
@@ -106,12 +143,31 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
         _prunedMs = DateTime.now().millisecondsSinceEpoch;
       }
     }
+    if (TorrentSearchIndex.instance == null) {
+      final s = TorrentSearchIndex('$base/torrent_words.zx');
+      if (await s.start()) TorrentSearchIndex.instance = s;
+    }
     XprsFileIndex.instance.onRecord = _record;
+    XprsArchive.instance.onNamed = _named;
+    torrentFileAt = (ref, shaHex) async {
+      final at = XprsCollectionFollows.instance.indexed.where((f) => f.id == ref).firstOrNull?.keepPath;
+      if (at == null) return (null, 0);
+      return CollectionBookPool.instance.use(at, (b) async {
+        final p = await b.pathOfSha(
+            [for (var i = 0; i < 64; i += 2) int.parse(shaHex.substring(i, i + 2), radix: 16)]);
+        return (p, p == null ? 0 : (await b.describe(p))?.file.size ?? 0);
+      });
+    };
+    XprsTriplicate.instance
+      ?..lists = _listsOf
+      ..longerList = _longer;
+    XprsHolderIndex.listOfKey = (key) => _byKey[key];
+    XprsHistoryServer.instance.keptCollection = listing;
     // The catalogs kept here are served by ref on the files lane, as their
     // holders serve them: index data (names, sizes, hashes), never files.
     RnsService.instance.addFileSource(this);
     _sub ??= XprsCollectionFollows.instance.changes.listen((f) {
-      if (f.indexOnly) unawaited(_index(f));
+      if (f.indexOnly) _run(_index(f));
     });
     // What was announced before a restart: its catalog brought up to date
     // (it may never have arrived), then indexed.
@@ -122,6 +178,17 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     }
   }
 
+  /// What is being read and indexed now: waited for when the index closes, so
+  /// that nothing writes into stores that are gone.
+  final Set<Future<void>> _work = {};
+  void _run(Future<void> work) {
+    late final Future<void> w;
+    w = work.catchError((Object e) {
+      LogService.instance.add('collections index: $e');
+    }).whenComplete(() => _work.remove(w));
+    _work.add(w);
+  }
+
   Future<void> stop() async {
     await _sub?.cancel();
     _sub = null;
@@ -130,7 +197,22 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     }
     _retry.clear();
     _tries.clear();
+    for (var k = 0; k < 4 && _work.isNotEmpty; k++) {
+      await Future.wait(_work.toList()).timeout(const Duration(seconds: 3), onTimeout: () => const []);
+    }
+    for (final t in _retry.values) {
+      t.cancel();
+    }
+    _retry.clear();
     if (XprsFileIndex.instance.onRecord == _record) XprsFileIndex.instance.onRecord = null;
+    if (XprsArchive.instance.onNamed == _named) XprsArchive.instance.onNamed = null;
+    if (XprsHistoryServer.instance.keptCollection == listing) {
+      XprsHistoryServer.instance.keptCollection = null;
+    }
+    _byX6.clear();
+    _byKey.clear();
+    XprsHolderIndex.listOfKey = null;
+    _listed.clear();
     RnsService.instance.removeFileSource(this);
   }
 
@@ -142,8 +224,8 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     final hex = _hex(fileHash);
     for (final f in XprsCollectionFollows.instance.indexed) {
       final p = f.keepPath;
-      final sha = xprsFileSha(f.id);
-      if (p != null && sha == hex) return p;
+      // By the hash of its first version, or by the torrent's key.
+      if (p != null && (f.admin == hex || xprsFileSha(f.id) == hex)) return p;
     }
     return null;
   }
@@ -186,6 +268,78 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     }
   }
 
+  // ── What a catalog kept here lists, for a reader ──────────────────────
+
+  /// The catalog of each collection indexed here, and whose key signs it (hex).
+  final Map<String, ({String ref, String key})> _byX6 = {};
+
+  /// And by the whole key: two torrents may have the same X6.
+  final Map<String, String> _byKey = {};
+
+  /// The answers given last, by catalog, for the version they were read from.
+  final Map<String, ({int generation, List<XprsPacket> lines, Map<String, XprsPacket> about})>
+      _listed = {};
+
+  /// A collection of more files than this is listed by its holder alone.
+  static const int listMax = 5000;
+
+  /// The files of public collection [x6] as its catalog here lists them
+  /// (XprsHistoryServer.keptCollection). Null when none is kept, when its key
+  /// is not the one [x6] is known by, and when the collection says it is
+  /// private now: its identity then names nothing (plan-collections §2e).
+  Future<({List<XprsPacket> lines, Map<String, XprsPacket> about})?> listing(String x6) async {
+    final c = x6.toUpperCase(), had = _byX6[c];
+    if (had == null || !enabled()) return null;
+    final key = XprsArchive.instance.keyResolver?.call(c);
+    if (key == null || _hex(key) != had.key) return null;
+    final who = _identityOf(c, key);
+    if (who == null || !who.has('nick')) return null;
+    final f = XprsCollectionFollows.instance.indexed.where((f) => f.id == had.ref).firstOrNull;
+    final path = f?.keepPath;
+    final known = XprsHolderIndex.instance?.collection(had.ref);
+    if (path == null || known == null || known.files > listMax || !await File(path).exists()) {
+      return null;
+    }
+    try {
+      return await CollectionBookPool.instance.use(path, (b) async {
+        await b.catchUp();
+        final was = _listed[had.ref];
+        if (was != null && was.generation == b.generation) {
+          return (lines: [who, ...was.lines], about: was.about);
+        }
+        final name = (await b.name()).name.trim().replaceAll(RegExp(r'\s+'), ' ');
+        final lines = [
+          XprsServedCollection.archiveLine(had.ref, name),
+          for (final e in await b.entries())
+            XprsServedCollection.lineOf(e.path, e.shaHex, e.size),
+        ];
+        final about = await XprsServedCollection.aboutIn(b);
+        _listed.remove(had.ref);
+        if (_listed.length >= 8) _listed.remove(_listed.keys.first);
+        _listed[had.ref] = (generation: b.generation, lines: lines, about: about);
+        return (lines: [who, ...lines], about: about);
+      });
+    } catch (e) {
+      LogService.instance.add('collections index: $c not listed: ${e.runtimeType}');
+      return null;
+    }
+  }
+
+  /// The newest thing [x6] signed about itself.
+  static XprsPacket? _identityOf(String x6, Uint8List key) {
+    XprsPacket? best;
+    var at = 0;
+    for (final r in XprsArchive.instance.query(from: x6, types: const ['identity'], limit: 20)) {
+      final p = XprsPacket.parse('${r['wire'] ?? ''}');
+      final ts = xprsParseTs(p?['ts']) ?? 0;
+      if (p == null || p.has('idtype') || ts <= at) continue;
+      if (xprsVerify(p, key) != XprsSigState.verified) continue;
+      best = p;
+      at = ts;
+    }
+    return best;
+  }
+
   int _prunedMs = 0;
 
   /// A verified holder record (XprsFileIndex.offer): the holder index notes
@@ -205,7 +359,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _prunedMs > const Duration(hours: 6).inMilliseconds) {
       _prunedMs = now;
-      unawaited(x.prune());
+      unawaited(_prune(x));
     }
   }
 
@@ -217,7 +371,11 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     final d = dir;
     final ref = (p['file'] ?? '').trim();
     final holder = (p['f'] ?? '').split('-').first.trim().toUpperCase();
-    if (x == null || d == null || !enabled() || ref.isEmpty || holder.isEmpty) return;
+    // An archive lists the torrents that name it. A device that is none for
+    // others lists its own all the same: it is asked for them when no archive
+    // of theirs is in reach.
+    if (x == null || d == null || ref.isEmpty || holder.isEmpty) return;
+    if (!enabled() && !isSelf(holder)) return;
     if (xprsFileSha(ref) == null) return;
     announced++;
     final hops = [
@@ -232,11 +390,16 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     final size = int.tryParse(p['size'] ?? '') ?? 0;
     final count = int.tryParse(p['count'] ?? '') ?? 0;
     final name = (p['m'] ?? '').split(':').first.trim();
-    unawaited(() async {
+    final x6 = torrentInTags(p['tag']);
+    _run(() async {
       final gen = await x.noteCollection(ref, holder,
           name: name, files: count, archiveBytes: size);
       if (gen < 0) {
         refused++;
+        return;
+      }
+      if (!isSelf(holder) && !(x6 == null ? sharesWith(holder) : answersFor(x6))) {
+        elsewhere++;
         return;
       }
       final path = '$d/${ref.replaceAll('.zx', '')}.zx';
@@ -249,6 +412,91 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
       if (f != null) return _index(f);
       await _keep(ref, holder, path);
     }());
+  }
+
+  /// The callsign of the torrent a record is about, which its holder says as a
+  /// tag beside `collection` (12.9.2): the record names the list by its hash,
+  /// and whose list that is decides which archives take it.
+  static String? torrentInTags(String? tag) {
+    for (final t in (tag ?? '').split(',')) {
+      final c = t.trim().toUpperCase();
+      if (_x6.hasMatch(c)) return c;
+    }
+    return null;
+  }
+
+  static final RegExp _x6 = RegExp(r'^X6[A-Z0-9]{2,5}$');
+
+  /// Is a declaration of torrent [x6] here, whomever it names?
+  bool Function(String x6) declared = (x6) => XprsArchive.instance.holdersFor(x6).isNotEmpty;
+
+  /// Ask where torrent [x6] keeps its things.
+  void Function(String x6) askWhere = (x6) =>
+      unawaited(XprsFetch.instance.requestMailbox(x6, reason: 'its list is kept here'));
+
+  final Set<String> _namedSoon = {};
+
+  /// Torrent [call] named this archive. Its declaration may arrive after the
+  /// announcement of its holder, or years after it was made (a new archive in
+  /// the place of one that is gone): what its holders announced is looked at
+  /// again. A moment later, because declarations are filed on a thread.
+  void _named(String call) {
+    final c = call.split('-').first.toUpperCase();
+    if (!_x6.hasMatch(c) || !enabled() || !_namedSoon.add(c)) return;
+    Timer(const Duration(seconds: 3), () {
+      _namedSoon.remove(c);
+      if (dir == null || !answersFor(c)) return;
+      // A list kept from before it was known whose it is.
+      for (final f in XprsCollectionFollows.instance.indexed) {
+        if (f.admin case final k? when collectionCallsignOf(k) == c) _run(_index(f));
+      }
+      for (final h in XprsArchive.instance.holdersFor(c).take(4)) {
+        for (final r in XprsArchive.instance.query(from: h, types: const ['file'], limit: 200)) {
+          final p = XprsPacket.parse('${r['wire'] ?? ''}');
+          if (p == null || torrentInTags(p['tag']) != c) continue;
+          offer(p);
+          break; // the newest says it all
+        }
+      }
+    });
+  }
+
+  /// How long the list of each of [x6s] is here: the archives of a torrent
+  /// compare them, and the shorter one goes and gets the rest (12.9.9).
+  Map<String, Object?> _listsOf(Set<String> x6s) => {
+        for (final c in x6s)
+          if (_byX6[c] case final had?)
+            if (_length[had.ref] case final n? when n > 0) c: [had.ref, n]
+      };
+
+  /// The length of each list kept here, as of the last time it was read.
+  final Map<String, int> _length = {};
+
+  void _longer(String x6, String ref, int bytes, String partner) {
+    final d = dir;
+    if (d == null || !enabled() || !answersFor(x6) || xprsFileSha(ref) == null) return;
+    _run(_keep(ref, partner, '$d/${ref.replaceAll('.zx', '')}.zx'));
+  }
+
+  /// A list kept here whose torrent does not name this archive (any more).
+  Future<void> _forget(CollectionFollow f) async {
+    final path = f.keepPath;
+    _byX6.removeWhere((_, v) => v.ref == f.id);
+    _byKey.removeWhere((_, v) => v == f.id);
+    _retry.remove(f.id)?.cancel();
+    _tries.remove(f.id);
+    _listed.remove(f.id);
+    _length.remove(f.id);
+    await XprsCollectionFollows.instance.unfollow(f.key);
+    await XprsHolderIndex.instance?.unlist(f.id);
+    await TorrentSearchIndex.instance?.forget(f.id);
+    if (path != null) {
+      try {
+        await File(path).delete();
+      } catch (_) {}
+    }
+    forgotten++;
+    LogService.instance.add('collections index: ${f.id} belongs to other archives, its files are forgotten here (12.9.2)');
   }
 
   /// Brings the catalog [ref] from [holder] up to date; not reached, it is
@@ -271,7 +519,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
         return;
       }
       retried++;
-      unawaited(_keep(ref, holder, path));
+      _run(_keep(ref, holder, path));
     });
   }
 
@@ -284,7 +532,9 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
       _again.add(f.id);
       return;
     }
+    var ours = true;
     try {
+      _length[f.id] = await File(path).length();
       final done = x.collection(f.id)?.generation ?? 0;
       await CollectionBookPool.instance.use(path, (b) async {
         await b.catchUp();
@@ -301,6 +551,23 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
           }
           catalogs++;
         }
+        if (await b.admin() case final npub?) {
+          final key = NostrCrypto.decodeNpub(npub).toLowerCase();
+          final x6 = collectionCallsignOf(key);
+          if (!isSelf(f.holder) && !answersFor(x6)) {
+            // No declaration of it is here (the archive was emptied, or it is
+            // still on its way): whose list this is is not known, and what is
+            // not known is not thrown away. [_named] looks again.
+            if (declared(x6)) {
+              ours = false;
+            } else {
+              askWhere(x6);
+            }
+            return;
+          }
+          _byX6[x6] = (ref: f.id, key: key);
+          _byKey[key] = f.id;
+        }
         for (var g = done + 1; g <= b.generation; g++) {
           final ms = await b.membersAt(g);
           await x.addMembers(f.id, g, [
@@ -310,13 +577,71 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
           versions++;
           members += ms.length;
         }
+        await _words(f.id, b);
       });
     } catch (e) {
       LogService.instance.add('collections index: ${f.id} not indexed: $e');
     } finally {
       _indexing.remove(f.id);
-      if (_again.remove(f.id)) unawaited(_index(f));
+      final again = _again.remove(f.id);
+      if (!ours) {
+        await _forget(f);
+      } else if (again) {
+        _run(_index(f));
+      }
     }
+  }
+
+  /// The names in list [ref], for whoever looks for words (§2d.8). Also for
+  /// one indexed before there was a search.
+  Future<void> _words(String ref, XprsCollectionBook b) async {
+    final s = TorrentSearchIndex.instance;
+    if (s == null || await s.versionOf(ref) >= b.generation) return;
+    final npub = await b.admin();
+    if (npub == null) return;
+    final all = await b.entries();
+    await s.put(
+        ref: ref,
+        key: NostrCrypto.decodeNpub(npub).toLowerCase(),
+        name: (await b.name()).name.trim().replaceAll(RegExp(r'\s+'), ' '),
+        version: b.generation,
+        files: [for (final e in all) (path: e.path, size: e.size)],
+        pictures: await _pictures(b, all));
+  }
+
+  /// What the pictures of a list look like, from the small ones it carries:
+  /// worked out on a worker, a few at a time.
+  Future<List<({String path, int size, String hash})>> _pictures(
+      XprsCollectionBook b, List<CollectionEntry> all) async {
+    final small = await b.thumbedAll(max: TorrentSearchIndex.picturesMax);
+    if (small.isEmpty) return const [];
+    final of = [for (final e in all) if (small.contains(e.shaHex.toLowerCase())) e];
+    final out = <({String path, int size, String hash})>[];
+    for (var i = 0; i < of.length; i += 64) {
+      final part = of.sublist(i, i + 64 > of.length ? of.length : i + 64);
+      final jpgs = <Uint8List>[], from = <CollectionEntry>[];
+      for (final e in part) {
+        final j = await b.thumbOf(e.shaHex);
+        if (j == null) continue;
+        jpgs.add(j);
+        from.add(e);
+      }
+      if (jpgs.isEmpty) continue;
+      final h = await offThread(pictureHashes, jpgs, debugLabel: 'picture-hash');
+      for (var k = 0; k < h.length; k++) {
+        if (h[k] case final x?) out.add((path: from[k].path, size: from[k].size, hash: x));
+      }
+    }
+    return out;
+  }
+
+  /// What no holder confirms any more is not found either.
+  Future<void> _prune(XprsHolderIndex x) async {
+    await x.prune();
+    await TorrentSearchIndex.instance?.keepOnly({
+      for (final f in XprsCollectionFollows.instance.indexed)
+        if (x.collection(f.id) != null) f.id
+    });
   }
 
   static String _ext(String path) {
@@ -335,6 +660,8 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
         'members': members,
         'refused': refused,
         'retried': retried,
+        'elsewhere': elsewhere,
+        'forgotten': forgotten,
         'served': served,
         'waiting': _retry.length,
         ...?XprsHolderIndex.instance?.counts,

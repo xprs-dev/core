@@ -23,6 +23,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:reticulum/reticulum.dart' show NostrCrypto;
 import 'package:crypto/crypto.dart' show Digest, sha256;
 import 'package:zx/zx.dart';
 import 'package:zx/zxdb.dart';
@@ -172,13 +173,51 @@ class XprsCollectionBook {
         byRef: row[7] == 1,
       );
 
+  /// The hash (hex) of the piece list of the file at [path] as its owner
+  /// signed it, or null (a small file, or one listed before 2026-12-27).
+  Future<String?> pieceListOf(String path) async {
+    if (!await _refs()) return null;
+    try {
+      final r = await (await _db())
+          .execute('SELECT ph FROM xprs_refs WHERE path = ? LIMIT 1', [path]);
+      final v = r.rows.firstOrNull?[0];
+      return v == null ? null : _hexOf(v);
+    } catch (_) {
+      return null; // a catalog without the column
+    }
+  }
+
+  /// Every file under [prefix] ('' the whole torrent), in the order of
+  /// their paths, a page at a time after [after].
+  Future<List<CollectionEntry>> filesUnder(String prefix,
+      {String after = '', int limit = 500}) async {
+    final p = prefix.isEmpty || prefix.endsWith('/') ? prefix : '$prefix/';
+    final rows = await _catalog(
+        'f.path ${after.isEmpty ? '>=' : '>'} ?${p.isEmpty ? '' : ' AND f.path < ?'}',
+        [
+          after.isEmpty ? p : after,
+          // '0' follows '/': everything under the folder and nothing else.
+          if (p.isNotEmpty) '${p.substring(0, p.length - 1)}0',
+        ],
+        tail: 'ORDER BY 1 LIMIT $limit');
+    return [
+      for (final r in rows)
+        if (r[0] != '.collection.json') _entryOf(r)
+    ];
+  }
+
   /// Lists [refs] by reference, in one version signed by [signKey]: each
   /// file's path in the collection, size and hash (hex). A path listed
   /// before is replaced, by reference or inside. The folders' counts grow
   /// by the paths not listed before, their weights by the bytes added (a
   /// replaced file by the difference).
+  ///
+  /// [pieceLists]: by path, the hash (hex) of the file's piece list
+  /// (XPRS.md 7.7.2), for files large enough to have one: signed with the
+  /// version, it lets a reader check every piece on its own, whoever it
+  /// came from.
   Future<void> addRefs(List<({String path, int size, String shaHex})> refs,
-          {required String signKey}) =>
+          {required String signKey, Map<String, String> pieceLists = const {}}) =>
       _serial(() async {
         if (refs.isEmpty) return;
         // A catalog from before the folder counts (2026-12-02) stays as it
@@ -206,6 +245,11 @@ class XprsCollectionBook {
               } catch (_) {
                 // Added already (a version that wrote it before this reader looked).
               }
+            }
+            if (pieceLists.isNotEmpty) {
+              try {
+                await db.execute('ALTER TABLE xprs_refs ADD COLUMN ph BLOB');
+              } catch (_) {/* it has it */}
             }
           }
           final grew = <String, ({int files, int bytes})>{};
@@ -266,6 +310,12 @@ class XprsCollectionBook {
                   'INSERT OR REPLACE INTO xprs_refs (path, size, sha256, since_generation, dir, version) VALUES '
                   '${List.filled(write.length, '(?, ?, ?, ?, ?, ?)').join(', ')}',
                   [for (final r in write) ...[r.path, r.size, _bytesOfHex(r.shaHex), g, dir, r.version]]);
+              for (final r in write) {
+                final ph = pieceLists[r.path];
+                if (ph == null) continue;
+                await db.execute('UPDATE xprs_refs SET ph = ? WHERE path = ?',
+                    [_bytesOfHex(ph), r.path]);
+              }
               if (added == 0 && bytes == 0) continue;
               // The change counts in every folder above them, and the top.
               var d = dir;
@@ -976,13 +1026,26 @@ class XprsCollectionBook {
   /// same, so the reference may open that one; a name with no letter or
   /// digit ends the reference at its parent (also not [exact]), and a file
   /// so named is given by its version.
-  Future<({String ref, bool exact})> refOf(String x6, String path, {bool version = false}) async {
+  ///
+  /// `address` is what is handed out: it carries the whole key, and for a
+  /// version the whole hash.
+  Future<({String ref, String address, bool exact})> refOf(String x6, String path, {bool version = false}) async {
     final id = x6.toUpperCase();
+    final npub = await admin();
+    final key = npub == null ? '' : NostrCrypto.decodeNpub(npub).toLowerCase();
+    String address(TorrentRef r) => key.isEmpty
+        ? '$r'
+        : TorrentRef.ofKey(key, names: r.names, version: r.version).address;
     final file = path.isNotEmpty && !path.endsWith('/');
     if (file && version) {
       final f = (await _range(path, '$path\u{0}')).firstOrNull;
       if (f != null && f.shaHex.length >= 12) {
-        return (ref: '${TorrentRef(id, version: f.shaHex.substring(0, 12).toUpperCase())}', exact: true);
+        final whole = f.shaHex.toUpperCase();
+        return (
+          ref: '${TorrentRef(id, version: whole.substring(0, 12))}',
+          address: address(TorrentRef(id, version: whole)),
+          exact: true
+        );
       }
     }
     final parts = [for (final s in path.split('/')) if (s.isNotEmpty) s];
@@ -994,9 +1057,9 @@ class XprsCollectionBook {
     }
     if (file && names.length < parts.length) return refOf(x6, path, version: true);
     final ref = TorrentRef(id, names: names);
-    if (names.length < parts.length) return (ref: '$ref', exact: false);
+    if (names.length < parts.length) return (ref: '$ref', address: address(ref), exact: false);
     final to = await resolveRef(ref);
-    return (ref: '$ref', exact: to != null && to.whole && to.path == path);
+    return (ref: '$ref', address: address(ref), exact: to != null && to.whole && to.path == path);
   }
 
   /// The file at [filePath] with what the collection knows about it, and

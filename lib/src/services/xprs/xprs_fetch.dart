@@ -53,6 +53,7 @@ import 'xprs_id.dart';
 import 'xprs_monitor.dart';
 import 'xprs_packet.dart';
 import 'xprs_presence.dart' show xprsNetworkOf;
+import 'xprs_canonical.dart';
 import 'xprs_primary.dart';
 import 'xprs_publisher.dart';
 import 'xprs_vocab.dart';
@@ -105,7 +106,7 @@ class XprsFetch {
   List<String> Function()? identityArchives;
 
   /// The primary directory, asked first for a key (6.4.2). Default: hub1,
-  /// [kXprsPrimaryCallsign].
+  /// [xprsPrimaryCallsign].
   List<String> Function()? primaryArchives;
   String Function()? selfCallsign;
   bool Function(String call)? inEarshot;
@@ -116,6 +117,18 @@ class XprsFetch {
   /// Off in tests, which drive [tick] themselves.
   bool autoTick = true;
   Timer? _wakeTimer;
+
+  /// An archive that answers `429 m:busy` is serving somebody for a few
+  /// seconds: it is asked again after each of these. Taken as a refusal, the
+  /// key of the one holder that was up was given up on while the archive
+  /// answered for two that were gone (2026-12-28).
+  static List<Duration> busyWaits = const [
+    Duration(seconds: 2),
+    Duration(seconds: 4),
+    Duration(seconds: 8),
+    Duration(seconds: 16),
+    Duration(seconds: 30),
+  ];
 
   /// How long to wait before retrying an archiver the poller is talking to.
   static const Duration deferFor = Duration(seconds: 15);
@@ -232,7 +245,10 @@ class XprsFetch {
     if (c.isEmpty ||
         self.isEmpty ||
         c == self ||
-        (!xprsAddressesStation(c) && kind != _kMailbox)) {
+        // A torrent's key binding is asked for like a station's.
+        (!xprsAddressesStation(c) &&
+            kind != _kMailbox &&
+            !(kind == _kIdentity && c.startsWith('X6')))) {
       return false;
     }
     requested++;
@@ -265,7 +281,7 @@ class XprsFetch {
     // keeps every account's record and serves only the key that holds
     // each callsign.
     if (kind == _kIdentity) {
-      for (final a in primaryArchives?.call() ?? const [kXprsPrimaryCallsign]) {
+      for (final a in primaryArchives?.call() ?? XprsCanonical.instance.archives) {
         add(a);
       }
     }
@@ -344,14 +360,15 @@ class XprsFetch {
   }
 
   Future<void> _askNext(_Fetch f, int now, {String? continueAt}) async {
+    if (now < f.notBeforeMs) return; // its own timer goes on with it
     String? archiver;
     int? untilMs;
     if (continueAt != null) {
       archiver = continueAt;
       untilMs = f.untilMs;
     } else {
-      final tries =
-          f.kind == _kIdentity || f.kind == _kMailbox ? maxKeyTries : maxTries;
+      final tries = f.more +
+          (f.kind == _kIdentity || f.kind == _kMailbox ? maxKeyTries : maxTries);
       while (f.tried < f.candidates.length && f.tried < tries) {
         final a = f.candidates[f.tried];
         if (archiverBusy?.call(a) ??
@@ -375,7 +392,29 @@ class XprsFetch {
         await _askNext(f, now);
         return;
       }
+      if (archiver == null && f.busy.isNotEmpty && f.busyRounds < busyWaits.length) {
+        // Everybody else was asked: the busy ones again, a little later. It
+        // is the same ask, so it takes no place from another archive.
+        final wait = busyWaits[f.busyRounds++];
+        f
+          ..candidates.addAll(f.busy)
+          ..tried = f.tried.clamp(0, f.candidates.length - f.busy.length)
+          ..more += f.busy.length
+          ..busy.clear()
+          ..notBeforeMs = now + wait.inMilliseconds;
+        if (autoTick) {
+          Timer(wait, () {
+            f.notBeforeMs = 0;
+            if (!f.done.isCompleted && f.askId == null) {
+              unawaited(_askNext(f, nowMs()));
+            }
+          });
+        }
+        return;
+      }
       if (archiver == null) {
+        // Nobody said no, only "busy": worth another question soon.
+        if (f.busy.isNotEmpty) _lastMs.remove(_keyOf(f.kind, f.call));
         _close(f, 'nobody left to ask');
         return;
       }
@@ -423,7 +462,7 @@ class XprsFetch {
     _pending[id] = f;
     asks++;
     _wake(askGrace + const Duration(seconds: 1)); // give up on it, if unanswered
-    final out = send ?? ((w) => XprsPublisher.instance.publishWire(w));
+    final out = send ?? ((w) => XprsPublisher.instance.publishAsk(w));
     await out(p.encode());
   }
 
@@ -441,6 +480,7 @@ class XprsFetch {
         refused++;
         _pending.remove(r);
         f.askId = null;
+        if ((p['m'] ?? '').trim() == 'busy' && from.isNotEmpty) f.busy.add(from);
         unawaited(_askNext(f, nowMs()));
         return;
       case 404:
@@ -615,6 +655,12 @@ class _Fetch {
   /// Asked, and never answered within the grace: asked again next round.
   final List<String> silent = [];
   int rounds = 0;
+  /// Said `429 m:busy` since they were last asked, and how often that made
+  /// this wait; nothing is asked before [notBeforeMs].
+  final Set<String> busy = {};
+  int busyRounds = 0, notBeforeMs = 0;
+  /// Asks beyond the tries of a fetch, for those.
+  int more = 0;
   /// Completed with "rows arrived" when the fetch closes (requestFiles).
   final Completer<bool> done = Completer<bool>();
   int tried = 0;

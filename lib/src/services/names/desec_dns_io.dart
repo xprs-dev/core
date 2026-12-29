@@ -8,6 +8,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../station/email/email_dns_io.dart';
 import 'names_keeper.dart';
 
 class DesecDns implements NamesDns {
@@ -16,6 +17,8 @@ class DesecDns implements NamesDns {
     required String token,
     this.api = 'https://desec.io/api/v1',
     this.ttl = 900,
+    this.nameServers = const ['ns1.desec.io', 'ns2.desec.org'],
+    this.dnsPort = 53,
     HttpClient? client,
   })  : _token = token,
         _client = client ?? HttpClient();
@@ -25,6 +28,10 @@ class DesecDns implements NamesDns {
 
   /// deSEC's minimum for this zone is 900.
   final int ttl;
+
+  /// The public name servers of the zone, asked directly by [shown].
+  final List<String> nameServers;
+  final int dnsPort;
   final String _token;
   final HttpClient _client;
 
@@ -73,6 +80,25 @@ class DesecDns implements NamesDns {
         'records': [record],
       }
     ]);
+  }
+
+  @override
+  Future<List<(String?, String?)>> shown(String label) async {
+    final out = <(String?, String?)>[];
+    for (final ns in nameServers) {
+      try {
+        final at = await InternetAddress.lookup(ns);
+        // IPv4 and IPv6 alike: one of them may be down here.
+        final ask = EmailDns(servers: [for (final a in at) a.address], port: dnsPort);
+        final v4 = await ask.a('$label.$zone'), v6 = await ask.aaaa('$label.$zone');
+        out.add((v4.firstOrNull?.address, v6.firstOrNull?.address));
+      } on SocketException {
+        // The name of the server cannot be looked up: no answer.
+      } on EmailDnsUnavailable {
+        // This server says nothing now.
+      }
+    }
+    return out;
   }
 
   @override

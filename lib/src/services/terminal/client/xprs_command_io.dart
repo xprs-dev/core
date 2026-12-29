@@ -16,37 +16,79 @@ import 'dart:io';
 import '../../station/ssh/ssh_client.dart';
 import '../../station/ssh/ssh_client_io.dart';
 import 'xprs_command.dart';
+import 'xprs_rns_line_io.dart';
+import 'xprs_self_update_io.dart';
+import 'xprs_torrents_io.dart';
 
 class XprsCommand {
   final String programVersion;
 
-  /// Where the list of known stations is kept; null: the folder of the
-  /// desktop program's own data.
+  /// Where the list of known stations is kept and the identities of the
+  /// desktop program are read; null: the folder of that program's own data.
   final String? dataDir;
   final Stdin _in;
   final IOSink _out;
   final IOSink _err;
 
-  XprsCommand({this.programVersion = '', this.dataDir, Stdin? input,
+  /// How long the station may be silent after a login was sent. It says
+  /// something within this also when it has to look for the password first.
+  final Duration answerWithin;
+
+  /// Keeps this program up to date where nothing else does; null elsewhere.
+  final XprsSelfUpdate? updates;
+
+  XprsCommand({this.programVersion = '', this.dataDir,
+      this.answerWithin = const Duration(seconds: 60), this.updates,
+      Stdin? input,
       IOSink? output, IOSink? errors})
       : _in = input ?? stdin,
         _out = output ?? stdout,
         _err = errors ?? stderr;
 
-  /// The folder the desktop program keeps its data in.
+  /// The folder the desktop program keeps its data in: the same on every
+  /// system (profile/storage_paths.dart).
   static String defaultDataDir() {
     final e = Platform.environment;
-    if (Platform.isWindows) {
-      return '${e['APPDATA'] ?? e['USERPROFILE'] ?? '.'}\\xprs';
-    }
-    final home = e['HOME'] ?? '.';
-    if (Platform.isMacOS) return '$home/Library/Application Support/xprs';
-    final x = e['XDG_DATA_HOME'];
-    return '${x != null && x.isNotEmpty ? x : '$home/.local/share'}/xprs';
+    final sep = Platform.pathSeparator;
+    return [e['HOME'] ?? e['USERPROFILE'] ?? '.', '.local', 'share', 'xprs']
+        .join(sep);
   }
 
-  File get _knownFile => File(
-      '${dataDir ?? defaultDataDir()}${Platform.pathSeparator}known_stations');
+  File _file(String name) =>
+      File('${dataDir ?? defaultDataDir()}${Platform.pathSeparator}$name');
+
+  File get _knownFile => _file('known_stations');
+
+  /// The identity of this computer for a login as [user], with its key;
+  /// null: none, or its key is locked.
+  Future<LocalIdentity?> _localIdentity(String user) async {
+    try {
+      final list = _file(LocalIdentities.listFile);
+      if (!await list.exists()) return null;
+      final id = LocalIdentities.parse(await list.readAsString()).choose(user);
+      if (id == null || id.nsec.isNotEmpty) return id;
+      final keys = _file(LocalIdentities.keyFile(id.id));
+      if (!await keys.exists()) return null;
+      final nsec = LocalIdentities.keyOf(await keys.readAsString());
+      return nsec.isEmpty
+          ? null
+          : LocalIdentity(id.id, id.callsign, id.names, nsec);
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  Future<void> _keepKnown(KnownStations known) async {
+    try {
+      await _knownFile.parent.create(recursive: true);
+      final part = File('${_knownFile.path}.new');
+      await part.writeAsString(known.text, flush: true);
+      await part.rename(_knownFile.path);
+    } on FileSystemException catch (e) {
+      _err.writeln('xprs: the answer could not be kept (${e.message}); '
+          'it is asked again next time.');
+    }
+  }
 
   // ---- the keyboard ----
 
@@ -129,6 +171,74 @@ class XprsCommand {
   }
 
   void Function()? _closed;
+
+  /// Ctrl-C while nothing was asked and no session is open.
+  final Completer<void> _gaveUp = Completer();
+
+  // ---- while the station works ----
+
+  String _waitingFor = '';
+  void Function()? _tooLong;
+  final Stopwatch _since = Stopwatch(), _silent = Stopwatch();
+  Timer? _tick;
+
+  /// Shows [what] with the seconds counting until [_waited]; [tooLong] is
+  /// called once when nothing was heard for [answerWithin].
+  void _wait(String what, {void Function()? tooLong}) {
+    _waited();
+    _waitingFor = what;
+    _tooLong = tooLong;
+    _since
+      ..reset()
+      ..start();
+    _silent
+      ..reset()
+      ..start();
+    _showWaiting();
+  }
+
+  bool get _onScreen {
+    final o = _out;
+    return o is Stdout && o.hasTerminal;
+  }
+
+  /// One second at a time, and only while somebody waits.
+  void _showWaiting() {
+    final late = _tooLong;
+    if (late != null && _silent.elapsed >= answerWithin) {
+      _waited();
+      late();
+      return;
+    }
+    if (_onScreen) {
+      final s = _since.elapsed.inSeconds;
+      _out.write('\r\x1b[K$_waitingFor...${s > 0 ? ' $s s' : ''}');
+    }
+    _tick = Timer(const Duration(seconds: 1), _showWaiting);
+  }
+
+  /// The wait is over: its line goes.
+  void _waited() {
+    if (_tick == null) return;
+    _tick?.cancel();
+    _tick = null;
+    _tooLong = null;
+    if (_onScreen) _out.write('\r\x1b[K');
+  }
+
+  /// A line of the station while somebody waits: above the count, which goes
+  /// on.
+  void _say(String text) {
+    final waits = _tick != null;
+    if (waits && _onScreen) _out.write('\r\x1b[K');
+    _out.write(text.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n'));
+    if (waits) {
+      _tick?.cancel();
+      _silent.reset();
+      _showWaiting();
+    }
+  }
+
   int _tilde = 1; // 1: at the start of a line, 2: after ~ there
 
   void _onKeys(List<int> bytes) {
@@ -162,7 +272,14 @@ class XprsCommand {
       return;
     }
     final to = _toSession;
-    if (to == null) return;
+    if (to == null) {
+      // Nothing asked, no session: only leaving means something.
+      if (bytes.contains(3) || bytes.contains(4)) {
+        if (!_gaveUp.isCompleted) _gaveUp.complete();
+        _closed?.call();
+      }
+      return;
+    }
     // Enter, then ~. closes a connection that no longer answers.
     for (final b in bytes) {
       if (_tilde == 2 && b == 0x2e) {
@@ -177,6 +294,7 @@ class XprsCommand {
   /// A question, answered with a line. [secret]: nothing typed is shown.
   /// Null: the person gave up (Ctrl-C), or there is no keyboard.
   Future<String?> _ask(String question, {bool secret = false}) {
+    _waited();
     _out.write(question);
     _echo = !secret;
     _line = TypedLine();
@@ -186,8 +304,18 @@ class XprsCommand {
 
   // ---- the run ----
 
-  /// Runs the command; the result is the exit code of the program.
+  /// Runs the command; the result is the exit code of the program. What it
+  /// said is written out by then, so the caller may end at once.
   Future<int> run(List<String> args) async {
+    try {
+      return await _run(args);
+    } finally {
+      await _out.flush();
+      await _err.flush();
+    }
+  }
+
+  Future<int> _run(List<String> args) async {
     final cl = XprsCommandLine.parse(args);
     if (cl.showVersion) {
       _out.writeln('xprs $programVersion'.trim());
@@ -197,6 +325,25 @@ class XprsCommand {
       _out.write(XprsCommandLine.usage);
       return 0;
     }
+    final torrent = cl.torrent;
+    if (torrent != null) {
+      // Beside the desktop program's folder, never in it.
+      // Who only uses these gets a newer version of the program too.
+      final late = Timer(const Duration(seconds: 5), _lookForUpdate);
+      try {
+        final code = await XprsTorrents('${dataDir ?? defaultDataDir()}-command',
+                out: identical(_out, stdout) ? null : _out,
+                err: identical(_err, stderr) ? null : _err,
+                verbose: Platform.environment['XPRS_LOG'] == '1')
+            .run(torrent);
+        if (!_ending) await _finishUpdate();
+        return code;
+      } finally {
+        late.cancel();
+      }
+    }
+    final auto = cl.autoUpdate;
+    if (cl.update || auto != null) return _updateAsked(auto);
     final target = cl.target;
     if (target == null) {
       _err.writeln(cl.error);
@@ -204,50 +351,209 @@ class XprsCommand {
       return 2;
     }
     _keyboardOn();
+    // Beside the login, never before it; and also when the login fails, or a
+    // version that cannot log in would never be replaced.
+    final late = Timer(const Duration(seconds: 5), _lookForUpdate);
     try {
-      return await _session(target);
+      final code =
+          await _session(target, cl.only == null ? target.ways : [cl.only!]);
+      _waited();
+      // Told to end from outside: no time for this now, it waits.
+      if (!_ending) await _finishUpdate();
+      return code;
     } finally {
+      late.cancel();
+      _waited();
       await _keyboardOff();
-      await _out.flush();
     }
   }
 
-  Future<int> _session(XprsTarget target) async {
+  // ---- a newer version of this program ----
+
+  bool _looked = false;
+  void _lookForUpdate() {
+    if (_looked) return;
+    _looked = true;
+    unawaited(updates?.inBackground());
+  }
+
+  /// Installs what was fetched; false when that failed.
+  Future<bool> _finishUpdate() async {
+    final r = await updates?.finish();
+    if (r != null) (r.ok ? _out : _err).write('xprs: ${r.say}\r\n');
+    return r?.ok ?? true;
+  }
+
+  /// `--update`, or `--auto-update` [auto].
+  Future<int> _updateAsked(bool? auto) async {
+    final u = updates;
+    if (u == null) {
+      _err.writeln('xprs: this program does not update itself. It comes with '
+          'the XPRS program and is updated with it.');
+      return 1;
+    }
+    if (auto != null) {
+      await u.setAuto(auto);
+      _out.writeln(auto
+          ? 'New versions are installed by themselves.'
+          : 'New versions are not installed by themselves. '
+              'xprs --update gets the newest.');
+      return 0;
+    }
+    _wait('Looking for a new version');
+    try {
+      final got = await u.now(doing: (what) => _waitingFor = what);
+      _waited();
+      if (got == null) {
+        _out.writeln('XPRS ${u.version} is the newest version.');
+        return 0;
+      }
+      return await _finishUpdate() ? 0 : 255;
+    } on XprsRnsFault catch (e) {
+      _waited();
+      _err.writeln('xprs: ${e.why}.');
+      return 255;
+    } on FileSystemException catch (e) {
+      _waited();
+      _err.writeln('xprs: the new version could not be kept (${e.message}).');
+      return 255;
+    }
+  }
+
+  /// Where a callsign is looked for: the meeting point, or the hub in the
+  /// environment (`XPRS_HUB=wss://example.org/rns`), for a network of one's
+  /// own.
+  static Uri _hub(XprsTarget t) {
+    if (t.station.isEmpty) return t.hub;
+    final own = Uri.tryParse(Platform.environment['XPRS_HUB'] ?? '');
+    return own != null && own.scheme.startsWith('ws') ? own : t.hub;
+  }
+
+  /// The first of [ways] that answers, or null after saying why none did.
+  /// The person is told when it is not the one they expect.
+  Future<SshLine?> _reach(XprsTarget target, List<XprsWay> ways) async {
+    for (final way in ways) {
+      final String why;
+      _wait('Connecting to ${target.host}');
+      try {
+        return way == XprsWay.ssh
+            ? await SshClientIo.dial(target.host, target.port)
+            : await XprsRnsLine.open(_hub(target), call: target.station);
+      } on SocketException catch (e) {
+        why = '${target.host} does not answer on port ${target.port} '
+            '(${e.osError?.message ?? e.message})';
+      } on XprsRnsFault catch (e) {
+        why = e.why;
+      }
+      _waited();
+      if (_gaveUp.isCompleted) return null;
+      // Said also when the input ended meanwhile (a script, `</dev/null`):
+      // the one who started it still wants to know why it failed.
+      final last = _ending || way == ways.last;
+      _err.write('xprs: $why.'
+          '${last ? '' : ' Trying ${way == XprsWay.ssh ? 'Reticulum' : 'SSH'}.'}\r\n');
+      if (last) return null;
+    }
+    return null;
+  }
+
+  Future<int> _session(XprsTarget target, List<XprsWay> ways) async {
     final known = KnownStations(
         await _knownFile.exists() ? await _knownFile.readAsString() : '');
     final out = _out;
     final term = out is Stdout && out.hasTerminal ? out : null;
-    SshClient client;
-    try {
-      client = await SshClientIo.connect(
-        target.host,
-        target.port,
+    // The key of the identity of this computer, from the yes to its use
+    // until it was sent; never shown, never written.
+    String? localKey;
+    var localTried = false;
+    final line = await Future.any(
+        [_reach(target, ways), _gaveUp.future.then((_) => null)]);
+    _waited();
+    if (line == null) return 255;
+    late final SshClient client;
+    // The station has the word: say so until it answers, and not for ever.
+    void busy(String what) => _wait(what,
+        tooLong: () => client.leave(
+            '${target.host} did not answer for ${answerWithin.inSeconds} '
+            'seconds${line is XprsRnsLine && target.station.isEmpty ? '. '
+                'With xprs --ssh ${target.label} you go the other way' : ''}'));
+
+    client = SshClientIo.start(
+        line,
         user: target.login,
         term: Platform.environment['TERM'] ?? 'xterm',
         cols: term?.terminalColumns ?? 80,
         rows: term?.terminalLines ?? 24,
         ask: SshClientAsk(
-          hostKey: (pub, fp) => _hostKey(target, known, fp),
-          password: (user, again) => _ask(
-              again
-                  ? 'Not accepted. Password or private key (nsec) of $user: '
-                  : 'Password or private key (nsec) of $user: ',
-              secret: true),
-          say: (text) => _out.write(text.replaceAll('\r\n', '\n')
-              .replaceAll('\n', '\r\n')),
+          hostKey: (pub, fp) async {
+            _waited();
+            final yes = await _hostKey(target, known, fp);
+            if (yes) busy('Connecting to ${target.host}');
+            return yes;
+          },
+          login: () async {
+            final id = await _localIdentity(target.user);
+            if (id == null) return null;
+            if (!known.mayLogin(target.stationKey, id.callsign)) {
+              final a = await _ask(
+                  'Log in as ${id.callsign} with the identity kept on this '
+                  'computer?\r\nIts private key is sent to ${target.host}, '
+                  'which holds it in memory while you are connected. '
+                  '(yes/no) ');
+              if (a == null) {
+                _closed?.call();
+                return null;
+              }
+              if (!const ['yes', 'y'].contains(a.trim().toLowerCase())) {
+                return null;
+              }
+              known.allowLogin(target.stationKey, id.callsign);
+              await _keepKnown(known);
+              busy('Logging in');
+            }
+            localKey = id.nsec;
+            return target.user.isEmpty ? id.callsign : null;
+          },
+          password: (user, again) {
+            final k = localKey;
+            if (k != null) {
+              localKey = null;
+              localTried = true;
+              busy('Logging in');
+              return Future.value(k);
+            }
+            final was = localTried;
+            localTried = false;
+            return _ask(
+                was
+                    ? '${target.host} did not accept the identity of this '
+                        'computer.\r\nPassword or private key (nsec) of '
+                        '$user: '
+                    : again
+                        ? 'Not accepted. Password or private key (nsec) of '
+                            '$user: '
+                        : 'Password or private key (nsec) of $user: ',
+                    secret: true)
+                .then((a) {
+              if (a != null) busy('Checking your password');
+              return a;
+            });
+          },
+          say: _say,
         ),
       );
-    } on SocketException catch (e) {
-      _err.writeln('xprs: ${target.host} does not answer on port '
-          '${target.port} (${e.osError?.message ?? e.message}).');
-      return 255;
-    }
+    busy('Connecting to ${target.host}');
     _closed = client.leave;
     if (_ending) client.leave();
-    final shown = client.output.listen(_out.add);
+    final shown = client.output.listen((b) {
+      _waited();
+      _out.add(b);
+    });
     StreamSubscription<ProcessSignal>? resized;
     try {
       await client.shellOpen;
+      _waited();
+      _lookForUpdate();
       _toSession = client.write;
       if (term != null && !Platform.isWindows) {
         resized = ProcessSignal.sigwinch.watch().listen(
@@ -257,14 +563,16 @@ class XprsCommand {
       // Never opened: [done] says why.
     }
     final end = await client.done;
+    _waited();
     _toSession = null;
     await resized?.cancel();
     await shown.cancel();
     if (end.why.isNotEmpty) {
-      _err.writeln('\r\nxprs: ${end.why}.');
+      final why = end.why;
+      _err.writeln('\r\nxprs: $why${why.endsWith('.') ? '' : '.'}');
       return 255;
     }
-    return end.exitStatus ?? 0;
+    return end.exitStatus ?? (_gaveUp.isCompleted ? 255 : 0);
   }
 
   Future<bool> _hostKey(
@@ -289,15 +597,7 @@ class XprsCommand {
       return false;
     }
     known.accept(target.stationKey, fp);
-    try {
-      await _knownFile.parent.create(recursive: true);
-      final part = File('${_knownFile.path}.new');
-      await part.writeAsString(known.text, flush: true);
-      await part.rename(_knownFile.path);
-    } on FileSystemException catch (e) {
-      _err.writeln('xprs: the key could not be kept (${e.message}); '
-          'it is asked again next time.');
-    }
+    await _keepKnown(known);
     return true;
   }
 }

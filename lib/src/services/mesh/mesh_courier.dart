@@ -269,6 +269,7 @@ class MeshCourier {
               ? (e.p['r'] ?? '').trim().toLowerCase()
               : '',
           r: e.p['r'] ?? '',
+          tag: e.p['tag'] ?? '',
           ts: xprsParseTs(e.p['ts']));
       if (!verdict.ok) continue; // still nobody: it stays unmarked
       MeshCourierCounters.redelivered++;
@@ -307,6 +308,7 @@ class MeshCourier {
         name: p['name'] ?? '',
         sealed: p.has('x'),
         r: p['r'] ?? '',
+        tag: p['tag'] ?? '',
         gateway: gateway,
         ts: xprsParseTs(p['ts']));
     if (verdict == XprsDelivery.noSubscriber) {
@@ -1179,6 +1181,7 @@ class MeshCourier {
         // sender may correct that one (it holds the original, we do not).
         edit: (p['edit'] ?? '').trim().toLowerCase(),
         r: p['r'] ?? '',
+        tag: p['tag'] ?? '',
         gateway: mailGateway,
         ts: xprsParseTs(p['ts']));
 

@@ -44,8 +44,10 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:reticulum/reticulum.dart' show MediaRef;
 
+import '../../platform/off_thread.dart';
 import '../log_service.dart';
 import 'xprs_gossip.dart';
+import 'xprs_hosting.dart';
 import 'xprs_packet.dart';
 import 'xprs_primary.dart';
 import 'xprs_sig.dart';
@@ -263,7 +265,7 @@ class XprsDirectoryAnnouncer {
 
   /// How often the listing is recomposed at most. The sweep that calls
   /// [tick] runs every minute; the gate is here so the cadence is one fact.
-  static const Duration every = Duration(minutes: 10);
+  static Duration every = const Duration(minutes: 10);
 
   // ── injected by the core (mesh_service) ───────────────────────────────────
 
@@ -302,7 +304,7 @@ class XprsDirectoryAnnouncer {
 
   /// An unchanged announcement still goes out this often, so a reader can
   /// tell a quiet archiver from a gone one (13.0.5: stale after three hours).
-  static const Duration heartbeat = Duration(hours: 1);
+  static Duration heartbeat = const Duration(hours: 1);
 
   /// Keep [bytes] in the file store under [shaHex] and offer them to anyone
   /// asking for that digest (XprsFileServer.hold). The previous listing's
@@ -531,6 +533,12 @@ class XprsDirectoryConsumer {
       if (_claims.length >= _claimsMax) _claims.remove(_claims.keys.first);
       _claims[from] = DateTime.now().millisecondsSinceEpoch;
     }
+    // A device that is no archive says what it hosts (12.9.2): for whoever
+    // answers for those callsigns, not one more directory to read.
+    if (XprsHosting.isHosting(p)) {
+      XprsHosting.instance.heard(p);
+      return;
+    }
     if (!XprsDirectory.announces(p)) return;
     final mine = (named?.call() ?? const <String>[])
         .map((c) => c.trim().toUpperCase().split('-').first);
@@ -566,23 +574,24 @@ class XprsDirectoryConsumer {
           _seen.remove(key); // the next announcement may try again
           return;
         }
-        if (XprsDirectory.shaOf(text) != sha) {
+        final read = await offThread(_readListing, text);
+        if (read.sha != sha) {
           failed++;
           return; // not the bytes the announcement named
         }
-        final entries = XprsDirectory.parse(text);
+        final entries = read.entries;
         if (entries == null) {
           failed++;
           return;
         }
         fetched++;
-        (store ?? _defaultStore)(from, entries);
-        final idx = XprsDirectory.indexShaIn(text);
+        final st = store;
+        st != null ? st(from, entries) : await _keepPointers(from, entries);
+        final idx = read.index;
         if (idx != null) onIndex?.call(from, idx);
         // Inline holder lines: an archive from before the keys file.
-        final held = XprsDirectory.holdersIn(text);
-        if (held.isNotEmpty) onHolders?.call(from, held, primary);
-        final keys = XprsDirectory.keysShaIn(text);
+        if (read.held.isNotEmpty) await _tell(from, read.held, primary);
+        final keys = read.keys;
         if (keys != null && _keysRead[from] != keys) {
           if (_keysPending.length >= _seenMax && !_keysPending.containsKey(from)) {
             _keysPending.remove(_keysPending.keys.first);
@@ -630,7 +639,8 @@ class XprsDirectoryConsumer {
     unawaited(() async {
       try {
         final text = await fetch(from, want.sha);
-        if (text == null || XprsDirectory.shaOf(text) != want.sha) {
+        final read = text == null ? null : await offThread(_readKeys, text);
+        if (read == null || read.sha != want.sha) {
           keysFailed++;
           return; // the next announcement tries again
         }
@@ -639,9 +649,9 @@ class XprsDirectoryConsumer {
           _keysRead.remove(_keysRead.keys.first);
         }
         _keysRead[from] = want.sha;
-        final held = XprsDirectory.holdersIn(text);
+        final held = read.held;
         keysFetched++;
-        onHolders?.call(from, held, want.primary);
+        await _tell(from, held, want.primary);
         LogService.instance.add('XPRS: keys of $from read (${held.length} '
             'holder(s)${want.primary ? ', primary' : ''}) — 6.4.2');
       } catch (e) {
@@ -653,9 +663,47 @@ class XprsDirectoryConsumer {
     }());
   }
 
-  static void _defaultStore(String archiver, List<XprsDirectoryEntry> entries) =>
-      XprsGossip.instance.notePointers(
-          archiver, [for (final e in entries) (e.call, e.tsMs)]);
+  /// The listing of a large archive names tens of thousands of callsigns, and
+  /// reading it held the thread that draws for 232 ms (TANK2, 2026-12-28): it
+  /// is hashed and taken apart on another, and told on in pieces with a turn
+  /// of the event loop between them.
+  static ({String sha, List<XprsDirectoryEntry>? entries, String? index,
+      String? keys, List<XprsHolderLine> held}) _readListing(String text) => (
+        sha: XprsDirectory.shaOf(text),
+        entries: XprsDirectory.parse(text),
+        index: XprsDirectory.indexShaIn(text),
+        keys: XprsDirectory.keysShaIn(text),
+        held: XprsDirectory.holdersIn(text),
+      );
+
+  static ({String sha, List<XprsHolderLine> held}) _readKeys(String text) =>
+      (sha: XprsDirectory.shaOf(text), held: XprsDirectory.holdersIn(text));
+
+  /// Holder lines told at once.
+  static const int _tellAtOnce = 100;
+
+  Future<void> _tell(
+      String from, List<XprsHolderLine> held, bool primary) async {
+    for (var i = 0; i < held.length; i += _tellAtOnce) {
+      if (i > 0) await Future<void>.delayed(Duration.zero);
+      onHolders?.call(from,
+          held.sublist(i, i + _tellAtOnce > held.length ? held.length : i + _tellAtOnce), primary);
+    }
+  }
+
+  /// A few lines a transaction and a turn of the event loop after each: the
+  /// 3,002 lines of hub1 in one held the thread that draws for 206 ms on TANK2
+  /// (stall gate, 2026-12-29).
+  static const int _pointersAtOnce = 50;
+  static Future<void> _keepPointers(String archiver, List<XprsDirectoryEntry> entries) async {
+    for (var i = 0; i < entries.length; i += _pointersAtOnce) {
+      final to = i + _pointersAtOnce;
+      XprsGossip.instance.notePointers(archiver, [
+        for (final e in entries.sublist(i, to > entries.length ? entries.length : to)) (e.call, e.tsMs)
+      ]);
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
 
   void debugReset() {
     _seen.clear();

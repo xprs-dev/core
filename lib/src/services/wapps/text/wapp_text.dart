@@ -57,7 +57,7 @@ class _Room {
 }
 
 class WappText {
-  WappText(this.wapp, this.sh, {String Function(String call)? nameOf, this.pace, this.compose})
+  WappText(this.wapp, this.sh, {String Function(String call)? nameOf, this.pace, this.compose, this.newIn, this.onRoom})
       : _nameOf = nameOf ?? ((_) => '') {
     for (final s in wapp.screens) {
       void walk(GeoUiBlock b, GeoUiBlock screen) {
@@ -96,6 +96,18 @@ class WappText {
   /// as the writing box on a phone does.
   /// [to] is the one person they are for, null in a room.
   final Future<String> Function(String words, {String? to})? compose;
+
+  /// How many messages of a conversation came while the person was away: the
+  /// wapp, opened a moment ago, reads them back as old ones.
+  final int Function(String room)? newIn;
+
+  /// They go into a conversation, or leave it. Going in waits for it.
+  final Future<void> Function(String room, {required bool inside})? onRoom;
+
+  int _unread(_Room r) {
+    final n = newIn?.call(r.id) ?? 0;
+    return r.unread > n ? r.unread : n;
+  }
 
   String? _rooms, _feed;
 
@@ -140,6 +152,24 @@ class WappText {
 
   /// What the wapp waits for after its answer (`cli.next`): one key, or a line.
   Map<String, dynamic>? _next;
+
+  /// What the wapp calls the folder they went into (`cli.at`), for the prompt.
+  String placeName = '';
+
+  /// Where in its own folders the wapp takes the person after a command
+  /// (`cli.cd`): the next message, or back to the list.
+  List<String>? _to;
+
+  /// Its folders are pages it draws itself (`"pages": true`): gone into, and at
+  /// each `ls` there, it is asked with `cli.open`.
+  bool get _pages => _tree?.getBool('pages') == true;
+  List<String> _at0 = const [];
+
+  Future<void> _draws({int most = 0}) => _send({
+        'command': 'cli.open', 'cli': _tree!.name!, 'args': _at0.join('/'), 'room': '',
+        if (most > 0) 'most': '$most',
+        'cols': '${sh.width}', 'rows': '${sh.height}', 'colors': sh.color ? '256' : '0',
+      });
 
   /// The wapp's answer to a Tab.
   List<Map> _tab = const [];
@@ -332,6 +362,10 @@ class WappText {
         }
       case 'cli.next':
         _next = m;
+      case 'cli.at':
+        placeName = _short(_safeWords(f('text')).replaceAll('/', '-').trim(), 24);
+      case 'cli.cd':
+        _to = [for (final p in f('path').split('/')) if (p.isNotEmpty) p];
       case 'cli.tab':
         _tab = [for (final o in (m['options'] as List? ?? const []).whereType<Map>()) o];
       case 'log' || 'ui.log':
@@ -562,10 +596,10 @@ class WappText {
         for (final e in _in(parent).entries)
           TermEntry(e.key,
               dir: true,
-              news: e.value.unread > 0,
+              news: _unread(e.value) > 0,
               type: e.value.id.startsWith('#') ? 'room' : 'person',
               info: [
-                if (e.value.unread > 0) '${e.value.unread} new',
+                if (_unread(e.value) case final n when n > 0) '$n new',
                 if (_lastOf(e.value) case final l when l.isNotEmpty) l,
               ].join('  '))
       ];
@@ -628,13 +662,20 @@ class WappText {
         sh.say('  ${sh.paint(TermShell.green, c.padRight(9))}${sh.rich(sh.wrap(help[c] ?? '', 11))}\n');
       }
     }
+    placeName = '';
+    if (_pages && path != null) {
+      _at0 = path;
+      return _work(_draws);
+    }
     final r = path == null ? null : _roomAt(path);
     if (r?.id == _open) return;
     if (_open.isNotEmpty && _rooms != null) {
       await _command('${_rooms}_left', {'${_rooms}_convo': _open}, quiet: true);
     }
+    if (_open.isNotEmpty) await onRoom?.call(_open, inside: false);
     _open = r?.id ?? '';
     if (r == null) return;
+    await onRoom?.call(r.id, inside: true);
     await _work(() async {
       if (_rooms != null) await _command('${_rooms}_open', {'${_rooms}_convo': r.id}, quiet: true);
       _read(r, 20);
@@ -855,6 +896,10 @@ class WappText {
       _list(f);
     }
     if (_select != null) await _goTo(_select!);
+    if (_to case final to?) {
+      _to = null;
+      await sh.go([wapp.name, ...to]);
+    }
   }
 
   static final RegExp _moment0 =
@@ -889,6 +934,14 @@ class WappText {
 
   /// `ls` on a page of posts, which are published with a command of the wapp.
   Future<bool> Function(List<String> args)? get posts {
+    if (_pages) {
+      return (args) async {
+        final n = args.length == 1 ? int.tryParse(args.first) ?? 0 : 0;
+        if (args.isNotEmpty && n >= 0) return false;
+        await _work(() => _draws(most: -n));
+        return true;
+      };
+    }
     final r = _home != null && _open == _home
         ? _byId[_home]
         : _byId[_open]?.feed == true
@@ -923,6 +976,9 @@ class WappText {
 
   /// Words as a terminal can show them: line breaks, what a link card quotes
   /// under a bar, and a word where a phone shows a picture or a file.
+  /// The words of a message for a terminal: safe, a file named in its place.
+  static String plain(String text) => _said(text);
+
   static String _said(String text) => TermShell.safe(text
           .replaceAll(_breaks, '\n')
           .replaceAllMapped(

@@ -154,6 +154,12 @@ class CoreHost {
   static Future<bool> Function(String path) openFile = (_) async => false;
   static Future<bool> Function(String path) openFolder = (_) async => false;
 
+  /// Plays what is at [url], an address on this device (torrent_play_io.dart):
+  /// [name] for the screen, [type] such as `video/mp4`. True when a player
+  /// took it. Default: there is none.
+  static Future<bool> Function(Uri url, {required String name, required String type})
+      play = (_, {required name, required type}) async => false;
+
   /// SHA-256 (hex) of each file at [paths], null for one that cannot be
   /// read, done by the platform in its own crypto instructions: a phone
   /// hashes a folder of gigabytes for a collection at a fraction of the

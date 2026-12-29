@@ -1,8 +1,11 @@
 // A phone's X3 beacons the install's one `lx:` beside the person's X1. The
 // address keeps naming the person (an inbound chat is theirs), and the X3 --
 // the archiver -- still resolves to it.
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
-import 'package:reticulum/reticulum.dart' show XprsCrypto;
 import 'package:xprs_core/src/services/reticulum/rns_service.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
@@ -45,5 +48,36 @@ void main() {
     rns.noteSignedLx(obs);
     expect(rns.lxmfDestForCallsign('X3ARCHV'), lx);
     expect(rns.callsignForLxmfDest(lx), 'X1OWNER');
+  });
+
+  test('a device known by its station announce, with messages of its own: '
+      'written to at the address its key gives, whichever came first', () async {
+    Future<RnsAnnounce> say(
+        RnsIdentity id, String app, List<String> aspects, List<int> data) async {
+      final p = await RnsAnnounceBuilder.build(id, app, aspects,
+          appData: Uint8List.fromList(data));
+      return (await validateAnnounce(RnsPacket.parse(p.pack())!))!;
+    }
+
+    for (final (i, call) in ['X3FONE', 'X3FOND'].indexed) {
+      final id = await RnsIdentity.generate();
+      final both = [
+        await say(id, 'xprs', ['wapp'], [
+          4,
+          ...utf8.encode('xprs'),
+          ...utf8.encode('t:observation f:$call ts:2026-12-28_00:00:00')
+        ]),
+        await say(id, 'lxmf', ['delivery'], utf8.encode('X1NAME')),
+      ];
+      for (final a in i == 0 ? both : both.reversed) {
+        await rns.debugObserveAnnounce(a);
+      }
+      expect(
+          rns.lxmfDestForCallsign(call),
+          RnsDestination.hash(id, 'lxmf', ['delivery'])
+              .map((b) => b.toRadixString(16).padLeft(2, '0'))
+              .join(),
+          reason: call);
+    }
   });
 }

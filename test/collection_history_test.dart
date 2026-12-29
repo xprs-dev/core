@@ -12,6 +12,8 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/profile/device_identity.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart';
+import 'package:xprs_core/src/services/preferences_service.dart';
+import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_files.dart';
 import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
@@ -115,4 +117,66 @@ void main() {
     expect(none.last['code'], '404');
     await served.stop();
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('an archive that has only the holder of a torrent gives the keys with it',
+      () async {
+    final a = XprsArchive.instance..init('${dir.path}/spool.zx');
+    final film = BigInt.from(424242);
+    a.keyResolver =
+        (c) => c == 'X6FILM' ? XprsCrypto.publicKeyXOnly(film) : null;
+    addTearDown(() {
+      a
+        ..keyResolver = null
+        ..close();
+    });
+    // A public archive, as the one a torrent is announced to.
+    await (await PreferencesService.instance()).setXprsPublicArchiver(true);
+    final srv = XprsHistoryServer.instance..install();
+    srv.collectionHistory = XprsServedCollection.historyAnswer;
+    XprsHistoryServer.trusted = (_) => true;
+    final aired = <String>[];
+    srv.txOverride = (key, bytes, ttl) async {
+      aired.add(utf8.decode(bytes));
+      return true;
+    };
+    addTearDown(() {
+      srv.txOverride = null;
+      XprsHistoryServer.trusted = null;
+    });
+    final now = _ts(DateTime.now());
+    for (final w in [
+      't:identity f:X6FILM ts:$now k:npub1film nick:Films',
+      't:identity f:X3HOLD ts:$now k:npub1hold',
+      't:identity f:X3HOLD ts:$now idtype:reticulum data:abcd',
+      't:identity f:X3ELSE ts:$now k:npub1else',
+    ]) {
+      a.admit(XprsPacket.parse(w)!, bearer: 'rns', tier: Tier.stranger);
+    }
+    a.recordMailboxDecl(xprsSign(
+        XprsPacket.parse('t:mailbox f:X6FILM ts:$now hold:X3HOLD')!, film));
+    await a.flushNow();
+
+    final me = DeviceIdentity.instance.callsign;
+    Future<List<XprsPacket>> ask(String from, String more) async {
+      aired.clear();
+      XprsIngest.onCommand!(
+          XprsPacket.parse('t:command f:$from d:$me ts:$now cmd:history $more')!,
+          selfBase: me,
+          bearer: 'reticulum');
+      for (var i = 0; i < 60 && !aired.any((w) => w.startsWith('t:result')); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      return [for (final w in aired) XprsPacket.parse(w)!];
+    }
+
+    final where = await ask('X1ASKC', 'only:X6FILM');
+    expect(where.last['m'], 'try X3HOLD');
+    expect([for (final p in where) if (p.type == 'identity') p['f']],
+        unorderedEquals(['X6FILM', 'X3HOLD', 'X3HOLD']));
+    // The key alone is asked for: it is the whole answer, not "not here".
+    final key = await ask('X1ASKD', 'kind:identity only:X6FILM');
+    expect(key.last['code'], '200');
+    expect(key.any((p) => p['k'] == 'npub1film'), isTrue);
+    expect((await ask('X1ASKE', 'only:X6NONE')).single['code'], '404');
+  });
 }

@@ -71,7 +71,8 @@ class CollectionDoor {
   static Future<CollectionDoorAnswer> Function(String, XprsPacket, int, int)? _decide;
   static Uint8List? Function(String call)? _keyOf;
 
-  /// One ask at the door, as the link carries it (`[wire, offset, length]`),
+  /// One ask at the door, as the link carries it (`[wire, offset, length,
+  /// identity]`),
   /// answered as the link sends it back.
   static Future<Map<String, Object?>> handle(Object? data) async {
     final decide = _decide;

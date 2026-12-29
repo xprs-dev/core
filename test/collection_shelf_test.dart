@@ -9,7 +9,8 @@ import 'dart:io';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'package:xprs_core/src/services/media/media_fetch.dart';
-import 'package:reticulum/reticulum.dart' show MediaArchive;
+import 'package:reticulum/reticulum.dart' show MediaArchive, RnsIdentity;
+import 'package:xprs_core/src/services/collections/torrent_tracker.dart';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart' show collectionCallsignOf;
@@ -346,7 +347,8 @@ void main() {
     final fol = XprsCollectionFollows.instance;
     fol.sendOverride = (_) async {};
     fol.rangeOverride = (h, ref, off, len) async => null; // the holder is not in reach
-    await fol.follow(x6, 'X3HOLD');
+    final f = await fol.follow(x6, 'X3HOLD');
+    expect(f.keepPath, '${dir.path}/collections/$x6.zx', reason: 'every follow has its list here');
     await shelf.keep(x6, 'X3HOLD');
     final row = shelf.list().single;
     expect(row.role, 'followed', reason: 'no copy here yet');
@@ -427,12 +429,27 @@ void main() {
     await shelf.start(dir: '${dir.path}/elsewhere');
     expect(shelf.list().single.role, 'kept');
 
-    final asked = <String>[];
-    var send = List<int>.filled(200 << 10, 7);
-    shelf.fetchFile = (ref, from, size) async {
-      asked.add(from);
-      return send;
-    };
+    // Opened: known by its hash, read from whoever has it (the holder its
+    // follow knows), kept on this device, and opened from there.
+    var send = Uint8List.fromList(List<int>.filled(200 << 10, 7));
+    final reached = <String>[];
+    final him = await RnsIdentity.generate();
+    final dl = shelf.downloads;
+    final wasTracker = dl.tracker, wasRange = dl.rangeOf;
+    dl
+      ..tracker = (TorrentTracker.debugFresh()
+        ..self = (() => 'X3MEEEE')
+        ..archives = (() => const [])
+        ..tierOf = ((_) => 0)
+        ..reach = (c, by) async {
+          reached.add(c);
+          return him;
+        })
+      ..rangeOf = (i, h, o, n) async =>
+          (bytes: Uint8List.sublistView(send, o, o + n), size: send.length);
+    addTearDown(() => dl
+      ..tracker = wasTracker
+      ..rangeOf = wasRange);
     final opened = <String>[];
     final was = CoreHost.openFile;
     CoreHost.openFile = (p) async {
@@ -441,14 +458,38 @@ void main() {
     };
     addTearDown(() => CoreHost.openFile = was);
     shelf.open('o1', id, 'clip7.mp4');
-    expect((await result('o1'))['opened'], isTrue);
-    expect(asked, ['X3HOLD']);
+    expect((await result('o1'))['opened'], isFalse, reason: 'on its way');
+    bool done(int i) => events.any((e) =>
+        e['download'] is String &&
+        e['path'] == 'clip$i.mp4' &&
+        e['state'] == 'done');
+    for (var i = 0; i < 200 && !done(7); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    expect(reached.toSet(), {'X3HOLD'});
+    shelf.open('o3', id, 'clip7.mp4');
+    expect((await result('o3'))['opened'], isTrue);
     expect(File(opened.single).readAsBytesSync(), List.filled(200 << 10, 7));
 
-    // Bytes that are not the file listed are refused.
-    send = List<int>.filled(200 << 10, 9);
+    // A folder that is here already is no error (2026-12-29: `xprs get` said
+    // " is not in the torrent" once it had everything, and could not keep it).
+    const seven = 'clip7.mp4';
+    shelf.download('d1', id, '');
+    final all = await result('d1');
+    expect([all['files'], all['here'], all['error']], [29, 1, null]);
+    for (final d in dl.all.toList()) {
+      if (d.path != seven && d.path != 'clip8.mp4') await dl.remove(d.shaHex);
+    }
+    shelf.download('d2', id, 'nothing here');
+    expect((await result('d2'))['error'], contains('nothing here is not in'));
+
+    // Bytes that are not the file listed are never taken for it.
+    send = Uint8List.fromList(List<int>.filled(200 << 10, 9));
     shelf.open('o2', id, 'clip8.mp4');
-    expect('${(await result('o2'))['error']}', contains('not the file listed'));
+    await result('o2');
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(done(8), isFalse);
+    expect(opened, hasLength(1));
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('the default fetch gives the bytes the archive holds', () async {
@@ -795,32 +836,31 @@ void main() {
     await shelf.invite(x6, 'X1FRND');
     expect((await ask({'cmd': 'file', 'file': plan}, len: 8))['s'], 206);
 
-    // A link: a browser's proven callsign comes in by it, to its folder.
-    final link = await shelf.makeLink(x6, under: 'Notes/');
-    expect(link, startsWith('https://xprs.dev/${x6.toLowerCase()}#invite='),
-        reason: 'the X6 alone: short, and naming nobody');
-    final secret = link.split('#invite=').last;
+    // Whoever asks is known by their callsign: not on the list, they are
+    // told nothing and the owner sees that they asked. No text lets them in.
     final web = XprsHistoryServer.instance.memberCollectionHistory!;
-    expect(await web(x6, 'X1BRWS', null), isNull, reason: 'not a member yet');
-    expect(await web(x6, 'X1BRWS', null, invite: 'wrong'), isNull);
-    final seen = await web(x6, 'X1BRWS', null, invite: secret);
+    expect(await web(x6, 'X1BRWS', null), isNull, reason: 'not on the list');
+    expect([for (final m in shelf.members(x6)['asked'] as List) (m as Map)['call']], contains('X1BRWS'));
+    expect(await shelf.invite(x6, 'X1BRWS', under: 'Notes'), isNull);
+    final seen = await web(x6, 'X1BRWS', null);
     expect({for (final l in seen!) if (l['m']?.endsWith('.txt') ?? false) l['m']}, {'Notes/plan.txt'});
-    expect(await web(x6, 'X1BRWS', null), isNotNull, reason: 'a member from now on');
-    expect([for (final m in shelf.members(x6)['members'] as List) if ((m as Map)['by'] == 'link') m['call']],
-        ['X1BRWS']);
+    expect([for (final m in shelf.members(x6)['asked'] as List) (m as Map)['call']],
+        isNot(contains('X1BRWS')));
     final files = XprsFileServer.instance.memberFile!;
     expect(files(xprsFileSha(plan)!, 'X1BRWS'), isNotNull);
     expect(files(xprsFileSha(photo)!, 'X1BRWS'), isNull, reason: 'outside the folder');
     expect(files(xprsFileSha(plan)!, 'X1NOBD'), isNull);
-    final listed = (shelf.members(x6)['links'] as List).single as Map;
-    expect(listed['uses'], 1);
-    expect(listed['under'], 'Notes/');
 
-    // Cancelled: nobody new comes in by it; who came stays.
-    expect(await shelf.cancelLink(x6, listed['link'] as String), isTrue);
-    expect(await web(x6, 'X1LATE', null, invite: secret), isNull);
-    expect(await web(x6, 'X1BRWS', null), isNotNull);
-    expect(shelf.members(x6)['links'], isEmpty);
+    // Anything sent beside the signed ask changes nothing at the door.
+    Future<int> knock(String who, [String more = '']) async => (await CollectionDoor.handle([
+          xprsSign(XprsPacket.of({'t': 'command', 'f': who, 'd': 'X1OWNR', 'ts': xprsNowTs(),
+              'cmd': 'history', 'only': x6}), friend).encode(),
+          0, 0, '', if (more.isNotEmpty) more,
+        ]))['s'] as int;
+    expect(await knock('X1FRND'), 200);
+    await shelf.removeMember(x6, 'X1FRND');
+    expect(await knock('X1FRND'), 404);
+    expect(await knock('X1FRND', 'aB3-_xYz0123456789AbCd'), 404);
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('a kept private copy opens its files through the door, a range at a '

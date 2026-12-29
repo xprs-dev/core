@@ -20,10 +20,22 @@ class FakeDns implements NamesDns {
   final List<String> ops = [];
   bool busy = false;
   bool caa = false;
+
+  /// What the name servers show: the zone, unless a test says otherwise.
+  /// Like deSEC on 2026-12-28, a write that changes nothing is not published.
+  final Map<String, (String?, String?)> public = {};
+  bool lose = false, silent = false;
+  @override
+  Future<List<(String?, String?)>> shown(String label) async {
+    ops.add('ask $label');
+    return silent ? [] : [public[label] ?? (null, null)];
+  }
+
   @override
   Future<void> set(String label, {String? v4, String? v6}) async {
     if (busy) throw const NamesDnsBusy();
     ops.add('set $label ${v4 ?? '-'} ${v6 ?? '-'}');
+    if (zone[label] != (v4, v6) && !lose) public[label] = (v4, v6);
     zone[label] = (v4, v6);
   }
 
@@ -31,6 +43,7 @@ class FakeDns implements NamesDns {
   Future<void> remove(String label) async {
     ops.add('remove $label');
     zone.remove(label);
+    public.remove(label);
   }
 
   @override
@@ -259,6 +272,94 @@ void main() {
     final before = dns.ops.length;
     await again.keepOwn(v4: '93.184.216.1');
     expect(dns.ops.length, before);
+  });
+
+  test('no IPv4 seen is not news: the last one stays until another is seen, '
+      'also after a restart', () async {
+    final label = keeperKey.call.toLowerCase();
+    await k.keepOwn(v4: '93.184.216.1', v6: '2a02:908:1::1');
+    final before = dns.ops.length;
+    await k.keepOwn(v6: '2a02:908:1::1');
+    expect(dns.ops.length, before, reason: 'nothing is written');
+    final again = NamesKeeper(
+      zone: 'xprs.dev', store: store, dns: dns, ownCallsign: keeperKey.call,
+      ownKeyHex: keeperKey.hex, now: () => clock, log: (_) {}, rng: Random(7),
+    );
+    await again.keepOwn(v6: '2a02:908:1::1');
+    for (final l in ['names', label]) {
+      expect(dns.zone[l], ('93.184.216.1', '2a02:908:1::1'));
+    }
+    await again.keepOwn(v4: '93.184.216.77', v6: '2a02:908:1::1');
+    expect(dns.zone[label], ('93.184.216.77', '2a02:908:1::1'));
+  });
+
+  test('an address the name servers never got is taken out and written again; '
+      'the other one stays all the time', () async {
+    final label = keeperKey.call.toLowerCase();
+    await k.keepOwn(v4: '93.184.216.1', v6: '2a02:908:1::1');
+    dns.public[label] = (null, '2a02:908:1:0:0:0:0:1');
+    await k.sweep();
+    expect(dns.public[label]!.$1, isNull, reason: 'a new write has time to show');
+    clock = clock.add(NamesKeeper.checkAfterWrite);
+    dns.ops.clear();
+    await k.sweep();
+    expect(dns.ops, contains('set $label - 2a02:908:1::1'));
+    expect(store.get(label)!.dnsDirty, isTrue);
+    clock = clock.add(const Duration(minutes: 1));
+    await k.sweep();
+    expect(dns.public[label], ('93.184.216.1', '2a02:908:1::1'));
+    expect(store.get(label)!.dnsDirty, isFalse);
+    // Right now: looked at, never written.
+    dns.ops.clear();
+    for (var i = 0; i < 20; i++) {
+      clock = clock.add(const Duration(minutes: 1));
+      await k.sweep();
+    }
+    expect(dns.ops.where((o) => o.startsWith('set')), isEmpty);
+    expect(dns.ops, contains('ask $label'));
+  });
+
+  test('name servers that say nothing are no reason to touch the zone',
+      () async {
+    await k.keepOwn(v4: '93.184.216.1');
+    dns.silent = true;
+    dns.ops.clear();
+    for (var i = 0; i < 30; i++) {
+      clock = clock.add(const Duration(minutes: 1));
+      await k.sweep();
+    }
+    expect(dns.ops.where((o) => !o.startsWith('ask')), isEmpty);
+  });
+
+  test('repairs that do not help come further and further apart', () async {
+    await k.keepOwn(v4: '93.184.216.1');
+    dns.public.clear();
+    dns.lose = true;
+    dns.ops.clear();
+    for (var i = 0; i < 24 * 60; i++) {
+      clock = clock.add(const Duration(minutes: 1));
+      await k.sweep();
+    }
+    final outs = dns.ops.where((o) => o == 'set names - -').length;
+    expect(outs, inInclusiveRange(20, 30));
+    dns.lose = false;
+    for (var i = 0; i < 90; i++) {
+      clock = clock.add(const Duration(minutes: 1));
+      await k.sweep();
+    }
+    expect(dns.public['names'], ('93.184.216.1', null));
+  });
+
+  test('the name of another station is looked at once after its claim',
+      () async {
+    await claim(alice, '93.184.216.9');
+    final label = alice.call.toLowerCase();
+    dns.ops.clear();
+    for (var i = 0; i < 30; i++) {
+      clock = clock.add(const Duration(minutes: 1));
+      await k.sweep();
+    }
+    expect(dns.ops, ['ask $label']);
   });
 
   test('rate limits: per address, per key unless the address changed, and new '

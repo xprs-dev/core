@@ -47,7 +47,8 @@ void main() {
   });
   tearDown(XprsDirectoryConsumer.instance.debugReset);
 
-  Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 20));
+  // A listing is hashed and read on another isolate: a moment, not a turn.
+  Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 700));
 
   test('the keys file is read with the directory, once', () async {
     final c = XprsDirectoryConsumer.instance;

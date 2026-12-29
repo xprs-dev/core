@@ -10,12 +10,17 @@
  *     status/                  their updates; like and reply
  *     blog/                    a file for each post
  *     chats/ forum/            their rooms, read and written
+ *     files/                   photos, music and documents, as on their page;
+ *                              a text is read with cat
  *     people/                  whom they follow and recommend, each a folder
  *
  * What is in them is XprsPersonSpace's. This lays it out for the text screen
  * every wapp uses (WappText), so a room here works as a room of Chat does.
  */
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:reticulum/reticulum.dart' show MediaKind, MediaRef;
 
 import '../people/xprs_person_space.dart';
 import '../people/xprs_persons.dart';
@@ -26,17 +31,20 @@ import '../wapps/text/text_wapp.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_archivers_known.dart';
 import '../xprs/xprs_body.dart';
+import '../xprs/xprs_files.dart' show xprsFileExt;
 import '../xprs/xprs_id.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_presence.dart';
 import '../xprs/xprs_vocab.dart';
+import '../xprs/xprs_web_link.dart';
+import 'term_shell.dart';
 
 class XprsUsers implements TextWapp {
   XprsUsers(this.me);
   final XprsPerson me;
 
   static const String folder = 'users';
-  static const String info = 'what people write: updates, posts, chats';
+  static const String info = 'what people write and share: updates, posts, chats, files';
 
   @override
   String get name => folder;
@@ -259,6 +267,7 @@ class XprsUsers implements TextWapp {
             {..._dir(r.name, r.about, type: 'chat'), 'room': 'chat|$call|${r.call}'}
         ],
       'forum' => await _forum(s, path.sublist(2)),
+      'files' => await _files(s, path.sublist(2)),
       _ => null,
     };
   }
@@ -291,8 +300,156 @@ class XprsUsers implements TextWapp {
       if (posts.isNotEmpty) _dir('blog', '${many(posts.length, 'post')}  ${_ago(posts.first.ts)}'),
       if (chats > 0) _dir('chats', many(chats, 'room')),
       if (forums > 0) _dir('forum', many(forums, 'forum')),
+      if (_kinds(s) case final k when k.isNotEmpty) _dir('files', k.join(', ')),
       if (people.isNotEmpty) _dir('people', '${people.length} they follow or recommend'),
     ];
+  }
+
+  // ---- files ----
+
+  static List<String> _kinds(XprsPersonSpace s) =>
+      [for (final k in XprsPersonSpace.fileKinds) if (s.torrents(k).isNotEmpty) k];
+
+  /// A name as the terminal shows it and hands it back.
+  static String _plain(String s) =>
+      TermShell.safe(s).trim().replaceAll(RegExp(r'\s+'), ' ').replaceAll('/', '-');
+
+  /// The one of [all] called [name]: as it is written, else in any case.
+  static T? _called<T>(Iterable<T> all, String name, String Function(T) of) =>
+      all.where((x) => of(x) == name).firstOrNull ??
+      all.where((x) => of(x).toLowerCase() == name.toLowerCase()).firstOrNull;
+
+  /// The torrents of [kind] by the name of each, all asked at once; null for
+  /// one that nobody in reach has.
+  Future<Map<String, (String, SpaceFiles?)>> _torrents(XprsPersonSpace s, String kind) async {
+    final ids = s.torrents(kind);
+    final got = await Future.wait([for (final x in ids) s.files(x)]);
+    final out = <String, (String, SpaceFiles?)>{};
+    for (var i = 0; i < ids.length; i++) {
+      final n = _plain(got[i]?.name ?? '');
+      final taken = out.keys.any((k) => k.toLowerCase() == n.toLowerCase());
+      out[n.isEmpty ? ids[i].toLowerCase() : taken ? '$n ${ids[i]}' : n] = (ids[i], got[i]);
+    }
+    return out;
+  }
+
+  /// The terminal speaks English, with no catalog of words loaded: `2.1 MB`.
+  static String _size(int b) => b < 1024
+      ? '$b B'
+      : b < 1 << 20
+          ? '${(b / 1024).toStringAsFixed(1)} KB'
+          : b < 1 << 30
+              ? '${(b / (1 << 20)).toStringAsFixed(1)} MB'
+              : '${(b / (1 << 30)).toStringAsFixed(1)} GB';
+
+  static String _count(int n) => '$n ${n == 1 ? 'file' : 'files'}';
+
+  /// `files/photos/TORRENT/folder/...`
+  Future<List<Map<String, dynamic>>?> _files(XprsPersonSpace s, List<String> path) async {
+    final kinds = _kinds(s);
+    if (path.isEmpty) {
+      if (kinds.isEmpty) return null;
+      return [
+        for (final k in kinds)
+          _dir(k, switch (s.torrents(k).length) { 1 => '1 folder', final n => '$n folders' })
+      ];
+    }
+    final kind = path.first.toLowerCase();
+    if (!kinds.contains(kind)) return null;
+    final all = await _patiently(_torrents(s, kind));
+    if (path.length == 1) {
+      return [
+        for (final MapEntry(key: name, value: (_, f)) in all.entries)
+          _dir(name, f == null
+              ? 'not in reach now'
+              : '${_count(f.files.length)}  ${_size(f.bytes)}'
+                  '${f.kept ? '  not in reach now' : ''}')
+      ];
+    }
+    final t = _called(all.entries, path[1], (e) => e.key)?.value.$2;
+    if (t == null) return null;
+    return _level(t, path.sublist(2));
+  }
+
+  /// What is directly in folder [path] of [t]; null when there is none.
+  List<Map<String, dynamic>>? _level(SpaceFiles t, List<String> path) {
+    final under = _under(t, path);
+    if (under == null) return null;
+    final folders = <String, (int, int)>{};
+    final files = <Map<String, dynamic>>[];
+    for (final f in under) {
+      final at = f.path.split('/');
+      final name = _plain(at[path.length]);
+      if (at.length > path.length + 1) {
+        final (n, b) = folders[name] ?? (0, 0);
+        folders[name] = (n + 1, b + f.size);
+        continue;
+      }
+      files.add({
+        'name': name,
+        'type': _kindOf(f),
+        'info': [_size(f.size), if (f.about.isNotEmpty) _line(f.about)].join('  '),
+      });
+    }
+    return [
+      for (final MapEntry(key: n, value: (c, b)) in folders.entries)
+        _dir(n, '${_count(c)}  ${_size(b)}'),
+      ...files,
+    ];
+  }
+
+  /// The files of [t] below [path]; null when there is no such folder.
+  static List<SpaceFile>? _under(SpaceFiles t, List<String> path) {
+    var l = t.files;
+    for (var i = 0; i < path.length; i++) {
+      final deeper = [for (final f in l) if (f.path.split('/').length > i + 1) f];
+      final name = _called(deeper.map((f) => _plain(f.path.split('/')[i])), path[i], (x) => x);
+      if (name == null) return null;
+      l = [for (final f in deeper) if (_plain(f.path.split('/')[i]) == name) f];
+    }
+    return l;
+  }
+
+  static const Set<String> _texts = {
+    'txt', 'text', 'md', 'markdown', 'rst', 'org', 'tex', 'csv', 'tsv', 'json', 'xml', 'yaml',
+    'yml', 'toml', 'ini', 'conf', 'cfg', 'log', 'srt', 'vtt', 'html', 'htm', 'css', 'js', 'c',
+    'h', 'cpp', 'py', 'sh', 'dart', 'java', 'go', 'rs', 'gpx', 'kml', 'adi', 'asc', 'nfo',
+  };
+
+  /// The most of a text that is read here.
+  static const int textMax = 256 * 1024;
+
+  static String _kindOf(SpaceFile f) => switch (MediaRef.classify(xprsFileExt(f.ref))) {
+        MediaKind.image => 'picture',
+        MediaKind.video => 'film',
+        MediaKind.audio => 'sound',
+        MediaKind.file => _texts.contains(xprsFileExt(f.ref)) ? 'text' : 'file',
+      };
+
+  /// A text itself; of any other file what it is and where it opens.
+  Future<String?> _read(XprsPersonSpace s, List<String> path) async {
+    if (path.length < 3 || !_kinds(s).contains(path.first.toLowerCase())) return null;
+    final all = await _patiently(_torrents(s, path.first.toLowerCase()));
+    final t = _called(all.entries, path[1], (e) => e.key)?.value.$2;
+    if (t == null) return null;
+    final dir = path.sublist(2, path.length - 1);
+    final f = _called(
+        (_under(t, dir) ?? const <SpaceFile>[])
+            .where((f) => f.path.split('/').length == dir.length + 1),
+        path.last,
+        (f) => _plain(f.path.split('/').last));
+    if (f == null) return null;
+    String elsewhere(String why) => [
+          '${_plain(f.path.split('/').last)}  ${_kindOf(f)}  ${_size(f.size)}',
+          if (f.about.isNotEmpty) f.about,
+          '$why You can open this folder in a browser: ${xprsWebLink(t.x6)}',
+        ].join('\n');
+    if (_kindOf(f) != 'text') return elsewhere('A terminal shows text only.');
+    if (f.size > textMax) return elsewhere('This text is too long for a terminal.');
+    final b = await _patiently(s.bytes(t, f, max: textMax));
+    if (b == null) return 'Nobody who has this file answers now. Please try again later.';
+    if (b.contains(0)) return elsewhere('A terminal shows text only.');
+    return utf8.decode(b, allowMalformed: true);
   }
 
   /// `forum/NAME/TOPIC`; one forum alone shows its topics at once.
@@ -353,6 +510,7 @@ class XprsUsers implements TextWapp {
         if (s.home.isNotEmpty && s.shows('home')) '\n${s.home}',
       ].join('\n');
     }
+    if (p[1].toLowerCase() == 'files') return _read(s, p.sublist(2));
     if (p.length == 3 && p[1].toLowerCase() == 'blog') {
       for (final x in s.posts) {
         if (x.title.toLowerCase() == p[2].toLowerCase()) return x.text;
