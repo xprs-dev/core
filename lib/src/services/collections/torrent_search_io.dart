@@ -29,9 +29,13 @@ import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_archivers_known.dart';
 import '../xprs/xprs_archiver_choice.dart';
 import '../xprs/xprs_canonical.dart';
+import '../xprs/xprs_files.dart' show xprsFileSha;
+import '../xprs/xprs_holder_index.dart';
 import '../xprs/xprs_packet.dart';
 import 'collection_ref.dart';
+import 'collection_pool_io.dart';
 import 'torrent_directory.dart';
+import 'torrent_picture.dart';
 import 'torrent_words.dart';
 
 export 'torrent_words.dart';
@@ -123,6 +127,10 @@ class TorrentSearchIndex {
     'CREATE TABLE IF NOT EXISTS words(w TEXT NOT NULL, kind INTEGER NOT NULL, id INTEGER NOT NULL, '
         'torrent INTEGER NOT NULL, PRIMARY KEY(w, kind, id))',
     'CREATE INDEX IF NOT EXISTS words_torrent ON words(torrent)',
+    // What its pictures look like (torrent_picture.dart), from the small ones
+    // its list carries.
+    'CREATE TABLE IF NOT EXISTS pics(torrent INTEGER NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, '
+        'hash TEXT NOT NULL, PRIMARY KEY(torrent, path))',
   ];
 
   bool _open(String? secret, {required bool worker}) {
@@ -175,7 +183,8 @@ class TorrentSearchIndex {
           required String key,
           required String name,
           required int version,
-          required List<({String path, int size})> files}) =>
+          required List<({String path, int size})> files,
+          List<({String path, int size, String hash})> pictures = const []}) =>
       _ask('put', {
         'ref': ref,
         'address': torrentAddressOf(key),
@@ -185,7 +194,21 @@ class TorrentSearchIndex {
         'bytes': files.fold<int>(0, (n, f) => n + f.size),
         'paths': [for (final f in files.take(filesMax)) f.path],
         'sizes': [for (final f in files.take(filesMax)) f.size],
+        'pics': [for (final p in pictures.take(picturesMax)) [p.path, p.size, p.hash]],
       });
+
+  /// Pictures of one torrent, and of all, that are compared.
+  static int picturesMax = 5000, picturesAll = 200000;
+
+  /// The pictures that look like [hash], the closest first.
+  Future<List<TorrentFound>> alike(String hash, {int n = most}) async => [
+        for (final j in (await _ask('alike', {'hash': hash, 'n': n.clamp(1, most)}) as List? ?? const []))
+          if (TorrentFound.fromJson(j) case final f?) f
+      ];
+
+  /// The address, name and weight of torrent [ref], as an answer says them.
+  Future<Map<String, Object?>?> about(String ref) async =>
+      (await _ask('about', {'ref': ref}) as Map?)?.cast<String, Object?>();
 
   /// Forgets every torrent whose list is not in [refs].
   Future<void> keepOnly(Set<String> refs) => _ask('keep', {'refs': refs.toList()});
@@ -228,6 +251,25 @@ class TorrentSearchIndex {
             if (!keep.contains(r['ref'])) db.transaction(() => _drop(db, from));
           }
         }
+      case 'about':
+        final r = db.select('SELECT address, name, files, bytes FROM torrents WHERE ref = ? LIMIT 1', [a['ref']]);
+        return r.isEmpty ? null : {for (final k in const ['address', 'name', 'files', 'bytes']) k: r.first[k]};
+      case 'alike':
+        final hit = <(int, int, String, int)>[];
+        for (final r in db.select('SELECT torrent, path, size, hash FROM pics LIMIT ?', [picturesAll])) {
+          final d = pictureDistance(a['hash'] as String, r['hash'] as String);
+          if (d <= kPictureAlike) hit.add((d, (r['torrent'] as num).toInt(), r['path'] as String, (r['size'] as num).toInt()));
+        }
+        hit.sort((x, y) => x.$1.compareTo(y.$1));
+        return [
+          for (final h in hit.take(a['n'] as int))
+            for (final t in db.select('SELECT address, name, files, bytes FROM torrents WHERE id = ? LIMIT 1', [h.$2]))
+              {
+                for (final k in const ['address', 'name', 'files', 'bytes']) k: t[k],
+                'path': h.$3,
+                'size': h.$4,
+              }
+        ];
       case 'find':
         return _find(db, (a['q'] as List).cast<String>(), a['n'] as int);
     }
@@ -237,6 +279,7 @@ class TorrentSearchIndex {
   static void _drop(ZxSqlDb db, int id) {
     db.execute('DELETE FROM words WHERE torrent = ?', [id]);
     db.execute('DELETE FROM files WHERE torrent = ?', [id]);
+    db.execute('DELETE FROM pics WHERE torrent = ?', [id]);
     db.execute('DELETE FROM torrents WHERE id = ?', [id]);
   }
 
@@ -265,6 +308,9 @@ class TorrentSearchIndex {
           }
         }
 
+        for (final p in (a['pics'] as List? ?? const []).cast<List>()) {
+          db.execute('INSERT OR REPLACE INTO pics(torrent, path, size, hash) VALUES(?, ?, ?, ?)', [id, ...p]);
+        }
         words('${a['name']}', 0, id);
         final paths = (a['paths'] as List).cast<String>();
         final sizes = (a['sizes'] as List).cast<int>();
@@ -350,7 +396,15 @@ class _Target implements StoreWorkerTarget {
 Future<Map<String, Object?>?> torrentSearchReply(String q, int n) async {
   final x = TorrentSearchIndex.instance;
   if (x == null) return null;
-  final found = await x.find(q, n: n);
+  // By words; by what a picture looks like (`like:` and its hash); by the hash
+  // of a file, in hexadecimal or as a reference has it.
+  final like = q.startsWith('like:') ? q.substring(5).toLowerCase() : '';
+  final sha = like.isEmpty ? torrentHashIn(q) : null;
+  final found = like.isNotEmpty
+      ? isPictureHash(like) ? await x.alike(like, n: n) : const <TorrentFound>[]
+      : sha != null
+          ? await torrentsWithFile(sha)
+          : await x.find(q, n: n);
   final shown = <String, bool>{};
   return {
     'ok': true,
@@ -360,6 +414,39 @@ Future<Map<String, Object?>?> torrentSearchReply(String q, int n) async {
     ],
   };
 }
+
+/// The SHA-256 (hex) [q] names, alone or as a file reference, or null.
+String? torrentHashIn(String q) {
+  final t = q.trim();
+  if (RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(t)) return t.toLowerCase();
+  return RegExp(r'^(file:)?[A-Za-z0-9_-]{43}(\.[a-z0-9]{1,8})?$').hasMatch(t)
+      ? xprsFileSha(t.replaceFirst('file:', ''))?.toLowerCase()
+      : null;
+}
+
+/// The torrents this archive answers for that have the file [shaHex], and where
+/// in each it is.
+Future<List<TorrentFound>> torrentsWithFile(String shaHex) async {
+  final x = TorrentSearchIndex.instance, h = XprsHolderIndex.instance;
+  if (x == null || h == null) return const [];
+  final out = <TorrentFound>[];
+  for (final ref in h.collectionsWith(shaHex, max: 10)) {
+    final about = await x.about(ref), at = torrentListAt?.call(ref);
+    if (about == null || at == null) continue;
+    try {
+      final (path, size) = await CollectionBookPool.instance.use(at, (b) async {
+        final p = await b.pathOfSha([for (var i = 0; i < 64; i += 2) int.parse(shaHex.substring(i, i + 2), radix: 16)]);
+        return (p, p == null ? 0 : (await b.describe(p))?.file.size ?? 0);
+      });
+      if (path == null) continue;
+      if (TorrentFound.fromJson({...about, 'path': path, 'size': size}) case final f?) out.add(f);
+    } catch (_) {}
+  }
+  return out;
+}
+
+/// Where the list [ref] is on this disk (XprsCollectionIndexer).
+String? Function(String ref)? torrentListAt;
 
 /// A torrent made private says so in its identity, which then names nothing
 /// (plan-collections §2e): it is not shown from that moment on.

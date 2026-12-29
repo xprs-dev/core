@@ -69,6 +69,7 @@ import 'collection_thumb.dart';
 import 'collection_ref.dart';
 import 'collection_served_io.dart';
 import 'torrent_hosting.dart';
+import 'torrent_picture.dart';
 import 'torrent_tracker.dart';
 import 'xprs_keep_for.dart';
 import '../preferences_service.dart';
@@ -1611,6 +1612,21 @@ class XprsCollectionShelf {
         }
       }());
   final Map<String, String> _partly = {};
+
+  /// What to search for pictures like [path] of torrent [id]: `{"q":"like:.."}`.
+  void likeness(String req, String id, String path) => unawaited(() async {
+        try {
+          final jpg = await CollectionBookPool.instance.use(_localPath(id), (b) async {
+            final f = (await b.describe(path))?.file;
+            return f == null ? null : await b.thumbOf(f.shaHex);
+          });
+          final h = jpg == null ? null : await offThread(pictureHash, jpg, debugLabel: 'picture-hash');
+          if (h == null) throw StateError('This file has no picture to compare');
+          _answer(req, {'q': 'like:$h'});
+        } catch (e) {
+          _fail(req, e);
+        }
+      }());
 
   void search(String req, String id, String query) => unawaited(() async {
         try {

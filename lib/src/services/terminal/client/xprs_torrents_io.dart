@@ -9,8 +9,12 @@
  */
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart' show sha256;
 
 import '../../../platform/core_host.dart';
+import '../../../platform/off_thread.dart';
 import '../../../platform/file_key_value_store_io.dart';
 import '../../../platform/heartbeat_keep_alive.dart';
 import '../../../profile/device_identity.dart';
@@ -21,6 +25,7 @@ import '../../collections/collection_ref.dart';
 import '../../collections/collection_served_io.dart';
 import '../../collections/collection_shelf_io.dart';
 import '../../collections/torrent_downloads_io.dart';
+import '../../collections/torrent_picture.dart';
 import '../../collections/torrent_search_io.dart';
 import '../../log_service.dart';
 import '../../mesh/mesh_service.dart';
@@ -255,7 +260,24 @@ class XprsTorrents {
   /// Torrents and files by words, at the archives; each line ends with the
   /// address `get` takes.
   Future<int> _look(String q) async {
-    _busy('Searching for "$q"');
+    // A picture or a file of this computer: who has it, and what looks like it.
+    final file = File(q);
+    if (await file.exists()) {
+      final sha = (await sha256.bind(file.openRead()).first).toString();
+      final n = await _search(sha, 'Looking for the file ${file.uri.pathSegments.last}');
+      if (n == 0 || await file.length() > (32 << 20)) return n;
+      final b = BytesBuilder(copy: false);
+      await for (final part in file.openRead()) {
+        b.add(part);
+      }
+      final like = await offThread(pictureHash, b.takeBytes());
+      return like == null ? n : _search('like:$like', 'Looking for pictures like it');
+    }
+    return _search(q, 'Searching for "$q"');
+  }
+
+  Future<int> _search(String q, String what) async {
+    _busy(what);
     // Just started: a moment until the archives can be reached.
     var last = const <TorrentFound>[];
     var r = (asked: 0, answered: 0, silent: const <String>[]);

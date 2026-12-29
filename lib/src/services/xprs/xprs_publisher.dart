@@ -2367,6 +2367,25 @@ class XprsPublisher {
   /// Wires to a Telegram chat kept off the air (see [publishWire]).
   int foreignHeld = 0;
 
+  /// [publishWire] for a question this device asks by itself (what is new, a
+  /// directory, a key): signed on the crypto worker first. The answer to one ask
+  /// brings the next, in the same turn of the thread that draws, and the two
+  /// signatures held it for up to 187 ms (TANK2, 2026-12-28).
+  Future<Map<String, String>> publishAsk(String wireIn) async {
+    var wire = wireIn;
+    final p = XprsPacket.parse(wireIn);
+    if (p != null && !p.has('sig') && xprsSignsByDefault(p)) {
+      final from = (p['f'] ?? '').toUpperCase();
+      final d = XprsSelf.instance.isMine(from)
+          ? xprsProfileScalar()
+          : DeviceIdentity.instance.ready && DeviceIdentity.instance.isDevice(from)
+              ? DeviceIdentity.instance.scalar
+              : null;
+      if (d != null) wire = (await xprsSignAway(p, d)).encode();
+    }
+    return publishWire(wire);
+  }
+
   Future<Map<String, String>> publishWire(String wireIn,
       {String? slot,
       Duration? ttl,

@@ -186,6 +186,7 @@ does not answer. To an address it goes over SSH first.
 Torrents, by the address the app copies: X6 and 58 more characters. Its first
 four (X6ABCD) are read too, but somebody else can have the same four:
   xprs find field day         torrents and files called like that
+  xprs find photo.jpg         who shares that file, and pictures like it
   xprs files X6ABCD           what is in it
   xprs get X6ABCD             all of it, into a folder of its name here
   xprs get X6ABCD Films       one folder of it, or one file

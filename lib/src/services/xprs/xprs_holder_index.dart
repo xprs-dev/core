@@ -208,6 +208,18 @@ class XprsHolderIndex {
   }
 
   /// Drops holders not confirmed since [maxAge], and what only they held.
+  /// The collections listed here that have file [shaHex], by their reference.
+  List<String> collectionsWith(String shaHex, {int max = 10}) {
+    final db = _db, sha = _shaBytes(shaHex);
+    if (db == null || sha == null) return const [];
+    final out = <String>[];
+    for (final r in db.select('SELECT coll FROM members WHERE sha = ? LIMIT ?', [sha, max])) {
+      final c = db.select('SELECT ref FROM colls WHERE id = ? LIMIT 1', [r['coll']]);
+      if (c.isNotEmpty) out.add(c.first['ref'] as String);
+    }
+    return out;
+  }
+
   Future<int> _unlist(String ref) async => _int(await _write('unlist', {'ref': ref}));
 
   /// The files of collection [ref] are forgotten; that it exists and who holds

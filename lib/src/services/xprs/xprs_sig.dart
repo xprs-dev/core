@@ -58,6 +58,20 @@ Uint8List xprsSignedDigest(XprsPacket p) =>
 XprsPacket xprsSign(XprsPacket p, BigInt d) =>
     p.with_('sig', XprsCrypto.b85encode(XprsCrypto.sign(xprsSignedDigest(p), d)));
 
+/// [xprsSign] on the crypto worker: a signature is tens of ms of pure Dart on a
+/// phone, on the thread that draws. For what the device says by itself and nobody
+/// sees being written; what a person sends is signed where it is written, because
+/// its place in the conversation is decided there. Signed inline when the worker
+/// is not there.
+Future<XprsPacket> xprsSignAway(XprsPacket p, BigInt d) async {
+  try {
+    final sig = await RnsCrypto.xprsSign(
+        Uint8List.fromList(HEX.decode(d.toRadixString(16).padLeft(64, '0'))), xprsSignedDigest(p));
+    if (sig != null) return p.with_('sig', XprsCrypto.b85encode(sig));
+  } catch (_) {}
+  return xprsSign(p, d);
+}
+
 /// The NOSTR event kind XPRS.md 6.1.3 gives to a packet signature.
 const int kXprsNostrKind = 24767;
 

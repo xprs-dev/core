@@ -33,6 +33,7 @@ import '../preferences_service.dart';
 import '../collections/xprs_keep_for.dart';
 import '../people/xprs_people.dart';
 import 'xprs_archive.dart';
+import 'xprs_archivers_known.dart' show kXprsArchiverStaleAfter;
 import 'xprs_conditions.dart';
 import 'xprs_files.dart';
 import 'xprs_folder.dart' show xprsFileShaOf;
@@ -1872,6 +1873,28 @@ class XprsHistoryServer {
       }
     }
     return out;
+  }
+
+  /// Every archive this one knows of, as it signed itself: its announcement,
+  /// what keeps it going, its key and where to reach it. What another archive or
+  /// a new device needs to look for them itself (13.0.5).
+  List<String> archiveCards({int max = 60}) {
+    final archive = XprsArchive.instance;
+    if (!archive.ready) return const [];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final rows = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    for (final r in archive.query(types: const ['service'], limit: max * 6)) {
+      final p = XprsPacket.parse('${r['wire'] ?? ''}');
+      final f = (r['from'] as String? ?? '').trim();
+      // One that has said nothing for three hours is not passed on as there.
+      if (p == null || !xprsServices(p).contains('archive') || f.isEmpty) continue;
+      if (now - (xprsParseTs(p['ts']) ?? 0) > kXprsArchiverStaleAfter.inMilliseconds) continue;
+      if (!seen.add(f)) continue;
+      rows.add(r);
+      if (rows.length >= max) break;
+    }
+    return _withArchiverObservations(archive, rows);
   }
 
   /// The newest binding of [f]'s key and its newest statement of a Reticulum

@@ -462,7 +462,7 @@ class XprsFetch {
     _pending[id] = f;
     asks++;
     _wake(askGrace + const Duration(seconds: 1)); // give up on it, if unanswered
-    final out = send ?? ((w) => XprsPublisher.instance.publishWire(w));
+    final out = send ?? ((w) => XprsPublisher.instance.publishAsk(w));
     await out(p.encode());
   }
 

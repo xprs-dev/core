@@ -14,7 +14,7 @@
  */
 import '../bridges/email/xprs_email_bridge.dart';
 import '../people/xprs_person_copies.dart';
-import '../xprs/xprs_presence.dart' show xprsIsEmailDest, xprsIsEmailNotice;
+import '../xprs/xprs_presence.dart' show XprsKind, xprsIsEmailDest, xprsIsEmailNotice, xprsKindOf;
 import '../../profile/iwi_profile.dart';
 import '../../profile/device_identity.dart';
 import '../xprs/xprs_checkin_point.dart';
@@ -75,6 +75,7 @@ import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_passphrases.dart';
 import '../station/station_visits.dart';
 import '../xprs/xprs_canonical.dart';
+import '../xprs/xprs_id.dart';
 import '../xprs/xprs_hosting.dart';
 import '../xprs/xprs_triplicate.dart';
 import '../xprs/xprs_triplicate_io.dart';
@@ -1865,6 +1866,7 @@ class MeshService {
       lap('archiver');
       unawaited(XprsCanonical.instance.reconsider());
       triplicateSweep();
+      _learnArchives();
       XprsHosting.instance.sweep();
       _dialArchivers();
       lap('dial');
@@ -3057,6 +3059,8 @@ class MeshService {
             for (final a in archive.holdersFor(c))
               if (!DeviceIdentity.instance.isDevice(a)) a
           ])
+      ..askArchives = ((c) => unawaited(XprsFetch.instance.requestMailbox(c,
+          reason: 'followed here', first: XprsCanonical.instance.archives)))
       ..lastHeard = ((c) {
         final r = archive.query(from: c, limit: 1);
         return r.isEmpty ? null : ((r.first['ts'] as num?)?.toInt() ?? 0) * 1000;
@@ -3104,6 +3108,7 @@ class MeshService {
       })
       ..save = ((l) => PreferencesService.instanceSync?.xprsHosts = l);
     if (h.hostsOf('').isEmpty) h.import(prefs?.xprsHosts ?? '');
+    archive.onDeclared = h.declared;
   }
 
   /// When the newest `t:service` held of [call] was made; of hub1 only one
@@ -3820,6 +3825,65 @@ class MeshService {
         })
         .catchError((_) {})
         .whenComplete(() => _measuring = false));
+  }
+
+  final Map<String, int> _learnedAt = {};
+  int _learnNextMs = 0;
+  bool _learning = false;
+
+  /// Asked of one archive this often, and one every so many minutes: often while
+  /// few are known, so a device that just started finds them all from the first
+  /// one it reaches.
+  static const Duration _learnEvery = Duration(minutes: 30);
+
+  /// Who the other archives are, from the ones already known (12.9, 13.0.5):
+  /// each gives the cards of all it knows. An archive used to be asked about
+  /// itself alone, so two archives with no friend in common never met.
+  void _learnArchives() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_learning || now < _learnNextMs || !XprsArchive.instance.ready) return;
+    if (RnsService.instance.onMeteredNetwork || !RnsService.instance.isUp) return;
+    final me = NostrCrypto.bareCallsign(tableCallsign).toUpperCase();
+    final known = _knownArchivers(now).keys.toList();
+    final from = <String>{
+      ...XprsCanonical.instance.archives,
+      ...?PreferencesService.instanceSync?.xprsArchivers,
+      ...known,
+    }.map((c) => NostrCrypto.bareCallsign(c).trim().toUpperCase()).where((c) =>
+        c.isNotEmpty && c != me && !DeviceIdentity.instance.isDevice(c) &&
+        XprsArchiverChoice.instance.reachOf(c, now) >= 0 &&
+        now - (_learnedAt[c] ?? 0) >= _learnEvery.inMilliseconds).toList();
+    if (from.isEmpty) return;
+    final a = from.first;
+    _learning = true;
+    _learnedAt[a] = now;
+    _learnNextMs = now + (known.length < 6 ? 1 : 10) * 60000;
+    unawaited(_cardsFrom(a).catchError((_) {}).whenComplete(() => _learning = false));
+  }
+
+  Future<void> _cardsFrom(String a) async {
+    final v = await StationVisits.instance.to(a);
+    final r = await v?.call('GET', '/api/xprs/archives');
+    if (r == null || !r.ok || r.json['wires'] is! List) return;
+    final archive = XprsArchive.instance;
+    var news = 0;
+    // Keys first: what the others of the same station say is checked with it.
+    final all = [
+      for (final w in (r.json['wires'] as List).take(300))
+        if (w is String) XprsPacket.parse(w)
+    ].nonNulls.where((p) => xprsKindOf(p['f'] ?? '') == XprsKind.station).toList()
+      ..sort((x, y) => (x.type == 'identity' ? 0 : 1).compareTo(y.type == 'identity' ? 0 : 1));
+    for (final p in all) {
+      if (!const {'identity', 'service', 'observation'}.contains(p.type)) continue;
+      final id = xprsIdentifier(p);
+      if (archive.wireById(id) != null || archive.pendingWire(id) != null) continue;
+      if (p.type == 'service') news++;
+      PacketGateway.instance.receiveInternet(
+          a, Uint8List.fromList(utf8.encode(xprsAppendVia(p, a).encode())));
+    }
+    if (news > 0) {
+      LogService.instance.add('XPRS: $news announcement(s) of other archives from $a (13.0.5)');
+    }
   }
 
   void _archiveVisited(String call, bool answered) {

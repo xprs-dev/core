@@ -40,6 +40,8 @@ void main() {
     expect(d.h.hosts('X1ZOE'), isFalse);
     await d.h.announce();
     expect(d.left.keys, unorderedEquals(['X3ONE', 'X3TWO', 'X3SIX']));
+    await d.h.announce();
+    expect(d.left['X3ONE'], hasLength(1), reason: 'nothing changed, said today');
     final p = XprsPacket.parse(d.left['X3ONE']!.single)!;
     expect(XprsHosting.isHosting(p), isTrue);
 
@@ -92,6 +94,16 @@ void main() {
     now += 2 * day;
     expect(kept.hostsOf('X1ANA'), ['X3DEV']);
     kept.import('nonsense');
+  });
+
+  test('nobody told us their archives: asked for once', () async {
+    final d = device({'X1ZOE'}), asked = <String>[];
+    d.h.askArchives = asked.add;
+    await d.h.announce();
+    await d.h.announce();
+    expect(asked, ['X1ZOE']);
+    expect(d.left, isEmpty);
+    d.h.debugReset();
   });
 
   test('mobile data: nothing is given and nothing said', () async {

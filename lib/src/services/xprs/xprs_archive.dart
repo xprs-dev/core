@@ -2755,6 +2755,7 @@ class XprsArchive {
       if ((p['remove'] ?? '') == 'mailbox') return (p['r'] ?? '').trim().isNotEmpty;
       final named = _holdPos(p) >= 0;
       if (named) _wasNamed(fromc);
+      onDeclared?.call(fromc);
       return named;
     }
     final state = xprsVerify(p, keyResolver?.call(fromc));
@@ -2787,6 +2788,7 @@ class XprsArchive {
           p.encode(),
         ]);
     if (pos >= 0) _wasNamed(fromc);
+    onDeclared?.call(fromc);
     return pos >= 0;
   }
 
@@ -3019,6 +3021,9 @@ class XprsArchive {
     if (_coHeldAtMs > soon) _coHeldAtMs = soon;
     onNamed?.call(call);
   }
+
+  /// A declaration was taken, whomever it names: whose.
+  void Function(String call)? onDeclared;
 
   /// A verified declaration that names this station was taken: whose.
   void Function(String call)? onNamed;

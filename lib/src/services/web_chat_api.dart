@@ -415,6 +415,10 @@ class WebChatApi {
   /// is indexed.
   Future<Map<String, dynamic>?> Function(String q, int n)? torrentSearch;
 
+  /// The signed packets that say who the other archives are and how to reach
+  /// them (`GET /api/xprs/archives`).
+  List<String> Function()? archiveCards;
+
   /// Two archives of the same people compare their copies and exchange what one
   /// of them lacks (XPRS.md 12.9.9, `/api/xprs/copies`): [who] proved the key
   /// of an archive. Null refuses. See XprsTriplicate.
@@ -736,6 +740,11 @@ class WebChatApi {
       }
       final r = groupRank!(by);
       return WebChatReply(200, {'ok': true, 'by': by, 'sources': r.sources, 'rows': r.rows});
+    }
+    // The archives this one knows, each with what it takes to call it
+    // (XPRS.md 13.0.5).
+    if (method == 'GET' && path == '/api/xprs/archives' && archiveCards != null) {
+      return WebChatReply(200, {'ok': true, 'wires': archiveCards!()});
     }
     // The devices that follow a callsign and host it (XPRS.md 12.9.2), beside
     // the archives it named.

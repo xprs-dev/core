@@ -1692,7 +1692,7 @@ class XprsCatchup {
     _talkTurn = false;
     _talkAtMs = now;
 
-    final send = sendOverride ?? XprsPublisher.instance.publishWire;
+    final send = sendOverride ?? XprsPublisher.instance.publishAsk;
     await send(p.encode());
   }
 
@@ -2047,7 +2047,7 @@ class XprsCatchup {
         _directoryPending.remove(_directoryPending.keys.first);
       }
       _directoryPending[xprsIdentifier(asked)] = a;
-      final send = sendOverride ?? XprsPublisher.instance.publishWire;
+      final send = sendOverride ?? XprsPublisher.instance.publishAsk;
       await send(asked.encode());
       LogService.instance.add('XPRS: asked $a for its directory (12.9)');
       // One ask per sweep: the archivers are few and the period is long.
@@ -2389,7 +2389,7 @@ class XprsCatchup {
         followStation: station, followSinceMs: sinceMs, followUntilMs: untilMs);
     _followOldest.remove(k);
     followAsks++;
-    final send = sendOverride ?? XprsPublisher.instance.publishWire;
+    final send = sendOverride ?? XprsPublisher.instance.publishAsk;
     await send(p.encode());
     return true;
   }

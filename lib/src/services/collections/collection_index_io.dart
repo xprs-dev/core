@@ -45,7 +45,10 @@ import 'collection_book_io.dart';
 import 'collection_follow_io.dart';
 import 'collection_pool_io.dart';
 import 'collection_served_io.dart' show XprsServedCollection, collectionCallsignOf;
+import 'torrent_picture.dart';
 import 'torrent_search_io.dart';
+import 'collection.dart';
+import '../../platform/off_thread.dart';
 
 class XprsCollectionIndexer implements AsyncRangedFileSource {
   XprsCollectionIndexer._();
@@ -145,6 +148,8 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     }
     XprsFileIndex.instance.onRecord = _record;
     XprsArchive.instance.onNamed = _named;
+    torrentListAt = (ref) =>
+        XprsCollectionFollows.instance.indexed.where((f) => f.id == ref).firstOrNull?.keepPath;
     XprsTriplicate.instance
       ?..lists = _listsOf
       ..longerList = _longer;
@@ -550,12 +555,40 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     if (s == null || await s.versionOf(ref) >= b.generation) return;
     final npub = await b.admin();
     if (npub == null) return;
+    final all = await b.entries();
     await s.put(
         ref: ref,
         key: NostrCrypto.decodeNpub(npub).toLowerCase(),
         name: (await b.name()).name.trim().replaceAll(RegExp(r'\s+'), ' '),
         version: b.generation,
-        files: [for (final e in await b.entries()) (path: e.path, size: e.size)]);
+        files: [for (final e in all) (path: e.path, size: e.size)],
+        pictures: await _pictures(b, all));
+  }
+
+  /// What the pictures of a list look like, from the small ones it carries:
+  /// worked out on a worker, a few at a time.
+  Future<List<({String path, int size, String hash})>> _pictures(
+      XprsCollectionBook b, List<CollectionEntry> all) async {
+    final small = await b.thumbedAll(max: TorrentSearchIndex.picturesMax);
+    if (small.isEmpty) return const [];
+    final of = [for (final e in all) if (small.contains(e.shaHex.toLowerCase())) e];
+    final out = <({String path, int size, String hash})>[];
+    for (var i = 0; i < of.length; i += 64) {
+      final part = of.sublist(i, i + 64 > of.length ? of.length : i + 64);
+      final jpgs = <Uint8List>[], from = <CollectionEntry>[];
+      for (final e in part) {
+        final j = await b.thumbOf(e.shaHex);
+        if (j == null) continue;
+        jpgs.add(j);
+        from.add(e);
+      }
+      if (jpgs.isEmpty) continue;
+      final h = await offThread(pictureHashes, jpgs, debugLabel: 'picture-hash');
+      for (var k = 0; k < h.length; k++) {
+        if (h[k] case final x?) out.add((path: from[k].path, size: from[k].size, hash: x));
+      }
+    }
+    return out;
   }
 
   /// What no holder confirms any more is not found either.

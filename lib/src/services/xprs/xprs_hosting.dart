@@ -102,6 +102,14 @@ class XprsHosting {
   /// The archives a callsign declared.
   List<String> Function(String call)? archivesOf;
 
+  /// Ask where [call] keeps its things: no declaration of it is here yet.
+  void Function(String call)? askArchives;
+
+  /// Asked once for each, and the directory said again when they had time to
+  /// answer.
+  final Set<String> _asked = {};
+  static Duration afterAsking = const Duration(minutes: 10);
+
   /// Files the directory [bytes] so that others can fetch it, and returns its
   /// `file:` value.
   String? Function(List<int> bytes, String shaHex)? file;
@@ -113,8 +121,8 @@ class XprsHosting {
   Future<bool> Function(String archive, String wire)? leave;
 
   int _saidAt = 0;
-  String _said = '';
-  Timer? _soon;
+  String _said = '', _saidKey = '';
+  Timer? _soon, _again;
   int told = 0;
 
   void changed() {
@@ -122,6 +130,12 @@ class XprsHosting {
       _soon = null;
       unawaited(announce());
     });
+  }
+
+  /// The declaration of [call] arrived: if it is followed here, its archives
+  /// are to know.
+  void declared(String call) {
+    if (hosts(call)) changed();
   }
 
   /// Called by the minute sweep.
@@ -150,11 +164,28 @@ class XprsHosting {
         if (base(a) case final b when b.startsWith('X3') && to.length < archivesMax) to.add(b);
       }
     }
+    var asking = false;
+    for (final c in mine.take(200)) {
+      if ((archivesOf?.call(c) ?? const []).isEmpty && !c.startsWith('X5') && _asked.add(c)) {
+        askArchives?.call(c);
+        asking = true;
+      }
+    }
+    if (asking) {
+      _again ??= Timer(afterAsking, () {
+        _again = null;
+        unawaited(announce());
+      });
+    }
     if (to.isEmpty) return;
+    // The same callsigns at the same archives, said today: enough.
+    final key = '${mine.join(',')}|${(to.toList()..sort()).join(',')}';
+    if (key == _saidKey && now - _saidAt < sayEvery.inMilliseconds) return;
     final ref = file?.call(utf8.encode(text), XprsDirectory.shaOf(text));
     final wire = ref == null ? null : sign?.call({'serve': 'files', 'file': ref});
     if (wire == null) return;
     _saidAt = now;
+    _saidKey = key;
     _said = mine.isEmpty ? '' : text;
     _tellAgain
       ..clear()
@@ -290,7 +321,8 @@ class XprsHosting {
 
   void debugReset() {
     _soon?.cancel();
-    _soon = null;
+    _again?.cancel();
+    _soon = _again = null;
   }
 
   Map<String, Object?> get json => {

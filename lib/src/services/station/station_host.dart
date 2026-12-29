@@ -248,6 +248,7 @@ WebChatApi stationWebChatApi({
       ..torrentSearch = torrentSearchReply
       ..copies = ((who, query, body) async => StationHost.copies?.call(who, query, body))
       ..torrentHeld = XprsCollectionShelf.instance.held
+      ..archiveCards = (() => XprsHistoryServer.instance.archiveCards())
       ..torrentArchives =
           ((not) => TorrentDirectory.instance.reply(not: not, rank: torrentKeeperRank))
       // The wapps this station runs as text, played by a visitor from their
