@@ -3916,25 +3916,46 @@ class MeshService {
     final v = await StationVisits.instance.to(a);
     final r = await v?.call('GET', '/api/xprs/archives');
     if (r == null || !r.ok || r.json['wires'] is! List) return;
-    final archive = XprsArchive.instance;
-    var news = 0;
-    // Keys first: what the others of the same station say is checked with it.
-    final all = [
-      for (final w in (r.json['wires'] as List).take(300))
-        if (w is String) XprsPacket.parse(w)
-    ].nonNulls.where((p) => xprsKindOf(p['f'] ?? '') == XprsKind.station).toList()
-      ..sort((x, y) => (x.type == 'identity' ? 0 : 1).compareTo(y.type == 'identity' ? 0 : 1));
-    for (final p in all) {
-      if (!const {'identity', 'service', 'observation'}.contains(p.type)) continue;
-      final id = xprsIdentifier(p);
-      if (archive.wireById(id) != null || archive.pendingWire(id) != null) continue;
-      if (p.type == 'service') news++;
-      PacketGateway.instance.receiveInternet(
-          a, Uint8List.fromList(utf8.encode(xprsAppendVia(p, a).encode())));
-    }
+    final news = await takeCards(a, r.json['wires'] as List);
     if (news > 0) {
       LogService.instance.add('XPRS: $news announcement(s) of other archives from $a (13.0.5)');
     }
+  }
+
+  /// Cards of other archives that [from] gave ([wires]): what is new of them is
+  /// received like any packet from the internet. How many announcements those
+  /// were. In slices: three hundred cards parsed, looked up and received in one
+  /// go held the drawing thread of a phone for 167 ms (stall gate, 2026-12-29).
+  static Future<int> takeCards(String from, List wires, {int sliceMs = 8}) async {
+    final slice = Stopwatch()..start();
+    Future<void> turn() async {
+      if (slice.elapsedMilliseconds < sliceMs) return;
+      await Future<void>.delayed(Duration.zero);
+      slice.reset();
+    }
+
+    final keys = <XprsPacket>[], rest = <XprsPacket>[];
+    for (final w in wires.take(300)) {
+      final p = w is String ? XprsPacket.parse(w) : null;
+      if (p != null && xprsKindOf(p['f'] ?? '') == XprsKind.station) {
+        if (p.type == 'identity') keys.add(p);
+        if (p.type == 'service' || p.type == 'observation') rest.add(p);
+      }
+      await turn();
+    }
+    final archive = XprsArchive.instance;
+    var news = 0;
+    // Keys first: what the others of the same station say is checked with it.
+    for (final p in [...keys, ...rest]) {
+      final id = xprsIdentifier(p);
+      if (archive.wireById(id) == null && archive.pendingWire(id) == null) {
+        if (p.type == 'service') news++;
+        PacketGateway.instance.receiveInternet(
+            from, Uint8List.fromList(utf8.encode(xprsAppendVia(p, from).encode())));
+      }
+      await turn();
+    }
+    return news;
   }
 
   void _archiveVisited(String call, bool answered) {
