@@ -2132,6 +2132,13 @@ class XprsCollectionShelf {
     for (final f in XprsCollectionFollows.instance.follows) {
       final was = _hostedAt[f.key];
       if (f.keepPath == null || (was != null && was.$2 == f.version && now - was.$1 < 6 * 3600000)) continue;
+      if (f.keepFiles) {
+        // Kept whole: what is missing, and what is here with another torrent
+        // (known only while the app runs).
+        _hostedAt[f.key] = (now, f.version);
+        _onCatalog(f);
+        continue;
+      }
       unawaited(_hostNow(f));
     }
   }
