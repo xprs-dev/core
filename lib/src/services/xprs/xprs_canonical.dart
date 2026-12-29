@@ -64,9 +64,15 @@ class XprsCanonical {
   /// was made, 0 when it holds none, null when it was not reached.
   Future<int?> Function(String archive, String call)? askAnnounced;
 
-  /// Ask who the archives of [call] are: no declaration of it is here (a new
-  /// station, or one whose archive was emptied).
-  void Function(String call)? askNamed;
+  /// Ask who the archives of [call] are, [first] before others: no declaration
+  /// of it is here (a new station, or one whose archive was emptied), or an old
+  /// one. Completes when somebody answered or nobody did.
+  Future<void> Function(String call, List<String> first)? askNamed;
+
+  /// hub1 may name others: its declaration is asked for again this often. A
+  /// station with last week's list chose another stand-in than everybody else
+  /// (bench, 2026-12-29).
+  static Duration learnEvery = const Duration(hours: 24);
 
   String Function() self;
   int Function() nowMs;
@@ -146,11 +152,12 @@ class XprsCanonical {
   Future<void> reconsider() async {
     // Learned while hub1 is there: once it is gone, only its archives can say
     // who they are, and this station does not know whom that would be.
-    if (_b(self()) != _b(primary) && _named().isEmpty) {
+    if (_b(self()) != _b(primary)) {
       final at = nowMs();
-      if (_askedNamedAt == 0 || at - _askedNamedAt >= askEvery.inMilliseconds) {
+      final due = _named().isEmpty ? askEvery : learnEvery;
+      if (_askedNamedAt == 0 || at - _askedNamedAt >= due.inMilliseconds) {
         _askedNamedAt = at;
-        askNamed?.call(primary);
+        unawaited(_learn([primary]));
       }
     }
     if (primaryHeard) {
@@ -172,8 +179,18 @@ class XprsCanonical {
     }
   }
 
+  Future<void> _learn(List<String> first) async {
+    try {
+      await askNamed?.call(primary, first).timeout(const Duration(seconds: 40));
+    } catch (_) {
+      // what is held goes on
+    }
+  }
+
   Future<void> _decide() async {
     final me = _b(self());
+    // Its archives hold the newest declaration it made.
+    if (_standIn == null) await _learn(_named().where((c) => c != me).toList());
     final named = _named();
     if (named.isEmpty) return; // hub1 named nobody: nobody can stand in
     Future<Map<String, int>> asking(Iterable<String> l) async {

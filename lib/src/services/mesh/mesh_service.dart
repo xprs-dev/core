@@ -3040,8 +3040,8 @@ class MeshService {
       ..holdersOf = ((c) => XprsArchive.instance.holdersFor(c))
       ..firstHeardMs = ((c) => XprsPeople.instance.primarySinceMs(c))
       ..askAnnounced = _askAnnounced
-      ..askNamed = ((c) => unawaited(XprsFetch.instance
-          .requestMailbox(c, reason: 'who stands in for it', first: [c])));
+      ..askNamed = ((c, first) => XprsFetch.instance
+          .requestMailbox(c, reason: 'who stands in for it', first: first));
   }
 
   /// Following is hosting (12.9.2): this device tells the archives of whom it
@@ -3051,7 +3051,8 @@ class MeshService {
     final prefs = PreferencesService.instanceSync;
     final archive = XprsArchive.instance;
     final h = XprsHosting.instance
-      ..followed = (() => [...archive.followed, ...archive.followedGroups])
+      ..followed = (() =>
+          [...archive.followed, ...archive.followedStations, ...archive.followedGroups])
       ..setPrivates(prefs?.xprsPrivateFollows ?? const [])
       ..savePrivate = ((l) => PreferencesService.instanceSync?.xprsPrivateFollows = l.toList()..sort())
       ..gives = (() =>

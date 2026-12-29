@@ -77,7 +77,7 @@ void main() {
     final asked = <String>[];
     final n = _Net('X3ME')..hears(['X3N5K5']);
     n.declared.remove('X3N5K5');
-    n.c.askNamed = asked.add;
+    n.c.askNamed = (c, _) async => asked.add(c);
     await n.c.reconsider();
     await n.c.reconsider();
     expect(asked, ['X3N5K5'], reason: 'once, not at every sweep');
@@ -88,6 +88,23 @@ void main() {
     n.now += XprsCanonical.askEvery.inMilliseconds;
     await n.c.reconsider();
     expect(asked, hasLength(2), reason: 'it knows them now');
+    n.now += XprsCanonical.learnEvery.inMilliseconds;
+    n.hears(['X3N5K5']);
+    await n.c.reconsider();
+    expect(asked, hasLength(3), reason: 'once a day: hub1 may name others');
+  });
+
+  test('gone: its newest declaration is asked for before anybody stands in', () async {
+    final n = _Net('X3ME')..hears(['X3N5K5']);
+    n.c.askNamed = (c, first) async {
+      if (first.contains('X3N5K5')) return; // it is not there to say
+      expect(first, unorderedEquals(['X3OLD', 'X3MID', 'X3NEW']));
+      n.declared['X3N5K5'] = ['X3NEW', 'X3MID', 'X3FAR'];
+    };
+    n.answers.addAll({'X3OLD': 0, 'X3MID': 0, 'X3NEW': 0, 'X3FAR': null});
+    n.now += 4 * _Net.hour;
+    await n.c.reconsider();
+    expect(n.c.standIn, 'X3MID', reason: 'X3OLD is none of its three any more');
   });
 
   test('one that cannot reach hub1 decides nothing: another still hears it', () async {

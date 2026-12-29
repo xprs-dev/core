@@ -472,18 +472,19 @@ class XprsPeople {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (_pending.length >= 200 ||
         (_lastFlushMs != 0 && now - _lastFlushMs >= flushAfter.inMilliseconds)) {
-      flush();
+      _flushSliced();
     } else {
       if (_lastFlushMs == 0) _lastFlushMs = now;
-      _flushTimer ??= Timer(flushAfter, flush);
+      _flushTimer ??= Timer(flushAfter, _flushSliced);
     }
   }
 
   bool _batching = false;
 
-  /// Run [fn] and commit what it wrote in ONE transaction: a keys file of
-  /// thousands of holders is one zx generation, not one per 200 rows
-  /// (performance.md 8.34).
+  /// Run [fn] and commit what it wrote after it, a slice at a time
+  /// ([_flushSliced]): a keys file of thousands of holders was one transaction
+  /// (performance.md 8.34), and two hundred rows of it held the thread that
+  /// draws for 123 ms on TANK2 (stall gate, 2026-12-29).
   void batch(void Function() fn) {
     if (_batching) return fn();
     _batching = true;
@@ -491,8 +492,30 @@ class XprsPeople {
       fn();
     } finally {
       _batching = false;
-      flush();
+      _flushSliced();
     }
+  }
+
+  static const int _sliceRows = 40;
+  bool _slicing = false;
+
+  /// Commits the queued writes in their order, [_sliceRows] a transaction and
+  /// a turn of the event loop between. [flush] takes what is left at once.
+  void _flushSliced() {
+    if (_slicing) return;
+    if (_db == null || _pending.isEmpty) return;
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _lastFlushMs = DateTime.now().millisecondsSinceEpoch;
+    final n = _pending.length < _sliceRows ? _pending.length : _sliceRows;
+    _commit(_pending.sublist(0, n));
+    _pending.removeRange(0, n);
+    if (_pending.isEmpty) return;
+    _slicing = true;
+    Timer.run(() {
+      _slicing = false;
+      _flushSliced();
+    });
   }
 
   /// Commit the queued writes in one transaction.
@@ -504,6 +527,12 @@ class XprsPeople {
     final work = List.of(_pending);
     _pending.clear();
     _lastFlushMs = DateTime.now().millisecondsSinceEpoch;
+    _commit(work);
+  }
+
+  void _commit(List<(String, List<Object?>)> work) {
+    final db = _db;
+    if (db == null) return;
     try {
       db.transaction(() {
         for (final (sql, params) in work) {

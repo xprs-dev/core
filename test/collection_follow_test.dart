@@ -43,6 +43,22 @@ void main() {
     dir.deleteSync(recursive: true);
   });
 
+  test('a follow from before following was hosting gets its copy of the list', () async {
+    final follows = XprsCollectionFollows.instance;
+    await follows.start(path: '${dir.path}/follows.json');
+    follows.catalogPath = null;
+    final old = await follows.follow('X6OLDY', '');
+    final part = await follows.follow('X6PART', '', prefix: 'Talks/');
+    expect(old.keepPath, isNull);
+    follows.catalogPath = (id) => '${dir.path}/$id.zx';
+    await follows.giveLists();
+    expect(old.keepPath, '${dir.path}/X6OLDY.zx');
+    expect(part.keepPath, isNull, reason: 'one folder of it is no copy');
+    follows.catalogPath = null;
+    await follows.unfollow(old.key);
+    await follows.unfollow(part.key);
+  });
+
   test('follow a folder: news, fetched by the switch, asked again from the newest',
       () async {
     File f(String n, String text) => File('${dir.path}/$n')..writeAsStringSync(text);

@@ -425,10 +425,6 @@ class XprsCollectionShelf {
       LogService.instance.add('collections: state not read: $e');
     }
     final follows = XprsCollectionFollows.instance;
-    final kept = [
-      for (final f in follows.follows)
-        if (f.keepPath case final p?) p,
-    ];
     XprsFileServer.instance.addResolver(_heldByRef);
     XprsServedCollection.byRef = _byRef;
     RnsService.instance.sharedOnPurpose = (sha) => _byRef(sha) != null;
@@ -437,6 +433,11 @@ class XprsCollectionShelf {
     follows
       ..catalogPath = ((id) => '${this.dir}/${id.replaceAll('.zx', '')}.zx')
       ..onCatalog = _onCatalog;
+    await follows.giveLists();
+    final kept = [
+      for (final f in follows.follows)
+        if (f.keepPath case final p?) p,
+    ];
     // A follower announces itself once it has something of the torrent.
     XprsServedCollection.holdsFiles = (p) =>
         _own.any((o) => File(o).absolute.path == p) ||
@@ -2044,6 +2045,7 @@ class XprsCollectionShelf {
         f
           ..keepFiles = true
           ..alone = false
+          ..keepPath ??= follows.catalogPath?.call(f.id)
           ..keptFor = had == null || had.keptFor.isNotEmpty ? call : ''
           ..check = f.check;
         _keepRoom[key] = room;

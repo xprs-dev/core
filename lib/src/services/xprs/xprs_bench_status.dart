@@ -31,6 +31,7 @@ import 'xprs_archiver_access.dart';
 import 'xprs_archivers_known.dart';
 import 'xprs_archiver_push.dart';
 import 'xprs_history_server.dart';
+import 'xprs_hosting.dart';
 import 'xprs_file_index.dart';
 import 'xprs_holder_index.dart';
 import '../collections/collection_index_io.dart';
@@ -110,6 +111,7 @@ Map<String, dynamic> xprsArchiverStatusMap() {
       'total': counts.total,
     },
     'followedCallsigns': XprsArchive.instance.followed.length,
+    'hosting': XprsHosting.instance.json,
     // What this station handed to ITS archivers (XPRS.md 12), and the ones
     // it could not, which is what a silent deposit looks like.
     'deposited': XprsPublisher.instance.deposited,

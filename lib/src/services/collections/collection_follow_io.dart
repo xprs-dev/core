@@ -394,6 +394,21 @@ class XprsCollectionFollows {
     }
   }
 
+  /// A follow made before following was hosting has no copy of the list, and
+  /// without one nothing of the torrent can be given to others: it gets one
+  /// (2026-12-29). Called once [catalogPath] is known.
+  Future<void> giveLists() async {
+    var n = 0;
+    for (final f in _follows.values) {
+      if (f.prefix.isNotEmpty || f.keepPath != null || !f.id.startsWith('X6')) continue;
+      f.keepPath = catalogPath?.call(f.id);
+      if (f.keepPath != null) n++;
+    }
+    if (n == 0) return;
+    LogService.instance.add('collections: $n follow(s) keep the list now');
+    await _save();
+  }
+
   /// Follows [prefix] of collection [id] at [holder] ('' for all of it).
   Future<CollectionFollow> follow(String id, String holder,
       {String prefix = '',
