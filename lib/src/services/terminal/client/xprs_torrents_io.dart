@@ -258,7 +258,7 @@ class XprsTorrents {
     _busy('Searching for "$q"');
     // Just started: a moment until the archives can be reached.
     var last = const <TorrentFound>[];
-    var r = (asked: 0, answered: 0);
+    var r = (asked: 0, answered: 0, silent: const <String>[]);
     for (var i = 0; i < 3 && r.answered == 0 && !_enough.isCompleted; i++) {
       r = await TorrentFinder.instance.find(q, (all) => last = all);
       // Just connected, the archives are not known yet: asked again as soon

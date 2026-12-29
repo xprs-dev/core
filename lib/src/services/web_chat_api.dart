@@ -414,6 +414,10 @@ class WebChatApi {
   /// is indexed.
   Future<Map<String, dynamic>?> Function(String q, int n)? torrentSearch;
 
+  /// Which archives answer for the torrents this one knows of, without those in
+  /// `not` (`GET /api/xprs/torrents?archives=1&not=`). Null where no archive is.
+  Map<String, dynamic> Function(Set<String> not)? torrentArchives;
+
   /// The text screen of a wapp this station runs, for a visitor who proved
   /// their key (`POST /api/text`, body `{session, wapp, id?, lock?, cols?,
   /// rows?, in?, wait?}`): what they typed goes in, what the shell wrote
@@ -721,6 +725,13 @@ class WebChatApi {
       }
       final r = groupRank!(by);
       return WebChatReply(200, {'ok': true, 'by': by, 'sources': r.sources, 'rows': r.rows});
+    }
+    if (method == 'GET' && path == '/api/xprs/torrents' &&
+        query['archives'] == '1' && torrentArchives != null) {
+      return WebChatReply(200, torrentArchives!({
+        for (final c in (query['not'] ?? '').split(',').take(32))
+          if (c.trim().isNotEmpty) c.trim().toUpperCase()
+      }));
     }
     if (method == 'GET' && path == '/api/xprs/torrents' && torrentSearch != null) {
       final q = (query['q'] ?? '').trim();

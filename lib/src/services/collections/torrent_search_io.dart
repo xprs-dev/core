@@ -5,8 +5,9 @@
  * files. [TorrentSearchIndex] keeps the words of the names in them, so the
  * archive can answer "who shares something called like this" for torrents it
  * was told of (`GET /api/xprs/torrents?q=`, over HTTP and over a Reticulum
- * link alike). [TorrentFinder] is the asking side: several archives at once,
- * their answers joined.
+ * link alike): the torrents that name it as one of their archives, no others.
+ * [TorrentFinder] is the asking side: which archives to ask, then those at
+ * once, their answers joined.
  *
  * What an archive answers is a hint and nothing more: the torrent behind it
  * is read by its own key and proves itself, so an archive can leave something
@@ -26,17 +27,14 @@ import '../preferences_service.dart';
 import '../station/station_visits.dart';
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_archivers_known.dart';
+import '../xprs/xprs_archiver_choice.dart';
+import '../xprs/xprs_canonical.dart';
 import '../xprs/xprs_packet.dart';
-import '../xprs/xprs_primary.dart' show kXprsPrimaryCallsign;
 import 'collection_ref.dart';
+import 'torrent_directory.dart';
+import 'torrent_words.dart';
 
-/// The words of [text]: letters and digits, small, Latin letters without
-/// their marks; other scripts as they are written.
-List<String> torrentWords(String text) => [
-      for (final m in RegExp(r'[\p{L}\p{N}]+', unicode: true).allMatches(text))
-        if (torrentRefName(m[0]!) case final latin)
-          latin.isEmpty ? m[0]!.toLowerCase() : latin.toLowerCase(),
-    ];
+export 'torrent_words.dart';
 
 /// One thing found: a torrent (no [path]) or a file in it.
 class TorrentFound {
@@ -192,6 +190,9 @@ class TorrentSearchIndex {
   /// Forgets every torrent whose list is not in [refs].
   Future<void> keepOnly(Set<String> refs) => _ask('keep', {'refs': refs.toList()});
 
+  /// Forget torrent [ref].
+  Future<void> forget(String ref) => _ask('forget', {'ref': ref});
+
   /// What matches every word of [query], torrents before files.
   Future<List<TorrentFound>> find(String query, {int n = most}) async {
     final r = await _ask('find', {'q': torrentWords(query), 'n': n.clamp(1, most)});
@@ -212,6 +213,10 @@ class TorrentSearchIndex {
         return r.isEmpty ? 0 : (r.first['gen'] as num).toInt();
       case 'put':
         _put(db, a);
+      case 'forget':
+        for (final r in db.select('SELECT id FROM torrents WHERE ref = ? LIMIT 1', [a['ref']])) {
+          db.transaction(() => _drop(db, (r['id'] as num).toInt()));
+        }
       case 'keep':
         final keep = {...(a['refs'] as List).cast<String>()};
         for (var from = 0;;) {
@@ -367,20 +372,33 @@ bool _public(String x6) {
   return true;
 }
 
-/// The asking side.
+/// How much an archive is to be preferred among equals: one that answered a
+/// visit before one nobody tried, before one that did not.
+int torrentKeeperRank(String call) => XprsArchiverChoice.instance
+    .reachOf(call, DateTime.now().millisecondsSinceEpoch);
+
+/// The asking side. Two steps (plan-three-archives.md 7): which archives answer
+/// for the torrents there are, from the directory every large archive has, and
+/// then each of the fewest that cover them, once. The nearest archives are
+/// asked both at the same time. For one that is not reached the directory names
+/// another archive of the same torrents.
+///
+/// Until 2026-12-29 the nearest four were asked what they had collected of
+/// everybody, which in practice was one server.
 class TorrentFinder {
   TorrentFinder._();
   static final TorrentFinder instance = TorrentFinder._();
 
-  /// How many archives are asked, and how long one has.
-  static int asks = 4;
+  /// How many archives are asked where to look, how many in all what they
+  /// have, and how long one has to answer.
+  static int asks = 4, most = 16;
   static Duration within = const Duration(seconds: 25);
 
-  /// The archives asked: this device's own index, the ones it chose, hub1,
-  /// then others it knows of, the best first (tests replace it).
+  /// The nearest archives: the ones this device chose, whoever is asked for
+  /// callsigns, then others it knows of, the best first (tests replace it).
   List<String> Function() archives = () => {
         ...?PreferencesService.instanceSync?.xprsArchivers,
-        kXprsPrimaryCallsign,
+        ...XprsCanonical.instance.archives,
         for (final k in xprsKnownArchivers(limit: 20))
           if (!k.stale) k.callsign,
       }.take(asks).toList();
@@ -395,41 +413,106 @@ class TorrentFinder {
     return j['rows'] is List ? j['rows'] as List : null;
   };
 
+  /// Asks [call] which archives to ask, without those in [not]; null when it
+  /// did not answer or does not know the question (tests replace it).
+  Future<List<String>?> Function(String call, Set<String> not) askWhere = (call, not) async {
+    final v = await StationVisits.instance.to(call);
+    final r = await v?.call('GET', '/api/xprs/torrents',
+        {'archives': '1', if (not.isNotEmpty) 'not': not.join(',')});
+    if (r == null || r.status != 200 || r.json['archives'] is! List) return null;
+    return [
+      for (final a in r.json['archives'] as List)
+        if (a is Map && RegExp(r'^X[1-6][A-Z0-9]{2,5}$').hasMatch('${a['call']}')) '${a['call']}'
+    ];
+  };
+
   /// Looks for [q]; [found] gets everything known so far each time an archive
-  /// has answered. Returns how many answered of how many asked.
-  Future<({int asked, int answered})> find(
+  /// has answered. Returns how many answered of how many asked, and which did
+  /// not: a search that did not reach everybody says so.
+  Future<({int asked, int answered, List<String> silent})> find(
       String q, void Function(List<TorrentFound> all) found) async {
     final all = <String, TorrentFound>{};
+    final asked = <String>{}, silent = <String>{};
     var answered = 0;
-    Future<void> take(Future<List<Object?>?> from) async {
+
+    void show() => found([
+          // Torrents before files, then as they came.
+          for (final f in all.values) if (f.path.isEmpty) f,
+          for (final f in all.values) if (f.path.isNotEmpty) f,
+        ]);
+
+    Future<bool> take(Future<List<Object?>?> from) async {
       List<Object?>? rows;
       try {
         rows = await from.timeout(within);
       } catch (_) {
         // Not reached, or too late: the others answer.
       }
-      if (rows == null) return;
+      if (rows == null) return false;
       answered++;
       for (final r in rows.take(TorrentSearchIndex.most)) {
         if (TorrentFound.fromJson(r) case final f?) {
-          all.putIfAbsent('${f.key}|${f.path}', () => f);
+          final k = '${f.key}|${f.path}', had = all[k];
+          // A name out of the directory gives way to what an archive says of
+          // the same torrent, which knows its files.
+          if (had == null || had.files == 0 && f.files > 0) all[k] = f;
         }
       }
-      // Torrents before files, then as they came.
-      found([
-        for (final f in all.values) if (f.path.isEmpty) f,
-        for (final f in all.values) if (f.path.isNotEmpty) f,
+      show();
+      return true;
+    }
+
+    Future<void> each(Iterable<String> calls) async {
+      final to = <String>[];
+      for (final c in calls) {
+        final b = c.trim().toUpperCase();
+        if (b.isNotEmpty && asked.length < most && asked.add(b)) to.add(b);
+      }
+      await Future.wait([
+        for (final c in to)
+          take(ask(c, q)).then((ok) {
+            if (!ok) silent.add(c);
+          })
       ]);
     }
 
-    final to = archives();
+    // What this device knows by itself comes at once, with nobody in reach too.
+    final dir = TorrentDirectory.instance;
+    for (final t in dir.named(q)) {
+      all['${t.key}|'] = TorrentFound(key: t.key, name: t.name);
+    }
+    if (all.isNotEmpty) show();
+
+    final near = archives();
+    final knows = <String>[];
+    Future<List<String>> where(String c, Set<String> not) async {
+      try {
+        final l = await askWhere(c, not).timeout(within);
+        if (l != null && !knows.contains(c)) knows.add(c);
+        return l ?? const [];
+      } catch (_) {
+        return const [];
+      }
+    }
+
     final own = TorrentSearchIndex.instance;
     await Future.wait([
       if (own != null)
         take(torrentSearchReply(q, TorrentSearchIndex.most)
             .then((r) => r?['rows'] as List?)),
-      for (final a in to) take(ask(a, q)),
+      each(near),
+      each([for (final k in torrentCover(dir.where(), rank: torrentKeeperRank)) k.call]),
+      for (final c in near) where(c, const {}).then(each),
     ]);
-    return (asked: to.length + (own == null ? 0 : 1), answered: answered);
+    // Once more around the ones that did not answer.
+    if (silent.isNotEmpty && asked.length < most) {
+      final not = {...silent};
+      await Future.wait([
+        each([for (final k in torrentCover(dir.where(), not: not, rank: torrentKeeperRank)) k.call]),
+        for (final c in knows.take(2)) where(c, not).then(each),
+      ]);
+    }
+    final count = asked.length + (own == null ? 0 : 1);
+    return (asked: count, answered: answered, silent: silent.toList());
   }
 }

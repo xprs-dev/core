@@ -31,6 +31,7 @@ import '../people/xprs_person_copies.dart';
 import '../people/xprs_people.dart';
 import '../web_chat_api.dart';
 import '../bridges/xprs_bridges.dart';
+import '../collections/torrent_directory.dart';
 import '../collections/torrent_search_io.dart';
 import '../linkcards/xprs_link_cards_io.dart';
 import '../xprs/xprs_bots.dart';
@@ -244,6 +245,8 @@ WebChatApi stationWebChatApi({
       // cards wapp makes them (one maker, xprs_link_cards_io.dart).
       ..linkCard = xprsLinkCardJson
       ..torrentSearch = torrentSearchReply
+      ..torrentArchives =
+          ((not) => TorrentDirectory.instance.reply(not: not, rank: torrentKeeperRank))
       // The wapps this station runs as text, played by a visitor from their
       // own device (StationText); a host without such wapps answers 404.
       ..textScreen = ((call, q) => XprsTerminal.instance.text.ask(call, q))

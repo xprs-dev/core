@@ -1390,8 +1390,12 @@ class XprsPublisher {
       // The account's record (its key, the identities it states, its
       // decoration, its preferred archives) goes to hub1 as well, the
       // primary directory every station looks a callsign up in (6.4.2).
+      // So does a torrent's: its X6 is a callsign as any other, found in the
+      // same directory (10.11), and its key is here.
+      final f = p['f'] ?? '';
       final record = (p.type == 'identity' || p.type == 'mailbox') &&
-          XprsSelf.instance.isMine(p['f'] ?? '');
+          (XprsSelf.instance.isMine(f) ||
+              (what == 'collection' && f.toUpperCase().startsWith('X6')));
       final archivers = [
         ...chosen,
         if (record && !xprsIsPrimary(XprsArchive.instance.archiverName))

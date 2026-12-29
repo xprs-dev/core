@@ -12,6 +12,7 @@ import 'package:xprs_core/src/profile/device_identity.dart';
 import 'package:xprs_core/src/services/collections/collection_book_io.dart';
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_index_io.dart';
+import 'package:xprs_core/src/services/collections/torrent_search_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart' show collectionCallsignOf;
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_files.dart';
@@ -31,12 +32,18 @@ void main() {
     DeviceIdentity.instance
       ..resetForTest()
       ..adoptForTest(keys.nsec);
+    // The torrents of these tests name this archive (12.9.2).
+    XprsCollectionIndexer.instance
+      ..answersFor = ((_) => true)
+      ..sharesWith = ((_) => true);
   });
   tearDown(() async {
     await XprsCollectionIndexer.instance.stop();
     await XprsCollectionFollows.instance.stopForTest();
     XprsHolderIndex.instance?.close();
     XprsHolderIndex.instance = null;
+    TorrentSearchIndex.instance?.close();
+    TorrentSearchIndex.instance = null;
     DeviceIdentity.instance.resetForTest();
     dir.deleteSync(recursive: true);
   });
@@ -304,5 +311,83 @@ void main() {
     fs.holderIndex = ((_) => ['X3ADKF']);
     expect(fs.triesFor('a' * 64, asker: 'X1READ', self: 'X3TTTT'), ['X3ADKF'],
         reason: 'holders known: they are named, not archivers');
+  });
+
+  test('the files of a torrent that names other archives are not collected', () async {
+    final p = '${dir.path}/holder/films.zx';
+    await Directory('${dir.path}/holder').create();
+    final b = await XprsCollectionBook.create(p, name: 'Films', signKey: admin);
+    String sha(int i) => 'a${i.toRadixString(16).padLeft(63, '0')}';
+    await b.addRefs([
+      for (var i = 0; i < 30; i++) (path: 'Films/f$i.mkv', size: 1000 + i, shaHex: sha(i)),
+    ], signKey: admin);
+    final ref = (await b.id())!, x6 = collectionCallsignOf(NostrCrypto.decodeNpub((await b.admin())!));
+    var reads = 0;
+    final fol = XprsCollectionFollows.instance
+      ..self = (() => 'X3ARCH')
+      ..sendOverride = ((_) async {})
+      ..rangeOverride = (h, r, off, len) async {
+        reads++;
+        final raf = File(p).openSync();
+        try {
+          final size = raf.lengthSync();
+          raf.setPositionSync(off);
+          return (raf.readSync(off + len > size ? size - off : len), size);
+        } finally {
+          raf.closeSync();
+        }
+      };
+    await fol.start(path: '${dir.path}/follows.json');
+    var named = false;
+    final asked = <String>[];
+    final ix = XprsCollectionIndexer.instance
+      ..enabled = (() => true)
+      ..answersFor = (c) {
+        asked.add(c);
+        return named;
+      };
+    await ix.start(root: '${dir.path}/index');
+    final x = XprsHolderIndex.instance!, words = TorrentSearchIndex.instance!;
+    XprsPacket said(String tag) => XprsPacket.parse(
+        't:file f:X3HOLD ts:2026-12-29_10:00:00 file:$ref size:${File(p).lengthSync()} count:30 '
+        'tag:$tag m:Films')!;
+
+    // Its record is kept: that it exists, and who holds it.
+    final elsewhere = ix.elsewhere;
+    ix.offer(said('collection,${x6.toLowerCase()}'));
+    await settle(() => ix.elsewhere > elsewhere);
+    expect(asked, [x6]);
+    expect(reads, 0, reason: 'nothing was fetched');
+    expect(x.collection(ref)!.holders, 1);
+    expect(x.collection(ref)!.files, 0);
+    expect(x.holdersOf(sha(3)), isEmpty);
+    expect(fol.indexed, isEmpty);
+
+    // It names this archive now: the same announcement is taken up.
+    named = true;
+    ix.offer(said('collection,${x6.toLowerCase()}'));
+    await settle(() => x.collection(ref)!.files == 30);
+    expect(x.holdersOf(sha(3)).single.holder, 'X3HOLD');
+    for (var i = 0; i < 100 && (await words.find('films')).isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(await words.find('films'), isNotEmpty);
+
+    // And names others again: the files are forgotten, the record stays.
+    named = false;
+    ix.offer(said('collection'));
+    await settle(() => ix.forgotten > 0);
+    expect(x.collection(ref)!.files, 0);
+    expect(x.holdersOf(sha(3)), isEmpty);
+    expect(await words.find('films'), isEmpty);
+    expect(fol.indexed, isEmpty);
+    expect(await File('${dir.path}/index/catalogs/${ref.replaceAll('.zx', '')}.zx').exists(), isFalse);
+  });
+
+  test('whose a record is, is said beside the word collection', () {
+    expect(XprsCollectionIndexer.torrentInTags('collection,x6abcde'), 'X6ABCDE');
+    expect(XprsCollectionIndexer.torrentInTags('collection'), isNull);
+    expect(XprsCollectionIndexer.torrentInTags('collection,x3abcde,x6'), isNull);
+    expect(XprsCollectionIndexer.torrentInTags(null), isNull);
   });
 }

@@ -1574,6 +1574,7 @@ class XprsCollectionShelf {
             'rows': [for (final f in last.take(pageMax)) f.toJson()],
             'asked': r.asked,
             'answered': r.answered,
+            if (r.silent.isNotEmpty) 'silent': r.silent.take(20).toList(),
           });
         } catch (e) {
           _partly.remove(req);

@@ -124,7 +124,8 @@ void main() {
           };
     final steps = <List<String>>[];
     final r = await f.find('radio', (all) => steps.add([for (final t in all) _short(t)]));
-    expect(r, (asked: 4, answered: 2));
+    expect((r.asked, r.answered), (4, 2));
+    expect(r.silent, unorderedEquals(['X3GONE', 'X3SLOW']), reason: 'said to whoever searched');
     expect(steps.last, ['AAAA', 'BBBB', 'AAAA/A-TXT']);
   });
 }

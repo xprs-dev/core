@@ -208,6 +208,12 @@ class XprsHolderIndex {
   }
 
   /// Drops holders not confirmed since [maxAge], and what only they held.
+  Future<int> _unlist(String ref) async => _int(await _write('unlist', {'ref': ref}));
+
+  /// The files of collection [ref] are forgotten; that it exists and who holds
+  /// it stays. For one whose archives are others (12.9.2). How many went.
+  Future<int> unlist(String ref) => _unlist(ref);
+
   Future<int> prune({int? nowMs}) async {
     final cut = (nowMs ?? DateTime.now().millisecondsSinceEpoch) - maxAge.inMilliseconds;
     final r = await _write('prune', {'cut': cut});
@@ -413,6 +419,20 @@ class XprsHolderIndex {
           LogService.instance.add('holder index: members not written: $e');
         }
         return null;
+      case 'unlist':
+        final c = db.select('SELECT id FROM colls WHERE ref = ? LIMIT 1', [a['ref']]);
+        if (c.isEmpty) return 0;
+        db.execute('BEGIN');
+        try {
+          final n = _changes(db, 'DELETE FROM members WHERE coll = ?', [c.first['id']]);
+          db.execute('UPDATE colls SET files = 0, bytes = 0, gen = 0 WHERE id = ?', [c.first['id']]);
+          db.execute('COMMIT');
+          return n;
+        } catch (e) {
+          db.execute('ROLLBACK');
+          LogService.instance.add('holder index: files not forgotten: $e');
+        }
+        return 0;
       case 'prune':
         final cut = a['cut'] as int;
         var n = 0;

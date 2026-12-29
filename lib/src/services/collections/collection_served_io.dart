@@ -25,6 +25,7 @@ import 'package:reticulum/reticulum.dart' show AsyncRangedFileSource, NostrCrypt
 
 import '../log_service.dart';
 import '../preferences_service.dart';
+import '../xprs/xprs_archiver_choice.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_files.dart';
 import '../../profile/profile_service.dart';
@@ -295,6 +296,22 @@ class XprsServedCollection implements AsyncRangedFileSource {
     return turn;
   }
 
+  /// The archives a torrent made here names after its device (XPRS.md 10.11):
+  /// those of the person who made it, three at most. A private one names its
+  /// device alone, its list is nobody else's business.
+  static List<String> Function() archives =
+      () => PreferencesService.instanceSync?.xprsArchivers ?? const [];
+
+  static List<String> archivesOf(String self) {
+    final me = self.split('-').first.toUpperCase();
+    return {
+      for (final a in archives())
+        if (a.split('-').first.trim().toUpperCase() case final c
+            when c.startsWith('X3') && c != me)
+          c
+    }.take(XprsArchiverChoice.kAutoTarget).toList();
+  }
+
   Future<void> _announceNow(String myId, int size, {required bool force, String? to}) async {
     // The device holds the bytes, so the device says so, as its X3 (what a
     // device offers to others is the device's, DeviceIdentity): that is the
@@ -347,7 +364,10 @@ class XprsServedCollection implements AsyncRangedFileSource {
       'd': k?.d,
       'npub': k?.npub,
       'nick': closed ? '' : about.name,
-      'holder': self,
+      'holder': [
+        self,
+        if (!closed) ...archivesOf(self),
+      ].join(','),
       'closed': closed,
       'self': self,
       'id': myId,
@@ -1150,8 +1170,14 @@ List<String?> _announcementWires(Map<String, Object?> a) {
     who = w.fits ? w.encode() : null;
     final h = (a['holder'] as String).trim().toUpperCase();
     if (h.isNotEmpty) {
-      final m = xprsSign(XprsPacket.of({'t': 'mailbox', 'f': x6, 'ts': a['ts'] as String, ...xprsArchiveFields(h)}), d);
-      hold = m.fits ? m.encode() : null;
+      // Both keys, or the one everybody reads where they do not fit.
+      for (final both in const [true, false]) {
+        final m = xprsSign(
+            XprsPacket.of({'t': 'mailbox', 'f': x6, 'ts': a['ts'] as String, ...xprsArchiveFields(h, both: both)}), d);
+        if (!m.fits) continue;
+        hold = m.encode();
+        break;
+      }
     }
   }
   final file = a['closed'] == true
@@ -1159,6 +1185,7 @@ List<String?> _announcementWires(Map<String, Object?> a) {
       : collectionAnnouncement(
           self: a['self'] as String,
           id: a['id'] as String,
+          x6: x6,
           size: a['size'] as int,
           count: a['count'] as int,
           name: a['name'] as String,
@@ -1197,10 +1224,13 @@ List<String?> _announcementWires(Map<String, Object?> a) {
 /// `file:<id>.zx size: count: name: tag:collection m:<name: description>`.
 /// When that does not fit one packet, `name:` goes first (optional, and
 /// `m:` starts with the name anyway), then the description; null when
-/// even the bare record does not fit.
+/// even the bare record does not fit. [x6] is said as a tag beside
+/// `collection`: which archives take its list is decided by whose it is
+/// (12.9.2), and `file:` names it by its hash alone.
 String? collectionAnnouncement({
   required String self,
   required String id,
+  String? x6,
   required int size,
   required int count,
   required String name,
@@ -1210,7 +1240,8 @@ String? collectionAnnouncement({
 }) {
   final base = XprsPacket.of({
     't': 'file', 'f': self, 'ts': ts, 'file': id, 'size': '$size',
-    'count': '$count', 'tag': 'collection',
+    'count': '$count',
+    'tag': x6 == null ? 'collection' : 'collection,${x6.toLowerCase()}',
   });
   final named = base.with_(
       'name', xprsNameValue('${name.trim().isEmpty ? 'collection' : name.trim()}.zx'));

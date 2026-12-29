@@ -2752,7 +2752,9 @@ class XprsArchive {
       if (k != null) _opKeys[fromc] = k;
       _op(['decl', p.encode(), nowMs ?? DateTime.now().millisecondsSinceEpoch]);
       if ((p['remove'] ?? '') == 'mailbox') return (p['r'] ?? '').trim().isNotEmpty;
-      return _holdPos(p) >= 0;
+      final named = _holdPos(p) >= 0;
+      if (named) onNamed?.call(fromc);
+      return named;
     }
     final state = xprsVerify(p, keyResolver?.call(fromc));
     if (state != XprsSigState.verified) return false;
@@ -2783,6 +2785,7 @@ class XprsArchive {
           xprsParseTs(p['ts']) ?? now,
           p.encode(),
         ]);
+    if (pos >= 0) onNamed?.call(fromc);
     return pos >= 0;
   }
 
@@ -2849,6 +2852,39 @@ class XprsArchive {
         [_base(baseCallsign), now, now]).isNotEmpty;
   }
 
+  /// The newest active declaration of each torrent (`X6`, 10.11) held here.
+  Iterable<XprsPacket> torrentDeclarations({int limit = 20000, int? nowMs}) sync* {
+    final db = _db;
+    if (db == null) return;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    var last = '';
+    // A range of the index on the author, newest first within each.
+    for (final r in db.select(
+        "SELECT fromc, wire FROM mailbox_decl WHERE fromc >= 'X6' AND fromc < 'X7' "
+        'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
+        'ORDER BY fromc, (until IS NULL) ASC, ts DESC LIMIT ?', [now, now, limit])) {
+      if (r['fromc'] == last) continue;
+      last = r['fromc'] as String;
+      if (XprsPacket.parse(r['wire'] as String) case final p?) yield p;
+    }
+  }
+
+  /// The newest `t:identity` of each torrent held here: its key and its name.
+  Iterable<XprsPacket> torrentIdentities({int limit = 20000}) sync* {
+    final db = _db;
+    if (db == null) return;
+    var last = '';
+    for (final r in db.select(
+        "SELECT fromc, wire FROM packets WHERE fromc >= 'X6' AND fromc < 'X7' "
+        "AND type = 'identity' ORDER BY fromc, pts DESC LIMIT ?", [limit])) {
+      if (r['fromc'] == last) continue;
+      final p = XprsPacket.parse(r['wire'] as String);
+      if (p == null || p.has('idtype')) continue;
+      last = r['fromc'] as String;
+      yield p;
+    }
+  }
+
   /// The holders of the same people, read from the active declarations that
   /// name this station (12.9.9): for each other holder, the people who named
   /// both. A person's archives keep each other in step through it: each asks
@@ -2893,6 +2929,18 @@ class XprsArchive {
   Map<String, Set<String>>? _coHeld;
   int _coHeldAtMs = 0;
   static const Duration _coHeldFor = Duration(minutes: 5);
+
+  /// Whether the newest declaration of [call] names this station among its
+  /// archives (9.12): a person's, a station's or a torrent's (10.11).
+  bool namesUs(String call, {int? nowMs}) {
+    final me = {
+      for (final n in [archiverName, selfCallsign, ...selfAlsoKnownAs]) _base(n),
+    }..remove('');
+    return holdersFor(_base(call), nowMs: nowMs).any(me.contains);
+  }
+
+  /// A verified declaration that names this station was taken: whose.
+  void Function(String call)? onNamed;
 
   /// The people whose words and mail [holder] may be served here as their
   /// other holder (12.9.9): they named both this station and [holder].
