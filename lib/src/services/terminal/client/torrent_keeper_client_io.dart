@@ -67,7 +67,7 @@ class XprsTorrentCommand {
         }
         return _choose(k, _full(to));
       }, () async {
-        _screen.err('xprs: no background program can be started here.');
+        _screen.err('xprs: no background program can be started here$_why.');
         return 1;
       });
 
@@ -100,7 +100,7 @@ class XprsTorrentCommand {
           await sizes?.cancel();
         }
       }, () async {
-        _screen.err('xprs: no background program can be started here.');
+        _screen.err('xprs: no background program can be started here$_why.');
         return 1;
       }, signals: false);
 
@@ -261,6 +261,9 @@ class XprsTorrentCommand {
   static const String _apart = 'trap "" HUP INT QUIT; '
       'command -v setsid >/dev/null && exec setsid "\$@"; exec "\$@"';
 
+  /// What is in the way of a keeper, as the end of a sentence.
+  String _why = '';
+
   Future<_Keeper?> _start() async {
     final Process p;
     try {
@@ -272,18 +275,20 @@ class XprsTorrentCommand {
               workingDirectory: home, mode: ProcessStartMode.detachedWithStdio);
       unawaited(p.stderr.drain<void>());
     } on ProcessException catch (e) {
-      LogService.instance.add('keeper: not started: ${e.message}');
+      _why = ': ${e.message}';
       return null;
-    } on FileSystemException {
+    } on FileSystemException catch (e) {
+      _why = ': ${e.osError?.message ?? e.message}';
       return null;
     }
-    // It says one word and nothing after it.
+    // It says one line and nothing after it.
     final word = await p.stdout
         .transform(utf8.decoder)
         .transform(const LineSplitter())
-        .firstWhere((l) => l == 'ready' || l == 'taken', orElse: () => '')
+        .firstWhere((l) => l == 'ready' || l == 'taken' || l.startsWith('no '), orElse: () => '')
         .timeout(const Duration(seconds: 30), onTimeout: () => '');
-    if (word.isEmpty) return null;
+    if (word.startsWith('no ')) _why = ': ${word.substring(3)}';
+    if (word.isEmpty || word.startsWith('no ')) return null;
     // Somebody else was faster by a moment: its socket is about to be there.
     return await _dial() ?? (word == 'taken' ? await _dialSoon() : null);
   }

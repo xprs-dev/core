@@ -49,6 +49,10 @@ class TorrentTracker {
   Future<void> Function(String wire) send =
       (w) => XprsPublisher.instance.publishWire(w);
   Future<void> Function(String archive) whenAskable = _whenAskable;
+
+  /// Completes when a question can leave this device at all. At once unless
+  /// the host says otherwise: a phone also has lanes that need no network.
+  Future<void> Function() whenUp = () async {};
   Future<RnsIdentity?> Function(String call, String namedBy) reach = _reach;
   int Function(String call) tierOf = tierOfStation;
 

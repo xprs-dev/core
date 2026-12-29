@@ -2413,6 +2413,12 @@ the one rule for a packet's chat room, read through the codec.
   one line each, and what a person does with one, for any screen that is not the phone.
 - `typedPath(typed, home:, cwd:)` (`util/typed_path.dart`): `~`, `..`, quotes and
   relative paths as people type them.
+- `RnsService.awaitUp(within)`: up now, or as soon as it is. A program that was just
+  started and has no other lane waits for it before it asks anybody anything
+  (`TorrentTracker.whenUp`).
+- `FileTransferNode.requestPathNow` (reticulum-dart): the path of a file somebody waits
+  for goes before those asked for in advance. Anything that opens a link because a person
+  waits asks with `requestPath(dest, force: true)`; the overlay does not.
 
 ## A terminal over any line (2026-12-27)
 

@@ -59,6 +59,19 @@ void main() {
     expect(p('get X6ABCD').torrent?.verb, 'get');
   });
 
+  test('a folder that may not hold a socket: it says so and ends', () async {
+    // The address of a socket is a short one: this stands for a system that
+    // refuses it, as Android does in some folders.
+    final top = Directory.systemTemp.createTempSync('keeper');
+    addTearDown(() => top.deleteSync(recursive: true));
+    final home = Directory('${top.path}/${'a' * 120}')..createSync();
+    final said = <String>[];
+    expect(await XprsTorrentKeeper(home.path).run(said.add), 1);
+    expect(said.single, startsWith('no '));
+    expect(said.single.length, greaterThan(4));
+    expect(File(XprsTorrentKeeper.lockOf(home.path)).readAsStringSync(), contains('ends'));
+  }, testOn: 'linux');
+
   test('one has the torrents: the second sees that they are taken', () async {
     final home = Directory.systemTemp.createTempSync('keeper');
     addTearDown(() => home.deleteSync(recursive: true));

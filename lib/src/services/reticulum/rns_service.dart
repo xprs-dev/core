@@ -1248,6 +1248,21 @@ class RnsService {
   static const Duration _republishEvery = Duration(minutes: 30);
 
   bool get isUp => _up;
+
+  Completer<void>? _upWait;
+
+  /// Up now, or as soon as it is within [within]: a program that was just
+  /// started says things into nothing until then.
+  Future<bool> awaitUp(Duration within) async {
+    if (_up) return true;
+    try {
+      await (_upWait ??= Completer<void>()).future.timeout(within);
+      return true;
+    } on TimeoutException {
+      return _up;
+    }
+  }
+
   bool get isStarting => _starting;
   String? get identityHex => _id?.hexHash;
   String? get destHex => _destHash == null ? null : _hex(_destHash!);
@@ -4607,6 +4622,10 @@ class RnsService {
                   _wantPathOverBle(h);
                   _transport?.requestPath(h);
                 },
+                requestPathNow: (h) {
+                  _wantPathOverBle(h);
+                  _transport?.requestPath(h, force: true);
+                },
                 // Pin an outbound file link to its dest's path interface (the LAN) up
                 // front, so our GET_FILE/resource traffic can't be flipped onto a slow
                 // hub by a proof copy arriving there.
@@ -5593,6 +5612,8 @@ class RnsService {
       LogService.instance.add(
         'RNS: node up mode=$mode id=${_id!.hexHash} dest=$destHex',
       );
+      _upWait?.complete();
+      _upWait = null;
       // Warm-start discovery from the persistent peer cache: seed the DHT overlay
       // and pull paths to the steadiest known XPRS nodes first, so folder/file
       // discovery works within seconds instead of waiting minutes for live
@@ -5913,7 +5934,7 @@ class RnsService {
           source: node.source,
           quota: node.serveQuota,
           onPacket: _onInbound,
-          requestPath: node.requestPath,
+          requestPath: node.requestPathNow ?? node.requestPath,
           onServed: node.onServed,
           onDepositOffer: _depositOffer,
           onDepositStore: node.onDepositStore,

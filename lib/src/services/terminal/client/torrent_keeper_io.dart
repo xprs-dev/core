@@ -56,8 +56,8 @@ class XprsTorrentKeeper {
   Timer? _idle;
   final Completer<void> _over = Completer<void>();
 
-  /// Until it is over. [tell] gets one word as soon as it is known: `ready`,
-  /// or `taken` when another one has the torrents.
+  /// Until it is over. [tell] gets one line as soon as it is known: `ready`,
+  /// `taken` when another one has the torrents, or `no` and what is in the way.
   Future<int> run(void Function(String word) tell) async {
     await Directory(home).create(recursive: true);
     if (!Platform.isWindows) await Process.run('chmod', ['700', home]);
@@ -79,8 +79,16 @@ class XprsTorrentKeeper {
     if (await FileSystemEntity.type(at) != FileSystemEntityType.notFound) {
       await File(at).delete(); // of one that was killed
     }
-    final door = await ServerSocket.bind(
-        InternetAddress(at, type: InternetAddressType.unix), 0);
+    final ServerSocket door;
+    try {
+      door = await ServerSocket.bind(InternetAddress(at, type: InternetAddressType.unix), 0);
+    } on SocketException catch (e) {
+      // Not every folder may hold a socket (Android refuses it in some).
+      await note('ends');
+      await lock.close();
+      tell('no ${e.osError?.message ?? e.message}');
+      return 1;
+    }
     final log = await _logTo(logOf(home));
     _opened = station.open();
     door.listen(_came);

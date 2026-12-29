@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/collections/torrent_desk_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_downloads_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_lists_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_part_io.dart';
@@ -602,6 +603,113 @@ void main() {
     await until(() => d.state == TorrentState.failed, 'told');
     expect(d.error, 'the disk is full');
     await t.stop();
+  });
+
+  group('small files of one torrent:', () {
+    final files = <String, Uint8List>{};
+    TorrentDownload one(TorrentDownloads t, int n) {
+      final b = Uint8List.fromList(List.filled(3000, n));
+      final h = hex(crypto.sha256.convert(b).bytes);
+      files[h] = b;
+      return t.add(x6: 'X6PICS', name: 'Pictures', path: '$n.png', shaHex: h, size: 3000, ext: 'png');
+    }
+
+    late List<String> from;
+    late Future<bool> Function(int seed) gives;
+    Future<TorrentDownloads> shop() async {
+      from = [];
+      gives = (_) async => true;
+      return await open()
+        ..rangeOf = (id, h, o, n) async {
+          final s = seeds.indexWhere((s) => s.id.hexHash == id.hexHash);
+          from.add('$s');
+          if (!await gives(s)) return null;
+          return (bytes: Uint8List.sublistView(files[hex(h)]!, o, o + n), size: 3000);
+        };
+    }
+
+    test('who gave one is asked for the next, and no archive', () async {
+      known = ['X3SEEDB'];
+      final t = await shop();
+      final a = one(t, 1);
+      await until(() => a.state == TorrentState.done, 'the first');
+      expect(asked, hasLength(1));
+      known = ['X3SEEDA', 'X3SEEDB'];
+      final b = one(t, 2), c = one(t, 3);
+      await until(() => b.over && c.over, 'the others');
+      expect([b.state, c.state], everyElement(TorrentState.done));
+      expect(asked, hasLength(1));
+      expect(from, everyElement('1'));
+      expect(b.callOf.values, ['X3SEEDB']);
+      await t.stop();
+    });
+
+    test('it has gone: the archives are asked at once', () async {
+      known = ['X3SEEDB'];
+      TorrentDownloads.gaveWithin = const Duration(minutes: 1);
+      addTearDown(() => TorrentDownloads.gaveWithin = const Duration(seconds: 2));
+      final t = await shop();
+      final a = one(t, 1);
+      await until(() => a.over, 'the first');
+      known = ['X3SEEDA', 'X3SEEDB'];
+      gives = (s) async => s == 0;
+      final b = one(t, 2);
+      await until(() => b.over, 'the second');
+      expect(asked, hasLength(2));
+      from.clear();
+      final c = one(t, 3);
+      await until(() => c.over, 'the third');
+      expect(from, ['0'], reason: 'the one that gave last, and not the one that has gone');
+      await t.stop();
+    });
+
+    test('it says nothing: the archives are asked soon', () async {
+      known = ['X3SEEDB'];
+      TorrentDownloads.gaveWithin = const Duration(milliseconds: 150);
+      addTearDown(() => TorrentDownloads.gaveWithin = const Duration(seconds: 2));
+      final t = await shop();
+      final a = one(t, 1);
+      await until(() => a.over, 'the first');
+      known = ['X3SEEDA', 'X3SEEDB'];
+      gives = (s) => s == 0 ? Future.value(true) : Completer<bool>().future;
+      final b = one(t, 2);
+      await until(() => b.over, 'the second');
+      expect(b.state, TorrentState.done);
+      expect(asked, hasLength(2));
+      await t.stop();
+    });
+  });
+
+  test('nothing is asked before a question can leave', () async {
+    final up = Completer<void>();
+    tracker.whenUp = () => up.future;
+    final t = await open();
+    final d = film(t);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(asked, isEmpty);
+    up.complete();
+    await until(() => d.state == TorrentState.done, 'done');
+    expect(asked, hasLength(1));
+    await t.stop();
+  });
+
+  test('what a list says of a torrent: checking once all of it came', () {
+    TorrentDownload file(TorrentState s, int have) => TorrentDownload(
+        x6: 'X6FILM', name: 'Films', path: '$s', shaHex: 'ab' * 32, size: 100,
+        ext: 'mp4', file: '/x/Films/$s', state: s, have: have);
+    String of(List<TorrentDownload> all) {
+      final sum = TorrentSum();
+      all.forEach(sum.add);
+      return '${sum.view(2)['state']}';
+    }
+
+    final done = file(TorrentState.done, 100);
+    expect(of([done, file(TorrentState.checking, 100)]), 'checking');
+    expect(of([done, file(TorrentState.loading, 40)]), 'loading');
+    // One is checked while another one is still coming, or waits.
+    expect(of([file(TorrentState.checking, 100), file(TorrentState.loading, 40)]), 'loading');
+    expect(of([file(TorrentState.checking, 100), file(TorrentState.waiting, 0)]), 'loading');
+    expect(of([done, done]), 'whole');
   });
 
   test('a torrent with a place of its own', () async {

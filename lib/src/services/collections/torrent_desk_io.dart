@@ -75,12 +75,12 @@ class TorrentDesk {
   }
 
   List<Map<String, Object?>> _rows() {
-    final sums = <String, _Sum>{};
+    final sums = <String, TorrentSum>{};
     for (final d in _loads.all) {
       if (d.hosted) continue;
-      (sums[d.x6] ??= _Sum()).add(d);
+      (sums[d.x6] ??= TorrentSum()).add(d);
       for (final a in d.also) {
-        (sums[a.x6] ??= _Sum()).add(d);
+        (sums[a.x6] ??= TorrentSum()).add(d);
       }
     }
     final on = shared();
@@ -105,7 +105,7 @@ class TorrentDesk {
             } else if (r.role == 'own')
               'state': 'own'
             else
-              ...(sums[r.id] ?? _Sum()).view(r.files),
+              ...(sums[r.id] ?? TorrentSum()).view(r.files),
           },
     ];
   }
@@ -350,8 +350,9 @@ class TorrentDesk {
 }
 
 /// What is on its way of one torrent.
-class _Sum {
-  int files = 0, done = 0, paused = 0, failed = 0, loading = 0, size = 0, have = 0, speed = 0;
+class TorrentSum {
+  int files = 0, done = 0, paused = 0, failed = 0, loading = 0, checking = 0;
+  int size = 0, have = 0, speed = 0;
   String error = '';
   final Set<String> from = {};
 
@@ -369,8 +370,10 @@ class _Sum {
       case TorrentState.failed:
         failed++;
         error = d.error ?? '';
-      case TorrentState.loading || TorrentState.checking:
+      case TorrentState.loading:
         loading++;
+      case TorrentState.checking:
+        checking++;
       case TorrentState.waiting || TorrentState.finding:
         break;
     }
@@ -381,8 +384,9 @@ class _Sum {
             ? 'none'
             : done == files
                 ? (done >= all && all > 0 ? 'whole' : 'part')
-                : loading > 0
-                    ? 'loading'
+                : loading + checking > 0
+                    // All of it came, and a big file takes a while to check.
+                    ? (loading == 0 && have >= size ? 'checking' : 'loading')
                     : failed > 0
                         ? 'failed'
                         : paused + done == files

@@ -20,6 +20,7 @@ import '../../collections/collection_served_io.dart';
 import '../../collections/collection_shelf_io.dart';
 import '../../collections/torrent_desk_io.dart';
 import '../../collections/torrent_downloads_io.dart';
+import '../../collections/torrent_tracker.dart';
 import '../../mesh/mesh_service.dart';
 import '../../preferences_service.dart';
 import '../../reticulum/rns_service.dart';
@@ -42,6 +43,9 @@ class XprsTorrentStation {
   /// taken for others as the app does (XPRS.md 12.9.2).
   static Future<void> onlyWhatIsAsked(PreferencesService prefs) async {
     await prefs.setXprsPublicArchiver(false);
+    // The public rooms are not kept here: what is kept is given to whoever
+    // asks, and strangers did ask (383 messages in 40 minutes, 2026-12-29).
+    await prefs.setXprsCatchup(false);
     prefs
       ..xprsHosting = false
       // It relays nothing for others and does not say that it would.
@@ -72,6 +76,11 @@ class XprsTorrentStation {
           who.buildFromNsec(seed.nsec, nickname: '', kind: CallsignKind.station),
           encrypt: false);
     }
+    // Reticulum is the only way out of this program. What was on its way is
+    // looked for as it opens, and the question went nowhere: a download that
+    // was stopped went on after 44 s, with its source online (2026-12-29).
+    TorrentTracker.instance.whenUp =
+        () => RnsService.instance.awaitUp(TorrentTracker.askableWithin);
     // The program with the window answers the local network on this computer.
     XprsLan.enabled = false;
     RnsService.instance.mayBeHub = false;

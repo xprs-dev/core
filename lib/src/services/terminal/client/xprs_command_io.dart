@@ -407,14 +407,18 @@ class XprsCommand {
   }
 
   /// Is the program that has the torrents, until nothing is left to do. Whoever
-  /// started it reads one word of it and may be gone after that, so nothing
+  /// started it reads one line of it and may be gone after that, so nothing
   /// more is written there, and a fault nobody caught goes to its log.
   Future<int> _keep(String home) {
     final done = Completer<int>();
     runZonedGuarded(() async {
-      final code = await XprsTorrentKeeper(home, version: programVersion, wapp: torrentsWapp)
-          .run(_out.writeln);
-      if (!done.isCompleted) done.complete(code);
+      try {
+        done.complete(await XprsTorrentKeeper(home, version: programVersion, wapp: torrentsWapp)
+            .run(_out.writeln));
+      } on FileSystemException catch (e) {
+        _out.writeln('no ${e.osError?.message ?? e.message}');
+        done.complete(1);
+      }
     }, (e, s) {
       LogService.instance.add('keeper: $e\n$s');
     }, zoneSpecification: ZoneSpecification(print: (_, _, _, line) => LogService.instance.add(line)));
