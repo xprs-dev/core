@@ -3039,7 +3039,9 @@ class MeshService {
       ..announcedMs = _announcedMs
       ..holdersOf = ((c) => XprsArchive.instance.holdersFor(c))
       ..firstHeardMs = ((c) => XprsPeople.instance.primarySinceMs(c))
-      ..askAnnounced = _askAnnounced;
+      ..askAnnounced = _askAnnounced
+      ..askNamed = ((c) => unawaited(XprsFetch.instance
+          .requestMailbox(c, reason: 'who stands in for it', first: [c])));
   }
 
   /// Following is hosting (12.9.2): this device tells the archives of whom it
@@ -3078,9 +3080,10 @@ class MeshService {
         final b64 = MediaRef.hexToB64u(sha);
         return b64 == null ? null : '$b64.${XprsDirectory.ext}';
       })
+      ..isArchive = (() => PreferencesService.instanceSync?.xprsPublicArchiver ?? false)
+      ..tell = ((a, calls) async =>
+          (await askAsArchive(a, '/api/xprs/hosts', body: {'calls': calls}))?['ok'] == true)
       ..sign = ((fields) {
-        // An archive for everybody lists what it has in its own directory.
-        if (PreferencesService.instanceSync?.xprsPublicArchiver ?? false) return null;
         final key = _deviceIsSeparate ? DeviceIdentity.instance.scalar : xprsProfileScalar();
         final me = _deviceIsSeparate
             ? DeviceIdentity.instance.callsign

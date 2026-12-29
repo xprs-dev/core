@@ -760,6 +760,30 @@ class WebChatApi {
         'hosts': XprsHosting.instance.hostsOf(c, max: 32),
       });
     }
+    // Another archive says what it follows and gives (12.9.2).
+    if (method == 'POST' && path == '/api/xprs/hosts') {
+      Object? j;
+      try {
+        j = jsonDecode(body);
+      } catch (_) {
+        // answered below
+      }
+      final calls = j is Map ? j['calls'] : null;
+      if (calls is! List) {
+        return const WebChatReply(400, {'ok': false, 'error': 'calls: a list of callsigns'});
+      }
+      final who = sessionCall('${(j as Map)['session'] ?? ''}');
+      if (who == null) {
+        return const WebChatReply(403, {'ok': false, 'error': 'prove your key first'});
+      }
+      return WebChatReply(200, {
+        'ok': true,
+        'took': XprsHosting.instance.toldBy(who, [
+          for (final c in calls.take(XprsHosting.linesMax))
+            if (c is String && c.length <= 16) c
+        ]),
+      });
+    }
     if (path == '/api/xprs/copies' && copies != null) {
       Map<String, dynamic>? j;
       if (method == 'POST') {

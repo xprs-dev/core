@@ -64,6 +64,10 @@ class XprsCanonical {
   /// was made, 0 when it holds none, null when it was not reached.
   Future<int?> Function(String archive, String call)? askAnnounced;
 
+  /// Ask who the archives of [call] are: no declaration of it is here (a new
+  /// station, or one whose archive was emptied).
+  void Function(String call)? askNamed;
+
   String Function() self;
   int Function() nowMs;
 
@@ -77,7 +81,7 @@ class XprsCanonical {
   static const int chainMax = 12;
 
   String? _standIn;
-  int _askedAt = 0;
+  int _askedAt = 0, _askedNamedAt = 0;
   bool _asking = false;
   int asked = 0, turns = 0;
 
@@ -140,6 +144,15 @@ class XprsCanonical {
 
   /// The minute sweep. Cheap while hub1 is heard.
   Future<void> reconsider() async {
+    // Learned while hub1 is there: once it is gone, only its archives can say
+    // who they are, and this station does not know whom that would be.
+    if (_b(self()) != _b(primary) && _named().isEmpty) {
+      final at = nowMs();
+      if (_askedNamedAt == 0 || at - _askedNamedAt >= askEvery.inMilliseconds) {
+        _askedNamedAt = at;
+        askNamed?.call(primary);
+      }
+    }
     if (primaryHeard) {
       if (_standIn != null) {
         LogService.instance.add('canonical: $primary is heard again, $_standIn steps back (6.4.2)');

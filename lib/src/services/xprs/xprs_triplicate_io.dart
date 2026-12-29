@@ -52,7 +52,7 @@ class XprsArchiveTriplicate implements XprsTriplicateStore {
         }.toList();
 
   @override
-  List<(String, int)> held(String person, {required int sinceMs, required int untilMs}) =>
+  Future<List<(String, int)>> held(String person, {required int sinceMs, required int untilMs}) =>
       _a.copiesOf(person, sinceMs: sinceMs, untilMs: untilMs);
 
   @override
@@ -158,7 +158,17 @@ final Map<String, (StationVisit base, StationVisit mine)> _visits = {};
 final Map<String, int> _introducedAt = {};
 
 Future<Map<String, dynamic>?> _call(
-    String partner, Map<String, String> query, Map<String, Object?>? body) async {
+        String partner, Map<String, String> query, Map<String, Object?>? body) =>
+    askAsArchive(partner, '/api/xprs/copies',
+        query: query, body: body, refused: (v) => _introduce(partner, v));
+
+/// One call to [path] at the archive [partner], over a direct link and as this
+/// archive: its key is proven to the other side ([StationVisit.session]). A
+/// body makes it a POST. Null when it was not reached or did not say yes.
+Future<Map<String, dynamic>?> askAsArchive(String partner, String path,
+    {Map<String, String> query = const {},
+    Map<String, Object?>? body,
+    Future<void> Function(StationVisit v)? refused}) async {
   final base = await StationVisits.instance.to(partner);
   if (base == null) {
     _visits.remove(partner);
@@ -174,10 +184,10 @@ Future<Map<String, dynamic>?> _call(
   final s = await v.$2.session();
   if (s == null) return null;
   final r = body == null
-      ? await v.$2.call('GET', '/api/xprs/copies', {...query, 'session': s})
-      : await v.$2.call('POST', '/api/xprs/copies', const {},
+      ? await v.$2.call('GET', path, {...query, 'session': s})
+      : await v.$2.call('POST', path, const {},
           Uint8List.fromList(utf8.encode(jsonEncode({...body, 'session': s}))));
-  if (r != null && r.status == 403) await _introduce(partner, v.$2);
+  if (r != null && r.status == 403) await refused?.call(v.$2);
   return r == null || !r.ok ? null : r.json;
 }
 

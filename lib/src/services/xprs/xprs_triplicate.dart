@@ -49,7 +49,7 @@ abstract interface class XprsTriplicateStore {
   List<String> holdersOf(String person);
 
   /// The identifiers of what is held of [person], with when each was said.
-  List<(String id, int atMs)> held(String person, {required int sinceMs, required int untilMs});
+  Future<List<(String id, int atMs)>> held(String person, {required int sinceMs, required int untilMs});
 
   /// The records [ids], as they were signed; only those about [person].
   List<String> wires(String person, List<String> ids);
@@ -112,11 +112,14 @@ class XprsTriplicate {
     return [l.length, sha256.convert(utf8.encode(l.join('\n'))).toString().substring(0, 32)];
   }
 
-  Map<String, List<Object>> _weeksOf(String person, int fromWeek) {
+  Future<Map<String, List<Object>>> _weeksOf(String person, int fromWeek) async {
     final by = <int, List<String>>{};
-    for (final (id, at) in store.held(person, sinceMs: weekStart(fromWeek), untilMs: nowMs() + _day)) {
+    for (final (id, at) in await store.held(person,
+        sinceMs: weekStart(fromWeek), untilMs: nowMs() + _day)) {
       (by[weekOf(at)] ??= []).add(id);
     }
+    // Four hundred people are four hundred turns, not one.
+    await Future<void>.delayed(Duration.zero);
     return {for (final e in by.entries) '${e.key}': digest(e.value)};
   }
 
@@ -143,7 +146,7 @@ class XprsTriplicate {
         return {
           'ok': true,
           'people': {
-            for (final p in _people(shared)) p: _weeksOf(p, now - n + 1),
+            for (final p in _people(shared)) p: await _weeksOf(p, now - n + 1),
           },
           'lists': ?lists?.call({for (final p in shared) if (p.startsWith('X6')) p}),
         };
@@ -154,7 +157,7 @@ class XprsTriplicate {
       return {
         'ok': true,
         'ids': [
-          for (final (id, _) in store.held(person, sinceMs: weekStart(w), untilMs: weekStart(w + 1))) id
+          for (final (id, _) in await store.held(person, sinceMs: weekStart(w), untilMs: weekStart(w + 1))) id
         ],
       };
     }
@@ -350,7 +353,7 @@ class XprsTriplicate {
     var here = 0, there = 0;
     final theirs = r['people'] as Map;
     for (final person in _people(shared).toList()) {
-      final mine = _weeksOf(person, from);
+      final mine = await _weeksOf(person, from);
       final them = theirs[person] is Map ? theirs[person] as Map : const {};
       var missing = 0;
       for (final w in {...mine.keys, ...them.keys.map((k) => '$k')}) {
@@ -391,7 +394,7 @@ class XprsTriplicate {
     if (r == null) return null;
     final theirs = {for (final x in (r['ids'] as List? ?? const [])) if (x is String) x};
     final mine = {
-      for (final (id, _) in store.held(person, sinceMs: weekStart(week), untilMs: weekStart(week + 1))) id
+      for (final (id, _) in await store.held(person, sinceMs: weekStart(week), untilMs: weekStart(week + 1))) id
     };
     var got = 0;
     final want = theirs.difference(mine).toList();

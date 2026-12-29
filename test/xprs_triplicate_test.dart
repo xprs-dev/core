@@ -65,7 +65,7 @@ class _Archive implements XprsTriplicateStore {
           for (final a in w.declared[person]!) if (a != name) a
       ];
   @override
-  List<(String, int)> held(String person, {required int sinceMs, required int untilMs}) => [
+  Future<List<(String, int)>> held(String person, {required int sinceMs, required int untilMs}) async => [
         for (final e in rows.entries)
           if (e.value.$1 == person && e.value.$2 >= sinceMs && e.value.$2 < untilMs) (e.key, e.value.$2)
       ];

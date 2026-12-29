@@ -115,7 +115,7 @@ class TorrentDirectory {
   Map<String, ({String key, String name})> _known() {
     final now = nowMs();
     final had = _names;
-    if (had != null && now - _namesAt < keptFor.inMilliseconds) return had;
+    if (had != null && now - _namesAt < 5 * keptFor.inMilliseconds) return had;
     final out = <String, ({String key, String name})>{};
     for (final p in identities?.call() ?? XprsArchive.instance.torrentIdentities(limit: most)) {
       final x6 = (p['f'] ?? '').trim().toUpperCase();

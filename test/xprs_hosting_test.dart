@@ -52,6 +52,35 @@ void main() {
     expect(one.hostsOf('X1BEN'), isEmpty, reason: 'not one it answers for');
   });
 
+  test('an archive for everybody says it over a link, and its card stays its card', () async {
+    final d = device({'X1ANA', 'X1BEN'});
+    final one = archive(const {}, {'X1ANA'}), two = archive(const {}, {'X1ANA', 'X1BEN'});
+    var six = false;
+    d.h
+      ..isArchive = (() => true)
+      ..tell = (a, calls) async {
+        if (a == 'X3ONE') one.toldBy('X3DEV', calls);
+        if (a == 'X3TWO') two.toldBy('X3DEV', calls);
+        return a != 'X3SIX' || six;
+      };
+    await d.h.announce();
+    expect(d.left, isEmpty, reason: 'no t:service beside its own');
+    expect(one.hostsOf('X1ANA'), ['X3DEV']);
+    expect(one.hostsOf('X1BEN'), isEmpty);
+    expect(two.hostsOf('X1BEN'), ['X3DEV']);
+    // One was not reached: said again in half an hour, not tomorrow.
+    final was = d.h.told;
+    six = true;
+    d.h.sweep();
+    await pumpEventQueue();
+    expect(d.h.told, was);
+    now += const Duration(minutes: 31).inMilliseconds;
+    d.h.sweep();
+    await pumpEventQueue();
+    expect(d.h.told, was + 3);
+    expect(one.toldBy('X1ANA', ['X1ANA']), 0, reason: 'a device says it, not a person');
+  });
+
   test('followed privately: served to nobody, listed nowhere', () async {
     final d = device({'X1ANA', 'X1BEN'});
     var saved = <String>{};

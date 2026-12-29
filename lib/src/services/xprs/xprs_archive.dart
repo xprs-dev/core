@@ -2897,34 +2897,53 @@ class XprsArchive {
   /// The identifiers of the records of [person] held here, said between
   /// [sinceMs] and [untilMs], by their own date: the same list at every
   /// archive that has them all.
-  List<(String, int)> copiesOf(String person,
-      {required int sinceMs, required int untilMs, int limit = 20000}) {
-    final db = _db;
+  ///
+  /// A page at a time, oldest first (the order of the index: newest first took
+  /// seventeen times as long), with a turn of the event loop after each. The
+  /// archive is on the thread that serves everybody, and one person of 45,000
+  /// records held it for 1.3 s (320,000 records, 2026-12-29).
+  Future<List<(String, int)>> copiesOf(String person,
+      {required int sinceMs, required int untilMs, int limit = 20000}) async {
     final who = _base(person);
-    if (db == null || who.isEmpty) return const [];
+    if (_db == null || who.isEmpty) return const [];
     flushBeforeRead(nowMs: DateTime.now().millisecondsSinceEpoch);
     final out = <String, int>{};
     for (final col in const ['fromc', 'toc']) {
       for (final t in copyKinds) {
-        for (final r in db.select(
-            'SELECT id, pts, wire FROM packets WHERE $col = ? AND type = ? '
-            'AND pts >= ? AND pts < ? ORDER BY pts DESC LIMIT ?',
-            [who, t, sinceMs, untilMs, limit])) {
-          final id = r['id'] as String;
-          // A packet never changes, so it is read once, not at every comparison.
-          var yes = _copiedMemo[id];
-          if (yes == null) {
-            final p = XprsPacket.parse(r['wire'] as String);
-            yes = p != null && isCopied(p);
-            if (_copiedMemo.length >= 20000) _copiedMemo.remove(_copiedMemo.keys.first);
-            _copiedMemo[id] = yes;
+        var from = sinceMs, page = _copyPage;
+        while (out.length < limit) {
+          final db = _db;
+          if (db == null) return const []; // closed meanwhile
+          final rows = db.select(
+              'SELECT id, pts, wire FROM packets WHERE $col = ? AND type = ? '
+              'AND pts >= ? AND pts < ? ORDER BY pts ASC LIMIT ?',
+              [who, t, from, untilMs, page]);
+          for (final r in rows) {
+            final id = r['id'] as String;
+            // A packet never changes, so it is read once, not at every comparison.
+            var yes = _copiedMemo[id];
+            if (yes == null) {
+              final p = XprsPacket.parse(r['wire'] as String);
+              yes = p != null && isCopied(p);
+              if (_copiedMemo.length >= 20000) _copiedMemo.remove(_copiedMemo.keys.first);
+              _copiedMemo[id] = yes;
+            }
+            if (yes) out[id] = r['pts'] as int;
           }
-          if (yes) out[id] = r['pts'] as int;
+          if (rows.length < page) break;
+          await Future<void>.delayed(Duration.zero);
+          // On from the last date, which more records may share: read again,
+          // and in a larger page when one date fills this one.
+          final last = rows.last['pts'] as int;
+          page = last == from ? page * 4 : _copyPage;
+          from = last;
         }
       }
     }
     return [for (final e in out.entries) (e.key, e.value)];
   }
+
+  static const int _copyPage = 200;
 
   /// The newest active declaration of each torrent (`X6`, 10.11) held here.
   Iterable<XprsPacket> torrentDeclarations({int limit = 20000, int? nowMs}) sync* {

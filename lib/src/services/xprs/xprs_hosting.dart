@@ -13,7 +13,9 @@
  *                day, and a moment after a follow changed
  *   the archive  reads that directory and notes the device for the callsigns it
  *                answers for, no others. A line not said again for a week is
- *                gone, one that a newer directory leaves out at once
+ *                gone, one that a newer directory leaves out at once. Another
+ *                archive for everybody says it over a direct link instead: its
+ *                `t:service` is its card, and a second one would hide it
  *
  * Followed privately, a callsign is kept for the owner of the device alone: it
  * is served to nobody, listed nowhere, and that it is so stays on the device.
@@ -92,6 +94,7 @@ class XprsHosting {
   /// that following ten people is one directory.
   static Duration sayEvery = const Duration(hours: 24);
   static Duration sayAfter = const Duration(minutes: 1);
+  static Duration againAfter = const Duration(minutes: 30);
 
   /// Callsigns listed, and archives told, at most.
   static const int linesMax = 2000, archivesMax = 24;
@@ -116,6 +119,11 @@ class XprsHosting {
 
   /// The signed `t:service` of this device with [fields], or null.
   String? Function(Map<String, String> fields)? sign;
+
+  /// This device is an archive for everybody, and says it over a link:
+  /// true when [archive] took the list.
+  bool Function()? isArchive;
+  Future<bool> Function(String archive, List<String> calls)? tell;
 
   /// Leaves [wire] with [archive].
   Future<bool> Function(String archive, String wire)? leave;
@@ -181,9 +189,13 @@ class XprsHosting {
     // The same callsigns at the same archives, said today: enough.
     final key = '${mine.join(',')}|${(to.toList()..sort()).join(',')}';
     if (key == _saidKey && now - _saidAt < sayEvery.inMilliseconds) return;
-    final ref = file?.call(utf8.encode(text), XprsDirectory.shaOf(text));
-    final wire = ref == null ? null : sign?.call({'serve': 'files', 'file': ref});
-    if (wire == null) return;
+    final asArchive = isArchive?.call() ?? false;
+    String? wire;
+    if (!asArchive) {
+      final ref = file?.call(utf8.encode(text), XprsDirectory.shaOf(text));
+      wire = ref == null ? null : sign?.call({'serve': 'files', 'file': ref});
+      if (wire == null) return;
+    }
     _saidAt = now;
     _saidKey = key;
     _said = mine.isEmpty ? '' : text;
@@ -192,7 +204,13 @@ class XprsHosting {
       ..addAll(to);
     var n = 0;
     for (final a in to) {
-      if (await leave?.call(a, wire) ?? false) n++;
+      final ok = wire == null ? tell?.call(a, mine.take(linesMax).toList()) : leave?.call(a, wire);
+      if (await ok ?? false) n++;
+    }
+    if (n < to.length) {
+      // Not everybody was reached: again in a while, not tomorrow.
+      _saidKey = '';
+      _saidAt = now - sayEvery.inMilliseconds + againAfter.inMilliseconds;
     }
     told += n;
     LogService.instance.add('hosting: ${mine.length} callsign(s) hosted here, '
@@ -267,6 +285,15 @@ class XprsHosting {
         _reading.remove(host);
       }
     }());
+  }
+
+  /// [host], whose key the link proved, says that it hosts [calls] and nothing
+  /// else. How many of them this archive answers for.
+  int toldBy(String host, Iterable<String> calls) {
+    final h = base(host);
+    if (!h.startsWith('X3') || answersFor == null) return 0;
+    listing(h, [for (final c in calls.take(linesMax)) XprsDirectoryEntry(base(c), 0)], nowMs());
+    return _hosts.values.where((m) => m.containsKey(h)).length;
   }
 
   /// [host] says at [atMs] that it hosts [entries], and nothing else.

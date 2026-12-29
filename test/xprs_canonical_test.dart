@@ -73,6 +73,23 @@ void main() {
     expect(n.c.standIn, 'X3MID', reason: 'the oldest of the two that answered');
   });
 
+  test('a station that does not know the three asks for them, also while hub1 is there', () async {
+    final asked = <String>[];
+    final n = _Net('X3ME')..hears(['X3N5K5']);
+    n.declared.remove('X3N5K5');
+    n.c.askNamed = asked.add;
+    await n.c.reconsider();
+    await n.c.reconsider();
+    expect(asked, ['X3N5K5'], reason: 'once, not at every sweep');
+    n.now += XprsCanonical.askEvery.inMilliseconds;
+    await n.c.reconsider();
+    expect(asked, hasLength(2));
+    n.declared['X3N5K5'] = ['X3OLD'];
+    n.now += XprsCanonical.askEvery.inMilliseconds;
+    await n.c.reconsider();
+    expect(asked, hasLength(2), reason: 'it knows them now');
+  });
+
   test('one that cannot reach hub1 decides nothing: another still hears it', () async {
     final n = _Net('X3ME');
     n.hears(['X3OLD', 'X3MID', 'X3NEW']);
