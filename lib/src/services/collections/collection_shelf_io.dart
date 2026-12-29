@@ -1852,8 +1852,10 @@ class XprsCollectionShelf {
             return;
           }
           final n = await _downloadUnder(id, path, want);
-          if (n.files == 0) throw StateError('$path is not in the torrent');
-          _answer(req, {'files': n.files, 'bytes': n.bytes});
+          if (n.files == 0 && n.here == 0) {
+            throw StateError(path.isEmpty ? 'there is nothing in the torrent yet' : '$path is not in the torrent');
+          }
+          _answer(req, {'files': n.files, 'bytes': n.bytes, if (n.here > 0) 'here': n.here});
         } catch (e) {
           _fail(req, e);
         }
@@ -1880,9 +1882,10 @@ class XprsCollectionShelf {
     return (d != null && d.x6 != x6 && d.state == TorrentState.done) || _byRef(shaHex) != null;
   }
 
-  Future<({int files, int bytes})> _downloadUnder(
+  /// What was added, and how many files were here already.
+  Future<({int files, int bytes, int here})> _downloadUnder(
       String id, String prefix, PieceOrder order, {bool hosted = false}) async {
-    var files = 0, bytes = 0, after = '';
+    var files = 0, bytes = 0, here = 0, after = '';
     while (files < downloadMax) {
       final page = await CollectionBookPool.instance
           .use(_localPath(id), (b) => b.filesUnder(prefix, after: after));
@@ -1890,9 +1893,13 @@ class XprsCollectionShelf {
       after = page.last.path;
       for (final e in page) {
         final had = downloads.byHash(e.shaHex);
-        if (had?.x6 == id && had?.state == TorrentState.done) continue;
+        if (had?.x6 == id && had?.state == TorrentState.done) {
+          here++;
+          continue;
+        }
         if (_hasAnyway(e.shaHex, id)) {
           (_hereAnyway[id] ??= {}).add(e.shaHex);
+          here++;
           continue;
         }
         final d = await _download(id, e, order: order, hosted: hosted);
@@ -1900,7 +1907,7 @@ class XprsCollectionShelf {
         bytes += d.size;
       }
     }
-    return (files: files, bytes: bytes);
+    return (files: files, bytes: bytes, here: here);
   }
 
   /// The list of a followed torrent is here, or grew: what its follow

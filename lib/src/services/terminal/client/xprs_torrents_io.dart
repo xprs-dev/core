@@ -50,6 +50,9 @@ class XprsTorrents {
   /// How long to look for a torrent nobody answers for.
   static Duration findWithin = const Duration(minutes: 5);
 
+  /// How long whoever has it may take to say that it has grown.
+  static const Duration newsWithin = Duration(seconds: 20);
+
   final Completer<void> _enough = Completer<void>();
 
   Future<int> run(TorrentWords w) async {
@@ -125,6 +128,17 @@ class XprsTorrents {
 
   // ── The station ──────────────────────────────────────────────────────────
 
+  /// It fetches and shares what it was asked to, and keeps nothing else: a
+  /// torrent is followed here only to read its list, so its files are not
+  /// taken for others as the app does (XPRS.md 12.9.2).
+  static Future<void> onlyWhatIsAsked(PreferencesService prefs) async {
+    await prefs.setXprsPublicArchiver(false);
+    prefs.xprsHosting = false;
+    TorrentDownloads.instance.takesForOthers = false;
+    // Who is told of what is shared here, and asked for what is not.
+    if (prefs.xprsArchivers.isEmpty) prefs.xprsArchivers = [xprsPrimaryCallsign];
+  }
+
   Future<bool> _start(TorrentWords w) async {
     await Directory(home).create(recursive: true);
     if (!Platform.isWindows) await Process.run('chmod', ['700', home]);
@@ -134,10 +148,7 @@ class XprsTorrents {
     await initStorageRoot();
     useStorageRoot(home);
     final prefs = await PreferencesService.instance();
-    // It fetches and shares what it was asked to, and keeps nothing else.
-    await prefs.setXprsPublicArchiver(false);
-    // Who is told of what is shared here, and asked for what is not.
-    if (prefs.xprsArchivers.isEmpty) prefs.xprsArchivers = [xprsPrimaryCallsign];
+    await onlyWhatIsAsked(prefs);
     final who = ProfileService.instance;
     await who.load();
     if (who.activeProfile == null) {
@@ -202,26 +213,31 @@ class XprsTorrents {
     }
     if (row() == null || (key.isNotEmpty && !row()!.pinned)) {
       await follows.follow(x6, '', key: key);
-    } else {
+    } else if (!had) {
       unawaited(follows.askNow('$x6|'));
     }
-    // One that is here may have grown since: a moment for that.
-    final until = DateTime.now().add(had ? const Duration(seconds: 8) : findWithin);
     _busy('Looking for $x6');
-    final sub = _shelf.listChanges.listen((_) => _poke());
-    try {
-      while (!_enough.isCompleted &&
-          (had || !here()) &&
-          DateTime.now().isBefore(until)) {
-        await Future.any([
-          _woken.future,
-          _enough.future,
-          Future<void>.delayed(until.difference(DateTime.now()))
-        ]);
-        if (had) break;
+    if (had) {
+      // It may have grown since: whoever has it is asked, for a moment.
+      await Future.any<void>([
+        follows.catalogNow(row()!),
+        _enough.future,
+        Future<void>.delayed(newsWithin),
+      ]);
+    } else {
+      final until = DateTime.now().add(findWithin);
+      final sub = _shelf.listChanges.listen((_) => _poke());
+      try {
+        while (!_enough.isCompleted && !here() && DateTime.now().isBefore(until)) {
+          await Future.any([
+            _woken.future,
+            _enough.future,
+            Future<void>.delayed(until.difference(DateTime.now()))
+          ]);
+        }
+      } finally {
+        await sub.cancel();
       }
-    } finally {
-      await sub.cancel();
     }
     if (!here()) {
       throw StateError(_enough.isCompleted
@@ -356,7 +372,9 @@ class XprsTorrents {
       if (!o.over && !files.contains(o)) d.pause(o.shaHex);
     }
     final all = files.fold(0, (n, f) => n + f.size);
-    _say('${_shelf.nameOf(w.x6)}: ${n['files']} file${n['files'] == 1 ? '' : 's'}');
+    final here = (n['here'] as num?)?.toInt() ?? 0;
+    _say('${_shelf.nameOf(w.x6)}: ${n['files'] == 0 ? 'all here already' : '${n['files']} file${n['files'] == 1 ? '' : 's'}'}'
+        '${here > 0 && n['files'] != 0 ? ', $here here already' : ''}');
     final told = <String>{};
     void look() {
       final have = files.fold(0, (n, f) => n + f.have);

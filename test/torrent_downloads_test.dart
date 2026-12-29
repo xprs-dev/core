@@ -243,8 +243,13 @@ void main() {
     final none = [for (var i = 0; i < m.count; i++) if (!m.has(i)) i].last;
     expect(await t.readRangeAsync(h, one * ps, 10),
         bytes.sublist(one * ps, one * ps + 10));
-    expect(await t.readRangeAsync(h, none * ps, 10), isNull,
-        reason: 'never bytes that are not here');
+    // It goes on loading meanwhile: bytes only when that piece has come since.
+    final late = await t.readRangeAsync(h, none * ps, 10);
+    if (late != null) {
+      expect((await t.pieceMaskAsync(h, ps))!.has(none), isTrue,
+          reason: 'never bytes that are not here');
+      expect(late, bytes.sublist(none * ps, none * ps + 10));
+    }
     await t.stop();
     await Future<void>.delayed(const Duration(milliseconds: 200));
     final had = (await TorrentPart.have('${d.file}.part', bytes.length)).length;

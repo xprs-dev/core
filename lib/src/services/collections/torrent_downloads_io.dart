@@ -200,6 +200,11 @@ class TorrentDownloads implements AsyncRangedFileSource {
   /// phone's shared storage, a desktop's folder); [dir]`/files` else.
   String Function()? root;
 
+  /// Does this program take files for others (torrent_hosting.dart)? The `xprs`
+  /// command does not: what it had begun to take goes at its start, before
+  /// anything is fetched.
+  bool takesForOthers = true;
+
   String? dir;
   final List<TorrentDownload> _all = [];
   final Map<String, _Run> _runs = {};
@@ -288,6 +293,13 @@ class TorrentDownloads implements AsyncRangedFileSource {
       }
     } catch (e) {
       LogService.instance.add('torrents: downloads not read: $e');
+    }
+    if (!takesForOthers) {
+      for (final d in _all.where((d) => d.hosted && !d.over).toList()) {
+        _all.remove(d);
+        await _erase(d);
+      }
+      _save();
     }
     // A finished file its owner deleted or moved is not a download any more.
     for (final d in _all.toList()) {
@@ -433,16 +445,21 @@ class TorrentDownloads implements AsyncRangedFileSource {
     _all.remove(d);
     _saveNow();
     await _ended[d.shaHex]?.future;
+    await _erase(d, whole: deleteFile);
+    _say(d);
+  }
+
+  /// What is not finished of [d], and its finished file when [whole].
+  static Future<void> _erase(TorrentDownload d, {bool whole = false}) async {
     for (final p in [
       '${d.file}.part',
       TorrentPart.haveOf('${d.file}.part'),
-      if (deleteFile) d.file
+      if (whole) d.file
     ]) {
       try {
         await File(p).delete();
       } catch (_) {/* not there */}
     }
-    _say(d);
   }
 
   void setOrder(String sha, PieceOrder order, {int? fromByte}) {

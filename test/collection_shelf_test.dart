@@ -471,6 +471,18 @@ void main() {
     expect((await result('o3'))['opened'], isTrue);
     expect(File(opened.single).readAsBytesSync(), List.filled(200 << 10, 7));
 
+    // A folder that is here already is no error (2026-12-29: `xprs get` said
+    // " is not in the torrent" once it had everything, and could not keep it).
+    const seven = 'clip7.mp4';
+    shelf.download('d1', id, '');
+    final all = await result('d1');
+    expect([all['files'], all['here'], all['error']], [29, 1, null]);
+    for (final d in dl.all.toList()) {
+      if (d.path != seven && d.path != 'clip8.mp4') await dl.remove(d.shaHex);
+    }
+    shelf.download('d2', id, 'nothing here');
+    expect((await result('d2'))['error'], contains('nothing here is not in'));
+
     // Bytes that are not the file listed are never taken for it.
     send = Uint8List.fromList(List<int>.filled(200 << 10, 9));
     shelf.open('o2', id, 'clip8.mp4');
