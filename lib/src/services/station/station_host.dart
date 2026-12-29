@@ -245,6 +245,7 @@ WebChatApi stationWebChatApi({
       // cards wapp makes them (one maker, xprs_link_cards_io.dart).
       ..linkCard = xprsLinkCardJson
       ..torrentSearch = torrentSearchReply
+      ..copies = ((who, query, body) async => StationHost.copies?.call(who, query, body))
       ..torrentArchives =
           ((not) => TorrentDirectory.instance.reply(not: not, rank: torrentKeeperRank))
       // The wapps this station runs as text, played by a visitor from their
@@ -515,6 +516,11 @@ class StationHost {
     LogService.instance.add(ok ? 'station: its owner administers it' : 'station: the owner could not claim it (${r?.status})');
     return ok;
   }
+
+  /// Compares copies with another archive of the same people
+  /// (XprsTriplicate, set when it starts).
+  static Future<Map<String, dynamic>?> Function(
+      String who, Map<String, String> query, Map<String, dynamic>? body)? copies;
 
   /// This station announces itself as an archive for everybody.
   static bool Function() isArchive =

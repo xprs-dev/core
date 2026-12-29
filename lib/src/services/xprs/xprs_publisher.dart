@@ -60,6 +60,7 @@ import 'xprs_archiver_push.dart';
 import 'xprs_packet.dart';
 import 'xprs_parts.dart';
 import 'xprs_canonical.dart';
+import 'xprs_triplicate_io.dart';
 import 'xprs_primary.dart';
 import 'xprs_qos.dart';
 import 'xprs_sealed_command.dart';
@@ -2681,6 +2682,7 @@ class XprsPublisher {
     if (ours && !datagram) {
       final own = XprsPacket.parse(wire);
       if (own != null) XprsArchiverPush.instance.offer(own, bearer: 'own');
+      if (own != null) triplicateOffer(own);
     }
     // A wire we wrote that references a file we hold says so to the network,
     // as every other send path does (XprsSend.onFileShared): the hash is

@@ -573,6 +573,10 @@ class PreferencesService {
   String get xprsArchiverSeen => _prefs.getString('xprs.archiverSeen') ?? '';
   set xprsArchiverSeen(String v) => _prefs.setString('xprs.archiverSeen', v);
 
+  /// What the last comparisons of copies found (XprsTriplicate.export).
+  String get xprsCopiesState => _prefs.getString('xprs.copies') ?? '';
+  set xprsCopiesState(String v) => _prefs.setString('xprs.copies', v);
+
   /// Which archives answered a visit (XprsArchiverChoice.exportVisits).
   String get xprsArchiverVisits => _prefs.getString('xprs.archiverVisits') ?? '';
   set xprsArchiverVisits(String v) => _prefs.setString('xprs.archiverVisits', v);

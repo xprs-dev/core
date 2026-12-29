@@ -40,6 +40,7 @@ import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_presence.dart' show XprsKind, xprsKindOf;
 import '../xprs/xprs_sig.dart';
 import '../xprs/xprs_vocab.dart' show xprsParseTs, xprsVia;
+import '../xprs/xprs_triplicate.dart';
 import 'collection_book_io.dart';
 import 'collection_follow_io.dart';
 import 'collection_pool_io.dart';
@@ -144,6 +145,9 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     }
     XprsFileIndex.instance.onRecord = _record;
     XprsArchive.instance.onNamed = _named;
+    XprsTriplicate.instance
+      ?..lists = _listsOf
+      ..longerList = _longer;
     XprsHolderIndex.listOfKey = (key) => _byKey[key];
     XprsHistoryServer.instance.keptCollection = listing;
     // The catalogs kept here are served by ref on the files lane, as their
@@ -415,6 +419,23 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     });
   }
 
+  /// How long the list of each of [x6s] is here: the archives of a torrent
+  /// compare them, and the shorter one goes and gets the rest (12.9.9).
+  Map<String, Object?> _listsOf(Set<String> x6s) => {
+        for (final c in x6s)
+          if (_byX6[c] case final had?)
+            if (_length[had.ref] case final n? when n > 0) c: [had.ref, n]
+      };
+
+  /// The length of each list kept here, as of the last time it was read.
+  final Map<String, int> _length = {};
+
+  void _longer(String x6, String ref, int bytes, String partner) {
+    final d = dir;
+    if (d == null || !enabled() || !answersFor(x6) || xprsFileSha(ref) == null) return;
+    unawaited(_keep(ref, partner, '$d/${ref.replaceAll('.zx', '')}.zx'));
+  }
+
   /// A list kept here whose torrent does not name this archive (any more).
   Future<void> _forget(CollectionFollow f) async {
     final path = f.keepPath;
@@ -423,6 +444,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     _retry.remove(f.id)?.cancel();
     _tries.remove(f.id);
     _listed.remove(f.id);
+    _length.remove(f.id);
     await XprsCollectionFollows.instance.unfollow(f.key);
     await XprsHolderIndex.instance?.unlist(f.id);
     await TorrentSearchIndex.instance?.forget(f.id);
@@ -470,6 +492,7 @@ class XprsCollectionIndexer implements AsyncRangedFileSource {
     }
     var ours = true;
     try {
+      _length[f.id] = await File(path).length();
       final done = x.collection(f.id)?.generation ?? 0;
       await CollectionBookPool.instance.use(path, (b) async {
         await b.catchUp();

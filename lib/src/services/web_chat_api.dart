@@ -414,6 +414,12 @@ class WebChatApi {
   /// is indexed.
   Future<Map<String, dynamic>?> Function(String q, int n)? torrentSearch;
 
+  /// Two archives of the same people compare their copies and exchange what one
+  /// of them lacks (XPRS.md 12.9.9, `/api/xprs/copies`): [who] proved the key
+  /// of an archive. Null refuses. See XprsTriplicate.
+  Future<Map<String, dynamic>?> Function(
+      String who, Map<String, String> query, Map<String, dynamic>? body)? copies;
+
   /// Which archives answer for the torrents this one knows of, without those in
   /// `not` (`GET /api/xprs/torrents?archives=1&not=`). Null where no archive is.
   Map<String, dynamic> Function(Set<String> not)? torrentArchives;
@@ -725,6 +731,24 @@ class WebChatApi {
       }
       final r = groupRank!(by);
       return WebChatReply(200, {'ok': true, 'by': by, 'sources': r.sources, 'rows': r.rows});
+    }
+    if (path == '/api/xprs/copies' && copies != null) {
+      Map<String, dynamic>? j;
+      if (method == 'POST') {
+        try {
+          j = (jsonDecode(body) as Map).cast<String, dynamic>();
+        } catch (_) {
+          return const WebChatReply(400, {'ok': false, 'error': 'JSON expected'});
+        }
+      }
+      final who = sessionCall('${j?['session'] ?? query['session'] ?? ''}');
+      if (who == null) {
+        return const WebChatReply(403, {'ok': false, 'error': 'prove your key first'});
+      }
+      final r = await copies!(who, query, j);
+      return r == null
+          ? const WebChatReply(403, {'ok': false, 'error': 'no person named both archives'})
+          : WebChatReply(200, r);
     }
     if (method == 'GET' && path == '/api/xprs/torrents' &&
         query['archives'] == '1' && torrentArchives != null) {

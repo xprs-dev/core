@@ -75,6 +75,8 @@ import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_passphrases.dart';
 import '../station/station_visits.dart';
 import '../xprs/xprs_canonical.dart';
+import '../xprs/xprs_triplicate.dart';
+import '../xprs/xprs_triplicate_io.dart';
 import '../xprs/xprs_primary.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_archiver_push.dart';
@@ -1332,6 +1334,7 @@ class MeshService {
         XprsArchiverChoice.instance.importSeen(prefs.xprsArchiverSeen);
         XprsArchiverChoice.instance.importVisits(prefs.xprsArchiverVisits);
         StationVisits.instance.onVisited = _archiveVisited;
+        startTriplicate();
         // ── The archiver in the middle (12.7, 12.8.1) ────────────────────
         //
         // Three joins, and the message that started this was lost because none
@@ -1859,6 +1862,7 @@ class MeshService {
       _reconsiderArchiver();
       lap('archiver');
       unawaited(XprsCanonical.instance.reconsider());
+      triplicateSweep();
       _dialArchivers();
       lap('dial');
       if (sw.elapsedMilliseconds >= 250) {
@@ -3736,6 +3740,7 @@ class MeshService {
         .noteVisit(call, answered, DateTime.now().millisecondsSinceEpoch);
     PreferencesService.instanceSync?.xprsArchiverVisits =
         XprsArchiverChoice.instance.exportVisits();
+    if (answered) XprsTriplicate.instance?.reached(call);
   }
 
   /// When each archiver of the list was last reachable, kept across

@@ -2852,6 +2852,72 @@ class XprsArchive {
         [_base(baseCallsign), now, now]).isNotEmpty;
   }
 
+  /// Everybody whose declaration names this station and another archive: who
+  /// [XprsTriplicate] looks after. Read from [coHeld], so asked per packet.
+  Set<String> get coHeldPeople {
+    final m = coHeld();
+    if (!identical(m, _coHeldFrom)) {
+      _coHeldFrom = m;
+      _coHeldPeople = {for (final s in m.values) ...s};
+    }
+    return _coHeldPeople;
+  }
+
+  Map<String, Set<String>>? _coHeldFrom;
+  Set<String> _coHeldPeople = const {};
+
+  /// The newest declaration of [call] as it was signed, or null.
+  String? declarationOf(String call) {
+    final db = _db;
+    if (db == null) return null;
+    final r = db.select(
+        'SELECT wire FROM mailbox_decl WHERE fromc=? ORDER BY ts DESC LIMIT 1', [_base(call)]);
+    return r.isEmpty ? null : r.first['wire'] as String;
+  }
+
+  /// The kinds a person's archives compare (12.9.9): their words, their mail
+  /// and what is said of both.
+  static const Set<String> copyKinds = {'message', 'reaction', 'status', 'blog'};
+
+  /// Whether [p] is one of the records the archives of a person all have:
+  /// signed (or a part of a signed one), let onto the internet by its scope,
+  /// and no e-mail, which stays with its gateway.
+  static bool isCopied(XprsPacket p) =>
+      copyKinds.contains(p.type) &&
+      (p.has('sig') || p.has('n')) &&
+      !(p['f'] ?? '').contains('@') &&
+      !(p['d'] ?? '').contains('@') &&
+      xprsReachAdmits(xprsScopeReach(p), XprsReach.global);
+
+  /// The identifiers of the records of [person] held here, said between
+  /// [sinceMs] and [untilMs], by their own date: the same list at every
+  /// archive that has them all.
+  List<(String, int)> copiesOf(String person,
+      {required int sinceMs, required int untilMs, int limit = 20000}) {
+    final db = _db;
+    final who = _base(person);
+    if (db == null || who.isEmpty) return const [];
+    flushBeforeRead(nowMs: DateTime.now().millisecondsSinceEpoch);
+    final out = <String, int>{};
+    for (final col in const ['fromc', 'toc']) {
+      for (final t in copyKinds) {
+        for (final r in db.select(
+            'SELECT id, pts, wire FROM packets WHERE $col = ? AND type = ? '
+            'AND pts >= ? AND pts < ? ORDER BY pts DESC LIMIT ?',
+            [who, t, sinceMs, untilMs, limit])) {
+          final w = r['wire'] as String;
+          // Most have neither, and need no parsing to know.
+          if (w.contains(' scope:') || w.contains('@') || !w.contains(' sig:')) {
+            final p = XprsPacket.parse(w);
+            if (p == null || !isCopied(p)) continue;
+          }
+          out[r['id'] as String] = r['pts'] as int;
+        }
+      }
+    }
+    return [for (final e in out.entries) (e.key, e.value)];
+  }
+
   /// The newest active declaration of each torrent (`X6`, 10.11) held here.
   Iterable<XprsPacket> torrentDeclarations({int limit = 20000, int? nowMs}) sync* {
     final db = _db;
