@@ -72,9 +72,12 @@ class XprsTorrentCommand {
       });
 
   /// The Torrents wapp in this terminal, or one [line] of it. [keys]: is given
-  /// where what is typed goes; [resized]: the terminal has another size.
+  /// where what is typed goes; [resized]: the terminal has another size. [back]:
+  /// it was opened from somewhere, `cd ..` out of it goes back there, and 0 says
+  /// that they did.
   Future<int> shell(
           {String line = '',
+          bool back = false,
           required void Function(void Function(List<int> bytes)? to) keys,
           Stream<Object?>? resized}) =>
       _with((k) async {
@@ -94,6 +97,7 @@ class XprsTorrentCommand {
             'rows': term?.terminalLines ?? 24,
             'color': term != null,
             if (line.isNotEmpty) 'line': line,
+            if (back) 'back': true,
           });
         } finally {
           keys(null);

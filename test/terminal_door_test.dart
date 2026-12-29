@@ -12,6 +12,8 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/platform/key_value_store.dart';
 import 'package:xprs_core/src/services/bridges/terminal/xprs_terminal.dart';
 import 'package:xprs_core/src/services/people/xprs_new_identity.dart';
+import 'package:xprs_core/src/services/station/ssh/ssh_client.dart';
+import 'package:xprs_core/src/services/station/ssh/ssh_client_io.dart';
 import 'package:xprs_core/src/services/terminal/terminal_door.dart';
 import 'package:xprs_core/src/services/terminal/terminal_doors_io.dart';
 import 'package:xprs_core/src/services/terminal/terminal_keys.dart';
@@ -111,6 +113,73 @@ void main() {
     nowhere(me.nsec);
     expect(entered, isEmpty);
   }, skip: !hasSsh);
+
+  test('a wapp that the program at the other end shows itself', () async {
+    await t.configure(ssh: await freePort());
+    var able = true, shows = 0;
+    final text = StringBuffer();
+    Future<SshClient> come({required bool brings}) async {
+      final c = await SshClientIo.connect('127.0.0.1', t.doors.sshPort,
+          user: me.callsign.toLowerCase(),
+          term: 'xterm',
+          ask: SshClientAsk(
+            hostKey: (_, _) async => true,
+            password: (_, again) async => again ? null : me.nsec,
+            say: (_) {},
+            own: {
+              if (brings)
+                'torrents': () async {
+                  shows++;
+                  return able;
+                },
+            },
+          ));
+      c.output.listen((b) => text.write(utf8.decode(b, allowMalformed: true)));
+      await c.shellOpen;
+      return c;
+    }
+
+    // Without the colours; what was read is taken.
+    Future<String> until(Pattern what) async {
+      String now() => '$text'.replaceAll(RegExp(r'\x1b\[[0-9;?]*[A-Za-z]'), '');
+      for (var i = 0; i < 500 && !now().contains(what); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final s = now();
+      expect(s, contains(what));
+      text.clear();
+      return s;
+    }
+
+    final top = RegExp(r':/\$ $'), inside = RegExp(r':/torrents');
+    var c = await come(brings: true);
+    expect(await until(top), contains('cd torrents'));
+    c.write(utf8.encode('ls\r'));
+    expect(await until(top), contains('opens on your own computer'));
+    c.write(utf8.encode('cd torrents\r'));
+    final back = await until(top);
+    expect(shows, 1);
+    expect(back, isNot(contains(inside)), reason: 'they are at the top again');
+    c.write(utf8.encode('cd torrents/X6ABCD\r'));
+    expect(await until(top), contains('No such folder'));
+    expect(shows, 1, reason: 'what is in it is not for this station to say');
+    able = false;
+    c.write(utf8.encode('cd torrents\r'));
+    expect(await until(top), contains('could not be opened on your own computer'));
+    c.write(utf8.encode('cd torrents\r'));
+    expect(await until(top), contains('No such folder'), reason: 'this station has none');
+    c.leave();
+    await c.done;
+    text.clear();
+
+    c = await come(brings: false);
+    await until(top);
+    c.write(utf8.encode('cd torrents\r'));
+    expect(await until(top), contains('No such folder'));
+    expect(shows, 2);
+    c.leave();
+    await c.done;
+  });
 
   test('a password is refused, and what it should be is said', () async {
     await t.configure(ssh: await freePort());

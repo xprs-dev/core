@@ -50,4 +50,33 @@ void main() {
     WappDelivery.instance.deliverPacket(other, bearer: 'ble', forUs: false);
     expect(got, hasLength(1));
   });
+
+  test('what the parts make is kept where the parts were, and shown either way', () {
+    final got = <Map<String, dynamic>>[];
+    WappDelivery.onPublish = (t, r) => got.add(r);
+    List<String> held(String ts) => [
+          for (final r in a.query(types: const ['message'], from: 'X1QZ3N', limit: 20))
+            if ('${r['wire']}'.contains(ts)) '${r['wire']}'
+        ];
+    void hear(String ts, {required bool kept}) {
+      final h = 't:message f:X1QZ3N ts:$ts';
+      final whole = xprsSign(XprsPacket.parse('$h m:one and two')!, d);
+      for (final p in [
+        XprsPacket.parse('$h n:1/2 m:one')!,
+        XprsPacket.parse('$h n:2/2 sig:${whole['sig']} m:and two')!,
+      ]) {
+        // The receive door (XprsIngest) files it, or lets it go by.
+        if (kept) a.admit(p, bearer: 'rns');
+        WappDelivery.instance.deliverPacket(p, bearer: 'rns', forUs: false);
+      }
+      a.flush();
+    }
+
+    hear('2026-12-20_05:00:00', kept: false);
+    expect(got, hasLength(1));
+    expect(held('05:00:00'), isEmpty, reason: 'a station that keeps no rooms');
+    hear('2026-12-20_06:00:00', kept: true);
+    expect(got, hasLength(2));
+    expect(held('06:00:00'), hasLength(3), reason: 'the parts, and what they make');
+  });
 }

@@ -258,7 +258,11 @@ class TerminalDoor {
     // found by nobody who was not listening (XPRS.md 12.8.3, step zero).
     if (isNew) unawaited(me.keepAt(host().toUpperCase()));
     final home = XprsHome(me, wapps, shelf: shelf(user), sinceMs: TerminalStats.instance.lastMs(user),
-        hasPassword: command == null ? () => passwords.has(user) : null);
+        hasPassword: command == null ? () => passwords.has(user) : null,
+        theirs: {
+          if (command == null && s is SshSession)
+            for (final n in s.own) n: () => s.shown(n),
+        });
     // Somebody at a terminal is a visitor; one command from a script is not.
     final visit = command == null ? TerminalStats.instance.enter(user) : null;
     void end([int status = 0]) {

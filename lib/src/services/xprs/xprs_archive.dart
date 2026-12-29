@@ -187,6 +187,16 @@ class XprsArchive {
 
   final List<_Pending> _pending = [];
 
+  /// The posts of which a part was taken in lately (author and time), so that
+  /// what the parts make is kept where they were, and only there.
+  final Set<String> _partsOf = {};
+  static const int _partsOfMost = 256;
+  static String _postOf(XprsPacket p) => '${_base(p['f'] ?? '')}|${p['ts'] ?? ''}';
+
+  /// Whether a part of [whole] was kept here. A station that keeps no rooms let
+  /// the parts go by, and kept and served the message they make (2026-12-29).
+  bool keepsPartsOf(XprsPacket whole) => _partsOf.contains(_postOf(whole));
+
   /// What was admitted and is not written yet, newest last (bounded): for a
   /// reader that must find a packet of the last seconds, which [query] does
   /// not see until the next flush.
@@ -785,6 +795,10 @@ class XprsArchive {
     if (kXprsNeverArchived.contains(p.type) || xprsIsSealedCommand(p)) return;
     if ((p['f'] ?? '').trim().isEmpty) return;
     if (p.has('edit')) _corrections = null;
+    if (p.has('n')) {
+      _partsOf.add(_postOf(p));
+      if (_partsOf.length > _partsOfMost) _partsOf.remove(_partsOf.first);
+    }
     // While the thread has a batch (the once-only index build is seconds),
     // more is held rather than dropped.
     if (_pending.length >= (_handing != null ? _pendingMax * 8 : _pendingMax)) {

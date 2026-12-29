@@ -62,6 +62,7 @@ void main() {
       bool trust = true,
       int rekeyBytes = 1 << 30,
       Future<String?> Function()? login,
+      Map<String, Future<bool> Function()> own = const {},
       List<String>? seen}) {
     final left = List.of(passwords);
     return SshClientIo.connect('127.0.0.1', server.port,
@@ -78,6 +79,7 @@ void main() {
           password: (u, again) async => left.isEmpty ? null : left.removeAt(0),
           say: said.add,
           login: login,
+          own: own,
         ));
   }
 
@@ -212,6 +214,71 @@ void main() {
     await r.until('after');
     c.write(utf8.encode('quit'));
     expect((await c.done.timeout(const Duration(seconds: 20))).exitStatus, 3);
+  });
+
+  group('what the program shows itself:', () {
+    test('the station asks for it, and what it writes meanwhile comes after', () async {
+      var shows = 0;
+      final back = Completer<bool>();
+      final c = await connect('newcomer', own: {
+        'torrents': () {
+          shows++;
+          return back.future;
+        }
+      });
+      final text = StringBuffer();
+      final sub = c.output.listen((b) => text.write(utf8.decode(b, allowMalformed: true)));
+      await c.shellOpen;
+      final s = sessions.last;
+      expect(s.own, {'torrents'});
+      expect(await s.shown('chat'), isFalse, reason: 'it did not say that it has that');
+      sub.pause();
+      final shown = s.shown('torrents');
+      expect(await s.shown('torrents'), isFalse, reason: 'one at a time');
+      // More than a window: the station keeps the rest until somebody reads.
+      s.writeText('${'#' * 3000000}end');
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(shows, 1);
+      expect(text.toString(), isNot(contains('#')));
+      sub.resume();
+      back.complete(true);
+      expect(await shown, isTrue);
+      for (var i = 0; i < 400 && !'$text'.endsWith('end'); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect('#'.allMatches('$text').length, 3000000);
+      // And again, where it cannot be shown.
+      final no = s.shown('torrents');
+      expect(await no, isTrue);
+      expect(shows, 2);
+      c.leave();
+      await c.done;
+    });
+
+    test('it fails, or the line ends: the station is not left waiting', () async {
+      final c = await connect('newcomer', own: {
+        'torrents': () async => throw StateError('no'),
+        'later': () => Completer<bool>().future,
+      });
+      c.output.listen((_) {});
+      await c.shellOpen;
+      final s = sessions.last;
+      expect(s.own, {'torrents', 'later'});
+      expect(await s.shown('torrents'), isFalse);
+      final never = s.shown('later');
+      c.leave();
+      expect(await never.timeout(const Duration(seconds: 10)), isFalse);
+    });
+
+    test('a program that shows nothing itself is asked nothing', () async {
+      final c = await connect('newcomer');
+      c.output.listen((_) {});
+      await c.shellOpen;
+      expect(sessions.last.own, isEmpty);
+      expect(await sessions.last.shown('torrents'), isFalse);
+      c.leave();
+      await c.done;
+    });
   });
 
   test('a station that goes away ends the connection', () async {

@@ -148,6 +148,7 @@ class SshSession implements TextSession {
   void close([int exitStatus = 0]) {
     if (_closed) return;
     _closed = true;
+    _answered(false);
     _c._channelEnd(_ch, exitStatus);
     _input.close();
     _resized.close();
@@ -155,13 +156,42 @@ class SshSession implements TextSession {
 
   bool get closed => _closed;
 
+  /// What the program at the other end shows itself ([shown]), as it said when
+  /// the session began: names of wapps. Empty for any other SSH client.
+  Set<String> get own => _ch.own;
+
+  Completer<bool>? _asked;
+
+  /// Asks the program at the other end to show its own [name] now. True when
+  /// the person is back from there, false when it did not show it. The station
+  /// learns nothing else, and what it writes meanwhile is seen afterwards.
+  Future<bool> shown(String name) {
+    if (_closed || _asked != null || !own.contains(name)) return Future.value(false);
+    final asked = _asked = Completer<bool>();
+    _c._askToShow(_ch, name);
+    return asked.future;
+  }
+
+  void _answered(bool yes) {
+    final a = _asked;
+    _asked = null;
+    a?.complete(yes);
+  }
+
   void _gone() {
     if (_closed) return;
     _closed = true;
+    _answered(false);
     _input.close();
     _resized.close();
   }
 }
+
+/// What `xprs` and a station say to each other inside a session, beside SSH's
+/// own words: which wapps the program shows itself, said with the session as
+/// this variable (names with commas between), and the request to show one,
+/// whose answer comes when the person is back from it.
+const String kSshOwn = 'XPRS_OWN', kSshShowOwn = 'xprs-own';
 
 class _Channel {
   final int local;
@@ -173,6 +203,7 @@ class _Channel {
   String term = 'xterm';
   int cols = 80, rows = 24;
   SshSession? session;
+  Set<String> own = const {};
   final List<Uint8List> pending = [];
   bool eofSent = false, closeSent = false, closeSeen = false;
   int? endStatus;
@@ -569,6 +600,12 @@ class SshConnection implements DoorConnection {
         return _onChannelRequest(p);
       case SshMsg.channelData:
         return _onChannelData(p);
+      case SshMsg.channelSuccess:
+      case SshMsg.channelFailure:
+        // The one thing asked of a client ([SshSession.shown]).
+        _typed();
+        _channels[SshReader(p, 1).uint32()]?.session?._answered(t == SshMsg.channelSuccess);
+        return;
       case SshMsg.channelExtendedData:
         return;
       case SshMsg.channelWindowAdjust:
@@ -780,7 +817,11 @@ class SshConnection implements DoorConnection {
         ch.rows = r.uint32();
         ok = true;
       case 'env':
-        ok = true; // heard, not used
+        ok = true; // of all others: heard, not used
+        if (r.text() == kSshOwn) {
+          final name = RegExp(r'^[a-z0-9][a-z0-9_-]{0,31}$');
+          ch.own = r.text().split(',').where(name.hasMatch).take(8).toSet();
+        }
       case 'window-change':
         ch.cols = r.uint32();
         ch.rows = r.uint32();
@@ -806,6 +847,14 @@ class SshConnection implements DoorConnection {
     }
     if (want) _reply(ch, ok);
   }
+
+  void _askToShow(_Channel ch, String name) => _sendPacket((SshWriter()
+        ..byte(SshMsg.channelRequest)
+        ..uint32(ch.remote)
+        ..text(kSshShowOwn)
+        ..boolean(true)
+        ..text(name))
+      .bytes());
 
   void _reply(_Channel ch, bool ok) {
     _sendPacket((SshWriter()

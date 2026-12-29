@@ -205,9 +205,12 @@ class WappDelivery {
     // The archive heard the parts and stored them as it heard them. Store the
     // message they make as well, so a reader coming back later — the chat
     // wapp refilling a room, `/api/xprs/history` — finds the message rather
-    // than nine fragments it is obliged to skip.
+    // than nine fragments it is obliged to skip. Where the parts were not
+    // kept, what they make is not either.
     try {
-      XprsArchive.instance.admit(whole, bearer: bearer, rssi: rssi);
+      if (XprsArchive.instance.keepsPartsOf(whole)) {
+        XprsArchive.instance.admit(whole, bearer: bearer, rssi: rssi);
+      }
     } catch (_) {
       // Archiving is best-effort; a message that arrived still arrives.
     }

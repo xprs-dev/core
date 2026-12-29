@@ -383,7 +383,7 @@ class WappText {
           _held = [];
         }
       case 'cli.bad':
-        failed = true;
+        failed = sh.told = true;
         _line(sh.paint(TermShell.red, sh.wrap(TermShell.safe(f('text')), 0)));
       case 'cli.wait':
         _over ??= Completer<void>();

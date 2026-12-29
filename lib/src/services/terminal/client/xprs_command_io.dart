@@ -333,9 +333,7 @@ class XprsCommand {
       _out.write(XprsCommandLine.usage);
       return 0;
     }
-    // Beside the desktop program's folder, never in it.
-    final home = '${dataDir ?? defaultDataDir()}-command';
-    if (cl.keeper == 'keeper') return _keep(home);
+    if (cl.keeper == 'keeper') return _keep(_home);
     if (cl.keeper == 'module') {
       await module?.call();
       return 1;
@@ -345,11 +343,7 @@ class XprsCommand {
       // Who only uses these gets a newer version of the program too.
       final late = Timer(const Duration(seconds: 5), _lookForUpdate);
       try {
-        final c = XprsTorrentCommand(home,
-            version: programVersion,
-            out: _out,
-            err: _err,
-            verbose: Platform.environment['XPRS_LOG'] == '1');
+        final c = _torrentCommand();
         final code = torrent != null
             ? await c.run(args, torrent)
             : cl.keeper == 'stop'
@@ -387,6 +381,44 @@ class XprsCommand {
       late.cancel();
       _waited();
       await _keyboardOff();
+    }
+  }
+
+  /// The folder of the torrents of this command: beside the one of the desktop
+  /// program, never in it.
+  String get _home => '${dataDir ?? defaultDataDir()}-command';
+
+  XprsTorrentCommand _torrentCommand() => XprsTorrentCommand(_home,
+      version: programVersion,
+      out: _out,
+      err: _err,
+      verbose: Platform.environment['XPRS_LOG'] == '1');
+
+  /// Ends when they are back from [_ownTorrents].
+  Completer<void>? _away;
+
+  /// The torrents of this computer, opened from a station: what it writes
+  /// ([shown]) and what is typed for it wait until they are back. It learns
+  /// that they are, and nothing of what they did.
+  Future<bool> _ownTorrents(StreamSubscription<Object?> shown, String host) async {
+    final toStation = _toSession;
+    final away = _away = Completer<void>();
+    shown.pause();
+    try {
+      _out.write('Torrents on this computer. cd .. takes you back to $host.\r\n');
+      return await _torrentCommand().shell(
+              back: true,
+              keys: (to) => _toSession = to,
+              resized: Platform.isWindows ? null : ProcessSignal.sigwinch.watch()) ==
+          0;
+    } on StateError catch (e) {
+      _err.write('xprs: ${e.message}.\r\n');
+      return false;
+    } finally {
+      _toSession = toStation;
+      _away = null;
+      shown.resume();
+      away.complete();
     }
   }
 
@@ -528,6 +560,7 @@ class XprsCommand {
     _waited();
     if (line == null) return 255;
     late final SshClient client;
+    late final StreamSubscription<Object?> shown;
     // The station has the word: say so until it answers, and not for ever.
     void busy(String what) => _wait(what,
         tooLong: () => client.leave(
@@ -597,12 +630,17 @@ class XprsCommand {
             });
           },
           say: _say,
+          // The Torrents of this computer, wherever they are logged in.
+          own: {
+            if (torrentsWapp != null && term != null && !Platform.isWindows)
+              'torrents': () => _ownTorrents(shown, target.host),
+          },
         ),
       );
     busy('Connecting to ${target.host}');
     _closed = client.leave;
     if (_ending) client.leave();
-    final shown = client.output.listen((b) {
+    shown = client.output.listen((b) {
       _waited();
       _out.add(b);
     });
@@ -620,6 +658,8 @@ class XprsCommand {
       // Never opened: [done] says why.
     }
     final end = await client.done;
+    // Gone while they were in their own torrents: told when they are back.
+    await _away?.future;
     _waited();
     _toSession = null;
     await resized?.cancel();

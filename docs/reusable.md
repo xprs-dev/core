@@ -2413,6 +2413,13 @@ the one rule for a packet's chat room, read through the codec.
   one line each, and what a person does with one, for any screen that is not the phone.
 - `typedPath(typed, home:, cwd:)` (`util/typed_path.dart`): `~`, `..`, quotes and
   relative paths as people type them.
+- `SshSession.own` / `shown(name)` and `SshClientAsk.own` (`services/station/ssh/`): a wapp
+  that the program at the other end shows itself, in the middle of a session. Any wapp that
+  belongs on a person's own computer can be handed over this way.
+- `TorrentWindow` (`services/collections/torrent_window_io.dart`): the questions of the
+  Torrents wapp answered for a visitor of a station, who may look and nothing else.
+- `RnsTransport.greet(label)` (reticulum-dart): a client that comes in on a hub hears the
+  hub's own announces at once.
 - `RnsService.awaitUp(within)`: up now, or as soon as it is. A program that was just
   started and has no other lane waits for it before it asks anybody anything
   (`TorrentTracker.whenUp`).

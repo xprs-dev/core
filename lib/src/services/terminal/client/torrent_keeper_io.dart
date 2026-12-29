@@ -318,6 +318,7 @@ class XprsTorrentKeeper {
         name: 'torrents',
         out: (t) => c.send({'out': t}),
         exit: leave,
+        leave: m['back'] == true ? leave : null,
         cols: m['cols'] is int ? m['cols'] as int : 80,
         rows: m['rows'] is int ? m['rows'] as int : 24,
         color: m['color'] == true);

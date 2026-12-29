@@ -34,8 +34,10 @@ import 'terminal_stats.dart';
 import 'xprs_users.dart';
 
 class XprsHome implements TermTree, TermFiles {
-  XprsHome(this.me, this._wapps, {this.shelf, int sinceMs = 0, this.hasPassword, this.only})
-      : notices = TerminalNotices(me, sinceMs: sinceMs) {
+  XprsHome(this.me, this._wapps,
+      {this.shelf, int sinceMs = 0, this.hasPassword, this.only, Map<String, Future<bool> Function()> theirs = const {}})
+      : notices = TerminalNotices(me, sinceMs: sinceMs),
+        _theirs = {...theirs} {
     _look();
     me.onNotice = (why) => sh.line.interject('${sh.paint(TermShell.red, '* ${sh.wrap(TermShell.safe(why), 2)}')}\n');
   }
@@ -73,6 +75,11 @@ class XprsHome implements TermTree, TermFiles {
 
   final XprsPerson me;
 
+  /// Wapps that the program at the other end shows itself, on their own
+  /// computer, each with what asks it to: true when they are back from there.
+  /// Their folder here is only the way to it.
+  final Map<String, Future<bool> Function()> _theirs;
+
   /// Whether they log in with a password too; null where there are none.
   final bool Function()? hasPassword;
 
@@ -105,6 +112,11 @@ class XprsHome implements TermTree, TermFiles {
         XprsUsers.folder:
             TextWappOffer(XprsUsers.folder, XprsUsers.info, () async => XprsUsers(me), enter: 'read what people write'),
     };
+    for (final n in _theirs.keys) {
+      final o = _offers[n];
+      _offers[n] = TextWappOffer(n, 'opens on your own computer', () => throw StateError(n),
+          enter: 'open it on your own computer', commands: o?.commands ?? const {}, short: o?.short ?? const {});
+    }
     for (final n in _open.keys.toList()) {
       if (_offers.containsKey(n)) continue;
       _open.remove(n);
@@ -146,7 +158,7 @@ class XprsHome implements TermTree, TermFiles {
   /// The wapp [name], started the first time somebody goes in.
   Future<WappText?> _wapp(String name) async {
     final o = _offers[name];
-    if (o == null || _closed) return null;
+    if (o == null || _closed || _theirs.containsKey(name)) return null;
     try {
       return await (_open[name] ??= () async {
         final w = await o.open();
@@ -247,6 +259,7 @@ class XprsHome implements TermTree, TermFiles {
       ];
     }
     if (only != null && path.first != only) return null;
+    if (_theirs.containsKey(path.first)) return path.length > 1 ? null : const [];
     if (path.first == TerminalNotices.folder) {
       if (path.length > 1) return null;
       await notices.ready();
@@ -385,6 +398,16 @@ class XprsHome implements TermTree, TermFiles {
     final at = cwd.firstOrNull;
     for (final e in _ready.entries.toList()) {
       if (e.key != at) await e.value.entered(null);
+    }
+    if (_theirs[at] case final show?) {
+      final back = await show();
+      if (_closed) return;
+      if (back) return sh.go(const []);
+      // The one of this station instead, where it has one.
+      _theirs.remove(at);
+      _look();
+      sh.say('$at could not be opened on your own computer.\n');
+      return sh.go(_offers.containsKey(at) ? [at!] : const []);
     }
     final w = _ready[at];
     // What can be done here is the wapp's to say.

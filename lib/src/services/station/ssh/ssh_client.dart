@@ -23,7 +23,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart';
 
-import 'ssh_connection.dart' show SshMsg, SshConnection;
+import 'ssh_connection.dart' show SshMsg, SshConnection, kSshOwn, kSshShowOwn;
 import 'ssh_packets.dart';
 import 'ssh_wire.dart';
 
@@ -46,11 +46,18 @@ class SshClientAsk {
   /// the client was made with.
   final Future<String?> Function()? login;
 
+  /// What this program shows itself, by the name of the wapp, when the station
+  /// asks for it: done when the person is back, false when it was not shown.
+  /// The station is told these names and the answer, and nothing else. What it
+  /// writes meanwhile waits in [SshClient.output] when that is paused.
+  final Map<String, Future<bool> Function()> own;
+
   const SshClientAsk({
     required this.hostKey,
     required this.password,
     required this.say,
     this.login,
+    this.own = const {},
   });
 }
 
@@ -536,12 +543,8 @@ class SshClient {
         final type = r.text();
         final want = r.boolean();
         if (type == 'exit-status') _exitStatus = r.uint32();
-        if (want) {
-          _sendPacket((SshWriter()
-                ..byte(SshMsg.channelFailure)
-                ..uint32(_remote ?? 0))
-              .bytes());
-        }
+        if (type == kSshShowOwn && want) return unawaited(_showOwn(r.text()));
+        if (want) _answer(false);
         return;
       case SshMsg.channelEof:
         return;
@@ -632,6 +635,16 @@ class SshClient {
           ..uint32(0)
           ..string(const [0]))
         .bytes());
+    if (ask.own.isNotEmpty) {
+      _sendPacket((SshWriter()
+            ..byte(SshMsg.channelRequest)
+            ..uint32(_remote!)
+            ..text('env')
+            ..boolean(false)
+            ..text(kSshOwn)
+            ..text(ask.own.keys.join(',')))
+          .bytes());
+    }
     _sendPacket((SshWriter()
           ..byte(SshMsg.channelRequest)
           ..uint32(_remote!)
@@ -641,21 +654,49 @@ class SshClient {
     _flush();
   }
 
+  void _answer(bool ok) => _sendPacket((SshWriter()
+        ..byte(ok ? SshMsg.channelSuccess : SshMsg.channelFailure)
+        ..uint32(_remote ?? 0))
+      .bytes());
+
+  bool _showing = false;
+
+  /// The station asked for something this program shows itself.
+  Future<void> _showOwn(String name) async {
+    final show = _showing ? null : ask.own[name];
+    if (show == null) return _answer(false);
+    var ok = false;
+    _showing = true;
+    try {
+      ok = await show();
+    } catch (_) {
+      // It is told that nothing was shown, and goes on.
+    }
+    _showing = false;
+    if (_closed) return;
+    _giveWindow();
+    _answer(ok);
+  }
+
   void _onData(Uint8List p, int at) {
     final data = SshReader(p, at).string();
     _localWindow -= data.length;
     _consumed += data.length;
     if (_localWindow < 0) return _disconnect(2, 'window exceeded');
     if (!_output.isClosed) _output.add(Uint8List.fromList(data));
-    if (_consumed >= localWindowSize ~/ 2) {
-      _sendPacket((SshWriter()
-            ..byte(SshMsg.channelWindowAdjust)
-            ..uint32(_remote!)
-            ..uint32(_consumed))
-          .bytes());
-      _localWindow += _consumed;
-      _consumed = 0;
-    }
+    // Not while nobody reads it: more than a window never waits here.
+    if (!_showing) _giveWindow();
+  }
+
+  void _giveWindow() {
+    if (_consumed < localWindowSize ~/ 2) return;
+    _sendPacket((SshWriter()
+          ..byte(SshMsg.channelWindowAdjust)
+          ..uint32(_remote!)
+          ..uint32(_consumed))
+        .bytes());
+    _localWindow += _consumed;
+    _consumed = 0;
   }
 
   void _flush() {

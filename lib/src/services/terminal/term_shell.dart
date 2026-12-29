@@ -214,6 +214,10 @@ class TermShell {
   /// only tells.
   /// The shell said so of the last line: no such command, no such folder.
   bool wrong = false;
+
+  /// What did not work was said by whoever was asked (a wapp): the shell does
+  /// not say it once more in its own words.
+  bool told = false;
   void bad(String s) {
     wrong = true;
     say('${paint(red, wrap(s, 0))}\n');
@@ -612,8 +616,10 @@ class TermShell {
   Future<void> go(List<String> path) => _go(path, '/${path.join('/')}');
 
   Future<void> _go(List<String> target, String asTyped) async {
+    told = false;
     target = await _asNamed(target);
     if (await tree.list(target) == null) {
+      if (told) return;
       return bad('cd: $asTyped: No such folder');
     }
     _previous = cwd;
