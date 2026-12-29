@@ -656,6 +656,22 @@ class XprsHistoryServer {
           askedX6: askedX6, bearer: bearer));
       return;
     }
+    // A torrent to keep whole, for somebody the owner of this device allowed: the
+    // device fetches it itself (XprsKeepFor). An agreement between two people
+    // about one device, so neither who may use the archive nor the hour's budget
+    // for strangers has a say: over that budget it answered 429, which reads "no
+    // room for you" (bench 2026-12-29). Its own meter: one a second.
+    if (cmd == 'put' && XprsKeepFor.isAbout(p)) {
+      if (now - (_keepAskAt[from] ?? 0) < 1000) return;
+      _keepAskAt[from] = now;
+      if (_keepAskAt.length > 1024) _keepAskAt.remove(_keepAskAt.keys.first);
+      final ok = p.has('sig') &&
+          xprsVerify(p, archive.keyResolver?.call(from)) == XprsSigState.verified;
+      unawaited(XprsKeepFor.instance
+          .asked(p, from: from, verified: ok, cmdId: cmdId)
+          .then((r) => _airControl(selfBase, from, cmdId, r.code, m: r.m, size: r.size)));
+      return;
+    }
     // The next page of an answer this station left at 206 is the same
     // request (11.2.1: "206 closes a page rather than the request"), and is
     // not a new one against the hour's budget. Metered per page, a week back
@@ -707,17 +723,6 @@ class XprsHistoryServer {
     // only authorises and picks the lane.
     if (cmd == 'put') {
       if (!selfIsAsking) _recordAsk(from, now, bearer: bearer);
-      // A torrent to keep whole, for somebody the owner of this device allowed:
-      // the device fetches it itself (XprsKeepFor). An agreement between two
-      // people about one device, so who may use the archive is another question.
-      if (XprsKeepFor.isAbout(p)) {
-        final ok = p.has('sig') &&
-            xprsVerify(p, archive.keyResolver?.call(from)) == XprsSigState.verified;
-        unawaited(XprsKeepFor.instance
-            .asked(p, from: from, verified: ok, cmdId: cmdId)
-            .then((r) => _airControl(selfBase, from, cmdId, r.code, m: r.m, size: r.size)));
-        return;
-      }
       // Not let in by the owner (XprsArchiverAccess): nothing of theirs is
       // kept here, files included. Said out loud, so their phone takes the
       // file elsewhere instead of waiting.
@@ -1911,6 +1916,8 @@ class XprsHistoryServer {
     }
     return [?key, ?address];
   }
+
+  final Map<String, int> _keepAskAt = {};
 
   /// A torrent this device was asked to keep is here whole: the last word on
   /// that ask (11.2).

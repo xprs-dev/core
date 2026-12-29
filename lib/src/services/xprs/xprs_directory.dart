@@ -265,7 +265,7 @@ class XprsDirectoryAnnouncer {
 
   /// How often the listing is recomposed at most. The sweep that calls
   /// [tick] runs every minute; the gate is here so the cadence is one fact.
-  static const Duration every = Duration(minutes: 10);
+  static Duration every = const Duration(minutes: 10);
 
   // ── injected by the core (mesh_service) ───────────────────────────────────
 
@@ -304,7 +304,7 @@ class XprsDirectoryAnnouncer {
 
   /// An unchanged announcement still goes out this often, so a reader can
   /// tell a quiet archiver from a gone one (13.0.5: stale after three hours).
-  static const Duration heartbeat = Duration(hours: 1);
+  static Duration heartbeat = const Duration(hours: 1);
 
   /// Keep [bytes] in the file store under [shaHex] and offer them to anyone
   /// asking for that digest (XprsFileServer.hold). The previous listing's

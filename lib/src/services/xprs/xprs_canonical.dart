@@ -163,14 +163,24 @@ class XprsCanonical {
     final me = _b(self());
     final named = _named();
     if (named.isEmpty) return; // hub1 named nobody: nobody can stand in
-    final answers = await Future.wait([
-      for (final a in named)
-        if (a == me)
-          Future<int?>.value(announcedMs?.call(primary) ?? 0)
-        else
-          _ask(a),
-    ]);
-    final said = answers.whereType<int>().toList();
+    Future<Map<String, int>> asking(Iterable<String> l) async {
+      final out = <String, int>{};
+      await Future.wait([
+        for (final a in l)
+          (a == me ? Future<int?>.value(announcedMs?.call(primary) ?? 0) : _ask(a))
+              .then((at) {
+            if (at != null) out[a] = at;
+          })
+      ]);
+      return out;
+    }
+
+    var answers = await asking(named);
+    // None of the three is there either: the ones they named, in their place.
+    if (answers.isEmpty) {
+      answers = await asking(chain().where((c) => !named.contains(c)).take(6));
+    }
+    final said = answers.values;
     // Nobody in reach: nothing is known, and nothing changes.
     if (said.isEmpty) return;
     final newest = said.reduce((a, b) => a > b ? a : b);
@@ -178,9 +188,13 @@ class XprsCanonical {
       _toldMs = newest; // somebody hears it: the silence is ours
       return;
     }
+    // There is whoever just answered, and whoever was heard lately: a station
+    // announces itself hourly, and one that answers is there whatever its last
+    // announcement says.
+    final there = {me, ...answers.keys};
     String? next;
     for (final c in chain()) {
-      if (c == me || _fresh(announcedMs?.call(c))) {
+      if (there.contains(c) || _fresh(announcedMs?.call(c))) {
         next = c;
         break;
       }

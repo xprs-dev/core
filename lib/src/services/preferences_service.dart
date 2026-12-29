@@ -585,7 +585,7 @@ class PreferencesService {
   /// Megabytes this device gives to files of the torrents it follows, for
   /// others to download (XprsCollectionShelf._hostNow). A phone gives little.
   int get torrentHostMb =>
-      _prefs.getInt('torrents.hostMb') ?? (platform.isAndroid || platform.isIOS ? 2048 : 10240);
+      _prefs.getInt('torrents.hostMb') ?? (platform.isAndroid || platform.isIOS ? 2000 : 10000);
   set torrentHostMb(int v) => _prefs.setInt('torrents.hostMb', v < 0 ? 0 : v);
 
   /// The callsigns followed privately: kept for the owner of this device alone.

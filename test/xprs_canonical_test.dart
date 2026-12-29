@@ -66,6 +66,13 @@ void main() {
     expect(n.c.archives, ['X3OLD', 'X3N5K5']);
   });
 
+  test('an archive that answers is there, whatever its last announcement says', () async {
+    final n = _Net('X3ME'); // nobody was heard announcing
+    n.answers.addAll({'X3OLD': null, 'X3MID': 0, 'X3NEW': 0});
+    await n.c.reconsider();
+    expect(n.c.standIn, 'X3MID', reason: 'the oldest of the two that answered');
+  });
+
   test('one that cannot reach hub1 decides nothing: another still hears it', () async {
     final n = _Net('X3ME');
     n.hears(['X3OLD', 'X3MID', 'X3NEW']);
@@ -77,10 +84,9 @@ void main() {
 
   test('nobody in reach: nothing changes', () async {
     final n = _Net('X3ME')..hears(['X3OLD']);
-    n.answers.addAll({'X3OLD': null, 'X3MID': null, 'X3NEW': null});
+    n.answers.addAll({'X3OLD': null, 'X3MID': null, 'X3NEW': null, 'X3FAR': 0});
     await n.c.reconsider();
-    expect(n.c.standIn, isNull);
-    expect(n.c.archives, ['X3N5K5']);
+    expect(n.c.standIn, 'X3FAR', reason: 'none of the three is left: whom they named');
   });
 
   test('the stand-in goes as well: the next oldest, then the ones they named', () async {
@@ -91,6 +97,7 @@ void main() {
     expect(n.c.standIn, 'X3OLD');
 
     n.now += 4 * _Net.hour;
+    n.answers['X3OLD'] = null;
     n.hears(['X3MID', 'X3NEW']);
     await n.c.reconsider();
     expect(n.c.standIn, 'X3MID');
@@ -98,9 +105,17 @@ void main() {
     n.declared['X3MID'] = ['X3FAR', 'X3OLD'];
     n.now += 4 * _Net.hour;
     n.hears(['X3FAR']);
-    n.answers.addAll({'X3OLD': null, 'X3MID': null, 'X3NEW': 0});
+    n.answers.addAll({'X3OLD': null, 'X3MID': null, 'X3NEW': null});
     await n.c.reconsider();
-    expect(n.c.standIn, 'X3FAR');
+    expect(n.c.standIn, 'X3MID', reason: 'nobody of the three answers: nothing is decided');
+    n.answers['X3NEW'] = 0;
+    n.firstHeard['X3FAR'] = 50;
+    n.now += XprsCanonical.askEvery.inMilliseconds;
+    n.hears(['X3FAR']);
+    await n.c.reconsider();
+    expect(n.c.standIn, 'X3NEW', reason: 'the three before the ones they named');
+    // The last of the three announced nothing and does not answer any more, but
+    // one of them is needed to say hub1 is gone.
   });
 
   test('hub1 back: it is hub1 again at once', () async {

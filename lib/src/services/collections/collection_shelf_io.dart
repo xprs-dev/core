@@ -1919,7 +1919,7 @@ class XprsCollectionShelf {
   /// Bytes this device gives to the torrents it follows, all together, on top
   /// of what somebody here asked for. 0: none.
   static int Function() hostRoom =
-      () => (PreferencesService.instanceSync?.torrentHostMb ?? 0) * 1024 * 1024;
+      () => (PreferencesService.instanceSync?.torrentHostMb ?? 0) * 1000000;
 
   /// May this device fetch for others now: on Wi-Fi or a cable, and its owner
   /// left hosting on.
