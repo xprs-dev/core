@@ -3040,6 +3040,7 @@ class MeshService {
       ..holdersOf = ((c) => XprsArchive.instance.holdersFor(c))
       ..firstHeardMs = ((c) => XprsPeople.instance.primarySinceMs(c))
       ..askAnnounced = _askAnnounced
+      ..handBack = _handBack
       ..askNamed = ((c, first) => XprsFetch.instance
           .requestMailbox(c, reason: 'who stands in for it', first: first));
   }
@@ -3113,6 +3114,42 @@ class MeshService {
       ..save = ((l) => PreferencesService.instanceSync?.xprsHosts = l);
     if (h.hostsOf('').isEmpty) h.import(prefs?.xprsHosts ?? '');
     archive.onDeclared = h.declared;
+  }
+
+  /// What this station recorded while it stood in for hub1, handed to it: the
+  /// key of everybody who said one since [sinceMs], and where each keeps their
+  /// things. As they were signed, so hub1 judges them itself (6.4.2).
+  Future<void> _handBack(int sinceMs) async {
+    final archive = XprsArchive.instance;
+    final to = xprsPrimaryCallsign;
+    var until = DateTime.now().millisecondsSinceEpoch + 600000;
+    // What was signed the day before may have been left here only then.
+    final from = sinceMs - 86400000;
+    final done = <String>{};
+    var n = 0;
+    while (n < 5000) {
+      final rows = archive.query(
+          types: const ['identity'], to: const [''], sinceMs: from, untilMs: until, limit: 100);
+      var oldest = until;
+      for (final r in rows) {
+        final at = ((r['ts'] as num?)?.toInt() ?? 0) * 1000;
+        if (at < oldest) oldest = at;
+        final w = '${r['wire'] ?? ''}';
+        final p = XprsPacket.parse(w);
+        if (p == null || !p.has('k') || !p.has('sig') || !done.add(xprsIdentifier(p))) continue;
+        // Paced: hub1 has just come up, and others talk to it as well.
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        if (await XprsPublisher.instance.handTo(to, w)) n++;
+        final d = archive.declarationOf(NostrCrypto.bareCallsign(p['f'] ?? '').toUpperCase());
+        if (d != null) await XprsPublisher.instance.handTo(to, d);
+      }
+      if (rows.length < 100 || oldest >= until) break;
+      until = oldest;
+    }
+    if (done.isNotEmpty) {
+      LogService.instance.add('canonical: $n of ${done.length} key(s) recorded meanwhile '
+          'handed to $to (6.4.2)');
+    }
   }
 
   /// When the newest `t:service` held of [call] was made; of hub1 only one

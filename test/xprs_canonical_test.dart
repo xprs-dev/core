@@ -150,7 +150,11 @@ void main() {
   });
 
   test('hub1 back: it is hub1 again at once', () async {
-    final n = _Net('X3OLD');
+    final n = _Net('X3OLD')..hears(['X3N5K5']);
+    final heard = n.now;
+    n.now += 5 * _Net.hour;
+    final handed = <int>[];
+    n.c.handBack = (since) async => handed.add(since);
     n.answers.addAll({'X3MID': 0, 'X3NEW': 0});
     await n.c.reconsider();
     expect(n.c.isStandIn, isTrue, reason: 'it is the oldest itself');
@@ -159,6 +163,8 @@ void main() {
     expect(n.c.standIn, isNull);
     await n.c.reconsider();
     expect(n.c.isStandIn, isFalse);
+    await n.c.reconsider();
+    expect(handed, [heard], reason: 'what came since it was last heard, once');
   });
 
   test('while hub1 is away the others are asked every ten minutes, not every minute', () async {

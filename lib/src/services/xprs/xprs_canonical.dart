@@ -74,6 +74,11 @@ class XprsCanonical {
   /// (bench, 2026-12-29).
   static Duration learnEvery = const Duration(hours: 24);
 
+  /// hub1 is back and this station stood in for it: what it recorded since
+  /// [sinceMs], when hub1 was last heard, is handed to it.
+  Future<void> Function(int sinceMs)? handBack;
+  int _goneMs = 0;
+
   String Function() self;
   int Function() nowMs;
 
@@ -163,8 +168,14 @@ class XprsCanonical {
     if (primaryHeard) {
       if (_standIn != null) {
         LogService.instance.add('canonical: $primary is heard again, $_standIn steps back (6.4.2)');
+        final was = _standIn;
         _standIn = null;
         turns++;
+        if (was == _b(self())) {
+          unawaited(handBack?.call(_goneMs).catchError((Object e) {
+            LogService.instance.add('canonical: not handed back to $primary: $e');
+          }));
+        }
       }
       return;
     }
@@ -243,6 +254,7 @@ class XprsCanonical {
         '${said.length} of its ${named.length} archives say so too: $next stands in (6.4.2)');
     _standIn = next;
     turns++;
+    if (next == me) _goneMs = announcedMs?.call(primary) ?? nowMs() - stale.inMilliseconds;
   }
 
   Future<int?> _ask(String a) async {
