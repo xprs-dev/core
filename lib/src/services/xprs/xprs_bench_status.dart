@@ -16,6 +16,10 @@
 library;
 
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
+import '../collections/torrent_directory.dart';
+import 'xprs_archiver_choice.dart';
+import 'xprs_canonical.dart';
+import 'xprs_triplicate.dart';
 
 import '../mesh/mesh_bulk_spool.dart';
 import '../mesh/mesh_service.dart';
@@ -129,6 +133,15 @@ Map<String, dynamic> xprsArchiverStatusMap() {
     // what was served to them of those people.
     'history': XprsHistoryServer.instance.statusJson(),
     'gossip': XprsGossip.instance.statusJson(),
+    // 6.4.2: is hub1 there, and who stands in for it.
+    'canonical': XprsCanonical.instance.json,
+    // 12.9.9: the copies the archives of the same people hold, compared.
+    'copies': XprsTriplicate.instance?.json,
+    // Which archives answered a visit.
+    'visits': XprsArchiverChoice.instance.exportVisits(),
+    // 12.9.2: the torrents that name this archive, and the others.
+    'torrentIndex': XprsCollectionIndexer.instance.json,
+    'torrentsKnown': TorrentDirectory.instance.where(),
     // 12.8.1: held mail moved toward where its recipient is.
     'forwarder': XprsForwarder.instance.json,
     // 12.9.8: what was handed to the other archivers as it arrived.
@@ -170,6 +183,12 @@ Map<String, dynamic>? xprsBenchStatus(String path,
     switch (path) {
       kXprsArchiveStatusPath || kXprsArchiverStatusPath => {
           ...xprsArchiverStatusMap(),
+          // And where its copies are, compared when, lacking what (12.9.9).
+          if ((query['call'] ?? '').isNotEmpty)
+            'copiesOf': [
+              for (final a in XprsTriplicate.instance?.of(query['call']!) ?? const [])
+                {'archive': a.archive, 'at': a.atMs, 'missing': a.missing, 'away': a.away}
+            ],
           // `?call=X1ABCD`: where this station believes that callsign is:
           // the archivers it declared its mailbox (12.9.5) and the stations
           // that said they hear it (12.9.4).

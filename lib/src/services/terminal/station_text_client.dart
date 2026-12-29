@@ -124,7 +124,7 @@ class StationTextClient {
   /// The station everybody plays on: the one set, else hub1.
   static String mainStation() {
     final set = PreferencesService.instanceSync?.xprsMainStation ?? '';
-    return set.isEmpty ? kXprsPrimaryCallsign : set;
+    return set.isEmpty ? xprsPrimaryCallsign : set;
   }
 
   /// The lock of what this person's wapps keep on a station, as hex; empty

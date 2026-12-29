@@ -75,6 +75,7 @@ import '../xprs/xprs_group_keys.dart';
 import '../xprs/xprs_passphrases.dart';
 import '../station/station_visits.dart';
 import '../xprs/xprs_canonical.dart';
+import '../xprs/xprs_hosting.dart';
 import '../xprs/xprs_triplicate.dart';
 import '../xprs/xprs_triplicate_io.dart';
 import '../xprs/xprs_primary.dart';
@@ -1008,6 +1009,7 @@ class MeshService {
         XprsIngest.onKeyLearned = (c) {
           MeshCourier.instance.keyLearned(c);
           XprsArchiverPush.instance.keyLearned(c);
+          XprsHosting.instance.keyLearned(c);
         };
         // Poll every station in reach once a minute, off the native heartbeat
         // so it survives a pocket (docs/performance.md section 8.2).
@@ -1863,6 +1865,7 @@ class MeshService {
       lap('archiver');
       unawaited(XprsCanonical.instance.reconsider());
       triplicateSweep();
+      XprsHosting.instance.sweep();
       _dialArchivers();
       lap('dial');
       if (sw.elapsedMilliseconds >= 250) {
@@ -2836,8 +2839,8 @@ class MeshService {
         final text = utf8.decode(bytes, allowMalformed: true);
         if (await offThread(XprsDirectory.shaOf, text) != sha) continue;
         // Kept and offered, as the one read from hub1 itself is.
-        await archive.putBytesAsync(bytes, ext, name: 'directory of $kXprsPrimaryCallsign');
-        LogService.instance.add('XPRS: the listing of $kXprsPrimaryCallsign taken from $a (6.4.2)');
+        await archive.putBytesAsync(bytes, ext, name: 'directory of $xprsPrimaryCallsign');
+        LogService.instance.add('XPRS: the listing of $xprsPrimaryCallsign taken from $a (6.4.2)');
         return text;
       } catch (_) {
         // the next one
@@ -3010,13 +3013,80 @@ class MeshService {
     XprsPeople.instance
       ..selfIsPrimary = xprsIsPrimary(XprsArchive.instance.archiverName)
       ..standIn = (() => XprsCanonical.instance.standIn)
-      ..deputies = (() => XprsArchive.instance.holdersFor(kXprsPrimaryCallsign).toSet());
+      ..deputies = (() => XprsArchive.instance.holdersFor(xprsPrimaryCallsign).toSet());
+    _wireHosting(mediaArchive);
     XprsCanonical.instance
       ..self = (() => XprsArchive.instance.archiverName)
       ..announcedMs = _announcedMs
       ..holdersOf = ((c) => XprsArchive.instance.holdersFor(c))
       ..firstHeardMs = ((c) => XprsPeople.instance.primarySinceMs(c))
       ..askAnnounced = _askAnnounced;
+  }
+
+  /// Following is hosting (12.9.2): this device tells the archives of whom it
+  /// follows that it has them too, and, where it is an archive, notes who else
+  /// has the people it answers for.
+  void _wireHosting(MediaArchive mediaArchive) {
+    final prefs = PreferencesService.instanceSync;
+    final archive = XprsArchive.instance;
+    final h = XprsHosting.instance
+      ..followed = (() => [...archive.followed, ...archive.followedGroups])
+      ..setPrivates(prefs?.xprsPrivateFollows ?? const [])
+      ..savePrivate = ((l) => PreferencesService.instanceSync?.xprsPrivateFollows = l.toList()..sort())
+      ..gives = (() =>
+          (PreferencesService.instanceSync?.xprsHosting ?? true) &&
+          !RnsService.instance.onMeteredNetwork)
+      ..archivesOf = ((c) => [
+            for (final a in archive.holdersFor(c))
+              if (!DeviceIdentity.instance.isDevice(a)) a
+          ])
+      ..lastHeard = ((c) {
+        final r = archive.query(from: c, limit: 1);
+        return r.isEmpty ? null : ((r.first['ts'] as num?)?.toInt() ?? 0) * 1000;
+      })
+      ..file = ((bytes, sha) {
+        final b = Uint8List.fromList(bytes);
+        final token = mediaArchive.putBytes(b, XprsDirectory.ext, name: 'hosted');
+        XprsFileServer.instance.hold(XprsHeldFile(
+          archiveToken: token,
+          shaHex: sha,
+          size: b.length,
+          name: 'hosted.${XprsDirectory.ext}',
+          ext: XprsDirectory.ext,
+        ));
+        final b64 = MediaRef.hexToB64u(sha);
+        return b64 == null ? null : '$b64.${XprsDirectory.ext}';
+      })
+      ..sign = ((fields) {
+        // An archive for everybody lists what it has in its own directory.
+        if (PreferencesService.instanceSync?.xprsPublicArchiver ?? false) return null;
+        final key = _deviceIsSeparate ? DeviceIdentity.instance.scalar : xprsProfileScalar();
+        final me = _deviceIsSeparate
+            ? DeviceIdentity.instance.callsign
+            : NostrCrypto.bareCallsign(tableCallsign);
+        if (key == null || me.isEmpty) return null;
+        final p = xprsSign(
+            XprsPacket.of({'t': 'service', 'f': me, ...fields, 'ts': xprsNowTs()}), key);
+        return p.fits ? p.encode() : null;
+      })
+      ..leave = ((a, w) async {
+        final k = XprsPublisher.instance.deviceIdentityWire();
+        if (k != null) await XprsPublisher.instance.handTo(a, k);
+        return XprsPublisher.instance.handTo(a, w);
+      })
+      ..answersFor = ((c) => archive.ready && archive.namesUs(c))
+      ..fetch = ((host, sha) => _fetchListingOf(
+          host, sha, XprsDirectory.ext, XprsDirectory.maxBytes, mediaArchive))
+      ..verified = ((p) {
+        final who = NostrCrypto.bareCallsign(p['f'] ?? '').toUpperCase();
+        final k = archive.keyResolver?.call(who);
+        if (k != null) return xprsVerify(p, k) == XprsSigState.verified;
+        // Its key goes with what it says and may be a moment behind.
+        XprsFetch.instance.requestKey(who, reason: 'it says what it hosts');
+        return null;
+      })
+      ..save = ((l) => PreferencesService.instanceSync?.xprsHosts = l);
+    if (h.hostsOf('').isEmpty) h.import(prefs?.xprsHosts ?? '');
   }
 
   /// When the newest `t:service` held of [call] was made; of hub1 only one

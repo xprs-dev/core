@@ -56,6 +56,7 @@ class TorrentDownload {
     this.order = PieceOrder.any,
     this.state = TorrentState.waiting,
     this.have = 0,
+    this.hosted = false,
     int? addedMs,
   }) : addedMs = addedMs ?? DateTime.now().millisecondsSinceEpoch;
 
@@ -75,6 +76,10 @@ class TorrentDownload {
   /// Bytes here, verified (a small file's as they came).
   int have;
   final int addedMs;
+
+  /// Taken for others, because the torrent is followed (torrent_hosting.dart),
+  /// and not because somebody here asked for it: it goes with the follow.
+  bool hosted;
   String? error;
 
   /// Bytes a second over the last few seconds, and who gives them.
@@ -97,6 +102,7 @@ class TorrentDownload {
         'order': order.name,
         'state': state.name,
         'have': have,
+        if (hosted) 'hosted': true,
         'at': addedMs,
       };
 
@@ -120,6 +126,7 @@ class TorrentDownload {
           ? s
           : TorrentState.waiting,
       have: (j['have'] as num?)?.toInt() ?? 0,
+      hosted: j['hosted'] == true,
       addedMs: (j['at'] as num?)?.toInt(),
     );
   }
@@ -250,6 +257,10 @@ class TorrentDownloads implements AsyncRangedFileSource {
           order: order,
           onProgress: onProgress);
 
+  /// May files of torrent [x6] be given to others? Not of one followed
+  /// privately (XPRS.md 16.2). Null: always.
+  bool Function(String x6)? gives;
+
   List<TorrentDownload> get all => List.unmodifiable(_all);
   TorrentDownload? byHash(String shaHex) {
     for (final d in _all) {
@@ -326,6 +337,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
     String? pieceList,
     PieceOrder order = PieceOrder.any,
     bool now = false,
+    bool hosted = false,
   }) {
     final sha = shaHex.toLowerCase();
     var d = byHash(sha);
@@ -344,9 +356,11 @@ class TorrentDownloads implements AsyncRangedFileSource {
           ext: ext,
           pieceList: pieceList,
           order: order,
+          hosted: hosted,
           file: _free('$_root/${segments.join('/')}'));
       now ? _all.insert(0, d) : _all.add(d);
     } else {
+      if (!hosted) d.hosted = false; // asked for now: it stays
       setOrder(sha, order);
       if (d.state == TorrentState.paused || d.state == TorrentState.failed) {
         d
@@ -843,6 +857,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
   Future<PieceMask?> pieceMaskAsync(Uint8List fileHash, int pieceSize) async {
     final hex = _hex(fileHash);
     final d = byHash(hex);
+    if (d != null && !(gives?.call(d.x6) ?? true)) return null;
     if (d == null) {
       final f = File(TorrentLists.pathOf('$dir/pieces', hex));
       return await f.exists()
@@ -868,6 +883,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
       Uint8List fileHash, int offset, int length) async {
     final hex = _hex(fileHash);
     final d = byHash(hex);
+    if (d != null && !(gives?.call(d.x6) ?? true)) return null;
     var at = TorrentLists.pathOf('$dir/pieces', hex);
     if (d != null) {
       at = d.file;

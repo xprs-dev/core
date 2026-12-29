@@ -38,14 +38,17 @@ class XprsCanonical {
     this.askAnnounced,
     String Function()? self,
     int Function()? nowMs,
-    this.primary = kXprsPrimaryCallsign,
-  })  : self = self ?? (() => ''),
+    String? primary,
+  })  : _primary = primary,
+        self = self ?? (() => ''),
         nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   static XprsCanonical instance = XprsCanonical();
 
+  final String? _primary;
+
   /// The canonical index itself.
-  final String primary;
+  String get primary => _primary ?? xprsPrimaryCallsign;
 
   /// When the newest announcement (`t:service`) held of a station was made,
   /// or null. Of hub1 only one signed by its key counts.
@@ -65,10 +68,10 @@ class XprsCanonical {
   int Function() nowMs;
 
   /// An announcement older than this is stale (13.0.5).
-  static const Duration stale = Duration(hours: 3);
+  static Duration stale = const Duration(hours: 3);
 
   /// While hub1 is silent the others are asked this often.
-  static const Duration askEvery = Duration(minutes: 10);
+  static Duration askEvery = const Duration(minutes: 10);
 
   /// The three, and then as many again of theirs.
   static const int chainMax = 12;

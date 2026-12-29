@@ -216,7 +216,11 @@ void main() {
       XprsNotices.instance.init('${dir.path}/n.zx');
       addTearDown(XprsNotices.instance.close);
       String two(int n) => n.toString().padLeft(2, '0');
-      String at(int i) => '2026-12-22_${two(i ~/ 3600)}:${two(i ~/ 60 % 60)}:${two(i % 60)}';
+      // The day before yesterday: a reading goes back a week before the last
+      // one, so with a fixed date this passed for seven days and then failed.
+      final day = DateTime.now().toUtc().subtract(const Duration(days: 2));
+      String at(int i) => '${day.year}-${two(day.month)}-${two(day.day)}_'
+          '${two(i ~/ 3600)}:${two(i ~/ 60 % 60)}:${two(i % 60)}';
       final held = [
         for (var i = 0; i < 450; i++)
           i.isEven

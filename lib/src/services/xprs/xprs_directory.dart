@@ -47,6 +47,7 @@ import 'package:reticulum/reticulum.dart' show MediaRef;
 import '../../platform/off_thread.dart';
 import '../log_service.dart';
 import 'xprs_gossip.dart';
+import 'xprs_hosting.dart';
 import 'xprs_packet.dart';
 import 'xprs_primary.dart';
 import 'xprs_sig.dart';
@@ -531,6 +532,12 @@ class XprsDirectoryConsumer {
       _claims.remove(from);
       if (_claims.length >= _claimsMax) _claims.remove(_claims.keys.first);
       _claims[from] = DateTime.now().millisecondsSinceEpoch;
+    }
+    // A device that is no archive says what it hosts (12.9.2): for whoever
+    // answers for those callsigns, not one more directory to read.
+    if (XprsHosting.isHosting(p)) {
+      XprsHosting.instance.heard(p);
+      return;
     }
     if (!XprsDirectory.announces(p)) return;
     final mine = (named?.call() ?? const <String>[])

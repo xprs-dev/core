@@ -29,7 +29,7 @@ import '../../reticulum/rns_service.dart';
 import '../../station/station_host.dart';
 import '../../xprs/xprs_catchup.dart';
 import '../../xprs/xprs_lan.dart';
-import '../../xprs/xprs_primary.dart' show kXprsPrimaryCallsign;
+import '../../xprs/xprs_primary.dart' show xprsPrimaryCallsign;
 import 'xprs_command.dart';
 
 class XprsTorrents {
@@ -132,7 +132,7 @@ class XprsTorrents {
     // It fetches and shares what it was asked to, and keeps nothing else.
     await prefs.setXprsPublicArchiver(false);
     // Who is told of what is shared here, and asked for what is not.
-    if (prefs.xprsArchivers.isEmpty) prefs.xprsArchivers = [kXprsPrimaryCallsign];
+    if (prefs.xprsArchivers.isEmpty) prefs.xprsArchivers = [xprsPrimaryCallsign];
     final who = ProfileService.instance;
     await who.load();
     if (who.activeProfile == null) {

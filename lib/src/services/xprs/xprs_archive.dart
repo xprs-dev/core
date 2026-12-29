@@ -34,6 +34,7 @@ import 'package:reticulum/reticulum.dart';
 import '../log_service.dart';
 import '../receive/core_state.dart';
 import 'xprs_id.dart';
+import 'xprs_hosting.dart';
 import 'xprs_archive_policy.dart';
 import 'xprs_archiver_access.dart';
 import 'xprs_archive_writer.dart';
@@ -3281,7 +3282,10 @@ class XprsArchive {
       final was = out[v.call];
       if (was == null || v.lastMs > was) out[v.call] = v.lastMs;
     }
-    final calls = out.keys.toList()..sort();
+    final calls = [
+      for (final c in out.keys)
+        if (!XprsHosting.instance.hides(c)) c
+    ]..sort();
     return [
       for (final c in calls.take(limit)) XprsDirectoryEntry(c, out[c]!),
     ];

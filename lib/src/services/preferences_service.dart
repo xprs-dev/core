@@ -573,6 +573,29 @@ class PreferencesService {
   String get xprsArchiverSeen => _prefs.getString('xprs.archiverSeen') ?? '';
   set xprsArchiverSeen(String v) => _prefs.setString('xprs.archiverSeen', v);
 
+  /// Give others what is kept of whom this device follows (XprsHosting).
+  bool get xprsHosting => _prefs.getBool('xprs.hosting') ?? true;
+  set xprsHosting(bool v) => _prefs.setBool('xprs.hosting', v);
+
+  /// Whose torrents this device keeps whole, and up to what size
+  /// (XprsKeepFor.export).
+  String get xprsKeepFor => _prefs.getString('torrents.keepFor') ?? '';
+  set xprsKeepFor(String v) => _prefs.setString('torrents.keepFor', v);
+
+  /// Megabytes this device gives to files of the torrents it follows, for
+  /// others to download (XprsCollectionShelf._hostNow). A phone gives little.
+  int get torrentHostMb =>
+      _prefs.getInt('torrents.hostMb') ?? (platform.isAndroid || platform.isIOS ? 2048 : 10240);
+  set torrentHostMb(int v) => _prefs.setInt('torrents.hostMb', v < 0 ? 0 : v);
+
+  /// The callsigns followed privately: kept for the owner of this device alone.
+  List<String> get xprsPrivateFollows => _prefs.getStringList('xprs.privateFollows') ?? const [];
+  set xprsPrivateFollows(List<String> v) => _prefs.setStringList('xprs.privateFollows', v);
+
+  /// Who hosts what, where this station is an archive (XprsHosting.export).
+  String get xprsHosts => _prefs.getString('xprs.hosts') ?? '';
+  set xprsHosts(String v) => _prefs.setString('xprs.hosts', v);
+
   /// What the last comparisons of copies found (XprsTriplicate.export).
   String get xprsCopiesState => _prefs.getString('xprs.copies') ?? '';
   set xprsCopiesState(String v) => _prefs.setString('xprs.copies', v);
@@ -614,7 +637,7 @@ class PreferencesService {
 
   /// The main station: where the wapps that are played with everybody are
   /// played (the text screen of Games), by callsign. Empty: hub1, the
-  /// station behind xprs.chat (kXprsPrimaryCallsign).
+  /// station behind xprs.chat (xprsPrimaryCallsign).
   String get xprsMainStation =>
       (_prefs.getString('xprs.mainStation') ?? '').trim().toUpperCase();
   set xprsMainStation(String v) =>

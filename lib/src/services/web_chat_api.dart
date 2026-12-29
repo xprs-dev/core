@@ -71,6 +71,7 @@ import 'xprs/xprs_folder.dart' show xprsFileRefOf, xprsFileShaOf;
 import 'xprs/xprs_group_mirror.dart';
 import 'xprs/xprs_groups.dart';
 import 'xprs/xprs_copies.dart';
+import 'xprs/xprs_hosting.dart';
 import 'xprs/xprs_id.dart';
 import 'names/names_keeper.dart';
 import 'xprs/xprs_history_server.dart' show XprsHistoryServer;
@@ -420,6 +421,10 @@ class WebChatApi {
   Future<Map<String, dynamic>?> Function(
       String who, Map<String, String> query, Map<String, dynamic>? body)? copies;
 
+  /// What this device has of torrent [x6], for whoever follows it and picks
+  /// what is rare (`GET /api/xprs/torrents?holds=`); null: nothing to say.
+  Map<String, dynamic>? Function(String x6)? torrentHeld;
+
   /// Which archives answer for the torrents this one knows of, without those in
   /// `not` (`GET /api/xprs/torrents?archives=1&not=`). Null where no archive is.
   Map<String, dynamic> Function(Set<String> not)? torrentArchives;
@@ -732,6 +737,20 @@ class WebChatApi {
       final r = groupRank!(by);
       return WebChatReply(200, {'ok': true, 'by': by, 'sources': r.sources, 'rows': r.rows});
     }
+    // The devices that follow a callsign and host it (XPRS.md 12.9.2), beside
+    // the archives it named.
+    if (method == 'GET' && path == '/api/xprs/hosts') {
+      final c = (query['call'] ?? '').trim().toUpperCase();
+      if (!RegExp(r'^[A-Z0-9/]{2,16}$').hasMatch(c)) {
+        return const WebChatReply(400, {'ok': false, 'error': 'call: a callsign'});
+      }
+      return WebChatReply(200, {
+        'ok': true,
+        'call': c,
+        'archives': holdersOf?.call(c) ?? const <String>[],
+        'hosts': XprsHosting.instance.hostsOf(c, max: 32),
+      });
+    }
     if (path == '/api/xprs/copies' && copies != null) {
       Map<String, dynamic>? j;
       if (method == 'POST') {
@@ -748,6 +767,13 @@ class WebChatApi {
       final r = await copies!(who, query, j);
       return r == null
           ? const WebChatReply(403, {'ok': false, 'error': 'no person named both archives'})
+          : WebChatReply(200, r);
+    }
+    if (method == 'GET' && path == '/api/xprs/torrents' && query['holds'] != null) {
+      final c = query['holds']!.trim().toUpperCase();
+      final r = RegExp(r'^X6[A-Z0-9]{2,5}$').hasMatch(c) ? torrentHeld?.call(c) : null;
+      return r == null
+          ? const WebChatReply(404, {'ok': false, 'error': 'not held here'})
           : WebChatReply(200, r);
     }
     if (method == 'GET' && path == '/api/xprs/torrents' &&
@@ -1510,6 +1536,14 @@ class WebChatApi {
           room: _room(q['room']),
           limit: limit,
         ));
+    // Whom the owner of this station follows privately is nobody else's to
+    // know (XPRS.md 16.2).
+    if (peer != 'self') {
+      rows = [
+        for (final r in rows)
+          if (!XprsHosting.instance.hides('${r['from'] ?? ''}')) r
+      ];
+    }
     if (shut.isNotEmpty) {
       rows = [
         for (final r in rows)

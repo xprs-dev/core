@@ -106,7 +106,7 @@ class XprsFetch {
   List<String> Function()? identityArchives;
 
   /// The primary directory, asked first for a key (6.4.2). Default: hub1,
-  /// [kXprsPrimaryCallsign].
+  /// [xprsPrimaryCallsign].
   List<String> Function()? primaryArchives;
   String Function()? selfCallsign;
   bool Function(String call)? inEarshot;

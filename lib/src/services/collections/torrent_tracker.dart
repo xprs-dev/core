@@ -16,7 +16,7 @@ import 'package:reticulum/reticulum.dart';
 import '../../profile/device_identity.dart';
 import '../media/media_fetch.dart';
 import '../reticulum/rns_service.dart';
-import '../xprs/xprs_primary.dart' show kXprsPrimaryCallsign;
+import '../xprs/xprs_primary.dart' show xprsPrimaryCallsign;
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_archivers_known.dart';
 import '../xprs/xprs_fetch.dart';
@@ -44,7 +44,7 @@ class TorrentTracker {
       : XprsArchive.instance.archiverName;
   List<String> Function() archives = () => {
         ...?MediaFetch.instance.archivers?.call().take(asks - 1),
-        kXprsPrimaryCallsign, // also for a device that leans on none yet
+        xprsPrimaryCallsign, // also for a device that leans on none yet
       }.toList();
   Future<void> Function(String wire) send =
       (w) => XprsPublisher.instance.publishWire(w);

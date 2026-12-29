@@ -68,6 +68,12 @@ import 'collection_names.dart';
 import 'collection_thumb.dart';
 import 'collection_ref.dart';
 import 'collection_served_io.dart';
+import 'torrent_hosting.dart';
+import 'torrent_tracker.dart';
+import 'xprs_keep_for.dart';
+import '../preferences_service.dart';
+import '../station/station_visits.dart';
+import '../xprs/xprs_command_courier.dart';
 
 /// One collection on the shelf, as a screen lists it.
 class ShelfRow {
@@ -88,6 +94,9 @@ class ShelfRow {
     this.asked = false,
     this.keeping = false,
     this.private = false,
+    this.alone = false,
+    this.hosted = 0,
+    this.keptFor = '',
     this.members = 0,
     this.askedToSee = 0,
     this.job,
@@ -109,6 +118,15 @@ class ShelfRow {
 
   /// Seen by its members alone (plan-collections §2e).
   final bool private;
+
+  /// Followed privately: nothing of it is given to others (XPRS.md 16.2).
+  final bool alone;
+
+  /// Bytes of it kept here for others, because it is followed.
+  final int hosted;
+
+  /// Whom this device keeps it for (XprsKeepFor), or ''.
+  final String keptFor;
 
   /// How many people an own private collection is shared with, and how
   /// many asked to see it and are not let in yet.
@@ -163,6 +181,9 @@ class ShelfRow {
         if (asked) 'asked': true,
         if (keeping) 'keeping': true,
         if (private) 'private': true,
+        if (alone) 'alone': true,
+        if (hosted > 0) 'hosted': hosted,
+        if (keptFor.isNotEmpty) 'keptFor': keptFor,
         if (private && role == 'own') 'members': members,
         if (askedToSee > 0) 'askedToSee': askedToSee,
         if (job != null) 'job': job,
@@ -421,8 +442,11 @@ class XprsCollectionShelf {
         downloads.holdsAny(_x6At(p));
     downloads
       ..knownHolders = _knownHolders
+      ..gives = ((x6) => !_isAlone(x6))
       ..onHolding = _onHolding;
+    _startKeepFor();
     _subs.add(downloads.changes.listen(_onDownload));
+    _subs.add(RnsService.instance.uplinkUps.listen((_) => _hostDue()));
     await downloads.start(this.dir);
     CollectionDoor.serve(_atDoor, keyOf: (c) => keyFor(c));
     // A browser reads a private collection through the station API with the
@@ -430,6 +454,7 @@ class XprsCollectionShelf {
     XprsHistoryServer.instance.memberCollectionHistory = _memberHistory;
     XprsFileServer.instance.memberFile = _memberFile;
     XprsIngest.heardListeners.add(_onHeard);
+    XprsIngest.resultListeners.add(_keepAnswered);
     XprsServedCollection.stateDir ??= this.dir;
     XprsServedCollection.diskOf = diskOf;
     await XprsServedCollection.startAll([..._own, ...kept]);
@@ -663,6 +688,10 @@ class XprsCollectionShelf {
           check: f.disputed ? 'disputed' : f.check,
           moderating: _moderating.containsKey(f.id),
           private: f.private,
+          alone: f.alone,
+          hosted: [for (final d in downloads.of(f.id)) if (d.hosted && d.state == TorrentState.done) d.size]
+              .fold(0, (n, x) => n + x),
+          keptFor: f.keptFor,
           keeping: f.keepFiles && kp == null,
           asked: _asked.containsKey(f.id)));
     }
@@ -1728,13 +1757,17 @@ class XprsCollectionShelf {
   String _nameOf(String id) =>
       list().where((r) => r.id == id && r.name.isNotEmpty).firstOrNull?.name ?? id;
 
+  /// Followed privately here (XPRS.md 16.2)?
+  bool _isAlone(String x6) => XprsCollectionFollows.instance.follows
+      .any((f) => f.alone && f.id == x6);
+
   List<String> _knownHolders(String x6) => [
         for (final f in XprsCollectionFollows.instance.follows)
           if (f.id == x6 && !f.private) ...[f.holder, ...f.alt]
       ];
 
   Future<TorrentDownload> _download(String id, CollectionEntry e,
-      {bool now = false, PieceOrder order = PieceOrder.any}) async {
+      {bool now = false, PieceOrder order = PieceOrder.any, bool hosted = false}) async {
     final ph = await CollectionBookPool.instance
         .use(_localPath(id), (b) => b.pieceListOf(e.path));
     return downloads.add(
@@ -1746,6 +1779,7 @@ class XprsCollectionShelf {
         ext: e.ext,
         pieceList: ph,
         order: order,
+        hosted: hosted,
         now: now);
   }
 
@@ -1809,7 +1843,7 @@ class XprsCollectionShelf {
   static const int downloadMax = 5000;
 
   Future<({int files, int bytes})> _downloadUnder(
-      String id, String prefix, PieceOrder order) async {
+      String id, String prefix, PieceOrder order, {bool hosted = false}) async {
     var files = 0, bytes = 0, after = '';
     while (files < downloadMax) {
       final page = await CollectionBookPool.instance
@@ -1820,7 +1854,7 @@ class XprsCollectionShelf {
         if (_byRef(e.shaHex) != null) continue; // this device's own file
         final had = downloads.byHash(e.shaHex);
         if (had?.state == TorrentState.done) continue;
-        final d = await _download(id, e, order: order);
+        final d = await _download(id, e, order: order, hosted: hosted);
         files++;
         bytes += d.size;
       }
@@ -1839,9 +1873,16 @@ class XprsCollectionShelf {
           await _newsOf(f, path);
           _listChanged();
           if (f.keepFiles) {
-            await _downloadUnder(f.id, '', PieceOrder.any);
+            if (_tooLarge(f)) {
+              LogService.instance.add('collections: ${f.id} is larger than ${f.keptFor} may have here');
+              await unfollow(f.key);
+              return;
+            }
+            await _downloadUnder(f.id, '', PieceOrder.any, hosted: f.keptFor.isNotEmpty);
+            _keptWhole(f.id);
             return;
           }
+          unawaited(_hostNow(f));
           if (f.mode == CollectionFetchMode.notify || f.check == 'broken') return;
           if (f.mode == CollectionFetchMode.wifi) {
             final k = await CapacityGovernor.instance.detectNetwork();
@@ -1856,6 +1897,312 @@ class XprsCollectionShelf {
           LogService.instance.add('collections: ${f.id}: not downloaded: $e');
         }
       }());
+
+  // ── Following is hosting (XPRS.md 12.9.2, torrent_hosting.dart) ──
+
+  /// Bytes this device gives to the torrents it follows, all together, on top
+  /// of what somebody here asked for. 0: none.
+  static int Function() hostRoom =
+      () => (PreferencesService.instanceSync?.torrentHostMb ?? 0) * 1024 * 1024;
+
+  /// May this device fetch for others now: on Wi-Fi or a cable, and its owner
+  /// left hosting on.
+  static Future<bool> Function() hostsNow = () async {
+    if (!(PreferencesService.instanceSync?.xprsHosting ?? true)) return false;
+    final k = await CapacityGovernor.instance.detectNetwork();
+    return k == NetKind.wifi || k == NetKind.ethernet;
+  };
+
+  /// What a holder says it has of a torrent; null when it was not reached or
+  /// does not know the question.
+  static Future<TorrentHeld?> Function(String holder, String x6) askHeld = (holder, x6) async {
+    final v = await StationVisits.instance.to(holder).timeout(const Duration(seconds: 45), onTimeout: () => null);
+    final r = await v?.call('GET', '/api/xprs/torrents', {'holds': x6});
+    if (r == null || r.status != 200) return null;
+    return (
+      whole: r.json['whole'] == true,
+      prefixes: {for (final p in (r.json['have'] as List? ?? const []).take(20000)) if (p is String) p},
+    );
+  };
+
+  /// The answer to that question here: null for a torrent this device does not
+  /// hold, or does not speak of.
+  Map<String, Object?>? held(String x6) {
+    final c = x6.trim().toUpperCase();
+    final path = pathOf(c);
+    if (path != null && isPrivate(path)) return null;
+    if (path != null && _own.contains(path)) return {'ok': true, 'whole': true};
+    final f = XprsCollectionFollows.instance.follows.where((f) => f.id == c).firstOrNull;
+    if (f == null || f.private || f.alone) return null;
+    final have = [
+      for (final d in downloads.of(c))
+        if (d.state == TorrentState.done) heldPrefix(d.shaHex)
+    ];
+    final n = path == null ? 0 : _seen[path]?.files ?? 0;
+    return {'ok': true, 'whole': n > 0 && have.length >= n, 'have': have.take(20000).toList()};
+  }
+
+  final Set<String> _hosting = {};
+
+  /// Takes files of the followed torrent [f] for others, the rarest first, as
+  /// far as this device's room goes.
+  Future<void> _hostNow(CollectionFollow f) async {
+    if (f.private || f.alone || f.keepFiles || f.check == 'broken' || f.prefix.isNotEmpty) return;
+    if (!_hosting.add(f.id)) return;
+    _hostedAt[f.key] = (DateTime.now().millisecondsSinceEpoch, f.version);
+    try {
+      if (hostRoom() <= 0 || !await hostsNow()) return;
+      final hosted = {
+        for (final x in XprsCollectionFollows.instance.follows)
+          if (!x.private && !x.alone && !x.keepFiles) x.id
+      };
+      var others = 0, mine = 0;
+      for (final d in downloads.all) {
+        if (!d.hosted) continue;
+        d.x6 == f.id ? mine += d.size : others += d.size;
+      }
+      final room = torrentHostRoom(
+              total: hostRoom(), torrents: hosted.length, used: others) - mine;
+      if (room <= 0) return;
+      final path = f.keepPath;
+      if (path == null) return;
+      final all = <CollectionEntry>[];
+      for (var after = ''; all.length < hostLook;) {
+        final page = await CollectionBookPool.instance.use(path, (b) => b.filesUnder('', after: after));
+        if (page.isEmpty) break;
+        after = page.last.path;
+        all.addAll(page);
+      }
+      final asked = await Future.wait([
+        for (final h in {f.holder, ...f.alt}.where((h) => h.isNotEmpty).take(8))
+          askHeld(h, f.id).catchError((_) => null)
+      ]);
+      final pick = torrentHostPick(
+          [for (final e in all) (sha: e.shaHex, size: e.size)],
+          holders: asked.nonNulls.toList(),
+          room: room,
+          seed: XprsCollectionFollows.instance.self.call(),
+          have: {
+            for (final d in downloads.of(f.id)) d.shaHex.toLowerCase(),
+            for (final e in all) if (_byRef(e.shaHex) != null) e.shaHex.toLowerCase(),
+          });
+      for (final i in pick.take(downloadMax)) {
+        await _download(f.id, all[i], hosted: true);
+      }
+      if (pick.isNotEmpty) {
+        LogService.instance.add('collections: ${f.id}: ${pick.length} of ${all.length} files '
+            'taken to host (12.9.2)');
+      }
+    } catch (e) {
+      LogService.instance.add('collections: ${f.id}: not hosted: $e');
+    } finally {
+      _hosting.remove(f.id);
+    }
+  }
+
+  // ── Keeping somebody else's torrent whole (XPRS.md 11.2, XprsKeepFor) ──
+
+  static CollectionFollow? _keptOf(String keyHex) => XprsCollectionFollows.instance.follows
+      .where((f) => f.keptFor.isNotEmpty && f.admin == keyHex).firstOrNull;
+
+  int _weightOf(CollectionFollow f) => _seen[File(f.keepPath ?? '').absolute.path]?.bytes ?? 0;
+
+  void _startKeepFor() {
+    final k = XprsKeepFor.instance;
+    k
+      ..import(PreferencesService.instanceSync?.xprsKeepFor ?? '')
+      ..save = ((l) => PreferencesService.instanceSync?.xprsKeepFor = l)
+      ..kept = (() => {
+            for (final f in XprsCollectionFollows.instance.follows)
+              if (f.keptFor.isNotEmpty && f.admin != null) f.admin!: f.keptFor
+          })
+      ..used = ((call, not) => [
+            for (final f in XprsCollectionFollows.instance.follows)
+              if (f.keptFor == call && f.admin != not) _weightOf(f)
+          ].fold(0, (n, x) => n + x))
+      ..keep = (call, key, room) async {
+        final follows = XprsCollectionFollows.instance;
+        final had = follows.follows.where((f) => f.admin == key).firstOrNull;
+        final f = had ?? await follows.follow(torrentX6Of(key), '', key: key);
+        // Followed by the person here already: whole now, and still theirs.
+        f
+          ..keepFiles = true
+          ..alone = false
+          ..keptFor = had == null || had.keptFor.isNotEmpty ? call : ''
+          ..check = f.check;
+        _keepRoom[key] = room;
+        await follows.save();
+        unawaited(follows.askNow(f.key));
+        _onCatalog(f);
+        _listChanged();
+      }
+      ..drop = (call, key) async {
+        final f = _keptOf(key);
+        if (f != null && f.keptFor == call) await unfollow(f.key);
+      };
+  }
+
+  /// What was left for each when it was asked for: its list says what it really
+  /// weighs, whatever the ask said.
+  final Map<String, int> _keepRoom = {};
+
+  /// Is torrent [f], kept for somebody, larger than its owner may have here?
+  bool _tooLarge(CollectionFollow f) {
+    final call = f.keptFor, key = f.admin ?? '';
+    if (call.isEmpty) return false;
+    final room = _keepRoom[key] ??
+        XprsKeepFor.instance.roomOf(call) - (XprsKeepFor.instance.used?.call(call, key) ?? 0);
+    return _weightOf(f) > room;
+  }
+
+  /// The last file of a torrent kept for somebody arrived?
+  void _keptWhole(String x6) {
+    for (final f in XprsCollectionFollows.instance.follows) {
+      if (f.id != x6 || f.keptFor.isEmpty || f.admin == null) continue;
+      final n = _seen[File(f.keepPath ?? '').absolute.path]?.files ?? 0;
+      final done = downloads.of(x6).where((d) => d.state == TorrentState.done).length;
+      if (n > 0 && done >= n) {
+        XprsHistoryServer.instance.keptWhole(f.admin!, XprsArchive.instance.archiverName);
+      }
+    }
+  }
+
+  /// Files of one torrent looked at when this device picks what to host.
+  static const int hostLook = 50000;
+
+  /// Every followed torrent once more: the network, the room or the switch of
+  /// its owner changed.
+  void hostAll() {
+    for (final f in XprsCollectionFollows.instance.follows) {
+      if (f.keepPath != null) unawaited(_hostNow(f));
+    }
+  }
+
+  /// When each was looked at for files to host, and at which version. The way
+  /// out came back: the ones not looked at for a while are, not all of them
+  /// each time.
+  final Map<String, (int at, int version)> _hostedAt = {};
+  void _hostDue() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final f in XprsCollectionFollows.instance.follows) {
+      final was = _hostedAt[f.key];
+      if (f.keepPath == null || (was != null && was.$2 == f.version && now - was.$1 < 6 * 3600000)) continue;
+      unawaited(_hostNow(f));
+    }
+  }
+
+  // ── Whole copies elsewhere, as the person who shares sees them ──
+
+  /// What each device asked to keep a torrent of ours answered: its code.
+  final Map<String, Map<String, int>> _keptBy = {};
+  final Map<String, (String x6, String device)> _keepAsks = {};
+
+  /// Asks [device] to keep torrent [id] whole, or to give it up (XPRS.md 11.2):
+  /// signed by the person here, whom its owner has to have allowed.
+  void askKeep(String req, String id, String device, {bool on = true}) => unawaited(() async {
+        try {
+          final x6 = id.trim().toUpperCase(), to = _call(device);
+          final path = pathOf(x6);
+          final me = (ProfileService.instance.activeProfile?.wireCallsign ?? '').trim();
+          final key = xprsProfileScalar();
+          if (path == null || !_own.contains(path)) throw StateError('Only the owner of a torrent can ask for this');
+          if (isPrivate(path)) throw StateError('A private torrent stays on this device');
+          if (me.isEmpty || key == null || !to.startsWith('X3')) throw StateError('Enter the callsign of a device (X3)');
+          final (npub, bytes) = await CollectionBookPool.instance
+              .use(path, (b) async => (await b.admin(), await b.bytes() ?? 0));
+          if (npub == null) throw StateError('This torrent has no key yet');
+          final wire = xprsSign(
+              XprsKeepFor.ask(
+                  from: me,
+                  device: to,
+                  keyRef: xprsFileRefOf(NostrCrypto.decodeNpub(npub).toLowerCase(), 'zx'),
+                  bytes: on ? (bytes < 1 ? 1 : bytes) : 0,
+                  ts: xprsNowTs()),
+              key);
+          _keepAsks[xprsIdentifier(wire)] = (x6, to);
+          (_keptBy[x6] ??= {})[to] = 0;
+          XprsCommandCourier.instance.send(wire.encode());
+          _answer(req, {'ok': true});
+          _listChanged();
+        } catch (e) {
+          _fail(req, e);
+        }
+      }());
+
+  /// A device answered (its `t:result`).
+  void _keepAnswered(XprsPacket p) {
+    final a = _keepAsks[p['r'] ?? ''];
+    final code = int.tryParse(p['code'] ?? '');
+    if (a == null || code == null || _call(p['f'] ?? '') != a.$2) return;
+    (_keptBy[a.$1] ??= {})[a.$2] = code;
+    publish(changedTopic, jsonEncode({'copies': a.$1}));
+  }
+
+  /// The copies of torrent [id] this device knows of: each holder, whether it
+  /// has all of it, else how many files of how many. Asked now.
+  void copies(String req, String id) => unawaited(() async {
+        try {
+          final x6 = id.trim().toUpperCase();
+          final path = pathOf(x6) ??
+              XprsCollectionFollows.instance.follows.where((f) => f.id == x6).firstOrNull?.keepPath;
+          final of = path == null ? 0 : _seen[File(path).absolute.path]?.files ?? 0;
+          final calls = <String>{...?_keptBy[x6]?.keys, ..._knownHolders(x6)};
+          if (path != null) {
+            final ref = await CollectionBookPool.instance.use(path, (b) => b.id());
+            if (ref != null) {
+              await TorrentTracker.instance
+                  .holders(ref, (call, _) => calls.add(_call(call)))
+                  .timeout(const Duration(seconds: 20), onTimeout: () {})
+                  .catchError((_) {});
+            }
+          }
+          calls.removeWhere((c) => c.isEmpty || c == XprsArchive.instance.archiverName);
+          final here = held(x6);
+          final rows = await Future.wait([
+            for (final c in calls.take(24))
+              askHeld(c, x6).catchError((_) => null).then((h) => {
+                    'call': c,
+                    if (h == null) 'away': true,
+                    if (h != null) 'whole': h.whole,
+                    if (h != null && !h.whole) 'files': h.prefixes.length,
+                    if (_keptBy[x6]?[c] != null) 'answer': _keptBy[x6]![c],
+                  })
+          ]);
+          _answer(req, {
+            'of': of,
+            'here': {'whole': here?['whole'] == true, 'files': (here?['have'] as List?)?.length ?? 0},
+            'rows': rows,
+          });
+        } catch (e) {
+          _fail(req, e);
+        }
+      }());
+
+  /// What was taken for others of torrent [x6] is given back: it is not
+  /// followed any more, or privately now.
+  Future<void> _unhost(String x6) async {
+    for (final d in downloads.of(x6).where((d) => d.hosted).toList()) {
+      await downloads.remove(d.shaHex, deleteFile: true);
+    }
+  }
+
+  /// Follow torrent [key] privately, or like everything else (XPRS.md 16.2).
+  Future<void> setAlone(String key, bool alone) async {
+    final follows = XprsCollectionFollows.instance;
+    final f = follows.follows.where((x) => x.key == key).firstOrNull;
+    if (f == null || f.alone == alone) return;
+    await follows.setAlone(key, alone);
+    if (alone) {
+      await _unhost(f.id);
+      final p = f.keepPath == null ? null : File(f.keepPath!).absolute.path;
+      for (final c in [...XprsServedCollection.served]) {
+        if (c.path == p) await c.stop();
+      }
+    } else {
+      unawaited(_hostNow(f));
+    }
+    _listChanged();
+  }
 
   /// What the catalog lists since the version its news was read up to.
   Future<void> _newsOf(CollectionFollow f, String path) async {
@@ -1886,7 +2233,7 @@ class XprsCollectionShelf {
   /// so to the archives, as every holder does.
   void _onHolding(String x6) => unawaited(() async {
         final path = pathOf(x6);
-        if (path == null) return;
+        if (path == null || _isAlone(x6)) return;
         final served = XprsServedCollection.ofX6(x6);
         if (served == null) {
           await XprsServedCollection.startAll([path]);
@@ -1898,8 +2245,9 @@ class XprsCollectionShelf {
         LogService.instance.add('collections: $x6 not said as held: $e');
       }));
 
-  void _onDownload(TorrentDownload d) =>
-      publish(changedTopic, jsonEncode({
+  void _onDownload(TorrentDownload d) {
+    if (d.state == TorrentState.done) _keptWhole(d.x6);
+    publish(changedTopic, jsonEncode({
         'download': d.shaHex,
         'id': d.x6,
         'path': d.path,
@@ -1907,6 +2255,7 @@ class XprsCollectionShelf {
         'have': d.have,
         'size': d.size,
       }));
+  }
 
   /// A file of a kept collection that its holder lists by reference (where
   /// it lies on their device, plan-collections §2c): fetched from the
@@ -2368,6 +2717,7 @@ class XprsCollectionShelf {
       final file = File(p);
       if (await file.exists()) await file.delete();
     }
+    if (f != null) await _unhost(f.id);
     await follows.unfollow(key);
   }
 

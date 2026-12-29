@@ -31,6 +31,7 @@ import '../people/xprs_person_copies.dart';
 import '../people/xprs_people.dart';
 import '../web_chat_api.dart';
 import '../bridges/xprs_bridges.dart';
+import '../collections/collection_shelf_io.dart';
 import '../collections/torrent_directory.dart';
 import '../collections/torrent_search_io.dart';
 import '../linkcards/xprs_link_cards_io.dart';
@@ -246,6 +247,7 @@ WebChatApi stationWebChatApi({
       ..linkCard = xprsLinkCardJson
       ..torrentSearch = torrentSearchReply
       ..copies = ((who, query, body) async => StationHost.copies?.call(who, query, body))
+      ..torrentHeld = XprsCollectionShelf.instance.held
       ..torrentArchives =
           ((not) => TorrentDirectory.instance.reply(not: not, rank: torrentKeeperRank))
       // The wapps this station runs as text, played by a visitor from their

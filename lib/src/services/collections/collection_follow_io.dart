@@ -35,7 +35,7 @@ import '../media/media_fetch.dart';
 import 'package:reticulum/reticulum.dart' show MediaRef, NostrCrypto;
 import '../people/xprs_people.dart';
 import '../reticulum/rns_service.dart';
-import '../xprs/xprs_primary.dart' show kXprsPrimaryCallsign;
+import '../xprs/xprs_primary.dart' show xprsPrimaryCallsign;
 import '../xprs/xprs_files.dart' show xprsFileSha;
 import '../station/station_visits.dart';
 import '../web_chat_api.dart';
@@ -110,6 +110,8 @@ class CollectionFollow {
       this.private = false,
       this.unsure = false,
       this.pinned = false,
+      this.alone = false,
+      this.keptFor = '',
       this.rival,
       List<CollectionNews>? news})
       : news = news ?? [],
@@ -163,6 +165,14 @@ class CollectionFollow {
 
   /// "Keep": every file of it is downloaded too, and shared from here.
   bool keepFiles;
+
+  /// Followed privately (XPRS.md 16.2): this device hosts nothing of it, says
+  /// so to nobody and gives no file of it to anybody.
+  bool alone;
+
+  /// The callsign this device keeps the torrent for, whose owner allowed it
+  /// (XprsKeepFor); '' for a follow of the person here.
+  String keptFor;
 
   /// The last check of the admin's signatures: 'ok', 'broken' (a version
   /// not signed by the admin or a maintainer, or changed), or null (not
@@ -228,6 +238,8 @@ class CollectionFollow {
         if (unsure) 'unsure': true,
         if (knocking) 'refused': true,
         if (pinned) 'pinned': true,
+        if (alone) 'alone': true,
+        if (keptFor.isNotEmpty) 'keptFor': keptFor,
         if (rival != null) 'rival': rival,
         'news': [for (final n in news) n.toJson()],
       };
@@ -245,6 +257,8 @@ class CollectionFollow {
       check: j['check'] as String?,
       keepPath: j['keep'] as String?,
       keepFiles: j['files'] == true,
+      alone: j['alone'] == true,
+      keptFor: '${j['keptFor'] ?? ''}',
       version: (j['version'] as num?)?.toInt() ?? 0,
       name: '${j['name'] ?? ''}',
       admin: j['admin'] as String?,
@@ -387,6 +401,7 @@ class XprsCollectionFollows {
       String name = '',
       bool private = false,
       bool unsure = false,
+      bool? alone,
       String key = ''}) async {
     // The whole key was named: this one and no other goes by the X6 here.
     if (key.isNotEmpty) {
@@ -402,6 +417,7 @@ class XprsCollectionFollows {
     // An X6 alone (a link names nothing else) keeps the holder found.
     if (holder.isNotEmpty || f.holder.isEmpty) f.holder = holder;
     f.mode = mode;
+    if (alone != null) f.alone = alone;
     if (key.isNotEmpty) {
       f
         ..admin = key
@@ -438,11 +454,13 @@ class XprsCollectionFollows {
 
   /// Keeps a whole copy of collection [id] from [holder] at [path] (a
   /// `.zx`): each new version's tail is fetched, checked and appended.
-  Future<CollectionFollow> keep(String id, String holder, String path) async {
+  /// [forCall]: for somebody else, whom the owner of this device allowed.
+  Future<CollectionFollow> keep(String id, String holder, String path, {String forCall = ''}) async {
     final f = _follows.putIfAbsent('$id|', () => CollectionFollow(id: id, holder: holder));
     f
       ..holder = holder
       ..keepFiles = true
+      ..keptFor = forCall
       ..keepPath = path;
     await _save();
     _changes.add(f);
@@ -493,6 +511,15 @@ class XprsCollectionFollows {
     _changes.add(f);
   }
 
+  /// Follow [key] privately, or like everything else (XPRS.md 16.2).
+  Future<void> setAlone(String key, bool alone) async {
+    final f = _follows[key];
+    if (f == null || f.alone == alone) return;
+    f.alone = alone;
+    await _save();
+    _changes.add(f);
+  }
+
   /// The person saw the news of [key].
   Future<void> clearNews(String key) async {
     final f = _follows[key];
@@ -509,7 +536,7 @@ class XprsCollectionFollows {
   List<String> Function() archivers = () => {
         ...?PreferencesService.instanceSync?.xprsArchivers
             .take(whereAsks - 1),
-        kXprsPrimaryCallsign,
+        xprsPrimaryCallsign,
       }.toList();
 
   /// The catalog kept of a torrent followed here is up to date: what its

@@ -157,7 +157,7 @@ class XprsCatchup {
   List<String> Function()? partnersOverride;
 
   /// The primary directory asked for its directory (6.4.2), for a test
-  /// (hub1, [kXprsPrimaryCallsign], otherwise).
+  /// (hub1, [xprsPrimaryCallsign], otherwise).
   @visibleForTesting
   List<String> Function()? primaryOverride;
 

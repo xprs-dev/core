@@ -88,8 +88,8 @@ class XprsTriplicate {
 
   /// Two archives compare this often, and one not reached is tried again
   /// after this long.
-  static const Duration compareEvery = Duration(hours: 24);
-  static const Duration tryAgain = Duration(minutes: 20);
+  static Duration compareEvery = const Duration(hours: 24);
+  static Duration tryAgain = const Duration(minutes: 20);
 
   /// A comparison looks this many weeks back; the first one with an archive
   /// as far as the longest.

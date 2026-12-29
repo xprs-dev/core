@@ -52,6 +52,7 @@ import '../xprs/xprs_sig.dart'
 import '../receive/packet_gateway.dart';
 import '../receive/core_state.dart';
 import '../receive/wapp_delivery.dart';
+import '../xprs/xprs_hosting.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_group_act.dart';
 import '../xprs/xprs_profiles.dart';
@@ -853,6 +854,7 @@ class RnsService {
     final had = XprsArchive.instance.followed;
     if (want.length == had.length && want.containsAll(had)) return;
     XprsArchive.instance.followed = want;
+    XprsHosting.instance.changed();
     XprsArchive.instance.retier(
       promoted: want.difference(had),
       demoted: had.difference(want),
@@ -11122,6 +11124,7 @@ class RnsService {
         : had.where((c) => c != g).toList();
     if (next.length != had.length) prefs.xprsFollowedGroups = next;
     XprsArchive.instance.followedGroups = next.toSet();
+    XprsHosting.instance.changed();
     // Somebody is looking at it now: what was said is asked for at once.
     if (on) XprsCatchup.instance.askNow(g);
     return true;

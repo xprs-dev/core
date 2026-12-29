@@ -135,7 +135,7 @@ class XprsLogin {
     await _load();
     final was = _now!.file?.boxes ?? const {};
     final to = was.isEmpty
-        ? {kXprsPrimaryCallsign: HEX.encode(xprsPrimaryPub())}
+        ? {xprsPrimaryCallsign: HEX.encode(xprsPrimaryPub())}
         : {for (final b in was.entries) b.key: b.value.key};
     final sealed = await TerminalPasswords.lock(d, password, logN: logN);
     return _write(d, sealed, to);

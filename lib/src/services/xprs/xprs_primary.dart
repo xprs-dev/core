@@ -22,12 +22,33 @@ const String kXprsPrimaryCallsign = 'X3N5K5';
 const String kXprsPrimaryHost = 'hub1.xprs.dev';
 
 Uint8List? _primaryPub;
+String _npub = kXprsPrimaryNpub, _call = kXprsPrimaryCallsign;
 
-/// hub1's 32-byte x-only key, decoded once.
+/// The canonical index this network goes by: hub1, unless the station was told
+/// another ([xprsSetPrimary]).
+String get xprsPrimaryNpub => _npub;
+String get xprsPrimaryCallsign => _call;
+
+/// A network of its own (a club with no way out, a test) has a canonical index
+/// of its own, named by its key like hub1 is. Called once, before the core
+/// starts. False, and nothing changed, when [npub] is no key.
+bool xprsSetPrimary(String npub) {
+  try {
+    final hex = NostrCrypto.decodeNpub(npub.trim());
+    final call = 'X3${NostrCrypto.deriveCallsign(hex, length: 4)}';
+    _primaryPub = Uint8List.fromList(HEX.decode(hex));
+    _npub = npub.trim();
+    _call = call;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// The canonical index's 32-byte x-only key, decoded once.
 Uint8List xprsPrimaryPub() => _primaryPub ??=
-    Uint8List.fromList(HEX.decode(NostrCrypto.decodeNpub(kXprsPrimaryNpub)));
+    Uint8List.fromList(HEX.decode(NostrCrypto.decodeNpub(_npub)));
 
-/// Whether [callsign] (any suffix) is hub1.
+/// Whether [callsign] (any suffix) is the canonical index.
 bool xprsIsPrimary(String callsign) =>
-    NostrCrypto.bareCallsign(callsign.trim().toUpperCase()) ==
-    kXprsPrimaryCallsign;
+    NostrCrypto.bareCallsign(callsign.trim().toUpperCase()) == _call;

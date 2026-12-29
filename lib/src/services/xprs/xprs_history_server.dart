@@ -30,6 +30,7 @@ import 'package:reticulum/reticulum.dart';
 import '../log_service.dart';
 import '../mesh/mesh_store.dart';
 import '../preferences_service.dart';
+import '../collections/xprs_keep_for.dart';
 import '../people/xprs_people.dart';
 import 'xprs_archive.dart';
 import 'xprs_conditions.dart';
@@ -37,6 +38,7 @@ import 'xprs_files.dart';
 import 'xprs_folder.dart' show xprsFileShaOf;
 import '../social/archiver_service.dart';
 import 'xprs_gossip.dart';
+import 'xprs_hosting.dart';
 import 'xprs_group_read.dart';
 import 'xprs_group_index.dart' show xprsIsOpenGroupName;
 import 'xprs_groups.dart';
@@ -572,8 +574,8 @@ class XprsHistoryServer {
       // still "serves its own publications to whoever asks" (12): a zero-
       // archiver configuration is private, not mute. What changes is the
       // SCOPE — see `_ownOnlyFor` below.
-      // (Followed rows are never served to a stranger: the follow list stays
-      // on the device, 16.2, and answering from it would publish it.)
+      // (What is followed here is served too, asked for by name: following is
+      // hosting, 12.9.2, except what is followed privately, 16.2.)
       // A question about a collection reads the collection, not the spool.
       if (!archive.ready &&
           !((p.has('file') || (p['only'] ?? '').startsWith('X6')) &&
@@ -704,6 +706,17 @@ class XprsHistoryServer {
     // only authorises and picks the lane.
     if (cmd == 'put') {
       if (!selfIsAsking) _recordAsk(from, now, bearer: bearer);
+      // A torrent to keep whole, for somebody the owner of this device allowed:
+      // the device fetches it itself (XprsKeepFor). An agreement between two
+      // people about one device, so who may use the archive is another question.
+      if (XprsKeepFor.isAbout(p)) {
+        final ok = p.has('sig') &&
+            xprsVerify(p, archive.keyResolver?.call(from)) == XprsSigState.verified;
+        unawaited(XprsKeepFor.instance
+            .asked(p, from: from, verified: ok, cmdId: cmdId)
+            .then((r) => _airControl(selfBase, from, cmdId, r.code, m: r.m, size: r.size)));
+        return;
+      }
       // Not let in by the owner (XprsArchiverAccess): nothing of theirs is
       // kept here, files included. Said out loud, so their phone takes the
       // file elsewhere instead of waiting.
@@ -1361,6 +1374,29 @@ class XprsHistoryServer {
               ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
       }
     }
+    // What this device follows it hosts (12.9.2): asked for by name, the
+    // public words of somebody followed here are served to anybody, though
+    // this station is no archive for others. Never their mail, and nothing
+    // of whom its owner follows privately.
+    if (ownOnly && onlyBase.isNotEmpty && XprsHosting.instance.hosts(onlyBase)) {
+      final have = {for (final r in raw) r['id']};
+      raw
+        ..addAll([
+          for (final r in archive.query(
+              sinceMs: sinceMs,
+              untilMs: untilMs,
+              from: onlyBase,
+              types: kinds,
+              to: const [''],
+              limit: size + 1))
+            if (have.add(r['id'])) r
+        ])
+        ..sort((a, b) =>
+            ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
+    }
+    if (!_isOwn(from, selfBase)) {
+      raw.removeWhere((r) => XprsHosting.instance.hides('${r['from'] ?? ''}'));
+    }
     // The other holder of the same people (12.9.9): somebody who named both
     // this station and the asker as their archives is served to the asker,
     // their words and their mail, public archiver or not. Their own signed
@@ -1853,6 +1889,13 @@ class XprsHistoryServer {
     return [?key, ?address];
   }
 
+  /// A torrent this device was asked to keep is here whole: the last word on
+  /// that ask (11.2).
+  void keptWhole(String keyHex, String selfBase) {
+    final o = XprsKeepFor.instance.whole(keyHex);
+    if (o != null) _airControl(selfBase, o.$1, o.$2, 200);
+  }
+
   /// Put one wire of the answer on air.
   ///
   /// EVERY bearer, not Bluetooth. This called Ble5Bus directly, which made
@@ -2270,6 +2313,8 @@ class XprsHistoryServer {
       // Whose directory lists a torrent's name, or who heard it, does not
       // hold its files: named only when nobody declared that they do.
       if (!torrent || declared.isEmpty) ...[
+        // Then the devices that follow it and host it (12.9.2).
+        ...XprsHosting.instance.hostsOf(a, max: max + 2),
         ...XprsGossip.instance.keepersOf(a, max: max + 2),
         ...XprsGossip.instance.tryCandidates(a, selfBase: self, max: max + 2),
       ],
