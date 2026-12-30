@@ -20,6 +20,7 @@ import '../../collections/torrent_desk_io.dart';
 import '../../collections/torrent_downloads_io.dart';
 import '../../collections/torrent_picture.dart';
 import '../../collections/torrent_search_io.dart';
+import '../../collections/torrent_twin_io.dart';
 import '../../reticulum/rns_service.dart';
 import 'torrent_station_io.dart';
 import 'torrent_talk.dart';
@@ -72,6 +73,19 @@ class XprsTorrents {
   Future<bool> _find(TorrentWords w) {
     _to.busy('Looking for ${w.x6}');
     return desk.look(w.x6, key: w.key, until: now.whenEnough);
+  }
+
+  /// The program with the window, which may have the torrent: then it is asked.
+  final TorrentTwin _twin = TorrentTwin.instance;
+
+  /// The place in a torrent of the window that was asked for.
+  Future<String> _placeThere(TorrentWords w) async {
+    if (w.path.isNotEmpty) return w.path;
+    final r = await _twin.ask({
+      'op': 'look',
+      'ref': TorrentTwin.refOf(w.x6, key: w.key, names: w.names, version: w.version),
+    }, desk: desk);
+    return '${r['path'] ?? ''}';
   }
 
   void _notFresh() => _to.say('Nobody who has it answered just now, so this is '
@@ -143,13 +157,20 @@ class XprsTorrents {
   }
 
   Future<int> _files(TorrentWords w) async {
-    if (!await _find(w)) _notFresh();
-    final at = await _place(w);
-    final l = await _shelf.answerTo((q) => _shelf.browse(q, w.x6, at));
-    final name = _shelf.nameOf(w.x6);
+    final there = _twin.theirs(w.x6);
+    if (!there && !await _find(w)) _notFresh();
+    final at = there ? await _placeThere(w) : await _place(w);
+    final l = there
+        ? await _twin.ask({'op': 'level', 'id': w.x6, 'path': at}, desk: desk)
+        : await _shelf.answerTo((q) => _shelf.browse(q, w.x6, at));
+    final name = there ? _twin.nameOf(w.x6) : _shelf.nameOf(w.x6);
     _to.say('$name  (${w.x6}${at.isEmpty ? '' : '/$at'})');
-    final key = _shelf.publicKeyOf(w.x6);
+    final key = there ? null : _shelf.publicKeyOf(w.x6);
     if (key != null) _to.say(torrentAddressOf(key));
+    if (there) {
+      final r = await _twin.ask({'op': 'reference', 'id': w.x6, 'path': ''}, desk: desk);
+      if (r['address'] case final a?) _to.say('$a');
+    }
     for (final f in (l['folders'] as List? ?? const [])) {
       if (f is! Map) continue;
       _to.say('${keeperSize(f['bytes'] ?? f['size']).padLeft(9)}  ${f['name']}/'
@@ -164,18 +185,22 @@ class XprsTorrents {
   // ── Fetching ─────────────────────────────────────────────────────────────
 
   Future<int> _get(TorrentWords w, String folder) async {
-    final fresh = await _find(w);
-    final at = await _place(w);
+    final there = _twin.theirs(w.x6);
+    final fresh = there || await _find(w);
+    final at = there ? await _placeThere(w) : await _place(w);
     // Said to the archives with the first bytes that come.
-    if (w.keep) station.share(w.x6, true);
+    if (w.keep && !there) station.share(w.x6, true);
     final d = TorrentDownloads.instance;
     // What was broken off here before goes on; what is whole stays.
-    final n = await desk.fetch(w.x6, at, to: folder);
-    final files = desk.filesOf(w.x6, at);
+    final n = there
+        ? await _twin.ask({'op': 'fetch', 'id': w.x6, 'path': at, 'to': folder}, desk: desk)
+        : await desk.fetch(w.x6, at, to: folder);
+    if (there) _to.say('The XPRS window has this torrent and loads it.');
+    final files = there ? _twin.filesOf(w.x6, at) : desk.filesOf(w.x6, at);
     final all = files.fold(0, (n, f) => n + f.size);
     final here = (n['here'] as num?)?.toInt() ?? 0;
     final lies = {for (final f in files) f.under};
-    _to.say('${_shelf.nameOf(w.x6)}: ${n['files'] == 0 ? 'all here already' : '${n['files']} file${n['files'] == 1 ? '' : 's'}'}'
+    _to.say('${there ? _twin.nameOf(w.x6) : _shelf.nameOf(w.x6)}: ${n['files'] == 0 ? 'all here already' : '${n['files']} file${n['files'] == 1 ? '' : 's'}'}'
         '${here > 0 && n['files'] != 0 ? ', $here here already' : ''}'
         '${lies.isEmpty ? '' : ', in ${lies.join(' and ')}'}');
     if (!fresh) _notFresh();
@@ -185,14 +210,13 @@ class XprsTorrents {
           'Nothing was put anywhere else');
     }
     final told = <String>{for (final f in files) if (f.over) f.shaHex};
+    // One that the window has taken over meanwhile moves there.
+    TorrentDownload moving(TorrentDownload f) => there || f.over ? f : _twin.load(f.shaHex) ?? f;
+    bool rests(TorrentDownload f) => f.over || moving(f).state == TorrentState.paused;
     void look() {
-      final have = files.fold(0, (n, f) => n + f.have);
-      final speed = files.fold(0, (n, f) => n + f.speed);
-      final open = {
-        for (final f in files)
-          for (final s in f.sources)
-            if (s.connected) s.identity.hexHash: s.direct
-      };
+      final have = files.fold(0, (n, f) => n + moving(f).have);
+      final speed = files.fold(0, (n, f) => n + moving(f).speed);
+      final open = {for (final f in files) ...moving(f).givers};
       final from = open.length;
       final direct = open.values.where((d) => d).length;
       for (final f in files) {
@@ -205,21 +229,32 @@ class XprsTorrents {
     }
 
     look();
-    final sub = d.changes.listen((_) {
+    void moved(TorrentDownload _) {
       look();
-      if (files.every((f) => f.over || f.state == TorrentState.paused)) _poke();
-    });
+      if (files.every(rests)) _poke();
+    }
+
+    final subs = [_twin.changes.listen(moved), if (!there) d.changes.listen(moved)];
     try {
       // Paused from somewhere else: this command waits for it no more.
       while (!now.isEnough && !now.isLeft &&
-          !files.every((f) => f.over || f.state == TorrentState.paused)) {
-        await Future.any([_woken.future, now.whenEnough, now.whenLeft]);
+          !files.every(rests)) {
+        await Future.any([_woken.future, now.whenEnough, now.whenLeft, if (there) _twin.whenGone]);
+        if (there && !_twin.linked) {
+          throw StateError('the XPRS window that loads this was closed. The same command '
+              'loads it here');
+        }
       }
     } finally {
-      await sub.cancel();
+      for (final s in subs) {
+        await s.cancel();
+      }
     }
     if (now.isLeft) return 0; // the downloads go on by themselves
-    final gone = [for (final f in files) if (d.byHash(f.shaHex) == null) f];
+    final gone = [
+      for (final f in files)
+        if ((there ? _twin.load(f.shaHex) : d.byHash(f.shaHex)) == null) f
+    ];
     for (final f in gone) {
       _to.say('${f.path} is not in the torrent any more.');
       files.remove(f);
@@ -231,15 +266,16 @@ class XprsTorrents {
     }
     if (bad.isEmpty && !files.every((f) => f.state == TorrentState.done)) {
       for (final f in files) {
-        d.pause(f.shaHex);
+        // In the window too, when it loads this one.
+        if (_twin.route({'op': 'download_pause', 'sha': f.shaHex}, desk) == null) d.pause(f.shaHex);
       }
-      if (w.keep) station.share(w.x6, false);
+      if (w.keep && !there) station.share(w.x6, false);
       _to.say('Stopped. The same command goes on from here.');
       return 130;
     }
     if (bad.isNotEmpty) return 1;
     _sources(files);
-    if (w.keep && !now.isEnough) {
+    if (w.keep && !there && !now.isEnough) {
       _to.say('All here. Shared on until Ctrl+C, also when this terminal is closed.');
       await Future.any([now.whenEnough, now.whenLeft]);
       if (now.isEnough) station.share(w.x6, false);

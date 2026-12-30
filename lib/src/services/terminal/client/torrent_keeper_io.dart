@@ -17,6 +17,7 @@ import 'dart:io';
 import '../../collections/collection_shelf_io.dart';
 import '../../collections/torrent_desk_io.dart';
 import '../../collections/torrent_downloads_io.dart';
+import '../../collections/torrent_twin_io.dart';
 import '../../log_service.dart';
 import '../../wapps/text/text_wapp.dart';
 import '../wapp_shell.dart';
@@ -48,6 +49,37 @@ class XprsTorrentKeeper {
   static String socketOf(String home) => '$home/keeper.sock';
   static String lockOf(String home) => '$home/keeper.lock';
   static String logOf(String home) => '$home/keeper.log';
+
+  /// Held by the program with the window while it is open.
+  static String windowOf(String home) => '$home/window.lock';
+
+  /// Is it open? It comes to every keeper that runs, so one waits for it.
+  static Future<bool> windowOpen(String home) async {
+    final f = File(windowOf(home));
+    if (!await f.exists()) return false;
+    final r = await f.open(mode: FileMode.append);
+    try {
+      await r.lock(FileLock.exclusive);
+      return false;
+    } on FileSystemException {
+      return true;
+    } finally {
+      await r.close();
+    }
+  }
+
+  /// How many torrents the keeper of [home] had when it ended, so whether there
+  /// is anything to start one for; 1 for one that was killed.
+  static Future<int> hadIn(String home) async {
+    try {
+      final says = (await File(lockOf(home)).readAsString()).trim().split(' ');
+      return says.contains('ends') ? int.tryParse(says.last) ?? 0 : says.length > 1 ? 1 : 0;
+    } on FileSystemException {
+      return 0;
+    }
+  }
+
+  final TorrentTwin _twin = TorrentTwin.instance;
 
   late final XprsTorrentStation station = XprsTorrentStation(home);
   late final Future<void> _opened;
@@ -90,6 +122,8 @@ class XprsTorrentKeeper {
       return 1;
     }
     final log = await _logTo(logOf(home));
+    _twin.attach();
+    if (await windowOpen(home)) _twin.expect();
     _opened = station.open();
     station.wanted = () => !_over.isCompleted && this.work.goesOn;
     door.listen(_came);
@@ -103,6 +137,9 @@ class XprsTorrentKeeper {
     ];
     final work = <StreamSubscription<Object?>>[];
     unawaited(_opened.then((_) {
+      _twin
+        ..deskFor = ((cwd, home, show) => station.deskFor(cwd, home, show: show))
+        ..opened();
       work
         ..add(TorrentDownloads.instance.changes
             .where((d) => d.over || d.state == TorrentState.paused)
@@ -119,7 +156,10 @@ class XprsTorrentKeeper {
     tell('ready');
     await _over.future;
     // From here a new one may be started: it waits until this one is gone.
-    await note('ends');
+    await note('ends ${{
+      for (final r in XprsCollectionShelf.instance.list()) if (r.role != 'looked') r.id,
+      for (final d in TorrentDownloads.instance.all) if (!d.hosted) d.x6,
+    }.length}');
     await door.close();
     try {
       await File(at).delete();
@@ -234,6 +274,10 @@ class XprsTorrentKeeper {
   }
 
   void _gone(_Command c) {
+    if (c.window) {
+      station.inWindow = _twin.count;
+      _twin.gone();
+    }
     c.now?.left();
     if (!c._gone.isCompleted) c._gone.complete();
     if (!_commands.remove(c)) return;
@@ -242,6 +286,7 @@ class XprsTorrentKeeper {
   }
 
   Future<void> _asked(_Command c, Map<String, Object?> m) async {
+    if (c.window) return _twin.said(m);
     if (m['hello'] != null) {
       return c.send({
         'hello': kKeeperTalk,
@@ -257,6 +302,11 @@ class XprsTorrentKeeper {
         await _work(c, () => _shell(c, m));
       case 'enough':
         c.now?.enough();
+      case 'window':
+        if (_twin.linked) return c.send({'exit': 1});
+        c.window = true;
+        c.send({'window': true});
+        _twin.link(c.send);
       case 'leave':
         _end('a newer version takes over');
       case 'stop':
@@ -332,10 +382,15 @@ class XprsTorrentKeeper {
     unawaited(c.gone.then((_) => leave()));
     try {
       final line = '${m['line'] ?? ''}'.trim();
+      final more = !_twin.linked && station.inWindow > 0
+          ? 'Torrents of the XPRS window (${station.inWindow}) are listed here while it is open.'
+          : '';
       if (line.isNotEmpty) {
         await Future.any([sh.once(line), over.future]);
+        if (more.isNotEmpty && const {'ls', 'list'}.contains(line)) c.err(more);
         return sh.failed ? 1 : 0;
       }
+      if (more.isNotEmpty) c.say(more);
       await sh.start();
       await over.future;
       return 0;
@@ -365,6 +420,9 @@ class _Command implements TorrentScreen {
   _Command(this._s);
   final Socket _s;
   bool log = false;
+
+  /// It is the program with the window, not a terminal.
+  bool window = false;
   bool _ended = false;
   TorrentRun? now;
   WappShell? shell;

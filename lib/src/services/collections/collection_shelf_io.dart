@@ -391,6 +391,9 @@ class XprsCollectionShelf {
           };
         }
       }
+      for (final e in (st.get('anyway') as Map? ?? const {}).entries) {
+        _hereAnyway['${e.key}'] = {for (final h in e.value as List) '$h'};
+      }
       final subs = await st.getOrImport('submissions', '${this.dir}/submissions.json');
       for (final e in (subs is Map ? subs : const {}).entries) {
         _submissions['${e.key}'] = [
@@ -600,6 +603,7 @@ class XprsCollectionShelf {
     _own.clear();
     _seen.clear();
     _results.clear();
+    _hereAnyway.clear();
     _started = false;
   }
 
@@ -1932,6 +1936,28 @@ class XprsCollectionShelf {
           if (_hasAnyway(h, x6)) h,
       };
 
+  /// Kept: nothing looks for them again after a restart.
+  void _foundAnyway() {
+    CollectionState.at(dir).put('anyway', {for (final e in _hereAnyway.entries) e.key: e.value.toList()});
+    _listChanged();
+  }
+
+  /// How many files of torrent [x6] are here with another one, and are in no
+  /// download of [x6].
+  int hereAnyway(String x6) {
+    final known = _hereAnyway[x6];
+    if (known == null || known.isEmpty) return 0;
+    final own = <String>{}, done = <String>{};
+    for (final d in downloads.all) {
+      if (d.x6 == x6 || d.also.any((a) => a.x6 == x6)) {
+        own.add(d.shaHex);
+      } else if (d.state == TorrentState.done) {
+        done.add(d.shaHex);
+      }
+    }
+    return known.where((h) => !own.contains(h) && (done.contains(h) || _byRef(h) != null)).length;
+  }
+
   bool _hasAnyway(String shaHex, String x6) {
     final d = downloads.byHash(shaHex);
     return (d != null && d.x6 != x6 && d.state == TorrentState.done) || _byRef(shaHex) != null;
@@ -1976,6 +2002,7 @@ class XprsCollectionShelf {
   Future<({int files, int bytes, int here})> _downloadUnder(
       String id, String prefix, PieceOrder order, {bool hosted = false}) async {
     var files = 0, bytes = 0, here = 0, after = '';
+    var found = false;
     while (files < downloadMax) {
       final page = await CollectionBookPool.instance
           .use(_localPath(id), (b) => b.filesUnder(prefix, after: after));
@@ -1984,13 +2011,14 @@ class XprsCollectionShelf {
       for (final e in page) {
         final had = downloads.byHash(e.shaHex);
         if (had?.x6 == id && had?.state == TorrentState.done) {
+          if (!hosted) downloads.askedFor(had!);
           await _calledAs(id, e);
           here++;
           continue;
         }
         if (_hasAnyway(e.shaHex, id)) {
           await _calledAs(id, e);
-          (_hereAnyway[id] ??= {}).add(e.shaHex);
+          if ((_hereAnyway[id] ??= {}).add(e.shaHex)) found = true;
           here++;
           continue;
         }
@@ -1999,6 +2027,7 @@ class XprsCollectionShelf {
         bytes += d.size;
       }
     }
+    if (found) _foundAnyway();
     return (files: files, bytes: bytes, here: here);
   }
 
@@ -2135,6 +2164,7 @@ class XprsCollectionShelf {
       };
       if (had.isNotEmpty) {
         _hereAnyway[f.id] = had;
+        _foundAnyway();
         _onHolding(f.id);
       }
       if (pick.isNotEmpty) {

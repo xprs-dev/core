@@ -134,6 +134,16 @@ class TorrentDownload {
   List<SwarmSourceStatus> sources = const [];
   final Map<String, String> callOf = {}; // identity -> callsign
 
+  /// Who gives it, when another program of this person loads it and says so
+  /// (torrent_twin_io.dart); else [sources] has them.
+  List<({String who, bool direct})>? told;
+
+  /// Whoever gives bytes of it now, each once.
+  Map<String, bool> get givers => {
+        for (final s in sources) if (s.connected) s.identity.hexHash: s.direct,
+        for (final t in told ?? const <({String who, bool direct})>[]) t.who: t.direct,
+      };
+
   String get key => shaHex;
   bool get over => state == TorrentState.done || state == TorrentState.failed;
 
@@ -342,6 +352,30 @@ class TorrentDownloads implements AsyncRangedFileSource {
   /// device is a holder now (the shelf announces it).
   void Function(String x6)? onHolding;
 
+  // ── In turns with another program of this person (torrent_twin_io.dart) ──
+
+  /// Waited for before a file is looked for or loaded.
+  Future<void> Function(String sha)? before;
+
+  /// Does the other program have this file on its way? Then it waits here.
+  bool Function(String sha)? othersFirst;
+
+  /// Where a file lies that the other one has whole.
+  String? Function(String sha)? wholeThere;
+
+  /// What waited goes on when it can.
+  void goOn() => _next();
+
+  /// Stops loading [sha] here, without a word in the list: the other one has it
+  /// now. Done when nothing of it is written any more.
+  Future<void> letGo(String sha) async {
+    final d = byHash(sha), run = _runs[sha];
+    if (d == null || run == null) return;
+    if (!d.over && d.state != TorrentState.paused) d.state = TorrentState.waiting;
+    run.stop();
+    await _ended[sha]?.future;
+  }
+
   /// Who else may have it besides those the archives name: the holders the
   /// torrent's follow knows.
   List<String> Function(String x6)? knownHolders;
@@ -546,6 +580,15 @@ class TorrentDownloads implements AsyncRangedFileSource {
     return d;
   }
 
+  /// [d] was taken for others and somebody here wants it now: it does not go
+  /// with the follow any more.
+  void askedFor(TorrentDownload d) {
+    if (!d.hosted) return;
+    d.hosted = false;
+    _say(d);
+    _save();
+  }
+
   /// The folder of [file] below [root]. A [rootChosen] that is missing is a
   /// disk that is away: nothing goes to the disk under it.
   Future<void> _folderFor(String file, String root) async {
@@ -625,7 +668,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
         ..file = other.file;
       _saveNow();
       // Two torrents of one name have it at one place.
-      if (deleteFile) await _delete(gone.toSet().difference({d.file, for (final a in d.also) a.file}));
+      if (deleteFile) await _deleteFrom(d, gone.toSet().difference({d.file, for (final a in d.also) a.file}));
       _say(d);
       return;
     }
@@ -635,6 +678,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
     _saveNow();
     await _ended[d.shaHex]?.future;
     await _erase(d, whole: deleteFile);
+    if (deleteFile) await _leaveEmpty(d.file, d.under);
     _say(d);
     if (others.isEmpty) return;
     // It was on its way for another torrent too.
@@ -656,7 +700,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
       }
       final gone = {for (final a in d.also) if (a.x6 == x6) a.file};
       d.also = [for (final a in d.also) if (a.x6 != x6) a];
-      if (deleteFile) await _delete(gone.difference({d.file, for (final a in d.also) a.file}));
+      if (deleteFile) await _deleteFrom(d, gone.difference({d.file, for (final a in d.also) a.file}));
       _say(d);
     }
     _saveNow();
@@ -671,6 +715,15 @@ class TorrentDownloads implements AsyncRangedFileSource {
         if (whole)
           for (final a in d.also) a.file
       ]);
+
+  /// The files [gone] of another torrent [d] is in, and the folders they leave
+  /// empty.
+  Future<void> _deleteFrom(TorrentDownload d, Set<String> gone) async {
+    await _delete(gone);
+    for (final p in gone) {
+      if (p.startsWith('${d.under}/')) await _leaveEmpty(p, d.under);
+    }
+  }
 
   static Future<void> _delete(Iterable<String> paths) async {
     for (final p in paths) {
@@ -891,6 +944,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
     // One that somebody waits for does not wait for the others.
     if (over != null &&
         over.state == TorrentState.waiting &&
+        !(othersFirst?.call(over.shaHex) ?? false) &&
         !_runs.containsKey(over.shaHex)) {
       _begin(over);
     }
@@ -902,6 +956,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
       if (d.state != TorrentState.waiting || _runs.containsKey(d.shaHex)) {
         continue;
       }
+      if (othersFirst?.call(d.shaHex) ?? false) continue;
       _begin(d);
     }
     final want = _runs.isNotEmpty;
@@ -940,6 +995,10 @@ class TorrentDownloads implements AsyncRangedFileSource {
   static String _tag(TorrentDownload d) => d.shaHex.substring(0, 8);
 
   Future<void> _fetch(TorrentDownload d, _Run run) async {
+    if (before case final f?) {
+      await run.or(f(d.shaHex));
+      if (run.stopped || (othersFirst?.call(d.shaHex) ?? false)) return;
+    }
     await CoreHost.requestHub(
         'torrent:${_tag(d)}', const Duration(minutes: 30));
     if (await _there(d, run)) return;
@@ -989,7 +1048,13 @@ class TorrentDownloads implements AsyncRangedFileSource {
   /// a disk was plugged in again)? Then nothing is fetched. A different file
   /// that has the name keeps it.
   Future<bool> _there(TorrentDownload d, _Run run) async {
-    if (await FileSystemEntity.type(d.file) == FileSystemEntityType.notFound) return false;
+    if (await FileSystemEntity.type(d.file) == FileSystemEntityType.notFound) {
+      // The other program of this person has it, in a folder of its own.
+      final other = wholeThere?.call(d.shaHex);
+      if (other == null || other == d.file || !await _same(other, d) || run.stopped) return false;
+      await _folderFor(d.file, d.under);
+      await _link(other, d.file);
+    }
     d.state = TorrentState.checking;
     _say(d);
     if (await _same(d.file, d)) {

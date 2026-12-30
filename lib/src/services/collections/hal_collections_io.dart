@@ -14,12 +14,22 @@ import 'collection_follow_io.dart';
 import 'collection_ref.dart';
 import 'collection_shelf_io.dart';
 import 'torrent_desk_io.dart';
+import 'torrent_twin_io.dart';
 import 'xprs_keep_for.dart';
 
 /// What a request asks: [value] to write back (a list, a map, an answer), or
 /// only [code] (0 queued, -1 malformed, -3 not ready). [desk]: the person is at
 /// a terminal, and may ask what only such a one does.
-({int code, Object? value}) halCollectionsRequest(Map<String, dynamic> req, {TorrentDesk? desk}) {
+///
+/// While the other program of this person runs (TorrentTwin), what is about a
+/// torrent of that one goes there. [local]: it came from there, so it is about
+/// one here; [show] then shows a file to whoever asked.
+({int code, Object? value}) halCollectionsRequest(Map<String, dynamic> req,
+    {TorrentDesk? desk, TorrentShow? show, bool local = false}) {
+  if (!local) {
+    final r = TorrentTwin.instance.route(req, desk);
+    if (r != null) return r;
+  }
   final shelf = XprsCollectionShelf.instance;
   final follows = XprsCollectionFollows.instance;
   String s(String k) => (req[k] ?? '').toString();
@@ -91,12 +101,17 @@ import 'xprs_keep_for.dart';
     case 'stats':
       return (code: 0, value: shelf.stats());
     case 'open':
-      shelf.open(tag, s('id'), s('path'), generation: int.tryParse(s('generation')) ?? 0);
+      shelf.open(tag, s('id'), s('path'),
+          generation: int.tryParse(s('generation')) ?? 0,
+          to: show == null ? null : (file) async => (await show(file)).isEmpty);
       return queued;
     // A video or a song, played while the rest of it comes.
     case 'play':
       if (s('id').isEmpty || s('path').isEmpty) break;
-      shelf.play(tag, s('id'), s('path'));
+      shelf.play(tag, s('id'), s('path'),
+          to: show == null
+              ? null
+              : (url, {required name, required type}) async => (await show('$url', type: type)).isEmpty);
       return queued;
     // A file of a followed torrent, a folder of it ('path') or all of it
     // (no path), fetched from whoever has it; `order`: any | sequential,

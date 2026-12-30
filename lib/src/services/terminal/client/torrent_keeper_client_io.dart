@@ -204,6 +204,31 @@ class XprsTorrentCommand {
     return await _lines.moveNext() ? _lines.current : null;
   }
 
+  // ── The program with the window ──────────────────────────────────────────
+
+  /// Joins the keeper for the program with the window: what it says goes to
+  /// [said], from the first word on. [start]: one is started when none runs.
+  /// Null: there is none.
+  Future<({void Function(Map<String, Object?> m) send, Future<void> gone})?> window(
+      void Function(Map<String, Object?> m) said, {bool start = false}) async {
+    if (!_mayKeep) return null;
+    var may = start;
+    for (var i = 0; i < 3; i++) {
+      var k = await _dial() ?? (may ? await _start() : null);
+      if (k == null) return null;
+      may = true; // one ran: an older one that leaves is replaced
+      k = await _agrees(k);
+      if (k == null) continue;
+      k.hears = said;
+      if ((await k.of({'do': 'window'}))['window'] != true) {
+        await k.close();
+        return null;
+      }
+      return (send: k.send, gone: k.gone);
+    }
+    return null;
+  }
+
   // ── The keeper, found or started ─────────────────────────────────────────
 
   Future<int> _with(Future<int> Function(_Keeper) go, Future<int> Function() alone,
@@ -407,7 +432,16 @@ class _Keeper {
     return 1;
   }
 
+  /// The program with the window hears everything itself, once it is let in.
+  void Function(Map<String, Object?> m)? hears;
+  bool _joined = false;
+
   void _said(Map<String, Object?> m) {
+    if (_joined) return hears!(m);
+    if (m['window'] == true) {
+      _joined = true;
+      return _answer!.complete(m);
+    }
     if (m['hello'] != null) {
       final h = _hello;
       if (h != null && !h.isCompleted) h.complete(m);

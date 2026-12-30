@@ -598,6 +598,11 @@ class PreferencesService {
   List<String> get torrentsOn => _prefs.getStringList('torrents.on') ?? const [];
   set torrentsOn(List<String> v) => _prefs.setStringList('torrents.on', v);
 
+  /// How many torrents the program with a window had when it was last beside
+  /// the `xprs` command: they are listed there only while it is open.
+  int get torrentsInWindow => _prefs.getInt('torrents.window') ?? 0;
+  set torrentsInWindow(int v) => _prefs.setInt('torrents.window', v);
+
   /// Megabytes this device gives to files of the torrents it follows, for
   /// others to download (XprsCollectionShelf._hostNow). A phone gives little.
   int get torrentHostMb =>

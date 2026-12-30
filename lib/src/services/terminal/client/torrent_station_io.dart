@@ -231,6 +231,10 @@ class XprsTorrentStation {
       show: show,
       online: online);
 
+  /// How many torrents the program with the window had when it closed.
+  int get inWindow => _prefs.torrentsInWindow;
+  set inWindow(int n) => _prefs.torrentsInWindow = n;
+
   List<String> _inOrder(List<String> here) {
     final had = _prefs.torrentsOrder;
     final now = [

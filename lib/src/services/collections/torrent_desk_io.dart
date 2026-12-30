@@ -20,6 +20,7 @@ import 'collection_shelf_io.dart';
 import 'torrent_downloads_io.dart';
 import 'torrent_play_io.dart' show playTypeOf;
 import 'torrent_search_io.dart' show TorrentFound;
+import 'torrent_twin_io.dart';
 
 /// Shows [what], a file or an address on this computer, with a program of the
 /// person at the terminal; [type] when it is to be played (`video/mp4`). Answers
@@ -35,6 +36,7 @@ class TorrentDesk {
     required this.place,
     this.inOrder,
     this.show,
+    this.allHere = false,
     Future<bool> Function()? online,
   }) : online = online ?? (() async => RnsService.instance.isUp);
 
@@ -53,6 +55,10 @@ class TorrentDesk {
   /// Puts the torrents that are here in the order they came, the newest last;
   /// null: as the shelf has them.
   final List<String> Function(List<String> here)? inOrder;
+
+  /// Does what was taken for others count as here too? The program with the
+  /// window takes the files of what it follows without being asked.
+  final bool allHere;
 
   /// Null: there is nobody at a screen.
   final TorrentShow? show;
@@ -86,40 +92,56 @@ class TorrentDesk {
     return [for (final id in order) ?by[id]];
   }
 
+  /// Ours, and those of the other program of this person while it runs.
   List<Map<String, Object?>> _rows() {
+    final twin = TorrentTwin.instance;
+    final on = shared();
+    return [
+      ..._rowsOf([
+        for (final r in _shelf.list())
+          if (!twin.theirs(r.id)) {...r.toJson(), if (r.path == null) 'nolist': true}
+      ], _loads.all, (r) => on.contains(r['id'])),
+      // The program with the window gives what it has while it runs.
+      ..._rowsOf(twin.rows, twin.loads, (r) => r['role'] == 'own' || r['role'] == 'kept', all: true),
+    ];
+  }
+
+  static List<Map<String, Object?>> _rowsOf(Iterable<Map<String, Object?>> list,
+      Iterable<TorrentDownload> loads, bool Function(Map<String, Object?> row) on,
+      {bool all = false}) {
     final sums = <String, TorrentSum>{};
-    for (final d in _loads.all) {
-      if (d.hosted) continue;
+    for (final d in loads) {
+      if (d.hosted && !all) continue;
       (sums[d.x6] ??= TorrentSum()).add(d);
       for (final a in d.also) {
         (sums[a.x6] ??= TorrentSum()).add(d);
       }
     }
-    final on = shared();
     return [
-      for (final r in _shelf.list())
-        if (r.id.isNotEmpty && (r.role != 'looked' || sums.containsKey(r.id)))
+      for (final r in list)
+        if (r['id'] != '' && (r['role'] != 'looked' || sums.containsKey(r['id'])))
           {
-            'id': r.id,
-            'name': r.name.isEmpty ? r.id : r.name,
-            'role': r.role,
-            'bytes': r.bytes ?? 0,
-            'files': r.files,
-            'mode': r.mode,
-            if (r.check != null) 'check': r.check,
-            if (r.private) 'private': true,
-            if (r.keptFor.isNotEmpty) 'for': r.keptFor,
+            'id': r['id'],
+            'name': r['name'] == '' ? r['id'] : r['name'],
+            'role': r['role'],
+            'bytes': r['bytes'] ?? 0,
+            'files': r['files'],
+            'mode': r['mode'],
+            'check': ?r['check'],
+            if (r['private'] == true) 'private': true,
+            'for': ?r['keptFor'],
             // One that is shared with us is given to nobody from here.
-            if (on.contains(r.id) && (!r.private || r.role == 'own')) 'shared': true,
-            if (r.path == null) 'list': false,
-            if (r.job != null) ...{
+            if ((r['private'] != true || r['role'] == 'own') && on(r)) 'shared': true,
+            if (r['nolist'] == true) 'list': false,
+            if (r['job'] case final Map job) ...{
               'state': 'reading',
-              'done': r.job!['done'] ?? 0,
-              'of': r.job!['files'] ?? 0,
-            } else if (r.role == 'own')
+              'done': job['done'] ?? 0,
+              'of': job['files'] ?? 0,
+            } else if (r['role'] == 'own')
               'state': 'own'
             else
-              ...(sums[r.id] ?? TorrentSum()).view(r.files),
+              ...((sums[r['id']] ?? TorrentSum())..more((r['anyway'] as num?)?.toInt() ?? 0))
+                  .view((r['files'] as num?)?.toInt() ?? 0),
           },
     ];
   }
@@ -129,7 +151,7 @@ class TorrentDesk {
     final p = prefix.isEmpty ? '' : '$prefix/';
     final here = <String, int>{};
     for (final (:d, path: at) in _loads.placesOf(x6)) {
-      if (d.hosted || d.have == 0 || !at.startsWith(p)) continue;
+      if ((d.hosted && !allHere) || d.have == 0 || !at.startsWith(p)) continue;
       final cut = at.indexOf('/', p.length);
       if (cut < 0) continue;
       final f = at.substring(p.length, cut);
@@ -319,8 +341,13 @@ class TorrentDesk {
   /// The downloads of [path] of torrent [x6] that somebody asked for.
   List<TorrentDownload> filesOf(String x6, String path) => {
         for (final (:d, path: at) in _loads.placesOf(x6))
-          if (!d.hosted && (path.isEmpty || at == path || at.startsWith('$path/'))) d
+          if ((allHere || !d.hosted) && (path.isEmpty || at == path || at.startsWith('$path/'))) d
       }.toList();
+
+  /// Would [hold] do anything with [f]?
+  static bool movedBy(TorrentDownload f, {required bool on}) => on
+      ? !f.over && f.state != TorrentState.paused
+      : const {TorrentState.finding, TorrentState.paused, TorrentState.failed}.contains(f.state);
 
   /// Stops [path] of torrent [x6], or lets it go on. How many files that were.
   int hold(String x6, String path, {required bool on}) {
@@ -332,10 +359,7 @@ class TorrentDesk {
         n++;
         continue;
       }
-      if (on ? f.over || f.state == TorrentState.paused
-             : f.state != TorrentState.paused && f.state != TorrentState.failed) {
-        continue;
-      }
+      if (!movedBy(f, on: on)) continue;
       on ? _loads.pause(f.shaHex) : _loads.resume(f.shaHex);
       n++;
     }
@@ -478,7 +502,7 @@ class TorrentSum {
     size += d.size;
     have += d.have;
     speed += d.speed;
-    from.addAll([for (final s in d.sources) if (s.connected) s.identity.hexHash]);
+    from.addAll(d.givers.keys);
     switch (d.state) {
       case TorrentState.done:
         done++;
@@ -494,6 +518,12 @@ class TorrentSum {
       case TorrentState.waiting || TorrentState.finding:
         break;
     }
+  }
+
+  /// [n] files that are here with another torrent.
+  void more(int n) {
+    files += n;
+    done += n;
   }
 
   Map<String, Object?> view(int all) => {

@@ -18,6 +18,9 @@
  *                                    at the terminal; the answer to number n
  *   {do: stop}                    -> {say}, then the keeper ends
  *   {do: leave}                      ends for a newer version of itself
+ *   {do: window}                  -> {window}, or {exit} when there is one: this
+ *                                    is the program with the window; from here on
+ *                                    both say what torrent_twin_io.dart lists
  *
  * A command that goes without {do: enough} is a terminal that was closed: what
  * it asked for goes on.

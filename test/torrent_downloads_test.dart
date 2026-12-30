@@ -2,6 +2,7 @@
 // of them to disk, what is here is served on while the rest comes, and a
 // restart goes on where it was.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -15,6 +16,8 @@ import 'package:xprs_core/src/services/collections/torrent_lists_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_part_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_play_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_tracker.dart';
+import 'package:xprs_core/src/services/collections/torrent_twin_io.dart';
+import 'package:xprs_core/src/services/collections/collection_shelf_io.dart';
 import 'package:xprs_core/src/services/folders/folder_event.dart'
     show pieceSizeForFile;
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
@@ -114,8 +117,11 @@ void main() {
   });
   tearDown(() => dir.deleteSync(recursive: true));
 
-  Future<TorrentDownloads> open() async {
-    final t = TorrentDownloads.debugFresh()
+  Future<TorrentDownloads> open({String at = 'collections', String? to, TorrentTwin Function(TorrentDownloads)? twin}) async {
+    final t = TorrentDownloads.debugFresh();
+    twin?.call(t);
+    t
+      ..root = to == null ? null : (() => to)
       ..tracker = tracker
       ..self = (() => 'X3MEEEE')
       ..rangeOf = ((id, h, o, n) async {
@@ -149,7 +155,7 @@ void main() {
                     .firstWhere((s) => s.id.hexHash == src.identity.hexHash);
                 return s.up ? _Peer(s, PieceMask.full(size, pieceSize)) : null;
               });
-    await t.start('${dir.path}/collections');
+    await t.start('${dir.path}/$at');
     return t;
   }
 
@@ -782,5 +788,139 @@ void main() {
     expect(t.rootOf('X6FILM'), there.path);
     expect(t.rootOf('X6OTHR'), endsWith('/files'));
     await t.stop();
+  });
+
+  test('taken for others, then asked for: it stays when the follow goes', () async {
+    final t = await open();
+    final d = t.add(x6: 'X6FILM', name: 'Films', path: 'Old/A trip.mp4', shaHex: sha,
+        size: bytes.length, ext: 'mp4', pieceList: ph, hosted: true);
+    await until(() => d.state == TorrentState.done, 'done');
+    expect(d.hosted, isTrue);
+    t.askedFor(d);
+    await t.stop();
+    final u = await open();
+    expect(u.byHash(sha)!.hosted, isFalse);
+    // Removed with its file: no empty folder is left behind.
+    await u.removeFrom('X6FILM', deleteFile: true);
+    expect(Directory('${dir.path}/collections/files/Films').existsSync(), isFalse);
+    expect(Directory('${dir.path}/collections/files').existsSync(), isTrue);
+    await u.stop();
+  });
+
+  group('two programs of one person:', () {
+    late TorrentTwin window, keeper;
+    late TorrentDownloads w, k;
+    final said = <String>[];
+
+    /// Joined as over a socket: text, and later.
+    void join() {
+      said.clear();
+      void Function(Map<String, Object?>) to(TorrentTwin Function() t) => (m) {
+            final line = jsonEncode(m);
+            said.add(line);
+            scheduleMicrotask(() => t().said(jsonDecode(line) as Map<String, dynamic>));
+          };
+      window.link(to(() => keeper));
+      keeper.link(to(() => window));
+    }
+
+    void part() {
+      window.gone();
+      keeper.gone();
+    }
+
+    /// [apart]: each has a folder of its own.
+    Future<void> both({bool apart = false}) async {
+      k = await open(at: 'command', to: '${dir.path}/${apart ? 'K' : 'T'}', twin: (t) {
+        return keeper = TorrentTwin(shelf: XprsCollectionShelf.debugFresh()..downloads = t, downloads: t)
+          ..attach();
+      });
+      keeper.opened();
+      w = await open(at: 'window', to: '${dir.path}/${apart ? 'W' : 'T'}', twin: (t) {
+        return window = TorrentTwin(shelf: XprsCollectionShelf.debugFresh()..downloads = t, downloads: t)
+          ..window = true
+          ..attach();
+      });
+      window.opened();
+      addTearDown(() async {
+        part();
+        await w.stop();
+        await k.stop();
+      });
+    }
+
+    int given() => seeds.fold(0, (n, s) => n + s.given);
+
+    test('a file both want is loaded once, by the window, from where it was', () async {
+      await both();
+      seeds[0].msEach = seeds[1].msEach = 25;
+      final d = film(k);
+      await until(() => d.have > (1 << 20), 'the command has begun');
+      join();
+      final e = film(w);
+      await until(() => e.state == TorrentState.done, 'the window has it');
+      expect(File(e.file).readAsBytesSync(), bytes);
+      await until(() => d.state == TorrentState.done, 'and so has the command');
+      expect(d.file, e.file);
+      // What was on its way when it changed hands may come twice, no more.
+      expect(given(), lessThan(bytes.length + (3 << 20)));
+      expect(Directory('${dir.path}/T').listSync(recursive: true).whereType<File>(), hasLength(1));
+    });
+
+    test('the window is killed half way: the command goes on from there', () async {
+      await both();
+      seeds[0].msEach = seeds[1].msEach = 25;
+      join();
+      final e = film(w);
+      final d = film(k);
+      await until(() => e.have > (1 << 20), 'the window has begun');
+      expect(d.have, 0);
+      expect(d.state, TorrentState.waiting);
+      w.pause(sha); // its process is gone: nothing is written any more
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(d.state, TorrentState.waiting, reason: 'paused there is paused');
+      part();
+      await until(() => d.state == TorrentState.done, 'whole');
+      expect(File(d.file).readAsBytesSync(), bytes);
+      expect(given(), lessThan(bytes.length + (3 << 20)));
+    });
+
+    test('whole in one folder, wanted in another: taken from the disk', () async {
+      await both(apart: true);
+      final d = film(k);
+      await until(() => d.state == TorrentState.done, 'the command has it');
+      final had = given();
+      join();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final e = film(w);
+      await until(() => e.state == TorrentState.done, 'the window too');
+      expect(e.file, startsWith('${dir.path}/W/'));
+      expect(File(e.file).readAsBytesSync(), bytes);
+      expect(given(), had);
+    });
+
+    test('one list; what is asked reaches the one that has it', () async {
+      await both();
+      seeds[0].msEach = seeds[1].msEach = 40;
+      film(k);
+      join();
+      await until(() => window.load(sha)?.state == TorrentState.loading, 'seen in the window');
+      final all = window.route({'op': 'downloads'}, null)!.value as List;
+      expect((all.single as Map)['sha'], sha);
+      expect(window.load(sha)!.givers.keys, isNotEmpty);
+      expect(window.route({'op': 'download_pause', 'sha': sha}, null), isNotNull);
+      // It is asked of the shelf that every program has one of.
+      expect(said.last, contains('download_pause'));
+      expect(window.route({'op': 'download_pause', 'sha': 'ab' * 32}, null), isNull,
+          reason: 'nobody else has it: asked here');
+      final n = await k.removeFrom('X6FILM');
+      expect(n, 1);
+      await until(() => window.loads.isEmpty, 'gone there too');
+      final ask = window.ask({'op': 'level', 'id': 'X6FILM'});
+      part();
+      await expectLater(ask, throwsStateError);
+      expect(window.rows, isEmpty);
+      expect(window.route({'op': 'downloads'}, null), isNull);
+    });
   });
 }
