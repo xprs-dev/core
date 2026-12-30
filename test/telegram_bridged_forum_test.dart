@@ -202,7 +202,7 @@ void main() {
         reason: 'other people state it, not this station');
     states('X1TEST');
     expect(WappDelivery.personOf('TG555000111'), isNull,
-        reason: 'four holders: no one name for it');
+        reason: 'four say it, none is proven');
     expect(WappDelivery.isOwnForeign('TG555000111'), isTrue);
     final at = DateTime.now().toUtc().subtract(const Duration(days: 3));
     fromGateway('t:message f:TG555000111 d:${general.call} ts:${ts(at)} '

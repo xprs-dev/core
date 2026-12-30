@@ -398,15 +398,16 @@ class XprsHistoryServer {
   /// Who says [value] is theirs: of each, the key, the callsigns issued to them
   /// with their bindings, and the statement, as they signed them. All in one
   /// answer: a stranger has few asks an hour (31.2), and three per account ran
-  /// out at the first. More than one person is said to be so (at most four):
-  /// the asker has to see that nobody is known.
+  /// out at the first. The proven owner alone when there is one; else those who
+  /// claim it, at most four, and the asker acts on none of them.
   List<Map<String, dynamic>> _claims(String idtype, String value,
       {required bool Function(String call) mayTell}) {
     final people = XprsPeople.instance;
     final out = <Map<String, dynamic>>[];
-    for (final h in people
-        .holders(idtype, value, min: XprsIdEvidence.signed, people: true)
-        .take(4)) {
+    final owner = people.ownerOf(idtype, value);
+    for (final h in owner != null
+        ? [owner]
+        : people.holders(idtype, value, min: XprsIdEvidence.signed, people: true).take(4)) {
       final call = people.valuesOf(h, XprsIdType.callsign).firstOrNull ?? '';
       if (call.isEmpty || !mayTell(call)) continue;
       Map<String, dynamic>? key, said, licences;

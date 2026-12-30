@@ -280,13 +280,13 @@ class WappDelivery {
   }
 
   /// The XPRS callsign of somebody of another network ([foreign], a `TG…`
-  /// or `MT…` callsign): the one person whose key states that address as
-  /// theirs (6.3.3), null when nobody or more than one does.
+  /// or `MT…` callsign): the person proven to be behind it (6.3.3), null when
+  /// none is. A statement alone is anybody's to make.
   /// Who a packet carried in from another network is (9.11.5), the same
   /// for a live packet and one read back from the archive:
-  /// `person`, somebody of another network who is also an XPRS person, the
-  /// callsign that states that address as its own (6.3.3; one way only:
-  /// shown as that person, still carried, still unsigned); and `carried`,
+  /// `person`, somebody of another network who is also an XPRS person, proven
+  /// from both sides (6.3.3; one way only: shown as that person, still
+  /// carried, still unsigned); and `carried`,
   /// the network a gateway carried it from, which vouched for its author,
   /// so XPRS signatures do not apply (empty for anything said on XPRS).
   static Map<String, Object> carriedFields(XprsPacket p) {
@@ -333,9 +333,9 @@ class WappDelivery {
     final net = xprsNetworkOf(c);
     if (net == null) return null;
     final people = XprsPeople.instance;
-    final hs = people.holders(net, c, min: XprsIdEvidence.signed, people: true);
-    if (hs.length != 1) return null;
-    final calls = people.valuesOf(hs.first, XprsIdType.callsign);
+    final owner = people.ownerOf(net, c);
+    if (owner == null) return null;
+    final calls = people.valuesOf(owner, XprsIdType.callsign);
     return calls.isEmpty ? null : calls.first.trim().toUpperCase();
   }
 

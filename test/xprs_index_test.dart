@@ -177,7 +177,10 @@ void main() {
         return true;
       };
       XprsWho? who;
-      final done = XprsIndex(people: mine).whoIs('meshtastic', 'MTA1B2C3D4').then((w) => who = w);
+      mine.named('meshtastic', 'MTA1B2C3D4', anna.npub);
+      final done = XprsIndex(people: mine, askKeys: (_) async => false)
+          .whoIs('meshtastic', 'MTA1B2C3D4')
+          .then((w) => who = w);
       // hub1 never answers; its grace runs out and the next one is asked.
       for (var i = 0; i < 400 && who == null; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 25));
@@ -189,6 +192,14 @@ void main() {
       await done;
       expect((who!.call, who!.issued.join()), (anna.call, 'CT1ABC'));
       expect(askedOf, ['X3N5K5', 'X3ARCH'], reason: 'one question, to the second when the first is gone');
+    });
+
+    test('the proven owner alone, however many claim it', () async {
+      keep(bob, 'meshtastic', ['MTA1B2C3D4']);
+      keep(anna, 'meshtastic', ['MTA1B2C3D4']);
+      people.named('meshtastic', 'MTA1B2C3D4', anna.npub);
+      final rows = (await ask('meshtastic', 'MTA1B2C3D4')).where((p) => p.type == 'identity');
+      expect(rows.map((p) => p['f']).toSet(), {anna.call});
     });
 
     test('nobody: 404', () async {
@@ -273,7 +284,9 @@ void main() {
     test('an account never met: the index is asked, once a day', () async {
       brings = () {
         licensed(anna, 'CT1ABC');
-        p.stated(anna.npub, 'meshtastic', 'MTA1B2C3D4', tsMs: 1);
+        p
+          ..stated(anna.npub, 'meshtastic', 'MTA1B2C3D4', tsMs: 1)
+          ..named('meshtastic', 'MTA1B2C3D4', anna.npub);
       };
       final w = await x.whoIs('meshtastic', 'MTA1B2C3D4');
       expect((w.call, w.issued.join()), (anna.call, 'CT1ABC'));
@@ -282,12 +295,14 @@ void main() {
       expect(asked, hasLength(1), reason: 'answered here');
       now += XprsIndex.freshFor.inMilliseconds;
       await x.whoIs('meshtastic', 'MTA1B2C3D4');
-      expect(asked, hasLength(2));
+      expect(asked, ['meshtastic:MTA1B2C3D4', anna.call], reason: 'then her own record, not who claims it');
     });
 
     test('nobody can be reached: the kept answer goes on; a stranger stays one', () async {
       licensed(anna, 'CT1ABC');
-      p.stated(anna.npub, 'telegram', 'TG12345678', tsMs: 1);
+      p
+        ..stated(anna.npub, 'telegram', 'TG12345678', tsMs: 1)
+        ..named('telegram', 'TG12345678', anna.npub);
       reached = false;
       expect((await x.whoIs('telegram', '12345678')).call, anna.call);
       expect((await x.whoIs('telegram', '87654321')).known, isFalse);
@@ -295,7 +310,9 @@ void main() {
 
     test('heard from herself within a day, nobody is asked', () async {
       licensed(anna, 'CT1ABC');
-      p.stated(anna.npub, 'telegram', 'TG12345678', tsMs: 1);
+      p
+        ..stated(anna.npub, 'telegram', 'TG12345678', tsMs: 1)
+        ..named('telegram', 'TG12345678', anna.npub);
       expect((await x.whoIsCall(anna.call)).issued, ['CT1ABC']);
       expect((await x.whoIs('telegram', 'TG12345678')).call, anna.call);
       expect(asked, isEmpty);
@@ -326,7 +343,9 @@ void main() {
 
     test('a withdrawn account is nobody\'s', () async {
       licensed(anna, 'CT1ABC');
-      p.stated(anna.npub, 'telegram', 'TG12345678', tsMs: 1);
+      p
+        ..stated(anna.npub, 'telegram', 'TG12345678', tsMs: 1)
+        ..named('telegram', 'TG12345678', anna.npub);
       now += XprsIndex.freshFor.inMilliseconds;
       // The index names nobody; her own record says why.
       x = XprsIndex(
@@ -337,13 +356,29 @@ void main() {
       expect((await x.whoIs('telegram', 'TG12345678')).known, isFalse);
     });
 
-    test('one account, one person: claimed by two it is of nobody', () async {
-      for (final w in [anna, bob]) {
+    test('the account decides, not the number of those who claim it', () async {
+      for (final w in [bob, anna]) {
         w.known(p);
         p.stated(w.npub, 'telegram', 'TG12345678', tsMs: 1);
       }
-      final w = await x.whoIs('telegram', 'TG12345678');
-      expect((w.known, w.claims), (false, 2));
+      final before = await x.whoIs('telegram', 'TG12345678');
+      expect((before.known, before.claims), (false, 2));
+      expect(await x.name('telegram', '12345678', anna.call), isTrue);
+      expect((await x.whoIs('telegram', 'TG12345678')).call, anna.call);
+      p.stated(bob.npub, 'telegram', 'TG12345678', tsMs: 5);
+      expect((await x.whoIs('telegram', 'TG12345678')).call, anna.call, reason: 'said again, it is still false');
+      expect(await x.name('telegram', 'TG12345678', 'X1ZZZZ'), isFalse);
+      expect((await x.whoIs('telegram', 'TG12345678')).call, anna.call);
+    });
+
+    test('the account names her before her statement is here: her record is asked for', () async {
+      anna.known(p);
+      x = XprsIndex(people: p, nowMs: () => now, askKeys: (c) async {
+        asked.add(c);
+        return p.stated(anna.npub, 'telegram', 'TG12345678', tsMs: 1);
+      });
+      expect(await x.name('telegram', 'TG12345678', anna.call), isTrue);
+      expect(asked, [anna.call]);
     });
 
     test('a callsign that is only named in a list is not theirs', () async {
