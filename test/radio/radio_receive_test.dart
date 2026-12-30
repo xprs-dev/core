@@ -195,14 +195,17 @@ void main() {
       final p = g.take(frame('CT1ABC-9', ':CT7ME    :where are you?{3'), minute).packets.single;
       XprsPacket say(String m, {String? r}) => XprsPacket.of(
           {'t': 'message', 'f': 'CT7ME', 'ts': '2026-12-30_12:00:00', 'scope': 'regional', 'r': r, 'm': m});
-      final a = Ax25Frame.parse(g.answer(say('at the {harbour}', r: xprsIdentifier(p)))!.bytes)!;
+      final a = Ax25Frame.parse(g.answer(say('at the {harbour}', r: xprsIdentifier(p))).single.bytes)!;
       expect(a.from, 'CT7ME');
       expect(a.text, ':CT1ABC-9 :at the -harbour}{1');
-      expect(Ax25Frame.parse(g.answer(say('@CT1ABC-9 on my way'))!.bytes)!.text, ':CT1ABC-9 :on my way{2');
-      final long = Ax25Frame.parse(g.answer(say('x' * 90, r: xprsIdentifier(p)))!.bytes)!.text;
-      expect(long.length, lessThanOrEqualTo(11 + 67 + 4));
-      expect(g.answer(say('hello everybody')), isNull, reason: 'not APRS\'s to say');
-      expect(g.answer(say('@CT9ZZZ hello')), isNull, reason: 'nobody heard here');
+      expect(Ax25Frame.parse(g.answer(say('@CT1ABC-9 on my way')).single.bytes)!.text, ':CT1ABC-9 :on my way{2');
+      const words = 'we are late because the bridge was closed for an hour and now there is a queue all the way to the harbour';
+      final long = [for (final f in g.answer(say(words, r: xprsIdentifier(p)))) Ax25Frame.parse(f.bytes)!.text];
+      expect(long, hasLength(2));
+      expect(long.every((t) => t.length <= 11 + 67 + 4), isTrue);
+      expect(long.map((t) => t.substring(11, t.lastIndexOf('{'))).join(' '), words);
+      expect(g.answer(say('hello everybody')), isEmpty, reason: 'not APRS\'s to say');
+      expect(g.answer(say('@CT9ZZZ hello')), isEmpty, reason: 'nobody heard here');
     });
 
     test('said again, it is taken once', () {
@@ -282,6 +285,7 @@ void main() {
           parse('t:message f:CT1ABC-9 ts:2026-12-30_12:00:00 link:vhf freq:144.800MHz znet:aprs m:hi via:X3N5K5'),
           sig: '', bearer: 'lan', forUs: false);
       expect((row['carried'], row['carriedName'], row['carriedLink'], row['carriedFreq']), ('aprs', 'APRS', 'vhf', '144.800MHz'));
+      expect(row['carriedOpen'], isTrue, reason: 'anybody can say any callsign there');
       final own = WappDelivery.packetRow(parse('t:message f:CT1ABC ts:2026-12-30_12:00:00 m:hi'),
           sig: '', bearer: 'vhf', forUs: false, freq: '144.800MHz');
       expect((own['carried'], own['freq']), ('', '144.800MHz'));
@@ -363,7 +367,7 @@ void main() {
     a.send(frame('CT1ABC', ':CT2XYZ   :hello{1').encode(), 'ax25');
     await first.future.timeout(const Duration(seconds: 20));
     a.send(XprsOnAir().write(XprsPacket.of(
-        {'t': 'message', 'f': 'CT1ABC', 'ts': '2026-12-30_12:00:00', 'scope': 'regional', 'm': 'hello in XPRS'}))!.bytes, 'ax25');
+        {'t': 'message', 'f': 'CT1ABC', 'ts': '2026-12-30_12:00:00', 'scope': 'regional', 'm': 'hello in XPRS'})).single.bytes, 'ax25');
     await second.future.timeout(const Duration(seconds: 20));
     expect(got.first, 'CT1ABC>APRS,WIDE1-1::CT2XYZ   :hello{1');
     expect(got.last, 'CT1ABC>APZXPR:t:message f:CT1ABC ts:2026-12-30_12:00:00 scope:regional m:hello in XPRS');

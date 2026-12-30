@@ -62,6 +62,9 @@ class _Radio {
 
   // What its owner set.
   String nick = '';
+
+  /// Its model, kept for the days it is not plugged in.
+  String model = '';
   bool on = false;
   int hz = kAprsHz, gain = 60;
 
@@ -109,6 +112,7 @@ class _Radio {
         'npub': npub,
         if (keyInFile) 'nsec': nsec,
         'nick': nick,
+        'model': model,
         'on': on,
         'hz': hz,
         'gain': gain,
@@ -189,6 +193,10 @@ class RadioService {
     for (final d in now) {
       final r = _radios[d.id] ??= _Radio(d.id);
       r.device = d;
+      if (r.model != d.name) {
+        r.model = d.name;
+        if (r.callsign.isNotEmpty) unawaited(_save());
+      }
       if (r.callsign.isEmpty) await _identify(r);
       if (r.on && r.capture == null) _run(r);
     }
@@ -203,6 +211,7 @@ class RadioService {
     final r = _radios[id] = _Radio(id);
     r
       ..nick = '${j['nick'] ?? ''}'
+      ..model = '${j['model'] ?? ''}'
       ..on = j['on'] == true
       ..hz = (j['hz'] as num?)?.toInt() ?? kAprsHz
       ..gain = (j['gain'] as num?)?.toInt() ?? 60;
@@ -404,9 +413,11 @@ class RadioService {
       if (r.link != link || !_mayAnswer(r)) continue;
       for (final d in kRadioLanguages.reversed) {
         if (r.off.contains(d.id)) continue;
-        final f = r.languages[d.id]!.write(p);
-        if (f == null) continue;
-        _transmit(r, d, f);
+        final frames = r.languages[d.id]!.write(p);
+        if (frames.isEmpty) continue;
+        for (final f in frames) {
+          _transmit(r, d, f);
+        }
         went = true;
         break;
       }
@@ -430,10 +441,13 @@ class RadioService {
 
   /// A line of the traffic, what came in and what went out.
   void _note(_Radio r, Map<String, Object> line) {
-    r.traffic.insert(0, {'n': ++r.serial, ...line});
+    r.traffic.insert(0, {'n': ++r.serial, 'freq': _mhz(r.hz), ...line});
     if (r.traffic.length > trafficMax) r.traffic.removeLast();
     _changed();
   }
+
+  /// The number alone, for a field a person types in.
+  static String _mhz(int hz) => xprsFreq(hz).replaceAll('MHz', '');
 
   void _announce(_Radio r) {
     final say = air;
@@ -509,11 +523,6 @@ class RadioService {
       j['listen'] as bool ? r.off.remove(protocol) : r.off.add(protocol);
     }
     final again = hz != r.hz || gain != r.gain || was != r.carriers.join(',');
-    if (hz != r.hz) {
-      r.traffic.clear();
-      r.took.clear();
-      r.frames = r.sent = 0;
-    }
     r
       ..hz = hz
       ..gain = gain;
@@ -548,18 +557,19 @@ class RadioService {
             if (r.callsign.isNotEmpty)
               {
                 'call': r.callsign,
-                'name': r.nick.isNotEmpty ? r.nick : r.device?.name ?? 'Radio',
+                'name': r.nick.isNotEmpty ? r.nick : r.model.isEmpty ? 'Radio' : r.model,
                 'nick': r.nick,
-                'model': r.device?.name ?? '',
+                'model': r.model,
                 'plugged': r.device != null,
                 'on': r.on,
                 'listening': r.listening,
                 'error': r.error,
-                'freq': (r.hz / 1e6).toStringAsFixed(r.hz % 1000 == 0 ? 3 : 6),
+                'freq': _mhz(r.hz),
                 'gain': r.gain,
                 'switches': [
                   for (final d in kRadioLanguages)
-                    for (final w in r.languages[d.id]!.switches.entries)
+                    if (!r.off.contains(d.id))
+                      for (final w in r.languages[d.id]!.switches.entries)
                       {
                         'id': w.key,
                         'protocol': d.name,
@@ -597,7 +607,7 @@ class RadioService {
         'places': [
           for (final d in kRadioLanguages)
             for (final f in d.frequencies)
-              {'freq': (f.hz / 1e6).toStringAsFixed(3), 'name': f.name},
+              {'freq': _mhz(f.hz), 'name': f.name},
         ],
       };
 

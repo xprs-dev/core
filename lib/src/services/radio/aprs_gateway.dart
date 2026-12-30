@@ -91,7 +91,8 @@ class AprsGateway {
         // is a word in the room, and the person named is told as anywhere.
         final words = a.kind == AprsKind.message ? '@${a.to} ${a.text}' : a.text;
         final owed = mine && a.number.isNotEmpty ? _frame(a.to, ':${a.from.padRight(9)}:ack${a.number}') : null;
-        if (a.thirdParty || !messages) return no(RadioTook.notForUs, words);
+        if (!messages) return no(RadioTook.off, words);
+        if (a.thirdParty) return no(RadioTook.notForUs, words);
         _senders.add(a.from);
         if (_senders.length > 256) _senders.remove(_senders.first);
         final key = '${a.from}>${a.to}:${a.text}';
@@ -120,7 +121,8 @@ class AprsGateway {
         final words = _sum(a);
         // An object is a thing somewhere else than its sender: written as an
         // observation it would put the sender there.
-        if (a.thirdParty || a.object.isNotEmpty || !positions) {
+        if (!positions) return no(RadioTook.off, words);
+        if (a.thirdParty || a.object.isNotEmpty) {
           return no(RadioTook.notForUs, words);
         }
         final status = a.kind == AprsKind.status;
@@ -145,9 +147,9 @@ class AprsGateway {
 
   /// [p], a message of the operator here, as an APRS message: when it answers
   /// one that came in here, or begins with the name of somebody heard here.
-  /// Null for everything else, which is not APRS's to say.
-  RadioFrame? answer(XprsPacket p) {
-    if (p.type != 'message') return null;
+  /// None for everything else, which is not APRS's to say.
+  List<RadioFrame> answer(XprsPacket p) {
+    if (p.type != 'message') return const [];
     var text = (p['m'] ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
     var to = _fromOf[(p['r'] ?? '').trim()] ?? '';
     final named = RegExp(r'^@([A-Z0-9]{3,6}(?:-\d{1,2})?)\s+', caseSensitive: false).firstMatch(text);
@@ -156,12 +158,22 @@ class AprsGateway {
       if (to.isEmpty && _senders.contains(who)) to = who;
       if (who == to) text = text.substring(named.end);
     }
-    if (to.isEmpty || text.isEmpty) return null;
-    // An APRS message holds 67 characters, and these three never.
+    if (to.isEmpty || text.isEmpty) return const [];
+    // Three characters an APRS message never holds, and 67 are all it takes:
+    // more goes in several, cut between words.
     text = text.replaceAll(RegExp(r'[{|~]'), '-');
-    if (text.length > 67) text = '${text.substring(0, 64)}...';
-    _number = _number % 999 + 1;
-    return _frame(p['f'] ?? '', ':${to.padRight(9)}:$text{$_number', words: '@$to $text');
+    final out = <RadioFrame>[];
+    while (text.isNotEmpty && out.length < 5) {
+      var part = text;
+      if (part.length > 67) {
+        final at = part.substring(0, 68).lastIndexOf(' ');
+        part = part.substring(0, at > 30 ? at : 67);
+      }
+      text = text.substring(part.length).trimLeft();
+      _number = _number % 999 + 1;
+      out.add(_frame(p['f'] ?? '', ':${to.padRight(9)}:$part{$_number', words: '@$to $part'));
+    }
+    return out;
   }
 
   RadioFrame _frame(String from, String info, {String words = ''}) {

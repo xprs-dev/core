@@ -106,11 +106,12 @@ abstract class RadioLanguage {
   /// What the frame says, or null when it is not in this language.
   RadioHeard? read(Uint8List frame, int nowMs);
 
-  /// [p], said by the operator of this station, as a frame of this language;
-  /// null when it is not this language's to say. An answer goes back in the
+  /// [p], said by the operator of this station, as frames of this language
+  /// (several where one holds too little); none when it is not this language's
+  /// to say. An answer goes back in the
   /// language of the sender: that is asked of each in turn ([kRadioLanguages]
   /// from the last), and XPRS, which can say anything, comes last.
-  RadioFrame? write(XprsPacket p) => null;
+  List<RadioFrame> write(XprsPacket p) => const [];
 
   /// The owner's switches of this language, by name.
   Map<String, bool> get switches => const {};
@@ -191,11 +192,11 @@ class XprsOnAir extends RadioLanguage {
   }
 
   @override
-  RadioFrame? write(XprsPacket p) {
+  List<RadioFrame> write(XprsPacket p) {
     final wire = p.encode();
     final f = Ax25Frame(p['f'] ?? '', kXprsToCall, const [], Uint8List.fromList(utf8.encode(wire)));
-    if (f.info.length > 256) return null;
-    return RadioFrame(f.encode(), p['m'] ?? p.type, '$f');
+    if (f.info.length > 256) return const [];
+    return [RadioFrame(f.encode(), p['m'] ?? p.type, '$f')];
   }
 }
 
@@ -228,5 +229,5 @@ class AprsOnAir extends RadioLanguage {
   }
 
   @override
-  RadioFrame? write(XprsPacket p) => gateway.answer(p);
+  List<RadioFrame> write(XprsPacket p) => gateway.answer(p);
 }

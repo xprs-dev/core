@@ -39,6 +39,13 @@ class XprsOrigin {
   /// What people call the network.
   String get name => xprsNetworkName(network);
 
+  /// Does the network know who speaks on it? Telegram, an e-mail server and a
+  /// mesh with keys do, and their word is worth a mark beside the message. On
+  /// APRS anybody can say any callsign, and so on a channel nobody guards: a
+  /// network this build does not know is taken for one of those.
+  bool get vouches =>
+      const {'telegram', 'email', 'lxmf', 'meshtastic', 'meshcore'}.contains(network);
+
   static final RegExp _word = RegExp(r'^[a-z0-9-]{1,16}$');
   static final RegExp _freq = RegExp(r'^\d{1,5}(\.\d{1,6})?(kHz|MHz|GHz)$');
 

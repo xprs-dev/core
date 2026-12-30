@@ -289,12 +289,13 @@ class WappDelivery {
   /// shown as that person, still carried, still unsigned); and `carried`,
   /// the network a gateway carried it from, which vouched for its author,
   /// so XPRS signatures do not apply (empty for anything said on XPRS).
-  static Map<String, String> carriedFields(XprsPacket p) {
+  static Map<String, Object> carriedFields(XprsPacket p) {
     final o = XprsOrigin.of(p);
     return {
       if (!p.has('sig')) 'person': personOf(p['f'] ?? '') ?? '',
       'carried': o.network,
       if (o.isForeign) 'carriedName': o.name,
+      if (o.isForeign && !o.vouches) 'carriedOpen': true,
       if (o.link.isNotEmpty) 'carriedLink': o.link,
       if (o.freq.isNotEmpty) 'carriedFreq': o.freq,
     };
