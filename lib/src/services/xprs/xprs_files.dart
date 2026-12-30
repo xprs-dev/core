@@ -208,6 +208,10 @@ class XprsFileServer {
   int maxServeBytes = 256 * 1024 * 1024;
 
   int served = 0;
+
+  /// A `202` is about to go out: the asker comes for the bytes, and over
+  /// Reticulum it first asks this station for the piece list.
+  void Function()? onAccepted;
   int refused = 0;
   int notHeld = 0;
 
@@ -356,6 +360,7 @@ class XprsFileServer {
     // middle, 11.2.2), which needs us announced through a hub: a phone on
     // battery brings one up for the transfer and drops it after.
     unawaited(CoreHost.requestHub('serve:${held.shaHex.substring(0, 8)}', const Duration(minutes: 15)));
+    onAccepted?.call();
     air(202);
     return 202;
   }

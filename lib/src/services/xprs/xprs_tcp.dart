@@ -190,6 +190,7 @@ class XprsTcp {
         if (xprsVerify(p, key) == XprsSigState.verified) {
           XprsLinePeers.instance.register(from, label, reply);
           // Deliver what we hold for it now, not at the next minute sweep.
+          MeshStore.instance.releaseAfresh(from);
           unawaited(XprsMailbox.instance.sweepHeld());
         } else if (key == null && !askedIdentity) {
           // A signed line from a station whose key we do not hold: ask for

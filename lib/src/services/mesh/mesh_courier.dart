@@ -1383,7 +1383,7 @@ class MeshCourier {
   /// seconds, so the funnel's copy and the direct caller's copy of one
   /// arrival, or a burst of re-aired copies, are answered once. Past the
   /// first answer the gap widens like the holder's own release backoff
-  /// (mesh_store `_releaseBackoffS`: 30 s, 2 min, 10 min): a catch-up poll
+  /// (`MeshStore.releaseBackoffS`: 30 s, 2 min, 10 min): a catch-up poll
   /// replays the last hour or more every minute, and a flat 20 s would sign
   /// a receipt per recent message per poll.
   final Map<String, ({int ms, int n})> _reAcked = {};

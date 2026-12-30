@@ -730,7 +730,8 @@ class MeshStore {
     for (final r in rows) {
       final relts = r['relts'] as int? ?? 0;
       final reln = r['reln'] as int? ?? 0;
-      if (relts > 0 && now - relts < _releaseBackoffS(reln)) continue;
+      final own = names.contains((r['sender'] as String? ?? '').toUpperCase());
+      if (relts > 0 && now - relts < releaseBackoffS(reln, own: own)) continue;
       final size = r['size'] as int? ?? 0;
       if (out.isNotEmpty && spent + size > budget) break;
       spent += size;
@@ -792,12 +793,40 @@ class MeshStore {
   /// backoff the recipient's beacon — every thirty seconds on a live bearer —
   /// would re-air the same mail every time it landed. §31.1: *a retry is not a
   /// new packet*, it costs the same airtime as saying it the first time.
-  static int _releaseBackoffS(int attempts) => switch (attempts) {
+  ///
+  /// Mail of ours stays at ten minutes. Somebody else's that was handed over
+  /// five times without a receipt waits two hours: its reader has it and the
+  /// receipt was lost, or cannot be reached this way, and letters two weeks
+  /// old went out again six times an hour, each as several encrypted packets
+  /// (performance.md 8.62). A reader who was away and is back does not wait
+  /// for that ([releaseAfresh]).
+  static int releaseBackoffS(int attempts, {bool own = false}) =>
+      switch (attempts) {
         0 => 0,
         1 => 30,
         2 => 120,
-        _ => 600,
+        _ => own || attempts < strangerTries ? 600 : 2 * 3600,
       };
+  static const int strangerTries = 5;
+
+  /// [target] is back (XprsMonitor.onBack, a socket of its own): what is held
+  /// for it is handed over as if for the first time.
+  void releaseAfresh(String target) {
+    final db = _db;
+    final t = target.trim().toUpperCase();
+    if (db == null || t.isEmpty) return;
+    if (db.select(
+        'SELECT 1 FROM mesh_store WHERE target = ? AND state = 0 '
+        'AND reln > 0 LIMIT 1',
+        [t]).isEmpty) {
+      return;
+    }
+    _gather(db);
+    db.execute(
+        'UPDATE mesh_store SET relts = 0, reln = 0 '
+        'WHERE target = ? AND state = 0',
+        [t]);
+  }
 
   /// Record a release ATTEMPT against [key]. Not a delivery.
   void noteReleased(String key, {int? nowMs}) {

@@ -596,7 +596,9 @@ class XprsMonitor {
       // [XprsStation.lastDirectMs] keeps its older, looser meaning (no
       // `via:`): catch-up asks and the bridge's lane choice read it, and a
       // recipient with a skewed clock must still be served.
+      final was = st.lastDirectMs;
       st.lastDirectMs = now;
+      if (!viaApi) _noteBack(from, was, now);
       final sent = xprsParseTs(p['ts']);
       final fresh = sent == null || (now - sent).abs() <= 10 * 60 * 1000;
       if (fresh && (viaApi || bearer != 'lan' || _lanOwn(peer, from, p.type))) {
@@ -873,6 +875,7 @@ class XprsMonitor {
       _bump();
       return;
     }
+    _noteBack(c, _stations[c]?.lastDirectMs ?? 0, now);
     _remote.remove(c); // re-insert: the map keeps insertion order, oldest first
     _remote[c] = now;
     while (_remote.length > rememberedMax) {
@@ -882,6 +885,20 @@ class XprsMonitor {
   }
 
   Map<String, int> get remote => Map.unmodifiable(_remote);
+
+  /// A station is back: heard from itself, on any lane, after [awayAfter] of
+  /// silence or for the first time. What a holder of its mail waits for.
+  void Function(String callsign)? onBack;
+  static const Duration awayAfter = Duration(minutes: 10);
+
+  /// Called before [_remote] is written: [directMs] is when it was last heard
+  /// on a radio or the LAN.
+  void _noteBack(String callsign, int directMs, int now) {
+    final remoteMs = _remote[callsign] ?? 0;
+    final last = directMs > remoteMs ? directMs : remoteMs;
+    if (last > 0 && now - last <= awayAfter.inMilliseconds) return;
+    onBack?.call(callsign);
+  }
 
   /// Have we heard THIS station, ourselves, within [within]?
   ///
