@@ -511,7 +511,9 @@ class RadioService {
           .replaceAll('mhz', '')
           .replaceAll(',', '.')
           .trim());
-      if (m == null || m < 24 || m > 2000) return 'A frequency is a number in MHz, for example 144.800';
+      // "nan" parses, and is neither below nor above anything.
+      if (m == null || !m.isFinite) return 'A frequency is a number in MHz, for example 144.800';
+      if (m < 24 || m > 2000) return 'A radio listens between 24 and 2000 MHz';
       hz = (m * 1e6).round();
     }
     final gain = j['gain'] == null

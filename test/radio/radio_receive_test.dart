@@ -342,6 +342,8 @@ void main() {
     s.hear('bench', Uint8List.fromList([1, 2, 255]));
     expect((((s.stateJson()['radios'] as List).single as Map)['traffic'] as List).first['raw'], '01 02 ff');
     expect(s.set({'radio': call, 'freq': '12 volts'}), isNotEmpty);
+    expect(s.set({'radio': call, 'freq': 'nan'}), contains('is a number'));
+    expect(s.set({'radio': call, 'freq': '9'}), contains('between 24 and 2000'));
     expect(s.stateJson()['places'], isNotEmpty);
     expect(jsonEncode(s.stateJson()), isNot(contains('nsec')));
   });
