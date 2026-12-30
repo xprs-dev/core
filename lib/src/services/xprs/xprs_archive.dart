@@ -3903,8 +3903,23 @@ class XprsArchive {
       // `toc = ''` (most of the file) and sorts: 5 s for the forty blog rows
       // of a 315,000-row archive, 3 ms on idx_pk_type (tool/plan_probe.dart).
       // The type index existed for three days and was never the plan.
-      rows = _byIndexRows(db, where, args,
-          [for (final t in {...types}) ('type = ?', [t], 'idx_pk_type')], lim);
+      //
+      // Asked for what was sent to nobody, the type index still walks what
+      // was sent to somebody: 38 MB read for a page where (toc, type, pts),
+      // which is the rows asked for and no others, reads 27 (n5's archive,
+      // 2.3 million rows, nothing cached, 2026-12-30).
+      final toNobody = _callTypeIndex && to != null && to.isNotEmpty;
+      rows = _byIndexRows(
+          db,
+          where,
+          args,
+          [
+            for (final t in {...types})
+              toNobody
+                  ? ("toc = '' AND type = ?", [t], 'idx_pk_tt')
+                  : ('type = ?', [t], 'idx_pk_type')
+          ],
+          lim);
     } else {
       args.add(lim);
       rows = db.select(
