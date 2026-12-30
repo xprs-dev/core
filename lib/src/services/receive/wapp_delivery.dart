@@ -45,6 +45,7 @@ import '../xprs/xprs_groups.dart';
 import '../../profile/profile_service.dart';
 import '../xprs/xprs_gateway_dedup.dart';
 import '../xprs/xprs_presence.dart' show xprsNetworkOf;
+import '../xprs/xprs_origin.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_parts.dart';
 import '../xprs/xprs_sig.dart';
@@ -288,12 +289,16 @@ class WappDelivery {
   /// shown as that person, still carried, still unsigned); and `carried`,
   /// the network a gateway carried it from, which vouched for its author,
   /// so XPRS signatures do not apply (empty for anything said on XPRS).
-  static Map<String, String> carriedFields(XprsPacket p) => {
-        if (!p.has('sig')) 'person': personOf(p['f'] ?? '') ?? '',
-        'carried': !p.has('sig') && (p['via'] ?? '').isNotEmpty
-            ? xprsNetworkOf(p['f'] ?? '') ?? ''
-            : '',
-      };
+  static Map<String, String> carriedFields(XprsPacket p) {
+    final o = XprsOrigin.of(p);
+    return {
+      if (!p.has('sig')) 'person': personOf(p['f'] ?? '') ?? '',
+      'carried': o.network,
+      if (o.isForeign) 'carriedName': o.name,
+      if (o.link.isNotEmpty) 'carriedLink': o.link,
+      if (o.freq.isNotEmpty) 'carriedFreq': o.freq,
+    };
+  }
 
   /// Addresses on other networks that are this person's own: the accounts
   /// this device is logged in to (a bridge adds its own). What such an
@@ -416,6 +421,7 @@ class WappDelivery {
     required String bearer,
     required bool forUs,
     int rssi = 0,
+    String freq = '',
   }) {
     // A closed group's post sealed to its reading key (xprs_group_read):
     // opened here, before anything else sees it, and handed on as words.
@@ -478,10 +484,10 @@ class WappDelivery {
     if (verifyOffThread && key != null && !xprsVerdictKnown(p, key)) {
       offThread++;
       unawaited(xprsWarmVerdict(p, key).whenComplete(
-          () => _deliverChecked(p, topic, key, bearer: bearer, forUs: forUs, rssi: rssi, request: request)));
+          () => _deliverChecked(p, topic, key, bearer: bearer, forUs: forUs, rssi: rssi, freq: freq, request: request)));
       return 0;
     }
-    return _deliverChecked(p, topic, key, bearer: bearer, forUs: forUs, rssi: rssi, request: request);
+    return _deliverChecked(p, topic, key, bearer: bearer, forUs: forUs, rssi: rssi, freq: freq, request: request);
   }
 
   /// Check signatures on the crypto worker before delivering (the app and
@@ -495,7 +501,11 @@ class WappDelivery {
   static int damagedCopies = 0;
 
   int _deliverChecked(XprsPacket p, String topic, Uint8List? key,
-      {required String bearer, required bool forUs, required int rssi, required bool request}) {
+      {required String bearer,
+      required bool forUs,
+      required int rssi,
+      required String freq,
+      required bool request}) {
     final sig = p.has('sig') ? xprsVerify(p, key).name : XprsSigState.unsigned.name;
     // A plain message that does not verify, from an author whose verified
     // message at the same second is held: a damaged copy of that one (a
@@ -514,7 +524,7 @@ class WappDelivery {
       if (who.isNotEmpty) onUnknownSigner?.call(who);
     }
     final row =
-        packetRow(p, sig: sig, bearer: bearer, forUs: forUs, rssi: rssi, request: request);
+        packetRow(p, sig: sig, bearer: bearer, forUs: forUs, rssi: rssi, freq: freq, request: request);
     if (p.type != 'message') return _publish(topic, row);
     // What the core knows of this message beyond its packet, as the opened
     // shape says it (deliverMessage): fetched as history, the person's own
@@ -555,6 +565,7 @@ class WappDelivery {
       required String bearer,
       required bool forUs,
       int rssi = 0,
+      String freq = '',
       bool request = false}) {
     return <String, dynamic>{
       // Section 5: derived from the packet, never transmitted, so a copy
@@ -598,6 +609,7 @@ class WappDelivery {
       // wire; `bearer` and `rssi` are what this station observed.
       'bearer': bearer,
       'rssi': rssi,
+      if (freq.isNotEmpty) 'freq': freq,
       'via': p['via'] ?? '',
       'link': p['link'] ?? '',
       'sig': sig,

@@ -12,35 +12,47 @@
  *   who is within reach of it;
  *   a position at most every fifteen minutes, sooner when somebody moved.
  *
- * `tag:aprs` says where it came from. A callsign of an APRS sender looks like
- * that of a licensed person on XPRS, so without a mark nobody could tell the
- * two apart, and a word put into the message would travel into every reply.
+ * How the words got here is said in the fields every gateway uses for it
+ * (xprs_origin.dart): `link:vhf freq:144.800MHz znet:aprs`. A callsign of APRS
+ * was issued by an authority and looks like that of a licensed person on XPRS,
+ * so nothing else in the packet could tell the two apart.
  *
  * What people say goes to the room: messages and bulletins, each once however
  * often its sender repeats it. What a station says about itself (where it is,
  * its weather, its status line) is an observation, for the map and not for
  * the room: a busy frequency has hundreds of those an hour.
  *
+ * And the other way ([answer]): a person here who answers somebody heard on
+ * APRS is heard there in APRS. Only to a sender this radio heard itself: any
+ * other is another gateway's to reach.
+ *
  * Pure: a frame and the time in, packets out.
  */
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as hash;
 
+import '../xprs/xprs_id.dart' show xprsIdentifier;
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs;
 import 'aprs.dart';
 import 'ax25.dart';
-import 'radio_languages.dart' show RadioHeard, RadioTook;
+import 'radio_languages.dart' show RadioFrame, RadioHeard, RadioTook, kXprsToCall;
 
 class AprsGateway {
-  AprsGateway({required this.station, required this.isOurs, this.messages = true, this.positions = true});
+  AprsGateway(
+      {required this.station, required this.isOurs, required this.origin, this.messages = true, this.positions = true});
 
   /// The station that carries this in, for `via:`.
   final String Function() station;
 
-  /// A callsign of somebody on this device: what is for them is addressed.
+  /// The fields that say how it reached this radio (XprsOrigin.fields).
+  final Map<String, String> Function() origin;
+
+  /// A callsign of somebody on this device: they are told of, and the sender
+  /// is told that it arrived.
   final bool Function(String call) isOurs;
 
   /// What the owner lets in.
@@ -50,6 +62,13 @@ class AprsGateway {
   static const int bulletinAgainMs = 12 * 60 * 60 * 1000;
   static const int reportEveryMs = 15 * 60 * 1000;
   static const int movedEveryMs = 2 * 60 * 1000;
+
+  /// The messages taken in, by their XPRS identifier, to their sender: whom an
+  /// answer goes to. And the senders themselves, for one who is written to by
+  /// name.
+  final Map<String, String> _fromOf = {};
+  final Set<String> _senders = {};
+  int _number = 0;
 
   /// Sender and words, to when they were taken.
   final Map<String, int> _said = {};
@@ -68,24 +87,34 @@ class AprsGateway {
       case AprsKind.message:
       case AprsKind.bulletin:
         final mine = a.kind == AprsKind.message && isOurs(a.to);
-        final words = a.kind == AprsKind.message && !mine ? '@${a.to} ${a.text}' : a.text;
+        // Named and not addressed: everybody on the frequency hears it, so it
+        // is a word in the room, and the person named is told as anywhere.
+        final words = a.kind == AprsKind.message ? '@${a.to} ${a.text}' : a.text;
+        final owed = mine && a.number.isNotEmpty ? _frame(a.to, ':${a.from.padRight(9)}:ack${a.number}') : null;
         if (a.thirdParty || !messages) return no(RadioTook.notForUs, words);
+        _senders.add(a.from);
+        if (_senders.length > 256) _senders.remove(_senders.first);
         final key = '${a.from}>${a.to}:${a.text}';
         final had = _said[key];
         final again = a.kind == AprsKind.bulletin ? bulletinAgainMs : saidAgainMs;
-        if (had != null && nowMs - had < again) return no(RadioTook.repeated, words);
+        if (had != null && nowMs - had < again) {
+          // Said again because our answer was lost: it is owed again.
+          return RadioHeard(RadioTook.repeated, a.from, words, const [],
+              raw: raw, through: through, answer: owed);
+        }
         _said[key] = nowMs;
         if (_said.length > 512) _said.remove(_said.keys.first);
-        return RadioHeard(RadioTook.said, a.from, words, [
-          XprsPacket.of({
-            't': 'message',
-            'f': a.from,
-            if (mine) 'd': a.to.toUpperCase(),
-            ..._common(f, nowMs),
-            'm': words,
-            'via': station(),
-          }),
-        ], raw: raw, through: through);
+        final p = XprsPacket.of({
+          't': 'message',
+          'f': a.from,
+          ..._common(f, nowMs),
+          'm': words,
+          'via': station(),
+        });
+        _fromOf[xprsIdentifier(p)] = a.from;
+        if (_fromOf.length > 512) _fromOf.remove(_fromOf.keys.first);
+        return RadioHeard(RadioTook.said, a.from, words, [p],
+            raw: raw, through: through, answer: owed);
       case AprsKind.position:
       case AprsKind.status:
         final words = _sum(a);
@@ -114,12 +143,39 @@ class AprsGateway {
     }
   }
 
+  /// [p], a message of the operator here, as an APRS message: when it answers
+  /// one that came in here, or begins with the name of somebody heard here.
+  /// Null for everything else, which is not APRS's to say.
+  RadioFrame? answer(XprsPacket p) {
+    if (p.type != 'message') return null;
+    var text = (p['m'] ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+    var to = _fromOf[(p['r'] ?? '').trim()] ?? '';
+    final named = RegExp(r'^@([A-Z0-9]{3,6}(?:-\d{1,2})?)\s+', caseSensitive: false).firstMatch(text);
+    if (named != null) {
+      final who = named.group(1)!.toUpperCase();
+      if (to.isEmpty && _senders.contains(who)) to = who;
+      if (who == to) text = text.substring(named.end);
+    }
+    if (to.isEmpty || text.isEmpty) return null;
+    // An APRS message holds 67 characters, and these three never.
+    text = text.replaceAll(RegExp(r'[{|~]'), '-');
+    if (text.length > 67) text = '${text.substring(0, 64)}...';
+    _number = _number % 999 + 1;
+    return _frame(p['f'] ?? '', ':${to.padRight(9)}:$text{$_number', words: '@$to $text');
+  }
+
+  RadioFrame _frame(String from, String info, {String words = ''}) {
+    final f = Ax25Frame(from.toUpperCase(), kXprsToCall, const ['WIDE1-1'],
+        Uint8List.fromList(utf8.encode(info)));
+    return RadioFrame(f.encode(), words.isEmpty ? 'received your message' : words, '$f');
+  }
+
   Map<String, String> _common(Ax25Frame f, int nowMs) {
     final minute = nowMs - nowMs % 60000;
     return {
       'ts': xprsNowTs(minute),
       'scope': 'regional',
-      'tag': 'aprs',
+      ...origin(),
       'zmid': identifier(f),
     };
   }
@@ -140,7 +196,7 @@ class AprsGateway {
           if (a.course != null && (a.speedKt ?? 0) >= 1) 'dir': '${a.course}deg',
           ...a.weather,
           if (riding.isNotEmpty) 'type': riding,
-          'tag': common['tag']!,
+          ...origin(),
           'zmid': common['zmid']!,
           if (words.isNotEmpty) 'm': words,
           'via': station(),

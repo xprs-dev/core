@@ -1,7 +1,8 @@
 // How weak a sender the packet receiver still reads, and what it costs.
 //
 //   dart compile exe tool/radio_bench.dart -o /tmp/radio_bench && /tmp/radio_bench
-//   /tmp/radio_bench record FILE    writes samples for XPRS_RADIO_RECORDING
+//   /tmp/radio_bench send FOLDER CT1ABC-9 ':CT7ME    :hello{1' [144.800]
+//     a handheld that speaks APRS, on the simulated air of FOLDER
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -10,50 +11,17 @@ import 'dart:typed_data';
 import 'package:xprs_core/src/services/radio/ax25.dart';
 import 'package:xprs_core/src/services/radio/fm_receiver.dart';
 import 'package:xprs_core/src/services/radio/packet_modem.dart';
+import 'package:xprs_core/src/services/radio/simulated_air_io.dart';
 
 final _rnd = math.Random(7);
-double _gauss() =>
-    math.sqrt(-2 * math.log(1 - _rnd.nextDouble())) * math.cos(2 * math.pi * _rnd.nextDouble());
-
 Ax25Frame _frame(String from, String info, [List<String> path = const ['WIDE1-1', 'WIDE2-1']]) =>
     Ax25Frame(from, 'APRS', path, Uint8List.fromList(utf8.encode(info)));
 
-/// Samples as an RTL2832 gives them. Null sound: the channel without a sender.
-Uint8List _samples(Float64List? sound, int silent, double noise, {double amp = 30, double off = 0}) {
-  const rate = 960000, per = rate ~/ kAudioRate;
-  final n = sound?.length ?? silent;
-  final out = Uint8List(n * per * 2);
-  var turn = 0.0;
-  var at = 0;
-  for (var k = 0; k < n; k++) {
-    for (var j = 0; j < per; j++) {
-      turn += 2 * math.pi * (rate / 4 + (sound?[k] ?? 0) + off) / rate;
-      final a = sound == null ? 0.0 : amp;
-      out[at++] = (a * math.cos(turn) + noise * _gauss() + 127.5).round().clamp(0, 255);
-      out[at++] = (a * math.sin(turn) + noise * _gauss() + 127.5).round().clamp(0, 255);
-    }
-  }
-  return out;
-}
-
 void main(List<String> args) {
-  if (args.length == 2 && args[0] == 'record') {
-    final f = File(args[1]).openSync(mode: FileMode.write);
-    final say = [
-      _frame('CT1ABC-9', '!3843.34N/00908.36W>090/036/A=000328Going home', ['CT1DIG*', 'WIDE2-1']),
-      _frame('CT2XYZ-7', ':CT1ABC-9 :Are you still on the bridge?{1'),
-      _frame('CT1ABC-9', ':CT2XYZ-7 :Yes, ten more minutes{4'),
-      _frame('CT1ABC-9', ':CT2XYZ-7 :ack1'),
-      _frame('CT4WX', '!3842.00N/00911.00W_220/004g011t057r000p000P000h78b10132Harbour'),
-      _frame('CT5NET', ':BLN1     :Net tonight at 21:00 on 145.500 MHz'),
-      _frame('CT3XP', 't:message f:CT3XP ts:2026-12-30_12:00:00 scope:regional m:Hello from XPRS on the same frequency'),
-    ];
-    f.writeFromSync(_samples(null, kAudioRate * 3, 12));
-    for (final s in say) {
-      f.writeFromSync(_samples(PacketModem.modulate(s.encode()), 0, 12, off: 400));
-      f.writeFromSync(_samples(null, kAudioRate * 3, 12));
-    }
-    f.closeSync();
+  if (args.length >= 4 && args[0] == 'send') {
+    final air = SimulatedAir(args[1]);
+    final mhz = args.length > 4 ? double.parse(args[4]) : 144.8;
+    air.send(_frame(args[2], args[3]).encode(), 'ax25', (mhz * 1e6).round());
     return;
   }
   stdout.writeln('of 40 frames, by carrier over noise in 15 kHz, high tone x0.5 / x1 / x2');
@@ -67,7 +35,8 @@ void main(List<String> args) {
       final noise = amp / math.sqrt(2 * math.pow(10, cn / 10) * 15000 / 960000);
       for (var k = 0; k < 40; k++) {
         final f = _frame('CT1ABC-9', '>number $k, a line of a usual length for APRS');
-        m.take(rx.take(_samples(PacketModem.modulate(f.encode(), lift: lift, deviation: 2500), 0, noise, amp: amp)));
+        m.take(rx.take(SimulatedAir.samples(PacketModem.modulate(f.encode(), lift: lift, deviation: 2500), _rnd,
+            level: amp, noise: noise)));
       }
       row.add('$ok');
     }

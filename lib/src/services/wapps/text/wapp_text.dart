@@ -37,7 +37,7 @@ import 'text_wapp.dart';
 class _Msg {
   _Msg(this.mid);
   final String mid;
-  String from = '', text = '', time = '', date = '', parent = '', status = '';
+  String from = '', text = '', time = '', date = '', parent = '', status = '', origin = '';
   bool out = false, sys = false, edited = false, sealed = false;
   int ts = 0;
   final Set<String> likes = {};
@@ -253,6 +253,7 @@ class WappText {
           ..date = f('date')
           ..parent = f('parent')
           ..status = f('status')
+          ..origin = f('origin')
           ..out = f('dir') == 'out'
           ..sys = m['sys'] == true
           ..edited = m['edited'] == true
@@ -768,7 +769,8 @@ class WappText {
     final to = m.parent.isEmpty ? null : r.msgs[m.parent];
     final head = '${_moment(m.ts).$2}  ';
     if (m.sys) return sh.paint(TermShell.dim, '$head${sh.wrap(_said(m.text), head.length + indent)}');
-    final reply = to == null ? '' : ' to ${_brief(to.from)} ${_when(r, to)}';
+    final reply = '${m.origin.isEmpty ? '' : ' (${m.origin})'}'
+        '${to == null ? '' : ' to ${_brief(to.from)} ${_when(r, to)}'}';
     // The first line begins after the name; the next ones under the name.
     final lead = '${_who(m.from)}$reply: ';
     final whole = sh.wrap(

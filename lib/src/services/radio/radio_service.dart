@@ -16,9 +16,10 @@
  *   - says who the radio is and what it listens to (`t:identity`,
  *     `t:channel`), when it starts and once an hour with the heartbeat.
  *
- * It listens. Transmitting on a licensed band takes the callsign of a
- * licensed person on the air, which nobody here has, and there is no code
- * for it.
+ *   - sends what the operator says in the Regional room, as the bearer `vhf`
+ *     or `uhf` of the publisher, where a radio can send at all. Today that is
+ *     a simulated one (simulated_air_io.dart): a real one only listens, and
+ *     there is no code here that transmits on it.
  *
  * The samples never come here: a worker isolate reads the radio and works
  * them through (radio_capture_io.dart), and only a frame or a level arrives.
@@ -34,10 +35,13 @@ import 'package:reticulum/reticulum.dart' show NostrCrypto, NostrKeyGenerator;
 import '../../platform/core_host.dart';
 import '../../platform/off_thread.dart';
 import '../../profile/device_identity.dart';
+import '../../profile/profile_service.dart';
 import '../../profile/storage_paths.dart';
 import '../log_service.dart';
 import '../receive/core_state.dart';
 import '../receive/packet_gateway.dart';
+import '../xprs/xprs_callsign.dart' show xprsIsSelfGenerated;
+import '../xprs/xprs_origin.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_self.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs;
@@ -62,11 +66,12 @@ class _Radio {
   int hz = kAprsHz, gain = 60;
 
   /// What it listens for, in the order a frame is offered.
-  final Map<String, RadioLanguage> languages = {
+  late final Map<String, RadioLanguage> languages = {
     for (final d in kRadioLanguages)
       d.id: d.make(RadioStation(
         call: () => DeviceIdentity.instance.callsign,
         isOurs: (c) => XprsSelf.instance.isMine(c),
+        origin: (network) => XprsOrigin.fields(network: network, link: link, hz: hz),
       )),
   };
 
@@ -89,6 +94,15 @@ class _Radio {
   int serial = 0;
 
   bool get listening => capture != null && error.isEmpty;
+
+  /// The bearer its frequency belongs to (XPRS.md 15.6.1).
+  String get link => hz < 30000000
+      ? 'hf'
+      : hz < 300000000
+          ? 'vhf'
+          : 'uhf';
+
+  int sent = 0;
 
   Map<String, dynamic> settings(bool keyInFile) => {
         'callsign': callsign,
@@ -121,8 +135,8 @@ class RadioService {
   void Function(String callsign, String pubHex)? bind;
 
   /// The door what is heard goes through. A test puts its own.
-  void Function(Uint8List wire, String bearer) deliver = (wire, bearer) =>
-      PacketGateway.instance.receive(wire, bearer: bearer, lane: RxLane.advert);
+  void Function(Uint8List wire, String bearer, String freq) deliver = (wire, bearer, freq) =>
+      PacketGateway.instance.receive(wire, bearer: bearer, freq: freq, lane: RxLane.advert);
 
   final Map<String, _Radio> _radios = {};
   StreamSubscription<void>? _plugged;
@@ -168,7 +182,7 @@ class RadioService {
 
   /// Look what is plugged in; start what its owner left on.
   Future<void> scan() async {
-    final now = await offThread((_) => listRadios(), 0);
+    final now = await offThread(listRadios, xprsBaseDir());
     for (final r in _radios.values) {
       r.device = null;
     }
@@ -266,7 +280,7 @@ class RadioService {
     r
       ..capture = RadioCapture.start(d, r.hz, r.gain, r.carriers, onEvent: (c, e) => _event(r, c, e))
       ..sinceMs = DateTime.now().millisecondsSinceEpoch;
-    LogService.instance.add('radio: ${r.callsign} (${d.name}) listens on ${_mhz(r.hz)}');
+    LogService.instance.add('radio: ${r.callsign} (${d.name}) listens on ${xprsFreq(r.hz)}');
     _changed();
     _announce(r);
   }
@@ -293,7 +307,7 @@ class RadioService {
       case RadioEventKind.ended:
         // The device is free only now: what was set meanwhile starts here.
         if (identical(r.capture, from)) r.capture = null;
-        if (r.on && r.error.isEmpty && r.device != null && r.device!.id != 'recording') {
+        if (r.on && r.error.isEmpty && r.device != null) {
           _run(r);
         }
         _changed();
@@ -331,12 +345,16 @@ class RadioService {
       for (final p in h.packets) {
         final wire = p.encode();
         try {
-          deliver(Uint8List.fromList(utf8.encode(wire)), _bearer(r.hz));
+          deliver(Uint8List.fromList(utf8.encode(wire)), r.link, xprsFreq(r.hz));
         } catch (e) {
           LogService.instance.add('radio: not taken in: $e');
         }
-        if (language.translates) unawaited(pass?.call(wire) ?? Future<void>.value());
+        // What was only simulated stays here: the neighbours are real.
+        if (language.translates && !(r.device?.simulated ?? false)) {
+          unawaited(pass?.call(wire) ?? Future<void>.value());
+        }
       }
+      if (h.answer case final a? when _mayAnswer(r)) _transmit(r, d, a);
       return;
     }
     // A good checksum and nobody here knows the words: seen all the same.
@@ -353,21 +371,69 @@ class RadioService {
     });
   }
 
-  /// A line of the traffic: what came in, and what goes out (`dir` `out`) the
-  /// day a radio may transmit.
+  // ── sending ─────────────────────────────────────────────────────────
+
+  /// Why [r] sends nothing, in words, or '' when it can. Only a simulated radio
+  /// has a way out at all.
+  String _silent(_Radio r) => !(r.device?.simulated ?? false)
+      ? 'it only listens'
+      : xprsIsSelfGenerated(operatorCall())
+          ? 'your profile needs a licensed callsign'
+          : '';
+
+  /// The callsign the operator answers with on licensed spectrum (6.4.1).
+  String Function() operatorCall =
+      () => ProfileService.instance.activeProfile?.wireCallsign ?? 'X1';
+
+  bool _mayAnswer(_Radio r) => r.listening && _silent(r).isEmpty;
+
+  /// Can something go out on [link] now? What the bearer of that name asks.
+  bool canSend(String link) => _radios.values.any((r) => r.link == link && _mayAnswer(r));
+
+  /// Say [wire] on [link], in the language it is for: an answer in that of whoever
+  /// is answered, else XPRS. Only what the operator here writes in the Regional
+  /// room: 9.11.5 lets nothing else onto the channel of another network, and it
+  /// is one valley's air. Called by the publisher alone, behind its licence rule
+  /// (XprsPublisher._fanOut).
+  bool send(String link, String wire) {
+    final p = XprsPacket.parse(wire);
+    if (p == null || p.type != 'message' || p.has('d') || p.has('x')) return false;
+    if ((p['scope'] ?? '') != 'regional') return false;
+    var went = false;
+    for (final r in _radios.values) {
+      if (r.link != link || !_mayAnswer(r)) continue;
+      for (final d in kRadioLanguages.reversed) {
+        if (r.off.contains(d.id)) continue;
+        final f = r.languages[d.id]!.write(p);
+        if (f == null) continue;
+        _transmit(r, d, f);
+        went = true;
+        break;
+      }
+    }
+    return went;
+  }
+
+  void _transmit(_Radio r, RadioLanguageDef d, RadioFrame f) {
+    r.capture?.send(f.bytes, d.carrier);
+    r.sent++;
+    _note(r, {
+      'at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      'dir': 'out',
+      'from': operatorCall(),
+      'kind': d.name,
+      'carrier': kRadioCarriers[d.carrier]?.name ?? d.carrier,
+      'words': f.words,
+      'raw': f.raw,
+    });
+  }
+
+  /// A line of the traffic, what came in and what went out.
   void _note(_Radio r, Map<String, Object> line) {
     r.traffic.insert(0, {'n': ++r.serial, ...line});
     if (r.traffic.length > trafficMax) r.traffic.removeLast();
     _changed();
   }
-
-  static String _bearer(int hz) => hz < 30000000
-      ? 'hf'
-      : hz < 300000000
-          ? 'vhf'
-          : 'uhf';
-
-  static String _mhz(int hz) => '${(hz / 1e6).toStringAsFixed(hz % 1000 == 0 ? 3 : 6)}MHz';
 
   void _announce(_Radio r) {
     final say = air;
@@ -385,14 +451,10 @@ class RadioService {
       await say(XprsPacket.of({
         't': 'channel',
         'f': r.callsign,
-        'freq': _mhz(r.hz),
+        'freq': xprsFreq(r.hz),
         'mode': 'fm',
         'kind': 'listen',
         'ts': xprsNowTs(),
-        'tag': [
-          for (final d in kRadioLanguages)
-            if (!r.off.contains(d.id)) d.id
-        ].join(','),
       }).encode());
     }()
         .catchError((Object e) {
@@ -419,6 +481,14 @@ class RadioService {
       if (x.callsign == call) r = x;
     }
     if (r == null) return 'no such radio';
+    if (j['forget'] == true) {
+      if (r.device != null) return 'It is plugged in';
+      _radios.remove(r.id);
+      unawaited(CoreHost.secureStore.write(_secret(r.id), '').catchError((_) {}));
+      unawaited(_save());
+      _changed();
+      return '';
+    }
     var hz = r.hz;
     if (j['freq'] != null) {
       final m = double.tryParse('${j['freq']}'
@@ -442,7 +512,7 @@ class RadioService {
     if (hz != r.hz) {
       r.traffic.clear();
       r.took.clear();
-      r.frames = 0;
+      r.frames = r.sent = 0;
     }
     r
       ..hz = hz
@@ -487,7 +557,17 @@ class RadioService {
                 'error': r.error,
                 'freq': (r.hz / 1e6).toStringAsFixed(r.hz % 1000 == 0 ? 3 : 6),
                 'gain': r.gain,
-                for (final l in r.languages.values) ...l.switches,
+                'switches': [
+                  for (final d in kRadioLanguages)
+                    for (final w in r.languages[d.id]!.switches.entries)
+                      {
+                        'id': w.key,
+                        'protocol': d.name,
+                        'name': d.switches[w.key]?.$1 ?? w.key,
+                        'about': d.switches[w.key]?.$2 ?? '',
+                        'on': w.value,
+                      },
+                ],
                 'protocols': [
                   for (final d in kRadioLanguages)
                     {
@@ -507,7 +587,9 @@ class RadioService {
                 'said': r.took['said'] ?? 0,
                 'reported': r.took['reported'] ?? 0,
                 'xprs': r.took['taken'] ?? 0,
-                'sent': 0,
+                'sent': r.sent,
+                'silent': _silent(r),
+                'simulated': r.device?.simulated ?? false,
                 'traffic': r.traffic.take(30).toList(),
               },
         ],
@@ -519,9 +601,15 @@ class RadioService {
         ],
       };
 
-  /// For tests: a radio without a device.
-  String debugAdd(String id) {
+  /// For tests: a radio without a device; simulated, it sends into [debugCapture].
+  RadioCapture? debugCapture;
+  String debugAdd(String id, {bool simulated = false}) {
     final r = _radios[id] = _Radio(id);
+    if (simulated) {
+      r
+        ..device = RadioDevice(id: id, path: '', name: id, permitted: true, simulated: true)
+        ..capture = debugCapture;
+    }
     _wear(r, NostrKeyGenerator.generateKeyPair().nsec);
     return r.callsign;
   }

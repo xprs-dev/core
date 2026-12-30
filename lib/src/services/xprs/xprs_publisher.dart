@@ -248,6 +248,32 @@ class _Ble5Bearer implements XprsBearer {
           : XprsSendResult.refused;
 }
 
+/// A radio on USB (services/radio): what the operator says in the Regional room,
+/// on a frequency, in the language of whoever is answered. Licensed spectrum, so
+/// the rule of 6.4.1 in the fan-out stands before it.
+class _RadioBearer implements XprsBearer {
+  _RadioBearer(this.name);
+  @override
+  final String name;
+  @override
+  String get archiveBearer => name;
+  @override
+  bool get shortRange => false;
+  @override
+  Future<bool> get active async => RadioService.instance.canSend(name);
+  @override
+  Future<XprsSendResult> send(String wire,
+          {required int part,
+          String slot = 'status',
+          Duration? ttl,
+          bool datagram = false,
+          bool verbatim = false}) async =>
+      // Somebody else's packet is not the operator's to say (6.4.1).
+      !verbatim && RadioService.instance.send(name, wire)
+          ? XprsSendResult.queued
+          : XprsSendResult.refused;
+}
+
 class _ReticulumBearer implements XprsBearer {
   @override
   String get name => 'reticulum';
@@ -842,7 +868,9 @@ class XprsPublisher {
     _Ble5Bearer(),
     _LanBearer(),
     _ReticulumBearer(),
-    _LoraBearer()
+    _LoraBearer(),
+    _RadioBearer('vhf'),
+    _RadioBearer('uhf'),
   ];
 
   int published = 0;

@@ -1,7 +1,9 @@
 // A frame as radio samples, with noise and a sender off its frequency, all
 // the way to the XPRS packet a person reads. Nothing is transmitted: the
 // samples are made here.
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -13,9 +15,14 @@ import 'package:xprs_core/src/services/radio/aprs_gateway.dart';
 import 'package:xprs_core/src/services/radio/ax25.dart';
 import 'package:xprs_core/src/services/radio/fm_receiver.dart';
 import 'package:xprs_core/src/services/radio/packet_modem.dart';
+import 'package:xprs_core/src/services/radio/radio_capture.dart';
 import 'package:xprs_core/src/services/radio/radio_languages.dart';
 import 'package:xprs_core/src/services/radio/radio_service.dart';
+import 'package:xprs_core/src/services/radio/radio_types.dart';
 import 'package:xprs_core/src/services/xprs/xprs_monitor.dart';
+import 'package:xprs_core/src/services/receive/wapp_delivery.dart';
+import 'package:xprs_core/src/services/xprs/xprs_id.dart';
+import 'package:xprs_core/src/services/xprs/xprs_origin.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
 Ax25Frame frame(String from, String info, {String to = 'APRS', List<String> path = const ['WIDE1-1']}) =>
@@ -56,6 +63,8 @@ List<Ax25Frame> receive(Uint8List b, {required int rate, required bool signed}) 
   }
   return got;
 }
+
+Map<String, String> onAprs() => XprsOrigin.fields(network: 'aprs', link: 'vhf', hz: 144800000);
 
 void main() {
   const minute = 1798624800000; // a whole minute
@@ -143,7 +152,7 @@ void main() {
   });
 
   group('into XPRS', () {
-    AprsGateway gate() => AprsGateway(station: () => 'X3N5K5', isOurs: (c) => c == 'CT7ME');
+    AprsGateway gate() => AprsGateway(station: () => 'X3N5K5', isOurs: (c) => c == 'CT7ME', origin: onAprs);
 
     test('a message is words for the regional room, marked, unsigned', () {
       final h = gate().take(frame('CT1ABC-9', ':CT2XYZ   :on my way{3'), minute + 31000);
@@ -154,7 +163,10 @@ void main() {
       expect(p['d'], isNull);
       expect(p['m'], '@CT2XYZ on my way');
       expect(p['scope'], 'regional');
-      expect(p['tag'], 'aprs');
+      expect(p['link'], 'vhf');
+      expect(p['freq'], '144.800MHz');
+      expect(p['znet'], 'aprs');
+      expect(p['tag'], isNull, reason: 'a label is a topic somebody chose');
       expect(p['via'], 'X3N5K5');
       expect(p['sig'], isNull);
       expect(p['ts'], endsWith(':00'));
@@ -165,15 +177,32 @@ void main() {
     test('two stations write one packet but for their name', () {
       final f = frame('CT1ABC-9', ':CT2XYZ   :on my way{3');
       final a = gate().take(f, minute + 1000).packets.single;
-      final b = AprsGateway(station: () => 'X3PTZM', isOurs: (_) => false)
+      final b = AprsGateway(station: () => 'X3PTZM', isOurs: (_) => false, origin: onAprs)
           .take(f, minute + 58000).packets.single;
       expect(a.without({'via'}).encode(), b.without({'via'}).encode());
     });
 
-    test('for somebody here it is addressed', () {
-      final p = gate().take(frame('CT1ABC', ':CT7ME    :hi'), minute).packets.single;
-      expect(p['d'], 'CT7ME');
-      expect(p['m'], 'hi');
+    test('for somebody here: named in the room, and the sender is told', () {
+      final h = gate().take(frame('CT1ABC', ':CT7ME    :hi{12'), minute);
+      expect(h.packets.single['d'], isNull);
+      expect(h.packets.single['m'], '@CT7ME hi');
+      expect(Ax25Frame.parse(h.answer!.bytes)!.text, ':CT1ABC   :ack12');
+      expect(gate().take(frame('CT1ABC', ':CT2XYZ   :hi{12'), minute).answer, isNull);
+    });
+
+    test('an answer goes back in APRS, to who was answered', () {
+      final g = gate();
+      final p = g.take(frame('CT1ABC-9', ':CT7ME    :where are you?{3'), minute).packets.single;
+      XprsPacket say(String m, {String? r}) => XprsPacket.of(
+          {'t': 'message', 'f': 'CT7ME', 'ts': '2026-12-30_12:00:00', 'scope': 'regional', 'r': r, 'm': m});
+      final a = Ax25Frame.parse(g.answer(say('at the {harbour}', r: xprsIdentifier(p)))!.bytes)!;
+      expect(a.from, 'CT7ME');
+      expect(a.text, ':CT1ABC-9 :at the -harbour}{1');
+      expect(Ax25Frame.parse(g.answer(say('@CT1ABC-9 on my way'))!.bytes)!.text, ':CT1ABC-9 :on my way{2');
+      final long = Ax25Frame.parse(g.answer(say('x' * 90, r: xprsIdentifier(p)))!.bytes)!.text;
+      expect(long.length, lessThanOrEqualTo(11 + 67 + 4));
+      expect(g.answer(say('hello everybody')), isNull, reason: 'not APRS\'s to say');
+      expect(g.answer(say('@CT9ZZZ hello')), isNull, reason: 'nobody heard here');
     });
 
     test('said again, it is taken once', () {
@@ -223,12 +252,49 @@ void main() {
     });
   });
 
+  group('where it came from, read in one place', () {
+    XprsPacket parse(String w) => XprsPacket.parse(w)!;
+    test('off the fields of a gateway', () {
+      final o = XprsOrigin.of(parse(
+          't:message f:CT1ABC-9 ts:2026-12-30_12:00:00 scope:regional link:vhf freq:144.800MHz znet:aprs m:hi via:X3N5K5'));
+      expect((o.network, o.name, o.link, o.freq), ('aprs', 'APRS', 'vhf', '144.800MHz'));
+    });
+    test('a network this build does not know is readable all the same', () {
+      final o = XprsOrigin.of(parse('t:message f:1234567 ts:2026-12-30_12:00:00 link:uhf freq:439.9875MHz znet:pocsag m:hi via:X3N5K5'));
+      expect((o.name, o.freq), ('POCSAG', '439.9875MHz'));
+    });
+    test('the callsign says it where it can', () {
+      expect(XprsOrigin.of(parse('t:message f:MTA1B2C3D4 ts:2026-12-30_12:00:00 m:hi via:X3DCK0')).name, 'Meshtastic');
+    });
+    test('a person of ours, a signed packet and nonsense say nothing', () {
+      expect(XprsOrigin.of(parse('t:message f:CT1ABC ts:2026-12-30_12:00:00 znet:aprs m:hi')).isForeign, isFalse);
+      expect(XprsOrigin.of(parse('t:message f:CT1ABC ts:2026-12-30_12:00:00 znet:aprs m:hi sig:${'a' * 60} via:X3N5K5')).isForeign, isFalse);
+      final o = XprsOrigin.of(parse('t:message f:CT1ABC ts:2026-12-30_12:00:00 link:pigeon freq:loud znet:aprs m:hi via:X3N5K5'));
+      expect((o.network, o.link, o.freq), ('aprs', '', ''));
+    });
+    test('one way to write a frequency', () {
+      expect(xprsFreq(144800000), '144.800MHz');
+      expect(xprsFreq(439987500), '439.9875MHz');
+      expect(xprsFreq(446031250), '446.03125MHz');
+    });
+    test('a wapp is handed the verdict, never the fields', () {
+      final row = WappDelivery.packetRow(
+          parse('t:message f:CT1ABC-9 ts:2026-12-30_12:00:00 link:vhf freq:144.800MHz znet:aprs m:hi via:X3N5K5'),
+          sig: '', bearer: 'lan', forUs: false);
+      expect((row['carried'], row['carriedName'], row['carriedLink'], row['carriedFreq']), ('aprs', 'APRS', 'vhf', '144.800MHz'));
+      final own = WappDelivery.packetRow(parse('t:message f:CT1ABC ts:2026-12-30_12:00:00 m:hi'),
+          sig: '', bearer: 'vhf', forUs: false, freq: '144.800MHz');
+      expect((own['carried'], own['freq']), ('', '144.800MHz'));
+    });
+  });
+
   test('heard by our radio is on the radio, on the map, and not within reach', () {
     DeviceIdentity.instance.adoptForTest(NostrKeyGenerator.generateKeyPair().nsec);
     final m = XprsMonitor.instance;
     final before = m.reachableCount();
     final now = DateTime.now().millisecondsSinceEpoch;
-    final p = AprsGateway(station: () => DeviceIdentity.instance.callsign, isOurs: (_) => false)
+    final p = AprsGateway(
+            station: () => DeviceIdentity.instance.callsign, isOurs: (_) => false, origin: onAprs)
         .take(frame('CT1ABC-9', '!3843.34N/00908.36W>'), now)
         .packets.single;
     expect(m.offer(p, bearer: 'vhf', selfCallsign: 'X1QZ3N'), isFalse, reason: 'nobody is told we hear it');
@@ -244,7 +310,7 @@ void main() {
     final s = RadioService.instance;
     final door = <String>[], out = <String>[];
     s
-      ..deliver = ((w, bearer) => door.add('$bearer ${utf8.decode(w)}'))
+      ..deliver = ((w, bearer, freq) => door.add('$bearer $freq ${utf8.decode(w)}'))
       ..pass = ((w) async => out.add(w));
     final call = s.debugAdd('bench');
     expect(call, matches(RegExp(r'^X4[A-Z0-9]{4}$')));
@@ -252,7 +318,7 @@ void main() {
     s.hear('bench', frame('CT1ABC', ':CT2XYZ   :hi{1').encode());
     s.hear('bench', frame('CT1ABC', 't:message f:CT1ABC ts:2026-12-30_10:00:00 m:hello').encode());
     expect(door, hasLength(2));
-    expect(door.every((d) => d.startsWith('vhf t:message')), isTrue);
+    expect(door.every((d) => d.startsWith('vhf 144.800MHz t:message')), isTrue);
     expect(out, hasLength(1));
     final r = (s.stateJson()['radios'] as List).single as Map;
     final lines = r['traffic'] as List;
@@ -274,5 +340,55 @@ void main() {
     expect(s.set({'radio': call, 'freq': '12 volts'}), isNotEmpty);
     expect(s.stateJson()['places'], isNotEmpty);
     expect(jsonEncode(s.stateJson()), isNot(contains('nsec')));
+  });
+
+  test('two simulated radios: heard, answered in the same language, and XPRS beside it', () async {
+    final dir = Directory.systemTemp.createTempSync('air');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final device = RadioDevice(id: 's', path: dir.path, name: 's', permitted: true, simulated: true);
+    final got = <String>[];
+    final first = Completer<void>(), second = Completer<void>();
+    final a = RadioCapture.start(device, 144800000, 60, ['ax25'], onEvent: (_, e) {});
+    final b = RadioCapture.start(device, 144805000, 60, ['ax25'], onEvent: (_, e) {
+      if (e.kind != RadioEventKind.frame) return;
+      got.add('${Ax25Frame.parse(e.bytes!)}');
+      if (got.length == 1) first.complete();
+      if (got.length == 2) second.complete();
+    });
+    final far = <String>[];
+    final c = RadioCapture.start(device, 145825000, 60, ['ax25'], onEvent: (_, e) {
+      if (e.kind == RadioEventKind.frame) far.add('heard');
+    });
+    await Future<void>.delayed(const Duration(seconds: 2));
+    a.send(frame('CT1ABC', ':CT2XYZ   :hello{1').encode(), 'ax25');
+    await first.future.timeout(const Duration(seconds: 20));
+    a.send(XprsOnAir().write(XprsPacket.of(
+        {'t': 'message', 'f': 'CT1ABC', 'ts': '2026-12-30_12:00:00', 'scope': 'regional', 'm': 'hello in XPRS'}))!.bytes, 'ax25');
+    await second.future.timeout(const Duration(seconds: 20));
+    expect(got.first, 'CT1ABC>APRS,WIDE1-1::CT2XYZ   :hello{1');
+    expect(got.last, 'CT1ABC>APZXPR:t:message f:CT1ABC ts:2026-12-30_12:00:00 scope:regional m:hello in XPRS');
+    expect(far, isEmpty, reason: 'another frequency');
+    for (final r in [a, b, c]) {
+      r.stop();
+    }
+  });
+
+  test('who may send, and what', () {
+    final s = RadioService.instance;
+    s.operatorCall = () => 'X1QZ3N';
+    final call = s.debugAdd('air', simulated: true);
+    final real = s.debugAdd('real');
+    Map radio(String c) => (s.stateJson()['radios'] as List).cast<Map>().firstWhere((r) => r['call'] == c);
+    expect(radio(real)['silent'], 'it only listens');
+    expect(radio(call)['silent'], contains('licensed callsign'));
+    expect(s.canSend('vhf'), isFalse);
+    // What may not go: nothing but words in the Regional room.
+    for (final w in [
+      't:message f:CT7ME ts:2026-12-30_12:00:00 m:to the world',
+      't:message f:CT7ME d:CT1ABC ts:2026-12-30_12:00:00 scope:regional m:for one',
+      't:observation f:CT7ME ts:2026-12-30_12:00:00 scope:regional pos:38.7,-9.1',
+    ]) {
+      expect(s.send('vhf', w), isFalse, reason: w);
+    }
   });
 }

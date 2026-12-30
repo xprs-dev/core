@@ -11,6 +11,7 @@ class RadioDevice {
     required this.path,
     required this.name,
     required this.permitted,
+    this.simulated = false,
   });
 
   /// The same one again when it is plugged in tomorrow.
@@ -20,6 +21,10 @@ class RadioDevice {
 
   /// This account may open it.
   final bool permitted;
+
+  /// Not a radio but a stand-in on the simulated air: the only kind that can
+  /// send. There is no code here that transmits on a real one.
+  final bool simulated;
 }
 
 enum RadioEventKind { frame, level, error, ended }

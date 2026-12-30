@@ -220,6 +220,8 @@ class PacketGateway {
     bool serverSide = false,
     bool viaApi = false,
     bool? localLink,
+    /// The frequency it was heard on, from a radio that has one (`144.800MHz`).
+    String freq = '',
   }) {
     if (bytes.isEmpty) {
       ignored++;
@@ -323,6 +325,7 @@ class PacketGateway {
           p,
           bearer: bearer,
           rssi: rssi,
+          freq: freq,
           forUs: XprsArchive.instance.addressesUs(p['d']),
         );
       } catch (e) {

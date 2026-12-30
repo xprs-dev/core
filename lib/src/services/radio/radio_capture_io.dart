@@ -23,6 +23,7 @@ import 'package:ffi/ffi.dart';
 import 'fm_receiver.dart';
 import 'radio_languages.dart';
 import 'radio_types.dart';
+import 'simulated_air_io.dart';
 
 const int _oRdwrNonblock = 0x0002 | 0x0800;
 const int _eagain = 11, _eacces = 13, _ebusy = 16;
@@ -64,6 +65,7 @@ class _Libc {
   int get errno => _errno().value;
 }
 
+/// Real radios are read on Linux; a simulated one works anywhere.
 bool get radiosSupported => Platform.isLinux;
 
 /// Something was plugged in or pulled out.
@@ -75,10 +77,11 @@ Stream<void> radioChanges() => !Platform.isLinux
 
 /// The radios on USB now. Reads sysfs with blocking calls: run it off the
 /// isolate that draws.
-List<RadioDevice> listRadios() {
+/// [base] is where XPRS keeps its files (for the simulated air).
+List<RadioDevice> listRadios(String base) {
   final out = <RadioDevice>[];
   final dir = Directory('/sys/class/video4linux');
-  if (dir.existsSync()) {
+  if (Platform.isLinux && dir.existsSync()) {
     final names = [
       for (final e in dir.listSync()) e.path.split('/').last,
     ].where((n) => n.startsWith('swradio')).toList()
@@ -117,11 +120,10 @@ List<RadioDevice> listRadios() {
       ));
     }
   }
-  // A recording instead of a radio, for the bench: samples as an RTL2832
-  // writes them, 960000 pairs a second.
-  final rec = Platform.environment['XPRS_RADIO_RECORDING'] ?? '';
-  if (rec.isNotEmpty && File(rec).existsSync()) {
-    out.add(RadioDevice(id: 'recording', path: rec, name: 'Recording', permitted: true));
+  final air = simulatedAir(base);
+  if (air != null) {
+    out.add(RadioDevice(
+        id: 'simulated', path: air, name: 'Simulated radio', permitted: true, simulated: true));
   }
   return out;
 }
@@ -193,6 +195,9 @@ class RadioCapture {
     return c;
   }
 
+  /// Put [frame] on the air. Taken by a simulated radio alone.
+  void send(Uint8List frame, String carrier) => _ctl?.send([frame, carrier]);
+
   void stop() {
     _stopped = true;
     _ctl?.send(null);
@@ -203,7 +208,14 @@ Future<void> _work((SendPort, String, int, int, List<String>) a) async {
   final (out, path, hz, gain, carriers) = a;
   final ctl = ReceivePort();
   var stop = false;
-  ctl.listen((_) => stop = true);
+  void Function(Uint8List frame, String carrier)? transmit;
+  ctl.listen((m) {
+    if (m is List) {
+      transmit?.call(m[0] as Uint8List, m[1] as String);
+    } else {
+      stop = true;
+    }
+  });
   out.send(ctl.sendPort);
 
   FmReceiver? rx;
@@ -231,16 +243,23 @@ Future<void> _work((SendPort, String, int, int, List<String>) a) async {
 
   try {
     if (!path.startsWith('/dev/')) {
-      rx = FmReceiver(rate: 960000, signed: false);
-      final f = File(path).openSync();
-      final len = f.lengthSync();
-      // Its own pace: a tenth of a second at a time.
-      for (final _ in Iterable<int>.generate(len ~/ 192000)) {
-        if (stop) break;
-        took(f.readSync(192000));
+      final air = SimulatedAir(path)..open();
+      transmit = (frame, carrier) => air.send(frame, carrier, hz);
+      rx = FmReceiver(rate: simulatedRate, signed: false);
+      final rnd = math.Random();
+      // A tenth of a second of an empty channel, again and again: the pace of
+      // a radio, whose samples never stop.
+      final empty = SimulatedAir.samples(null, rnd, silent: kAudioRate ~/ 10);
+      for (final _ in Iterable<int>.generate(1 << 40)) {
+        if (stop) return;
+        took(empty);
+        for (final b in air.heard(hz, rnd)) {
+          for (var at = 0; at < b.length; at += 65536) {
+            took(Uint8List.sublistView(b, at, math.min(at + 65536, b.length)));
+          }
+        }
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
-      f.closeSync();
       return;
     }
     await _device(path, hz, gain, out, () => stop, (r) => rx = r, took);

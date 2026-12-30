@@ -17,6 +17,7 @@ import 'xprs_group_index.dart' show xprsIsOpenGroupName;
 import 'xprs_group_read.dart';
 import 'xprs_groups.dart';
 import 'xprs_open_group_mods.dart';
+import 'xprs_origin.dart';
 import 'xprs_packet.dart';
 import 'xprs_presence.dart';
 import 'xprs_profiles.dart';
@@ -140,9 +141,7 @@ List<Map<String, dynamic>> xprsWappRows(Iterable<Map<String, dynamic>> rows,
           {
             for (final e in r.entries)
               if (e.key != 'wire') e.key: e.value,
-            if (p != null &&
-                !p.has('sig') &&
-                xprsNetworkOf(p['f'] ?? '') != null)
+            if (p != null && XprsOrigin.of(p).isForeign)
               'own': (ownForeign ?? WappDelivery.isOwnForeign)(p['f'] ?? ''),
             if (p != null) ...WappDelivery.carriedFields(p),
             'packet': p?.toJson() ?? const <String, String>{},

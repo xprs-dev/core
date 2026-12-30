@@ -26,6 +26,7 @@
  *
  * Pure: frames in, words and packets out.
  */
+import 'dart:convert';
 import 'dart:typed_data';
 
 import '../xprs/xprs_packet.dart';
@@ -58,7 +59,7 @@ enum RadioTook { said, reported, taken, repeated, tooSoon, notForUs, off }
 
 class RadioHeard {
   const RadioHeard(this.took, this.from, this.words, this.packets,
-      {this.raw = '', this.through = ''});
+      {this.raw = '', this.through = '', this.answer});
   final RadioTook took;
   final String from;
 
@@ -71,17 +72,32 @@ class RadioHeard {
 
   /// Who repeated it last, when it was not heard from its sender.
   final String through;
+
+  /// What the language owes the sender at once (APRS: "received"), or null.
+  /// Said only where this radio can send and a licensed operator answers for it.
+  final RadioFrame? answer;
+}
+
+/// Something to send, in one language.
+class RadioFrame {
+  const RadioFrame(this.bytes, this.words, this.raw);
+  final Uint8List bytes;
+  final String words, raw;
 }
 
 /// Who is asking: what a language needs to know of this station.
 class RadioStation {
-  const RadioStation({required this.call, required this.isOurs});
+  const RadioStation({required this.call, required this.isOurs, required this.origin});
 
   /// The station that carries this in, for `via:`.
   final String Function() call;
 
   /// A callsign of somebody on this device.
   final bool Function(String call) isOurs;
+
+  /// The fields that say how words of [network] reached this radio: its
+  /// bearer and its frequency (xprs_origin.dart).
+  final Map<String, String> Function(String network) origin;
 }
 
 /// One language, as one radio speaks it: it may keep what it heard, to tell
@@ -89,6 +105,12 @@ class RadioStation {
 abstract class RadioLanguage {
   /// What the frame says, or null when it is not in this language.
   RadioHeard? read(Uint8List frame, int nowMs);
+
+  /// [p], said by the operator of this station, as a frame of this language;
+  /// null when it is not this language's to say. An answer goes back in the
+  /// language of the sender: that is asked of each in turn ([kRadioLanguages]
+  /// from the last), and XPRS, which can say anything, comes last.
+  RadioFrame? write(XprsPacket p) => null;
 
   /// The owner's switches of this language, by name.
   Map<String, bool> get switches => const {};
@@ -107,7 +129,8 @@ class RadioFrequency {
 }
 
 class RadioLanguageDef {
-  const RadioLanguageDef(this.id, this.name, this.about, this.carrier, this.frequencies, this.make);
+  const RadioLanguageDef(this.id, this.name, this.about, this.carrier, this.frequencies, this.make,
+      {this.switches = const {}});
   final String id, name;
 
   /// One line for a person who does not know it.
@@ -119,6 +142,9 @@ class RadioLanguageDef {
   /// Where it is usually heard.
   final List<RadioFrequency> frequencies;
   final RadioLanguage Function(RadioStation at) make;
+
+  /// What its switches are called, for a person: name to (title, one line).
+  final Map<String, (String, String)> switches;
 }
 
 /// Every language this build understands, in the order a frame is offered:
@@ -139,7 +165,11 @@ final List<RadioLanguageDef> kRadioLanguages = [
         RadioFrequency(145825000, 'APRS over the space station and satellites'),
         RadioFrequency(432500000, 'APRS in Europe, 70 cm band'),
       ],
-      (at) => AprsOnAir(at)),
+      (at) => AprsOnAir(at),
+      switches: {
+        'messages': ('Messages into the Regional chat', 'People near you on XPRS see them too'),
+        'positions': ('Positions and weather to the map', 'Where stations are, and what they measure'),
+      }),
 ];
 
 /// XPRS in an AX.25 frame: the information field already is a packet
@@ -159,10 +189,25 @@ class XprsOnAir extends RadioLanguage {
     return RadioHeard(RadioTook.taken, p['f'] ?? f.from, p['m'] ?? p.type, [p],
         raw: '$f', through: f.direct ? '' : f.heardFrom);
   }
+
+  @override
+  RadioFrame? write(XprsPacket p) {
+    final wire = p.encode();
+    final f = Ax25Frame(p['f'] ?? '', kXprsToCall, const [], Uint8List.fromList(utf8.encode(wire)));
+    if (f.info.length > 256) return null;
+    return RadioFrame(f.encode(), p['m'] ?? p.type, '$f');
+  }
 }
 
+/// The address field of what we send. APRS software reads the name of the
+/// sending software from it; `APZ` is the range left for trying things out,
+/// until a name of our own is registered (app/docs/spectrum.md 8.1).
+const String kXprsToCall = 'APZXPR';
+
 class AprsOnAir extends RadioLanguage {
-  AprsOnAir(RadioStation at) : gateway = AprsGateway(station: at.call, isOurs: at.isOurs);
+  AprsOnAir(RadioStation at)
+      : gateway = AprsGateway(
+            station: at.call, isOurs: at.isOurs, origin: () => at.origin('aprs'));
   final AprsGateway gateway;
 
   @override
@@ -181,4 +226,7 @@ class AprsOnAir extends RadioLanguage {
     if (f == null) return null;
     return gateway.take(f, nowMs);
   }
+
+  @override
+  RadioFrame? write(XprsPacket p) => gateway.answer(p);
 }
