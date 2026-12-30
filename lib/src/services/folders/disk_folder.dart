@@ -192,7 +192,16 @@ class DiskFolderSource implements RangedFileSource {
       return (files: const <DiskFile>[], byHash: byHash, cache: kept);
     }
     final base = root.absolute.path;
-    for (final e in root.listSync(recursive: recursive, followLinks: false)) {
+    final List<FileSystemEntity> all;
+    try {
+      all = root.listSync(recursive: recursive, followLinks: false);
+    } on FileSystemException {
+      // Moved or taken out since the question above (a torrent moved while it
+      // was looked at in the background): as if it had not been there.
+      if (root.existsSync()) rethrow;
+      return (files: const <DiskFile>[], byHash: byHash, cache: kept);
+    }
+    for (final e in all) {
       if (e is! File) continue;
       final abs = e.absolute.path;
       var rel = abs.startsWith(base) ? abs.substring(base.length) : abs;
