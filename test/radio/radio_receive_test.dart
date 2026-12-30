@@ -223,6 +223,32 @@ void main() {
       expect(g.answer(say('@CT9ZZZ hello')), isEmpty, reason: 'nobody heard here');
     });
 
+    test('an answer to what was heard before a restart still finds its way', () {
+      final g = AprsGateway(station: () => 'X3N5K5', isOurs: (_) => false, origin: onAprs,
+          senderOf: (id) => id == 'abc123' ? 'CT1ABC-9' : null);
+      final a = g.addressed('eight is fine', replyTo: 'abc123')!;
+      expect((a.to, a.text), ('CT1ABC-9', 'eight is fine'));
+      expect(g.heard('CT1ABC-9'), isTrue);
+      expect(g.addressed('eight is fine', replyTo: 'ffffff'), isNull);
+    });
+
+    test('announcements stay out until somebody wants them', () {
+      final g = gate();
+      final f = frame('CT5NET', ':BLN1     :Net tonight at 21:00');
+      final h = g.take(f, minute);
+      expect((h.took, h.words, h.packets.length), (RadioTook.off, 'Net tonight at 21:00', 0));
+      g.bulletins = true;
+      expect(g.take(f, minute).packets.single['m'], 'Net tonight at 21:00');
+      expect(kRadioLanguages.last.switches.keys, contains('bulletins'));
+    });
+
+    test('text without a type reads as it was written', () {
+      String words(String t) => gate().take(frame('CT1ABC', t), minute).words;
+      expect(words('Good evening from the coast'), 'Good evening from the coast');
+      expect(words('T#005,199,000,255,073,123,01101001'), 'technical data');
+      expect(words(':CT1ABC   :PARM.Battery,Temp'), 'technical data');
+    });
+
     test('said again, it is taken once', () {
       final g = gate();
       expect(g.take(frame('CT1ABC', ':CT2XYZ   :hi{1'), minute).packets, hasLength(1));
@@ -479,6 +505,13 @@ void main() {
       // The answer is acknowledged for them, and theirs for a day.
       s.hear('air2', frame('CT2XYZ-9', ':CT1ABC   :good{4').encode());
       expect('${air.sent.last}', endsWith(':CT2XYZ-9 :ack4'));
+      // The person here, speaking as their X1 with a licence on the profile.
+      expect(await (() async {
+        final before = air.sent.length;
+        s.overheard(XprsPacket.of({'t': 'message', 'f': 'CT7ME', 'ts': xprsNowTs(), 'scope': 'regional', 'm': '@CT2XYZ-9 mine'}), own: true);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        return air.sent.length - before;
+      })(), 0, reason: 'under the issued callsign the publisher has sent it already');
       s.set({'radio': call, 'use': 'nobody'});
       expect(radio()['silent'], contains('receive only'));
       expect(await says(), 0);

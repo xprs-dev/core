@@ -50,7 +50,8 @@ void main() {
   void link(String account, {String licence = 'CT1ABC'}) {
     people
       ..note(_npub, XprsIdType.callsign, 'X1QZ3N', evidence: XprsIdEvidence.derived)
-      ..stated(_npub, 'pigeon', account, tsMs: 1);
+      ..stated(_npub, 'pigeon', account, tsMs: 1)
+      ..named('pigeon', account, _npub);
     if (licence.isNotEmpty) {
       people
         ..stated(_npub, XprsIdType.licence, licence, tsMs: 1)
@@ -96,10 +97,36 @@ void main() {
     expect(ham.said, hasLength(1));
   });
 
-  test('two profiles claim the account: said for neither', () async {
+  test('a hundred false claims change nothing for the owner', () async {
+    for (var i = 0; i < 50; i++) {
+      people.stated('npub1forger$i', 'pigeon', 'coop-7', tsMs: 1);
+    }
     link('coop-7');
-    people.stated('npub1other', 'pigeon', 'coop-7', tsMs: 1);
-    expect(await r.cross(words('hi'), into: 'ham'), contains('Several profiles'));
+    for (var i = 50; i < 100; i++) {
+      people.stated('npub1forger$i', 'pigeon', 'coop-7', tsMs: 1);
+    }
+    expect(await r.cross(words('hi'), into: 'ham'), '');
+    expect(ham.said, ['CT1ABC > CT2XYZ-9: hi']);
+  });
+
+  test('nobody is believed before the account has spoken, not even one alone', () async {
+    people
+      ..note(_npub, XprsIdType.callsign, 'X1QZ3N', evidence: XprsIdEvidence.derived)
+      ..stated('npub1forger', 'pigeon', 'coop-7', tsMs: 1);
+    expect(await r.cross(words('hi'), into: 'ham'), contains('has not said yet'));
+    // Names somebody who does not state it: nothing is linked.
+    expect(await r.introduce(words('it is me'), 'CT1ABC'), isFalse);
+    people
+      ..stated(_npub, XprsIdType.licence, 'CT1ABC', tsMs: 1)
+      ..claimCallsign(_npub, 'CT1ABC')
+      ..stated(_npub, 'pigeon', 'coop-7', tsMs: 1);
+    expect(await r.introduce(words('it is me', proven: false), 'CT1ABC'), isFalse,
+        reason: 'a name somebody typed is not the account');
+    expect(await r.introduce(words('it is me'), 'CT1ABC'), isTrue);
+    expect(await r.cross(words('hi'), into: 'ham'), '');
+    // Withdrawn by the holder: over, and no forger moves up.
+    people.stated(_npub, 'pigeon', '-', tsMs: 2);
+    expect(await r.cross(words('hi'), into: 'ham'), contains('has not said yet'));
   });
 
   test('an hour has room for so much, of one and of all', () async {

@@ -204,6 +204,9 @@ void main() {
         isTrue);
     expect(XprsTelegram.statedCallOf('TG9299246817'), isNull);
     profiles.offer('X1QZ3N', _say('telegram', ['TG9299246817']));
+    expect(XprsTelegram.statedCallOf('TG9299246817'), isNull,
+        reason: 'anybody can say it: the account has not');
+    people.named('telegram', '9299246817', npub);
     expect(XprsTelegram.statedCallOf('TG9299246817'), 'X1QZ3N');
     // Their words carried in by a gateway: the row names the person and the
     // network that vouched for them. Said on XPRS, nothing is carried.
@@ -228,7 +231,7 @@ void main() {
     expect(rows.last['carried'], '');
     expect(rows.last.containsKey('person'), isFalse);
     // Never the other way: X1QZ3N's own words are not Telegram words.
-    // A second key stating the same account: both kept, neither merged.
+    // A second key stating the same account.
     final d2 = _d + BigInt.one;
     final pub2 = XprsCrypto.publicKeyXOnly(d2);
     profiles.keyResolver = (c) => c == 'X1OTHR' ? pub2 : pub;
@@ -240,7 +243,8 @@ void main() {
             values: ['TG9299246817'],
             ts: '2026-11-21_10:00:00',
             signingKey: d2)!)!);
-    expect(XprsTelegram.statedCallOf('TG9299246817'), isNull);
+    expect(XprsTelegram.statedCallOf('TG9299246817'), 'X1QZ3N',
+        reason: 'a false claim takes nothing from the owner');
     // A person stating a group's address claims nothing.
     profiles.offer('X1OTHR',
         XprsPacket.parse(XprsPublisher.composeIdentityStatement(

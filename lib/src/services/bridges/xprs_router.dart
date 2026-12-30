@@ -189,14 +189,26 @@ class XprsRouter {
     }
   }
 
+  /// The writer of [w], a proven account, says it is [call] on XPRS: the other
+  /// half of the link, whatever anybody else claims. True when [call] states the
+  /// account too.
+  Future<bool> introduce(XprsWords w, String call) async =>
+      w.proven &&
+      w.network != kXprsNetwork &&
+      (_networks[w.network]?.rules.provesWriter ?? false) &&
+      await index.name(w.network, w.account, call);
+
   String _may(XprsWords w, XprsNetwork net, XprsWho who) {
     final to = net.rules;
     if (to.longest > 0 && w.text.runes.length > to.longest) {
       return '${to.name} takes ${to.longest} characters at most';
     }
     if (!to.licensed) return '';
-    if (who.claims > 1) return 'Several profiles say this account is theirs';
-    if (!who.known) return 'This account is not linked to an XPRS profile';
+    if (!who.known) {
+      return who.claims > 0
+          ? 'This account has not said yet which XPRS profile it belongs to'
+          : 'This account is not linked to an XPRS profile';
+    }
     if (_name(w, to, who).isEmpty) return 'That profile has no licensed callsign';
     return '';
   }

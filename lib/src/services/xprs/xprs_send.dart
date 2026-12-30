@@ -31,6 +31,8 @@
  * different rules, so a request to seal that cannot be met is REFUSED and said
  * out loud. It is never quietly downgraded.
  */
+import '../bridges/xprs_router.dart';
+import 'xprs_origin.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -107,6 +109,7 @@ class XprsSendOutcome {
       XprsSealRefusal.noRecipientKey => -1,
       XprsSealRefusal.foreignNetwork => -3,
       XprsSealRefusal.notMember => -2,
+      XprsSealRefusal.needsLicence => -4,
       _ => 0,
     };
   }
@@ -601,8 +604,38 @@ class XprsSend {
   /// refusal is the answer. [XprsSendOutcome.form] is `m` on success, always.
   ///
   /// No custody copy and no outbox row; see [airBroadcast] for why.
+  /// What this person said to everybody, for whoever takes words further (the
+  /// radios here). Told of the message whole, as it was composed.
+  static void Function(XprsPacket p)? onBroadcast;
+
+  /// Has this person a callsign an authority issued?
+  static bool Function() licensed = () {
+    final p = ProfileService.instance.activeProfile;
+    return p != null && p.heldLicences.isNotEmpty;
+  };
+
+  /// Would an answer to [parent] go where only licensed people may speak? What
+  /// the packet says of its origin, and what that network says of itself.
+  static bool _needsLicence(String parent) {
+    if (!_isId(parent) || licensed()) return false;
+    XprsPacket? p;
+    for (final q in XprsArchive.instance.unwritten) {
+      if (q.type == 'message' && xprsIdentifier(q) == parent) p = q;
+    }
+    p ??= XprsPacket.parse(
+        '${XprsArchive.instance.query(id: parent, limit: 1).firstOrNull?['wire'] ?? ''}');
+    if (p == null) return false;
+    return XprsRouter.instance[XprsOrigin.of(p).network]?.rules.licensed ?? false;
+  }
+
   XprsSendOutcome broadcast(String text,
       {String scope = 'local', String replyTo = '', String tag = ''}) {
+    if (_as == null && _needsLicence(replyTo.trim().toLowerCase())) {
+      refused++;
+      return const XprsSendOutcome(
+          form: '', id: '', parts: 0, refusal: XprsSealRefusal.needsLicence);
+    }
+
     final self = _selfFor('');
     if (self.isEmpty || text.trim().isEmpty || !tagOk(tag)) {
       refused++;
@@ -660,6 +693,7 @@ class XprsSend {
 
     final id = xprsIdentifier(built.rejoined ?? built.packets.first);
     unawaited(airBroadcast(built.packets, id: id));
+    onBroadcast?.call(built.rejoined ?? built.packets.first);
     if (lift.hasPreview) airFileCompanion(self, '', id, lift);
     if (lift.found) {
       onFileShared?.call(lift.file!, '', original: lift.original);

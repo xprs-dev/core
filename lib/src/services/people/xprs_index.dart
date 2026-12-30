@@ -11,7 +11,10 @@
  *   the index    is asked when this station does not know, or knew long ago
  *   nobody there the kept answer goes on; what was never known stays unknown
  *
- * One account is one person. Where several keys claim one, nobody is known.
+ * One account is one person, proven from both sides: they state the account,
+ * and the account named them (XprsPeople.ownerOf, [name]). Anybody can state
+ * anything, so what others state never takes an account from its owner, and
+ * nothing is done on a statement alone.
  * It is the same question for every network: a kind of account and its value.
  */
 import 'dart:async';
@@ -32,7 +35,7 @@ class XprsWho {
   /// Whether the authority did is theirs to answer for.
   final List<String> issued;
 
-  /// How many keys say the account is theirs. Known only when it is one.
+  /// How many keys say the account is theirs, when none is proven.
   final int claims;
 
   bool get known => npub.isNotEmpty;
@@ -69,8 +72,10 @@ class XprsIndex {
 
   /// What this station knows now of [value], an account of kind [idtype].
   XprsWho known(String idtype, String value) {
-    final hs = people.holders(idtype, value, min: XprsIdEvidence.signed, people: true);
-    return hs.length == 1 ? _who(hs.first) : XprsWho(claims: hs.length);
+    final owner = people.ownerOf(idtype, value);
+    return owner != null
+        ? _who(owner)
+        : XprsWho(claims: people.holders(idtype, value, min: XprsIdEvidence.signed, people: true).length);
   }
 
   /// What this station knows now of [call], derived or issued.
@@ -109,17 +114,32 @@ class XprsIndex {
 
     if (settled()) return known(idtype, v);
     await _refresh('$idtype|$v', known(idtype, v).known, settled, () async {
-      final got = await (askClaims ?? _claims)(idtype, v);
-      if (got && known(idtype, v).known) return true;
-      // Nobody's there, or of several: whoever this station takes for the owner
-      // may have withdrawn it, which their own record says.
-      var more = false;
-      for (final h in people.holders(idtype, v, min: XprsIdEvidence.signed, people: true).take(4).toList()) {
-        more = await _record(_who(h)) || more;
-      }
-      return got || more;
+      // The owner is known here: their own record says whether it still stands.
+      final owner = people.ownerOf(idtype, v);
+      return owner != null ? await _record(_who(owner)) : await (askClaims ?? _claims)(idtype, v);
     });
     return known(idtype, v);
+  }
+
+  /// The account [value] of kind [idtype], speaking on its own network, says it
+  /// is [call]. True when [call] states the account as well: the link is proven,
+  /// and stays so whatever anybody else states. The caller knows it was the
+  /// account ([XprsPeople.named]).
+  Future<bool> name(String idtype, String value, String call) async {
+    final v = XprsIdType.normalise(idtype, value), c = XprsIdType.normalise(XprsIdType.callsign, call);
+    if (v.isEmpty || c.isEmpty) return false;
+    bool settled() => people
+        .holders(idtype, v, min: XprsIdEvidence.signed, people: true)
+        .contains(people.leaseHolder(c));
+    // Their own record is asked, never who else claims it: a crowd of false
+    // claims cannot stand in front of the true one.
+    if (!settled()) {
+      await _refresh('named|$idtype|$v|$c', false, settled, () => (askKeys ?? _keys)(c));
+    }
+    final npub = people.leaseHolder(c);
+    if (npub == null || !settled()) return false;
+    people.named(idtype, v, npub);
+    return true;
   }
 
   /// Who is [call], with what else they go by.

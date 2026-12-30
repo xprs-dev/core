@@ -2297,6 +2297,12 @@ class XprsPublisher {
       final v = e.value();
       if (v != null && v.isNotEmpty) sets.add(StatedIdentities(e.key, v));
     }
+    // And this device being logged in to it is the account saying so.
+    for (final e in ownIdentities.entries) {
+      for (final v in e.value() ?? const <String>[]) {
+        XprsPeople.instance.named(e.key, v, profile.npub);
+      }
+    }
     // A kind stated before and no longer on the profile is withdrawn.
     for (final was in _statedLast.keys.toList()) {
       if (!sets.any((s) => s.type == was)) {

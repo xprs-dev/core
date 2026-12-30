@@ -631,6 +631,7 @@ class MeshCourier {
         XprsSealRefusal.foreignNetwork =>
           'the recipient is on another network, which cannot open it (9.11.5)',
         XprsSealRefusal.notMember => 'this station is not a member of that group',
+        XprsSealRefusal.needsLicence => 'an answer there needs an issued callsign (6.4.1)',
       };
 
   /// `YYYY-MM-DD_HH:MM:SS` in UTC (docs/XPRS.md section 4.8).

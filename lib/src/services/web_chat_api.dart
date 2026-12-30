@@ -3341,6 +3341,10 @@ class WebChatApi {
   /// [data] is theirs, strongest first. Null: this station keeps no people.
   List<String> Function(String idtype, String data)? statedBy;
 
+  /// Is it known whose [data] is, from both sides (6.3.3)? [statedBy] then
+  /// names that person alone; a page acts on nobody else.
+  bool Function(String idtype, String data)? provenOwner;
+
   /// The statements behind [statedBy]: each claimant's newest identity
   /// packet of that kind that names [data].
   WebChatReply _stated(String idtype, String data) {
@@ -3355,7 +3359,12 @@ class WebChatApi {
         break;
       }
     }
-    return WebChatReply(200, {'ok': true, 'count': rows.length, 'rows': rows});
+    return WebChatReply(200, {
+      'ok': true,
+      'count': rows.length,
+      'rows': rows,
+      if (rows.isNotEmpty && (provenOwner?.call(idtype, data) ?? false)) 'proven': true,
+    });
   }
 
   /// Where the internet reaches this web chat, from the host's public-name

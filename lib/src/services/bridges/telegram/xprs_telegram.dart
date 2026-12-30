@@ -408,12 +408,24 @@ class XprsTelegram {
     }
   }
 
-  /// The XPRS callsign that states the Telegram account [tgCall] as its own
-  /// (XPRS.md 6.3.3), when exactly one key with a callsign does: two keys
-  /// stating one account are both kept and neither is merged.
+  /// The XPRS callsign proven to be behind the Telegram account [tgCall]
+  /// (XPRS.md 6.3.3). A statement alone moves nobody's conversation.
   static String? Function(String tgCall) statedCallOf = _statedCall;
 
   static String? _statedCall(String tgCall) => WappDelivery.personOf(tgCall);
+
+  /// Does a member of the group [x5] state the account [tgCall]? The group
+  /// answers for its members (10.4), so for its bot no other proof is needed; a
+  /// stranger who states it hides nothing.
+  static bool _botOfGroup(String tgCall, String x5) {
+    final people = XprsPeople.instance;
+    return people.holders(XprsIdType.telegram, tgCall, min: XprsIdEvidence.signed, people: true).any((h) {
+      final c = people.valuesOf(h, XprsIdType.callsign).firstOrNull ?? '';
+      return c.isNotEmpty &&
+          XprsGroups.instance.rosterOf(x5, haveKey: XprsGroups.instance.keyResolver?.call(x5) != null).verified &&
+          WappDelivery.groupAuthorMayPost(x5, c);
+    });
+  }
 
   // ── life ───────────────────────────────────────────────────────────────
 
@@ -1435,7 +1447,7 @@ class XprsTelegram {
       if (authorCall == null) return false;
       // A bot that is on XPRS too (its account stated by a callsign): what it
       // says there came from XPRS, and is there already.
-      if (author!.isBot && statedCallOf(authorCall) != null) {
+      if (author!.isBot && (statedCallOf(authorCall) != null || _botOfGroup(authorCall, x5))) {
         // Which XPRS message it was, for a reply to it here: the gateway
         // wrote it as "<callsign>: <words>".
         final id = _gatewayOriginal(x5, m.text, m.date.millisecondsSinceEpoch);

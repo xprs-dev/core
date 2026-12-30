@@ -427,6 +427,15 @@ class XprsPeople {
         _primary[r['callsign'] as String] = XprsLease(r['holder'] as String,
             r['since_ms'] as int, r['last_ms'] as int);
       }
+      db.execute('CREATE TABLE IF NOT EXISTS named('
+          'k TEXT PRIMARY KEY, holder TEXT NOT NULL, ts INTEGER NOT NULL)');
+      _named.clear();
+      for (final r in db
+          .select('SELECT k,holder FROM named ORDER BY ts DESC LIMIT ?', [maxNamed])
+          .toList()
+          .reversed) {
+        _named[r['k'] as String] = r['holder'] as String;
+      }
       _changed();
       _saidTs.clear();
       for (final r in db.select(
@@ -1018,6 +1027,42 @@ class XprsPeople {
       return c != 0 ? c : b.$2.lastMs.compareTo(a.$2.lastMs);
     });
     return [for (final r in rows) r.$1];
+  }
+
+  // ── Whose account it is, proven from both sides (XPRS.md 6.3.3) ──────────
+
+  /// `type|value` to the key the account itself named.
+  final Map<String, String> _named = {};
+  static const int maxNamed = 20000;
+
+  /// The account [type]:[value], speaking on its own network, named the person
+  /// [holder]. Only for a caller who knows it was the account: a session of it,
+  /// or its own signed or authenticated words. Counts while [holder] states the
+  /// account too, so the two may come in either order.
+  void named(String type, String value, String holder) {
+    final v = XprsIdType.normalise(type, value), h = holder.trim();
+    if (v.isEmpty || h.isEmpty || isUnclaimed(h) || _named[_k(type, v)] == h) return;
+    _named.remove(_k(type, v));
+    _named[_k(type, v)] = h;
+    if (_named.length > maxNamed) {
+      final old = _named.keys.first;
+      _named.remove(old);
+      _write('DELETE FROM named WHERE k=?', [old]);
+    }
+    _write('INSERT OR REPLACE INTO named(k,holder,ts) VALUES(?,?,?)', [_k(type, v), h, nowMs()]);
+    _tell();
+  }
+
+  /// The person proven to be behind the account [type]:[value], or null. What
+  /// others claim changes nothing about it.
+  String? ownerOf(String type, String value) {
+    final v = XprsIdType.normalise(type, value);
+    final h = _named[_k(type, v)];
+    if (h == null) return null;
+    final states = _by[h]?.any((e) =>
+            e.type == type && e.value == v && e.evidence.index >= XprsIdEvidence.signed.index) ??
+        false;
+    return states ? h : null;
   }
 
   /// The person (npub) who has [type]:[value], or null. The strongest claim
@@ -1642,6 +1687,7 @@ class XprsPeople {
       };
 
   void debugReset() {
+    _named.clear();
     _flushTimer?.cancel();
     _flushTimer = null;
     _pending.clear();

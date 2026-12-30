@@ -308,11 +308,14 @@ WebChatApi stationWebChatApi({
       // Who says an identity is theirs (XPRS.md 6.3.3): only a signed
       // statement, and only a person with a callsign. A Mini App finds the
       // person behind the Telegram account that opened it this way.
+      ..provenOwner = ((idtype, data) => XprsPeople.instance.ownerOf(idtype, data) != null)
       ..statedBy = (idtype, data) {
         final people = XprsPeople.instance;
+        final owner = people.ownerOf(idtype, data);
         return [
-          for (final h in people.holders(idtype, data,
-              min: XprsIdEvidence.signed, people: true))
+          for (final h in owner != null
+              ? [owner]
+              : people.holders(idtype, data, min: XprsIdEvidence.signed, people: true))
             ...people.valuesOf(h, XprsIdType.callsign).take(1).map((c) => c.trim().toUpperCase()),
         ];
       };
