@@ -64,6 +64,10 @@ class CoreState {
   /// a write advanced, a session ended. The wapp reads hal_flash_state.
   static const flash = 'core.flash';
 
+  /// A radio on USB: plugged in or out, set, or something was heard on it.
+  /// The wapp reads hal_radio_state.
+  static const radio = 'core.radio';
+
   /// A firmware update over the air moved (xprs_fw_update.dart): a phone
   /// sending one over Bluetooth, or a carrier station reporting. The wapp
   /// reads hal_fwup_state.

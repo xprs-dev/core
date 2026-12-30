@@ -42,6 +42,7 @@ import '../log_service.dart';
 import '../media/media_fetch.dart';
 import '../preferences_service.dart';
 import '../power_state.dart';
+import '../radio/radio_service.dart';
 import '../reticulum/rns_service.dart';
 import 'xprs_line.dart';
 import 'xprs_tcp.dart';
@@ -2572,7 +2573,9 @@ class XprsPublisher {
       // person logged in from a terminal, while their key is open here
       // (TerminalKeys, app/docs/plan-ssh.md).
       final d = XprsBots.instance.scalarFor(from) ??
-          TerminalKeys.instance.scalarFor(from);
+          TerminalKeys.instance.scalarFor(from) ??
+          // A radio on USB of this machine, an X4 (11.7.1).
+          RadioService.instance.scalarFor(from);
       if (d != null) p = xprsSign(p, d);
     }
     final wire = p.encode();

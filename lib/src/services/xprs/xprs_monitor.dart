@@ -607,6 +607,14 @@ class XprsMonitor {
       }
     }
     final carried = xprsVia(p);
+    // Translated here from what our own radio heard (9.11.5): the one hop in
+    // `via:` is this machine, so the air it was heard on is ours. Not
+    // first-hand for `hears:` or for mail: nothing reaches it from here.
+    if (carried.length == 1 &&
+        kXprsLicensedBearers.contains(bearer) &&
+        DeviceIdentity.instance.isDevice(carried.single)) {
+      st.direct[bearer] = now;
+    }
     st.lastHops = carried.length;
     st.lastVia = carried.isEmpty ? '' : carried.last;
     st.lastViaPath = carried;
@@ -716,7 +724,10 @@ class XprsMonitor {
     var n = 0;
     for (final s in _stations.values) {
       if (s.bearersFirstHand(now, within.inMilliseconds)
-          .any((b) => xprsBearerReach(b) != XprsReach.global)) {
+          // A licensed band is only listened to here: nobody on it is reached.
+          .any((b) =>
+              xprsBearerReach(b) != XprsReach.global &&
+              !kXprsLicensedBearers.contains(b))) {
         n++;
       }
     }
@@ -1107,6 +1118,21 @@ class XprsMonitor {
   /// for `hal_xprs_station`: a wapp setting one station up reads its own
   /// facts back rather than walking every station's row for one line. Null
   /// when nothing has been heard from it this hour.
+  /// Where [callsign] says it is, or the newest of its devices when it was
+  /// heard only with an extension (`CT1ABC-9`, a car): a list names people and
+  /// stations by the bare callsign. '' when none said a place.
+  String placeOf(String callsign) {
+    final c = callsign.trim().toUpperCase();
+    final own = _stations[c]?.pos ?? '';
+    if (own.isNotEmpty) return own;
+    XprsStation? best;
+    for (final s in _stations.values) {
+      if (s.pos.isEmpty || !s.callsign.startsWith('$c-')) continue;
+      if (best == null || s.posAtMs > best.posAtMs) best = s;
+    }
+    return best?.pos ?? '';
+  }
+
   Map<String, dynamic>? stationJson(String callsign,
       {int? nowMs, bool forOwner = false}) {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;

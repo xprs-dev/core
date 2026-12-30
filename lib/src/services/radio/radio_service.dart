@@ -1,0 +1,528 @@
+/*
+ * radio_service -- the radios plugged into this machine.
+ *
+ * A software radio on USB cannot speak for itself, so this machine speaks
+ * for it: the radio is an `X4` (XPRS.md 11.7.1) with a key of its own, held
+ * here, and the machine is the `X3` that operates it. Selling the radio is
+ * handing over its key; two radios on one machine are two names.
+ *
+ * What it does with each radio its owner switched on:
+ *   - keeps it on its frequency, over restarts and over being unplugged;
+ *   - hands what it hears to the one receive door (PacketGateway), as heard
+ *     on `vhf`, each in its language (radio_languages.dart). From
+ *     there on it is a message like any other, kept, shown and answered;
+ *   - puts a translated message on the local network and on Bluetooth once,
+ *     for the neighbours, as a gateway of a LoRa network does;
+ *   - says who the radio is and what it listens to (`t:identity`,
+ *     `t:channel`), when it starts and once an hour with the heartbeat.
+ *
+ * It listens. Transmitting on a licensed band takes the callsign of a
+ * licensed person on the air, which nobody here has, and there is no code
+ * for it.
+ *
+ * The samples never come here: a worker isolate reads the radio and works
+ * them through (radio_capture_io.dart), and only a frame or a level arrives.
+ * A wapp watches `core.radio`, reads [stateJson] and sets with [set].
+ */
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:hex/hex.dart';
+import 'package:reticulum/reticulum.dart' show NostrCrypto, NostrKeyGenerator;
+
+import '../../platform/core_host.dart';
+import '../../platform/off_thread.dart';
+import '../../profile/device_identity.dart';
+import '../../profile/storage_paths.dart';
+import '../log_service.dart';
+import '../receive/core_state.dart';
+import '../receive/packet_gateway.dart';
+import '../xprs/xprs_packet.dart';
+import '../xprs/xprs_self.dart';
+import '../xprs/xprs_vocab.dart' show xprsNowTs;
+import 'radio_capture.dart';
+import 'radio_languages.dart';
+import 'radio_types.dart';
+
+/// The APRS frequency of Europe and most of Region 1 (app/docs/spectrum.md 8.1).
+const int kAprsHz = 144800000;
+
+class _Radio {
+  _Radio(this.id);
+  final String id;
+
+  // Who it is.
+  String callsign = '', npub = '', nsec = '';
+  BigInt? scalar;
+
+  // What its owner set.
+  String nick = '';
+  bool on = false;
+  int hz = kAprsHz, gain = 60;
+
+  /// What it listens for, in the order a frame is offered.
+  final Map<String, RadioLanguage> languages = {
+    for (final d in kRadioLanguages)
+      d.id: d.make(RadioStation(
+        call: () => DeviceIdentity.instance.callsign,
+        isOurs: (c) => XprsSelf.instance.isMine(c),
+      )),
+  };
+
+  /// Languages its owner switched off.
+  final Set<String> off = {};
+
+  List<String> get carriers => {
+        for (final d in kRadioLanguages)
+          if (!off.contains(d.id)) d.carrier,
+      }.toList();
+
+  // How it is.
+  RadioDevice? device;
+  RadioCapture? capture;
+  String error = '';
+  double level = -120, floor = -120, offset = 0;
+  int nearly = 0, frames = 0, sinceMs = 0, saidMs = 0;
+  final Map<String, int> took = {};
+  final List<Map<String, Object>> traffic = [];
+  int serial = 0;
+
+  bool get listening => capture != null && error.isEmpty;
+
+  Map<String, dynamic> settings(bool keyInFile) => {
+        'callsign': callsign,
+        'npub': npub,
+        if (keyInFile) 'nsec': nsec,
+        'nick': nick,
+        'on': on,
+        'hz': hz,
+        'gain': gain,
+        'off': off.toList(),
+        for (final l in languages.values) ...l.switches,
+      };
+}
+
+class RadioService {
+  RadioService._();
+  static final RadioService instance = RadioService._();
+
+  static const String _file = 'station/radios.json';
+  static const int trafficMax = 60;
+  static const Duration announceEvery = Duration(hours: 1);
+
+  /// Air a wire of a radio (the publisher signs it by its `f:`).
+  Future<void> Function(String wire)? air;
+
+  /// Put a translated packet, as it is, on the lanes of the neighbours.
+  Future<void> Function(String wire)? pass;
+
+  /// Teach the key resolver the key of a radio, as an identity heard would.
+  void Function(String callsign, String pubHex)? bind;
+
+  /// The door what is heard goes through. A test puts its own.
+  void Function(Uint8List wire, String bearer) deliver = (wire, bearer) =>
+      PacketGateway.instance.receive(wire, bearer: bearer, lane: RxLane.advert);
+
+  final Map<String, _Radio> _radios = {};
+  StreamSubscription<void>? _plugged;
+  Timer? _settle;
+  bool _started = false;
+  Future<void> _saving = Future.value();
+
+  /// The key a radio of ours signs with, or null.
+  BigInt? scalarFor(String callsign) {
+    final c = callsign.trim().toUpperCase();
+    for (final r in _radios.values) {
+      if (r.callsign == c) return r.scalar;
+    }
+    return null;
+  }
+
+  Future<void> start() async {
+    if (_started) return;
+    _started = true;
+    try {
+      final j = await xprsRootStorage().readJson(_file);
+      for (final e in ((j?['radios'] as Map?) ?? const {}).entries) {
+        await _restore('${e.key}', (e.value as Map).cast<String, dynamic>());
+      }
+    } catch (e) {
+      LogService.instance.add('radio: settings not read: $e');
+    }
+    _plugged = radioChanges().listen((_) {
+      // The rights on a new device are set a moment after it appears.
+      _settle?.cancel();
+      _settle = Timer(const Duration(seconds: 1), () => unawaited(scan()));
+    }, onError: (_) {});
+    await scan();
+  }
+
+  void dispose() {
+    _plugged?.cancel();
+    _settle?.cancel();
+    for (final r in _radios.values) {
+      r.capture?.stop();
+    }
+  }
+
+  /// Look what is plugged in; start what its owner left on.
+  Future<void> scan() async {
+    final now = await offThread((_) => listRadios(), 0);
+    for (final r in _radios.values) {
+      r.device = null;
+    }
+    for (final d in now) {
+      final r = _radios[d.id] ??= _Radio(d.id);
+      r.device = d;
+      if (r.callsign.isEmpty) await _identify(r);
+      if (r.on && r.capture == null) _run(r);
+    }
+    _changed();
+  }
+
+  // ── who a radio is ──────────────────────────────────────────────────
+
+  static String _secret(String id) => 'xprs.radio.$id.nsec';
+
+  Future<void> _restore(String id, Map<String, dynamic> j) async {
+    final r = _radios[id] = _Radio(id);
+    r
+      ..nick = '${j['nick'] ?? ''}'
+      ..on = j['on'] == true
+      ..hz = (j['hz'] as num?)?.toInt() ?? kAprsHz
+      ..gain = (j['gain'] as num?)?.toInt() ?? 60;
+    r.off.addAll([for (final x in (j['off'] as List?) ?? const []) '$x']);
+    for (final l in r.languages.values) {
+      for (final k in l.switches.keys.toList()) {
+        if (j[k] is bool) l.setSwitch(k, j[k] as bool);
+      }
+    }
+    var nsec = '${j['nsec'] ?? ''}';
+    if (nsec.isEmpty) {
+      try {
+        nsec = (await CoreHost.secureStore.read(_secret(id)) ?? '').trim();
+      } catch (_) {}
+    }
+    if (nsec.isEmpty) return; // made anew when it is plugged in
+    _wear(r, nsec);
+  }
+
+  Future<void> _identify(_Radio r) async {
+    _wear(r, NostrKeyGenerator.generateKeyPair().nsec);
+    LogService.instance.add('radio: ${r.device?.name} is ${r.callsign}');
+    await _save();
+  }
+
+  void _wear(_Radio r, String nsec) {
+    final npub = NostrKeyGenerator.derivePublicKey(nsec) ?? '';
+    if (npub.isEmpty) return;
+    final x3 = NostrKeyGenerator.deriveStationCallsign(npub).trim().toUpperCase();
+    final hex = HEX.decode(NostrCrypto.decodeNsec(nsec));
+    var d = BigInt.zero;
+    for (final b in hex) {
+      d = (d << 8) | BigInt.from(b);
+    }
+    r
+      ..nsec = nsec
+      ..npub = npub
+      ..callsign = 'X4${x3.substring(2)}'
+      ..scalar = d;
+    final pub = NostrKeyGenerator.getPublicKeyHex(npub);
+    if (pub != null) bind?.call(r.callsign, pub);
+  }
+
+  /// One write after the other: two at once would leave the older one.
+  Future<void> _save() => _saving = _saving.then((_) async {
+        final out = <String, dynamic>{};
+        for (final r in _radios.values) {
+          if (r.nsec.isEmpty) continue;
+          var kept = false;
+          try {
+            await CoreHost.secureStore.write(_secret(r.id), r.nsec);
+            kept = await CoreHost.secureStore.read(_secret(r.id)) == r.nsec;
+          } catch (_) {}
+          out[r.id] = r.settings(!kept);
+        }
+        await xprsRootStorage().writeString(_file, jsonEncode({'radios': out}));
+      }).catchError((Object e) {
+        LogService.instance.add('radio: settings not kept: $e');
+      });
+
+  // ── listening ───────────────────────────────────────────────────────
+
+  void _run(_Radio r) {
+    final d = r.device;
+    if (d == null || r.capture != null) return;
+    r
+      ..error = ''
+      ..level = -120
+      ..floor = -120;
+    if (!d.permitted) {
+      r.error = 'no permission';
+      _changed();
+      return;
+    }
+    r
+      ..capture = RadioCapture.start(d, r.hz, r.gain, r.carriers, onEvent: (c, e) => _event(r, c, e))
+      ..sinceMs = DateTime.now().millisecondsSinceEpoch;
+    LogService.instance.add('radio: ${r.callsign} (${d.name}) listens on ${_mhz(r.hz)}');
+    _changed();
+    _announce(r);
+  }
+
+  void _event(_Radio r, RadioCapture from, RadioEvent e) {
+    switch (e.kind) {
+      case RadioEventKind.frame:
+        if (identical(r.capture, from)) hear(r.id, e.bytes!, carrier: e.carrier, level: e.level, offset: e.offset);
+      case RadioEventKind.level:
+        if (!identical(r.capture, from)) return;
+        r
+          ..level = e.level
+          ..floor = e.floor
+          ..nearly = e.nearly;
+        if (DateTime.now().millisecondsSinceEpoch - r.saidMs >= announceEvery.inMilliseconds) {
+          _announce(r);
+        }
+        _changed();
+      case RadioEventKind.error:
+        if (!identical(r.capture, from)) return;
+        r.error = e.why;
+        LogService.instance.add('radio: ${r.callsign}: ${e.why}');
+        _changed();
+      case RadioEventKind.ended:
+        // The device is free only now: what was set meanwhile starts here.
+        if (identical(r.capture, from)) r.capture = null;
+        if (r.on && r.error.isEmpty && r.device != null && r.device!.id != 'recording') {
+          _run(r);
+        }
+        _changed();
+    }
+  }
+
+  /// A frame off the air of radio [id]. Public for tests.
+  void hear(String id, Uint8List bytes, {String carrier = 'ax25', double level = 0, double offset = 0}) {
+    final r = _radios[id];
+    if (r == null) return;
+    r.frames++;
+    r.offset = offset;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final d in kRadioLanguages) {
+      if (d.carrier != carrier) continue;
+      final language = r.languages[d.id]!;
+      final h = language.read(bytes, now);
+      if (h == null) continue;
+      final off = r.off.contains(d.id);
+      final took = off ? RadioTook.off : h.took;
+      r.took[took.name] = (r.took[took.name] ?? 0) + 1;
+      _note(r, {
+        'at': now ~/ 1000,
+        'dir': 'in',
+        'from': h.from,
+        'kind': d.name,
+        'carrier': kRadioCarriers[carrier]?.name ?? carrier,
+        'took': took.name,
+        'words': h.words,
+        if (h.through.isNotEmpty) 'through': h.through,
+        'level': level.round(),
+        'raw': h.raw,
+      });
+      if (off) return;
+      for (final p in h.packets) {
+        final wire = p.encode();
+        try {
+          deliver(Uint8List.fromList(utf8.encode(wire)), _bearer(r.hz));
+        } catch (e) {
+          LogService.instance.add('radio: not taken in: $e');
+        }
+        if (language.translates) unawaited(pass?.call(wire) ?? Future<void>.value());
+      }
+      return;
+    }
+    // A good checksum and nobody here knows the words: seen all the same.
+    _note(r, {
+      'at': now ~/ 1000,
+      'dir': 'in',
+      'from': '',
+      'kind': '',
+      'carrier': kRadioCarriers[carrier]?.name ?? carrier,
+      'took': 'unknown',
+      'words': '${bytes.length} bytes',
+      'level': level.round(),
+      'raw': [for (final b in bytes.take(96)) b.toRadixString(16).padLeft(2, '0')].join(' '),
+    });
+  }
+
+  /// A line of the traffic: what came in, and what goes out (`dir` `out`) the
+  /// day a radio may transmit.
+  void _note(_Radio r, Map<String, Object> line) {
+    r.traffic.insert(0, {'n': ++r.serial, ...line});
+    if (r.traffic.length > trafficMax) r.traffic.removeLast();
+    _changed();
+  }
+
+  static String _bearer(int hz) => hz < 30000000
+      ? 'hf'
+      : hz < 300000000
+          ? 'vhf'
+          : 'uhf';
+
+  static String _mhz(int hz) => '${(hz / 1e6).toStringAsFixed(hz % 1000 == 0 ? 3 : 6)}MHz';
+
+  void _announce(_Radio r) {
+    final say = air;
+    if (say == null || r.callsign.isEmpty || !r.listening) return;
+    r.saidMs = DateTime.now().millisecondsSinceEpoch;
+    final nick = _nickWord(r);
+    unawaited(() async {
+      await say(XprsPacket.of({
+        't': 'identity',
+        'f': r.callsign,
+        'ts': xprsNowTs(),
+        'k': r.npub,
+        if (nick.isNotEmpty) 'nick': nick,
+      }).encode());
+      await say(XprsPacket.of({
+        't': 'channel',
+        'f': r.callsign,
+        'freq': _mhz(r.hz),
+        'mode': 'fm',
+        'kind': 'listen',
+        'ts': xprsNowTs(),
+        'tag': [
+          for (final d in kRadioLanguages)
+            if (!r.off.contains(d.id)) d.id
+        ].join(','),
+      }).encode());
+    }()
+        .catchError((Object e) {
+      LogService.instance.add('radio: not announced: $e');
+    }));
+  }
+
+  /// A name as `nick:` takes it: one word.
+  static String _nickWord(_Radio r) {
+    final n = r.nick.isNotEmpty ? r.nick : r.device?.name ?? '';
+    final w = n.trim().replaceAll(RegExp(r'\s+'), '-').replaceAll(RegExp(r'[^\w.\-]', unicode: true), '');
+    return w.length > 24 ? w.substring(0, 24) : w;
+  }
+
+  // ── what a wapp asks ────────────────────────────────────────────────
+
+  /// Set one radio: `{"radio":"X4ABCD", "on":, "freq":"144.800", "gain":,
+  /// "nick":, "protocol":"aprs", "listen":, "messages":, "positions":}`, any
+  /// of them; `listen` is about the `protocol` named. Returns '' or why not.
+  String set(Map<String, dynamic> j) {
+    final call = '${j['radio'] ?? ''}'.trim().toUpperCase();
+    _Radio? r;
+    for (final x in _radios.values) {
+      if (x.callsign == call) r = x;
+    }
+    if (r == null) return 'no such radio';
+    var hz = r.hz;
+    if (j['freq'] != null) {
+      final m = double.tryParse('${j['freq']}'
+          .trim()
+          .toLowerCase()
+          .replaceAll('mhz', '')
+          .replaceAll(',', '.')
+          .trim());
+      if (m == null || m < 24 || m > 2000) return 'A frequency is a number in MHz, for example 144.800';
+      hz = (m * 1e6).round();
+    }
+    final gain = j['gain'] == null
+        ? r.gain
+        : ((num.tryParse('${j['gain']}') ?? r.gain).round()).clamp(0, 100);
+    final was = r.carriers.join(',');
+    final protocol = '${j['protocol'] ?? ''}';
+    if (r.languages.containsKey(protocol) && j['listen'] is bool) {
+      j['listen'] as bool ? r.off.remove(protocol) : r.off.add(protocol);
+    }
+    final again = hz != r.hz || gain != r.gain || was != r.carriers.join(',');
+    if (hz != r.hz) {
+      r.traffic.clear();
+      r.took.clear();
+      r.frames = 0;
+    }
+    r
+      ..hz = hz
+      ..gain = gain;
+    if (j['nick'] != null) r.nick = '${j['nick']}'.trim();
+    for (final l in r.languages.values) {
+      for (final k in l.switches.keys.toList()) {
+        if (j[k] is bool) l.setSwitch(k, j[k] as bool);
+      }
+    }
+    final on = j['on'] is bool ? j['on'] as bool : r.on;
+    r.on = on;
+    if (!on) {
+      r.error = '';
+      r.capture?.stop();
+    } else if (r.capture == null) {
+      _run(r);
+    } else if (again) {
+      r.error = '';
+      r.capture!.stop(); // starts again when it has let go of the device
+    }
+    unawaited(_save());
+    _changed();
+    return '';
+  }
+
+  void _changed() => CoreState.instance.changed(CoreState.radio);
+
+  Map<String, Object> stateJson() => {
+        'supported': radiosSupported,
+        'radios': [
+          for (final r in _radios.values)
+            if (r.callsign.isNotEmpty)
+              {
+                'call': r.callsign,
+                'name': r.nick.isNotEmpty ? r.nick : r.device?.name ?? 'Radio',
+                'nick': r.nick,
+                'model': r.device?.name ?? '',
+                'plugged': r.device != null,
+                'on': r.on,
+                'listening': r.listening,
+                'error': r.error,
+                'freq': (r.hz / 1e6).toStringAsFixed(r.hz % 1000 == 0 ? 3 : 6),
+                'gain': r.gain,
+                for (final l in r.languages.values) ...l.switches,
+                'protocols': [
+                  for (final d in kRadioLanguages)
+                    {
+                      'id': d.id,
+                      'name': d.name,
+                      'about': d.about,
+                      'carrier': kRadioCarriers[d.carrier]?.name ?? d.carrier,
+                      'on': !r.off.contains(d.id),
+                    },
+                ],
+                'level': r.level.round(),
+                'floor': r.floor.round(),
+                'offset': r.offset.round(),
+                'frames': r.frames,
+                'nearly': r.nearly,
+                'since': r.sinceMs ~/ 1000,
+                'said': r.took['said'] ?? 0,
+                'reported': r.took['reported'] ?? 0,
+                'xprs': r.took['taken'] ?? 0,
+                'sent': 0,
+                'traffic': r.traffic.take(30).toList(),
+              },
+        ],
+        // Where each language is usually heard, for a person choosing.
+        'places': [
+          for (final d in kRadioLanguages)
+            for (final f in d.frequencies)
+              {'freq': (f.hz / 1e6).toStringAsFixed(3), 'name': f.name},
+        ],
+      };
+
+  /// For tests: a radio without a device.
+  String debugAdd(String id) {
+    final r = _radios[id] = _Radio(id);
+    _wear(r, NostrKeyGenerator.generateKeyPair().nsec);
+    return r.callsign;
+  }
+}

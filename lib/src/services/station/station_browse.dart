@@ -260,6 +260,7 @@ class StationBrowse {
 
   /// Test seams.
   List<XprsDevice> Function() presence = () => RnsService.instance.xprsPresence();
+  String Function(String call) placeOf = (c) => XprsMonitor.instance.placeOf(c);
   Map<String, dynamic>? Function(String call) heardHere =
       (c) => XprsMonitor.instance.stationJson(c);
   bool Function(String call) offersApi = (c) => RnsService.instance.offersApi(c);
@@ -350,6 +351,10 @@ class StationBrowse {
               // Who handed its newest packet on; none: it came from itself.
               if ('${h?['via'] ?? ''}' case final via when via.isNotEmpty) 'via': via,
               if (forOwner && at != null) 'dist_m': xprsMetres(me!, at),
+              // Where it says it is, in whatever packet it said so: an
+              // observation is not in the archive a map is drawn from.
+              if (forOwner)
+                if (placeOf(d.callsign) case final p when p.isNotEmpty) 'pos': p,
             };
           }(),
       ],

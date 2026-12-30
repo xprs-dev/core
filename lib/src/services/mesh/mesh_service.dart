@@ -63,6 +63,7 @@ import '../xprs/xprs_inline_sender.dart';
 import '../media/media_fetch.dart';
 import '../media/media_preview.dart';
 import '../media/media_ref_index.dart';
+import '../radio/radio_service.dart';
 import '../reticulum/rns_service.dart';
 import '../social/archiver_service.dart';
 import '../xprs/xprs_history_server.dart';
@@ -801,6 +802,20 @@ class MeshService {
           ..receiptHolders = ((source, bot) =>
               XprsMailbox.instance.receiptFanout(source, selfBase: bot));
         XprsMailbox.instance.alsoOurs = XprsBots.instance.runs;
+        // The radios on USB (XPRS.md 11.7.1): each an X4 this machine speaks
+        // for, and a gateway for what is said on its frequency.
+        RadioService.instance
+          ..air = ((w) async {
+            await XprsPublisher.instance.publishWire(w);
+          })
+          ..pass = ((w) async {
+            await XprsPublisher.instance
+                .publishWire(w, verbatim: true, onlyBearers: const {'lan', 'ble5'});
+          })
+          ..bind = ((c, k) => XprsIngest.onIdentity?.call(c, k));
+        unawaited(RadioService.instance.start().catchError((Object e) {
+          LogService.instance.add('radio: not started: $e');
+        }));
         unawaited(XprsBots.instance
             .ensure(reload: true)
             .then((_) => XprsBots.instance.announceAll())
@@ -2263,6 +2278,12 @@ class MeshService {
     // relays, which is the terminal state and not an error.
     if (xprsRelay(p).isNotEmpty && !xprsRelayNextIs(p, self)) return null;
     if (xprsWouldLoop(p, self)) return null; // 13.2: it came through us already
+    // Under our station's name as much as under the person's: this machine
+    // translated it (9.11.5) and passed it on itself.
+    if (DeviceIdentity.instance.ready &&
+        xprsWouldLoop(p, DeviceIdentity.instance.callsign)) {
+      return null;
+    }
     if (!xprsMayRelay(p)) return null; // 13.1: the type's budget is spent
     final out = xprsAppendVia(p, self);
     // Neither the identifier nor the signature changes -- both are computed
