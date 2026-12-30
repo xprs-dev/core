@@ -80,6 +80,10 @@ enum XprsSealRefusal {
   /// A closed group this station is not a member of (26.7): its post would
   /// be refused by every member, so it is not composed.
   notMember,
+
+  /// It answers somebody on a network where the law asks for an issued callsign
+  /// (6.4.1), and this person has none on their profile.
+  needsLicence,
 }
 
 /// A body that was built, or the reason it was not.

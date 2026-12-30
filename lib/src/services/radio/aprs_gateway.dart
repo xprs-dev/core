@@ -48,9 +48,15 @@ class AprsGateway {
       required this.isOurs,
       required this.origin,
       String Function()? operator,
+      this.senderOf,
       this.messages = true,
+      this.bulletins = false,
       this.positions = true})
       : operator = operator ?? (() => '');
+
+  /// Who sent the message [id], when this radio heard it before the program last
+  /// started: the archive remembers, this object does not.
+  final String? Function(String id)? senderOf;
 
   /// The issued callsign this station transmits under. Words of somebody else go
   /// out inside a frame of its own, as APRS gateways carry them: the author
@@ -68,7 +74,7 @@ class AprsGateway {
   final bool Function(String call) isOurs;
 
   /// What the owner lets in.
-  bool messages, positions;
+  bool messages, bulletins, positions;
 
   static const int saidAgainMs = 30 * 60 * 1000;
   static const int bulletinAgainMs = 12 * 60 * 60 * 1000;
@@ -103,7 +109,8 @@ class AprsGateway {
         // is a word in the room, and the person named is told as anywhere.
         final words = a.kind == AprsKind.message ? '@${a.to} ${a.text}' : a.text;
         final owed = mine && a.number.isNotEmpty ? _frame(a.to, ':${a.from.padRight(9)}:ack${a.number}') : null;
-        if (!messages) return no(RadioTook.off, words);
+        // Said to nobody in particular, again and again: not talk.
+        if (a.kind == AprsKind.bulletin ? !bulletins : !messages) return no(RadioTook.off, words);
         // Another gateway carried it: only what is for somebody here.
         if (a.thirdParty && !mine) return no(RadioTook.notForUs, words);
         _senders.add(a.from);
@@ -154,8 +161,17 @@ class AprsGateway {
       case AprsKind.ack:
         return no(RadioTook.notForUs, 'received a message of ${a.to}');
       case AprsKind.other:
-        return no(RadioTook.notForUs, 'technical data');
+        return no(RadioTook.notForUs, _plain(f.text));
     }
+  }
+
+  /// Text somebody sent without saying what it is, as it reads; what only
+  /// machines read, said to be that.
+  static String _plain(String s) {
+    final t = s.trim();
+    final words = RegExp(r'^[A-Za-z0-9][\x20-\x7e]{3,}$').hasMatch(t) &&
+        RegExp(r'[A-Za-z]{2,} [A-Za-z]{2,}').hasMatch(t);
+    return !words ? 'technical data' : t.length > 80 ? '${t.substring(0, 80)}…' : t;
   }
 
   /// [p], a message of the operator here, as an APRS message: when it answers
@@ -170,7 +186,12 @@ class AprsGateway {
   /// is nobody heard here.
   ({String to, String text})? addressed(String words, {String replyTo = ''}) {
     var text = words.replaceAll(RegExp(r'\s+'), ' ').trim();
-    var to = _fromOf[replyTo.trim()] ?? '';
+    final parent = replyTo.trim();
+    var to = _fromOf[parent] ?? '';
+    if (to.isEmpty && parent.isNotEmpty) {
+      to = senderOf?.call(parent) ?? '';
+      if (to.isNotEmpty) _senders.add(to);
+    }
     final named = RegExp(r'^@([A-Z0-9]{3,6}(?:-\d{1,2})?)\s+', caseSensitive: false).firstMatch(text);
     if (named != null) {
       final who = named.group(1)!.toUpperCase();

@@ -93,7 +93,11 @@ class RadioFrame {
 /// Who is asking: what a language needs to know of this station.
 class RadioStation {
   const RadioStation(
-      {required this.call, required this.isOurs, required this.origin, required this.operator});
+      {required this.call, required this.isOurs, required this.origin, required this.operator, this.senderOf});
+
+  /// Who sent the message [id] of [network], if this radio brought it in within
+  /// a day; what a language forgot at a restart.
+  final String? Function(String network, String id)? senderOf;
 
   /// The issued callsign that answers for what is transmitted here (6.4.1).
   final String Function() operator;
@@ -194,6 +198,7 @@ final List<RadioLanguageDef> kRadioLanguages = [
       (at) => AprsOnAir(at),
       switches: {
         'messages': ('Messages into the Regional chat', 'People near you on XPRS see them too'),
+        'bulletins': ('Announcements into the Regional chat', 'Bulletins said to everybody, often repeated'),
         'positions': ('Positions and weather to the map', 'Where stations are, and what they measure'),
       },
       // Five messages of 67 characters; a shared channel, so little of it.
@@ -235,16 +240,21 @@ const String kXprsToCall = 'APZXPR';
 class AprsOnAir extends RadioLanguage {
   AprsOnAir(RadioStation at)
       : gateway = AprsGateway(
-            station: at.call, isOurs: at.isOurs, operator: at.operator, origin: () => at.origin('aprs'));
+            station: at.call,
+            isOurs: at.isOurs,
+            operator: at.operator,
+            senderOf: (id) => at.senderOf?.call('aprs', id),
+            origin: () => at.origin('aprs'));
   final AprsGateway gateway;
 
   @override
   Map<String, bool> get switches =>
-      {'messages': gateway.messages, 'positions': gateway.positions};
+      {'messages': gateway.messages, 'bulletins': gateway.bulletins, 'positions': gateway.positions};
 
   @override
   void setSwitch(String name, bool on) {
     if (name == 'messages') gateway.messages = on;
+    if (name == 'bulletins') gateway.bulletins = on;
     if (name == 'positions') gateway.positions = on;
   }
 

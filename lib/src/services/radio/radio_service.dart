@@ -85,6 +85,7 @@ class _Radio {
         isOurs: (c) =>
             XprsSelf.instance.isMine(c) || (d.rules != null && XprsRouter.instance.expects(d.rules!.id, c)),
         operator: () => RadioService.instance.operatorCall(),
+        senderOf: _senderOf,
         origin: (network) => XprsOrigin.fields(network: network, link: link, hz: hz),
       )),
   };
@@ -92,6 +93,21 @@ class _Radio {
   /// Whose words it sends, as its owner decided.
   RadioUse use = RadioUse.owner;
   final Set<String> allowed = {};
+
+  /// From the archive: a message of [network] this station heard on this band.
+  String? _senderOf(String network, String id) {
+    final p = XprsPacket.parse(
+        '${XprsArchive.instance.query(id: id, limit: 1).firstOrNull?['wire'] ?? ''}');
+    if (p == null) return null;
+    final o = XprsOrigin.of(p);
+    final at = xprsParseTs(p['ts']) ?? 0;
+    return o.network == network &&
+            o.link == link &&
+            (p['via'] ?? '').split(',').first.trim().toUpperCase() == DeviceIdentity.instance.callsign &&
+            DateTime.now().millisecondsSinceEpoch - at < 86400000
+        ? p['f']
+        : null;
+  }
 
   /// Languages its owner switched off.
   final Set<String> off = {};
@@ -464,7 +480,11 @@ class RadioService {
 
   /// The callsign the operator answers with on licensed spectrum (6.4.1).
   String Function() operatorCall =
-      () => ProfileService.instance.activeProfile?.wireCallsign ?? 'X1';
+      () {
+    final p = ProfileService.instance.activeProfile;
+    final on = p?.wireCallsign ?? 'X1';
+    return xprsIsSelfGenerated(on) ? p?.heldLicences.firstOrNull ?? on : on;
+  };
 
   bool _mayAnswer(_Radio r) => r.listening && _silent(r).isEmpty;
 
@@ -490,12 +510,17 @@ class RadioService {
   /// Regional room, signed, that answer or name somebody a radio here heard are
   /// said to them in their own language, where the owner shares the radio.
   /// Cheap for everything else: this runs per packet.
-  void overheard(XprsPacket p) {
-    if (p.type != 'message' || _radios.isEmpty || !p.has('sig') || p.has('d') || p.has('n')) return;
+  ///
+  /// [own]: the person here said it. Under an issued callsign it goes out by the
+  /// bearer of the publisher already; under their `X1` only this way, with the
+  /// callsign they hold.
+  void overheard(XprsPacket p, {bool own = false}) {
+    if (p.type != 'message' || _radios.isEmpty || p.has('d') || p.has('n')) return;
+    if (own ? !xprsIsSelfGenerated(p['f'] ?? '') : !p.has('sig')) return;
     if ((p['scope'] ?? '') != 'regional') return;
-    if (!_radios.values.any((r) => r.use.index > RadioUse.owner.index && _mayAnswer(r))) return;
+    if (!_radios.values.any((r) => (own || r.use.index > RadioUse.owner.index) && _mayAnswer(r))) return;
     final from = (p['f'] ?? '').trim().toUpperCase();
-    if (from.isEmpty || XprsSelf.instance.isMine(from)) return;
+    if (from.isEmpty || XprsSelf.instance.isMine(from) != own) return;
     for (final d in kRadioLanguages) {
       if (d.rules == null) continue;
       for (final r in _radios.values) {
@@ -503,13 +528,13 @@ class RadioService {
             ? null
             : r.languages[d.id]!.addressed(p['m'] ?? '', replyTo: p['r'] ?? '');
         if (a == null) continue;
-        unawaited(_carry(p, from, d.rules!.id, a));
+        unawaited(_carry(p, from, d.rules!.id, a, own));
         break;
       }
     }
   }
 
-  Future<void> _carry(XprsPacket p, String from, String into, ({String to, String text}) a) async {
+  Future<void> _carry(XprsPacket p, String from, String into, ({String to, String text}) a, bool own) async {
     try {
       await XprsRouter.instance.cross(
           XprsWords(
@@ -519,7 +544,7 @@ class RadioService {
               text: a.text,
               id: xprsIdentifier(p),
               atMs: xprsParseTs(p['ts']) ?? 0,
-              proven: await verified(p),
+              proven: own || await verified(p),
               sealed: p.has('x')),
           into: into);
     } catch (e) {

@@ -807,6 +807,7 @@ class MeshService {
         // The radios on USB (XPRS.md 11.7.1): each an X4 this machine speaks
         // for, and a gateway for what is said on its frequency.
         XprsRouter.instance.join(XprsAsNetwork());
+        XprsSend.onBroadcast = (p) => RadioService.instance.overheard(p, own: true);
         RadioService.instance
           ..air = ((w) async {
             await XprsPublisher.instance.publishWire(w);
