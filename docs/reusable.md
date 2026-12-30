@@ -2437,6 +2437,20 @@ the one rule for a packet's chat room, read through the codec.
 - `FileTransferNode.requestPathNow` (reticulum-dart): the path of a file somebody waits
   for goes before those asked for in advance. Anything that opens a link because a person
   waits asks with `requestPath(dest, force: true)`; the overlay does not.
+- `HubRedial(then:)` (`services/reticulum/hub_redial.dart`): a dropped hub is dialled again
+  soon, then ever more slowly, and with `then` for as long as it is wanted. For a program that
+  has no regular check of its own.
+- `TorrentPrograms` (`terminal/client/torrent_programs_io.dart`): shows a file or plays an
+  address with a program of the person at the terminal (Linux, macOS, Termux), says when there
+  is no screen, and starts nothing that is itself a program.
+- `TorrentStart` (same file): a program of this person started with the computer, before a
+  login where the system allows it, and taken out again without a trace. The shape for
+  anything else a person wants running on their computer without root.
+- `TorrentDownload.door` / `TorrentDownloads.atDoor`: a file from one place only, which is
+  asked with the key of the person here; resumed, checked by its hash, given to nobody.
+- `XprsKeepFor.wantKey`: when somebody is allowed something they will ask for with a signature,
+  their key is looked for at once. An ask of theirs that cannot be checked yet is not refused
+  but left for its next repeat (`XprsHistoryServer`, as for a check-in).
 
 ## A terminal over any line (2026-12-27)
 
