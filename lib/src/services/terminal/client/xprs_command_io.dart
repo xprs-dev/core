@@ -25,6 +25,10 @@ import 'torrent_keeper_io.dart';
 class XprsCommand {
   final String programVersion;
 
+  /// What was typed to get here. `xprs-server` has the torrents of whoever types
+  /// it, beside its service (app/docs/plan-torrents-terminal.md 3).
+  final String name;
+
   /// Where the list of known stations is kept and the identities of the
   /// desktop program are read; null: the folder of that program's own data.
   final String? dataDir;
@@ -44,7 +48,7 @@ class XprsCommand {
   final TorrentWappMaker? torrentsWapp;
   final Future<void> Function()? module;
 
-  XprsCommand({this.programVersion = '', this.dataDir,
+  XprsCommand({this.programVersion = '', this.name = 'xprs', this.dataDir,
       this.answerWithin = const Duration(seconds: 60), this.updates,
       this.torrentsWapp, this.module,
       Stdin? input,
@@ -348,11 +352,15 @@ class XprsCommand {
             ? await c.run(args, torrent)
             : cl.keeper == 'stop'
                 ? await c.stop()
-                : await _torrents(c, cl.line);
+                : cl.keeper == 'start'
+                    ? await c.start(cl.line.isEmpty ? null : cl.line == 'on')
+                    : await _torrents(c, cl.line);
         if (!_ending) await _finishUpdate();
         return code;
       } on StateError catch (e) {
-        _err.writeln('xprs: ${e.message}.');
+        // One that ends with a line of its own (a command) gets no full stop.
+        final own = e.message.endsWith('\n');
+        _err.writeln('$name: ${e.message}${own ? '' : '.'}');
         return 1;
       } finally {
         late.cancel();
@@ -389,6 +397,7 @@ class XprsCommand {
   String get _home => '${dataDir ?? defaultDataDir()}-command';
 
   XprsTorrentCommand _torrentCommand() => XprsTorrentCommand(_home,
+      name: name,
       version: programVersion,
       out: _out,
       err: _err,

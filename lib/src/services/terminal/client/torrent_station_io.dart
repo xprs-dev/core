@@ -21,8 +21,10 @@ import '../../collections/collection_shelf_io.dart';
 import '../../collections/torrent_desk_io.dart';
 import '../../collections/torrent_downloads_io.dart';
 import '../../collections/torrent_tracker.dart';
+import '../../collections/xprs_keep_for.dart';
 import '../../mesh/mesh_service.dart';
 import '../../preferences_service.dart';
+import '../../reticulum/hub_redial.dart';
 import '../../reticulum/rns_service.dart';
 import '../../station/station_host.dart';
 import '../../xprs/xprs_catchup.dart';
@@ -46,11 +48,11 @@ class XprsTorrentStation {
     // The public rooms are not kept here: what is kept is given to whoever
     // asks, and strangers did ask (383 messages in 40 minutes, 2026-12-29).
     await prefs.setXprsCatchup(false);
-    prefs
-      ..xprsHosting = false
-      // It relays nothing for others and does not say that it would.
-      ..hostEnabled = false;
-    TorrentDownloads.instance.takesForOthers = false;
+    // Unless the person here gives room for it (`host 10 GB`).
+    if (!prefs.xprsHostingSaid) prefs.xprsHosting = false;
+    // It relays nothing for others and does not say that it would.
+    prefs.hostEnabled = false;
+    TorrentDownloads.instance.takesForOthers = prefs.xprsHosting;
     // Who is told of what is shared here, and asked for what is not.
     if (prefs.xprsArchivers.isEmpty) prefs.xprsArchivers = [xprsPrimaryCallsign];
   }
@@ -92,6 +94,7 @@ class XprsTorrentStation {
       ..root = (() => folder)
       ..rootChosen = true
       ..wholeFolders = true;
+    _drops = RnsService.instance.uplinkDowns.listen(_redial.lost);
     await XprsCollectionFollows.instance.start();
     await XprsCollectionShelf.instance.start();
     // Others may ask what is here of a torrent (its copies), as they ask any
@@ -109,20 +112,44 @@ class XprsTorrentStation {
 
   Future<bool>? _dialling;
 
-  /// On Reticulum? Tried again when asked again: a computer comes online
-  /// after this program was started.
-  Future<bool> online() => _dialling ??= _dial().whenComplete(() => _dialling = null);
+  /// Does something here need the network while nobody types? Set by the keeper.
+  bool Function() wanted = () => false;
+
+  /// A hub that dropped, or never answered: a computer comes online after this
+  /// program was started, and a night without network ends too.
+  late final HubRedial _redial = HubRedial(
+      attempt: online,
+      connected: () => RnsService.instance.connectedHubs,
+      wanted: () => _open && wanted(),
+      then: const Duration(minutes: 5));
+  StreamSubscription<String>? _drops;
+
+  /// On Reticulum? Tried again when asked again.
+  Future<bool> online() => _dialling ??= _dial().whenComplete(() {
+        _dialling = null;
+        // Its own attempt has the next one planned already.
+        if (RnsService.instance.connectedHubs.isEmpty && !_redial.trying) {
+          for (final (host, port) in _hubs) {
+            _redial.lost('$host:$port');
+          }
+        }
+      });
+
+  Iterable<(String, int)> get _hubs sync* {
+    for (final s in _prefs.rnsBootstrapServers) {
+      final at = s.lastIndexOf(':');
+      yield at < 0
+          ? (s, 4242)
+          : (s.substring(0, at), int.tryParse(s.substring(at + 1)) ?? 4242);
+    }
+  }
 
   Future<bool> _dial() async {
     final rns = RnsService.instance;
-    if (rns.isUp) return true;
     final name = DeviceIdentity.instance.callsign.isNotEmpty
         ? DeviceIdentity.instance.callsign
         : 'xprs';
-    for (final s in _prefs.rnsBootstrapServers) {
-      final at = s.lastIndexOf(':');
-      final host = at < 0 ? s : s.substring(0, at);
-      final port = at < 0 ? 4242 : int.tryParse(s.substring(at + 1)) ?? 4242;
+    for (final (host, port) in _hubs) {
       if (rns.isUp) {
         unawaited(rns.connectUplink(host, port));
       } else {
@@ -138,6 +165,9 @@ class XprsTorrentStation {
   }
 
   Future<void> close() async {
+    _open = false;
+    _redial.close();
+    await _drops?.cancel();
     await TorrentDownloads.instance.stop();
     await RnsService.instance.stop();
   }
@@ -191,13 +221,14 @@ class XprsTorrentStation {
   }
 
   /// The torrents for somebody at a terminal in the folder [cwd].
-  TorrentDesk deskFor(String cwd, String home) => TorrentDesk(
+  TorrentDesk deskFor(String cwd, String home, {TorrentShow? show}) => TorrentDesk(
       cwd: cwd,
       home: home,
       shared: () => on,
       share: share,
       place: place,
       inOrder: _inOrder,
+      show: show,
       online: online);
 
   List<String> _inOrder(List<String> here) {
@@ -213,6 +244,11 @@ class XprsTorrentStation {
   // ── What is given to others also when nobody types ───────────────────────
 
   Set<String> get on => _prefs.torrentsOn.toSet();
+
+  /// Gives this computer room for the torrents of others? Then it stays on for
+  /// them (`host`, `allow`).
+  bool get givesRoom =>
+      (_prefs.xprsHosting && _prefs.torrentHostMb > 0) || XprsKeepFor.instance.allowed.isNotEmpty;
 
   bool _stays(String path) {
     final here = on;

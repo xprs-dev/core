@@ -47,6 +47,9 @@ class XprsKeepFor {
   Future<void> Function(String call, String keyHex, int room)? keep;
   Future<void> Function(String call, String keyHex)? drop;
 
+  /// Go and find the key of [call], which signs what they ask.
+  void Function(String call)? wantKey;
+
   /// Whom each torrent is kept for now (key -> callsign).
   Map<String, String> Function()? kept;
 
@@ -61,6 +64,8 @@ class XprsKeepFor {
     final c = _b(call);
     if (!RegExp(r'^[A-Z0-9/]{2,16}$').hasMatch(c)) return;
     bytes <= 0 ? _allowed.remove(c) : _allowed[c] = bytes;
+    // They ask soon, and an ask nobody can check is refused.
+    if (bytes > 0) wantKey?.call(c);
     save?.call(export());
   }
 

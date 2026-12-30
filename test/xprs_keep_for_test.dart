@@ -1,7 +1,17 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:reticulum/reticulum.dart';
 import 'package:test/test.dart';
+import 'package:xprs_core/src/profile/device_identity.dart';
 import 'package:xprs_core/src/services/collections/collection_ref.dart';
 import 'package:xprs_core/src/services/collections/xprs_keep_for.dart';
+import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_folder.dart' show xprsFileRefOf;
+import 'package:xprs_core/src/services/xprs/xprs_history_server.dart';
+import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
+import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
+import 'package:xprs_core/src/services/xprs/xprs_vocab.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
 void main() {
@@ -48,10 +58,65 @@ void main() {
     expect(await ask(put(other, gb, '10:00:03', from: 'X1BEN')), 403, reason: 'somebody else');
   });
 
+  test('whoever is given room signs what they ask: their key is looked for at once', () {
+    final looked = <String>[];
+    k.wantKey = looked.add;
+    k.allow('x1ana', gb);
+    k.allow('X1BEN', 0);
+    expect(looked, ['X1ANA']);
+  });
+
   test('not signed by them: nothing', () async {
     k.allow('X1ANA', gb);
     expect(await ask(put(key, 5, '10:00:00'), verified: false), 403);
     expect(kept, isEmpty);
+  });
+
+  test('allowed, but their key is not known yet: no no, and yes once it is', () async {
+    final me = NostrKeyGenerator.generateKeyPair(), ana = NostrKeyGenerator.generateKeyPair();
+    DeviceIdentity.instance
+      ..resetForTest()
+      ..adoptForTest(me.nsec);
+    final was = (XprsArchive.instance.keyResolver, XprsKeepFor.instance);
+    final srv = XprsHistoryServer.instance..install();
+    final aired = <String>[], looked = <String>[];
+    srv.txOverride = (key, bytes, ttl) async {
+      aired.add(utf8.decode(bytes));
+      return true;
+    };
+    Uint8List? known;
+    XprsArchive.instance.keyResolver = (c) => c == ana.callsign ? known : null;
+    XprsKeepFor.instance = k;
+    addTearDown(() {
+      srv.txOverride = null;
+      XprsArchive.instance.keyResolver = was.$1;
+      XprsKeepFor.instance = was.$2;
+      DeviceIdentity.instance.resetForTest();
+    });
+    k
+      ..wantKey = looked.add
+      ..allow(ana.callsign, gb);
+    looked.clear();
+    final d = BigInt.parse(NostrCrypto.decodeNsec(ana.nsec), radix: 16);
+    final said = xprsSign(
+        XprsKeepFor.ask(from: ana.callsign, device: DeviceIdentity.instance.callsign,
+            keyRef: xprsFileRefOf(key, 'zx'), bytes: 5, ts: xprsNowTs()),
+        d);
+    Future<void> hear() async {
+      XprsIngest.onCommand!(XprsPacket.parse(said.encode())!, selfBase: 'X1OWNR', bearer: 'rns');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    await hear();
+    await hear(); // the same one over another way
+    expect(aired, isEmpty);
+    expect(looked, [ana.callsign]);
+    // The courier says the same again; by now the key is here.
+    known = XprsCrypto.publicKeyXOnly(d);
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    await hear();
+    expect(XprsPacket.parse(aired.single)!['code'], '202');
+    expect(kept, {key: ana.callsign});
   });
 
   test('ended by the person, and an old ask does not bring it back', () async {

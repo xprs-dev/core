@@ -36,6 +36,7 @@ import '../folders/folder_event.dart' show pieceSizeForFile;
 import '../log_service.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_folder.dart' show xprsFileRefOf;
+import 'collection_door_io.dart' show CollectionDoor;
 import 'collection_names.dart';
 import 'collection_state_io.dart';
 import 'collection_stats_io.dart';
@@ -64,6 +65,7 @@ class TorrentDownload {
     this.state = TorrentState.waiting,
     this.have = 0,
     this.hosted = false,
+    this.door = false,
     int? addedMs,
   }) : addedMs = addedMs ?? DateTime.now().millisecondsSinceEpoch;
 
@@ -113,10 +115,22 @@ class TorrentDownload {
   /// Taken for others, because the torrent is followed (torrent_hosting.dart),
   /// and not because somebody here asked for it: it goes with the follow.
   bool hosted;
+
+  /// Of a private torrent: it comes through the door of whoever shares it
+  /// ([TorrentDownloads.atDoor]), nobody else is asked for it, and this device
+  /// gives it to nobody.
+  bool door;
   String? error;
 
   /// Bytes a second over the last few seconds, and who gives them.
-  int speed = 0;
+  int get speed => DateTime.now().millisecondsSinceEpoch - _speedAt < 6000 ? _speed : 0;
+  set speed(int v) {
+    _speed = v;
+    _speedAt = DateTime.now().millisecondsSinceEpoch;
+  }
+
+  /// Said when bytes come, so nothing says it when none do.
+  int _speed = 0, _speedAt = 0;
   List<SwarmSourceStatus> sources = const [];
   final Map<String, String> callOf = {}; // identity -> callsign
 
@@ -136,6 +150,7 @@ class TorrentDownload {
         'state': state.name,
         'have': have,
         if (hosted) 'hosted': true,
+        if (door) 'door': true,
         if (renamed != null) 'renamed': renamed,
         if (also.isNotEmpty) 'also': [for (final a in also) [a.x6, a.name, a.path, a.file]],
         'at': addedMs,
@@ -162,6 +177,7 @@ class TorrentDownload {
           : TorrentState.waiting,
       have: (j['have'] as num?)?.toInt() ?? 0,
       hosted: j['hosted'] == true,
+      door: j['door'] == true,
       addedMs: (j['at'] as num?)?.toInt(),
     )
       ..renamed = j['renamed'] as String?
@@ -365,6 +381,10 @@ class TorrentDownloads implements AsyncRangedFileSource {
           order: order,
           onProgress: onProgress);
 
+  /// [length] bytes at [offset] of a private torrent's file, at the door of
+  /// whoever shares it. Null: it did not answer; no bytes: it said no.
+  Future<({int status, Uint8List? bytes})?> Function(TorrentDownload d, int offset, int length)? atDoor;
+
   /// May files of torrent [x6] be given to others? Not of one followed
   /// privately (XPRS.md 16.2). Null: always.
   bool Function(String x6)? gives;
@@ -485,6 +505,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
     PieceOrder order = PieceOrder.any,
     bool now = false,
     bool hosted = false,
+    bool door = false,
   }) {
     final sha = shaHex.toLowerCase();
     var d = byHash(sha);
@@ -499,11 +520,13 @@ class TorrentDownloads implements AsyncRangedFileSource {
           pieceList: pieceList,
           order: order,
           hosted: hosted,
+          door: door,
           // What lies there on the disk is looked at first (_there).
           file: _free(_placeOf(rootOf(x6), x6, name, path), disk: false));
       now ? _all.insert(0, d) : _all.add(d);
     } else {
       if (!hosted) d.hosted = false; // asked for now: it stays
+      if (!door) d.door = false; // in an open torrent too
       setOrder(sha, order);
       if (d.state == TorrentState.paused || d.state == TorrentState.failed) {
         d
@@ -927,9 +950,11 @@ class TorrentDownloads implements AsyncRangedFileSource {
       if (d.state == TorrentState.waiting) d.state = TorrentState.finding;
       _say(d);
       final before = d.have;
-      final done = d.pieceList == null
-          ? await _whole(d, run, part)
-          : await _pieces(d, run, part);
+      final done = d.door
+          ? await _throughDoor(d, run, part)
+          : d.pieceList == null
+              ? await _whole(d, run, part)
+              : await _pieces(d, run, part);
       if (run.stopped) return;
       if (done) {
         d
@@ -990,7 +1015,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
       ..have = d.size;
     player.whole(d.shaHex);
     await _putAlso(d);
-    onHolding?.call(d.x6);
+    if (!d.door) onHolding?.call(d.x6);
   }
 
   /// Looks for holders and adds each to [to] as soon as it can be reached.
@@ -1184,6 +1209,54 @@ class TorrentDownloads implements AsyncRangedFileSource {
     return won.future;
   }
 
+  // ── A file of a private torrent ─────────────────────────────────────────
+
+  /// In order from the one door it comes through, going on where a break left
+  /// it (performance.md 8.6).
+  Future<bool> _throughDoor(TorrentDownload d, _Run run, String part) async {
+    final ask = atDoor;
+    if (ask == null) return false;
+    await tracker.whenUp();
+    final f = File(part);
+    var at = await f.exists() ? await f.length() : 0;
+    if (at > d.size) {
+      await f.delete();
+      at = 0;
+    }
+    d.have = at;
+    final rate = _Rate(at);
+    final sink = f.openWrite(mode: FileMode.append);
+    try {
+      for (var silent = 0; at < d.size;) {
+        final r = await run.or(ask(d, at, min(CollectionDoor.rangeMax, d.size - at)));
+        if (run.stopped) return false;
+        final b = r?.bytes;
+        if (r != null && b == null) throw StateError('it is not shared with you any more');
+        if (b == null || b.isEmpty) {
+          // Asked again on a fresh link; three in a row and it is looked for later.
+          if (++silent >= 3) return false;
+          continue;
+        }
+        silent = 0;
+        sink.add(b);
+        at += b.length;
+        d
+          ..have = at
+          ..state = TorrentState.loading
+          ..speed = rate.at(at);
+        if (player.plays(d.shaHex)) {
+          await sink.flush();
+          player.upTo(d.shaHex, at);
+        }
+        CollectionStats.instance.receivedBytes(b.length);
+        _sayBytes(d);
+      }
+      return true;
+    } finally {
+      await sink.close();
+    }
+  }
+
   // ── A small file, whole ─────────────────────────────────────────────────
 
   Future<bool> _whole(TorrentDownload d, _Run run, String part) async {
@@ -1311,7 +1384,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
   Future<PieceMask?> pieceMaskAsync(Uint8List fileHash, int pieceSize) async {
     final hex = _hex(fileHash);
     final d = byHash(hex);
-    if (d != null && !(gives?.call(d.x6) ?? true)) return null;
+    if (d != null && (d.door || !(gives?.call(d.x6) ?? true))) return null;
     if (d == null) {
       final f = File(TorrentLists.pathOf('$dir/pieces', hex));
       return await f.exists()
@@ -1337,7 +1410,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
       Uint8List fileHash, int offset, int length) async {
     final hex = _hex(fileHash);
     final d = byHash(hex);
-    if (d != null && !(gives?.call(d.x6) ?? true)) return null;
+    if (d != null && (d.door || !(gives?.call(d.x6) ?? true))) return null;
     var at = TorrentLists.pathOf('$dir/pieces', hex);
     if (d != null) {
       at = d.file;

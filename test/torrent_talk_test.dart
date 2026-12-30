@@ -24,11 +24,14 @@ void main() {
   });
 
   test('it may end when nothing is left to do', () {
-    expect((commands: 0, loading: 0, kept: 0, reading: 0).none, isTrue);
-    expect((commands: 1, loading: 0, kept: 0, reading: 0).none, isFalse);
-    expect((commands: 0, loading: 1, kept: 0, reading: 0).none, isFalse);
-    expect((commands: 0, loading: 0, kept: 1, reading: 0).none, isFalse);
-    expect((commands: 0, loading: 0, kept: 0, reading: 1).none, isFalse);
+    expect((commands: 0, loading: 0, kept: 0, reading: 0, gives: false).none, isTrue);
+    expect((commands: 1, loading: 0, kept: 0, reading: 0, gives: false).none, isFalse);
+    expect((commands: 0, loading: 1, kept: 0, reading: 0, gives: false).none, isFalse);
+    expect((commands: 0, loading: 0, kept: 1, reading: 0, gives: false).none, isFalse);
+    expect((commands: 0, loading: 0, kept: 0, reading: 1, gives: false).none, isFalse);
+    // Room for the torrents of others: it stays on for them.
+    expect((commands: 0, loading: 0, kept: 0, reading: 0, gives: true).none, isFalse);
+    expect((commands: 1, loading: 0, kept: 0, reading: 0, gives: false).goesOn, isFalse);
   });
 
   test('a folder as somebody types it', () {

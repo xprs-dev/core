@@ -662,11 +662,24 @@ class XprsHistoryServer {
     // for strangers has a say: over that budget it answered 429, which reads "no
     // room for you" (bench 2026-12-29). Its own meter: one a second.
     if (cmd == 'put' && XprsKeepFor.isAbout(p)) {
-      if (now - (_keepAskAt[from] ?? 0) < 1000) return;
+      if (now - (_keepAskAt[from] ?? 0) < 1000) {
+        // Not answered, so not "answered already": one ask comes twice within a
+        // moment over two ways, and the one a minute later has to count.
+        _answeredIds.remove(cmdId);
+        return;
+      }
       _keepAskAt[from] = now;
       if (_keepAskAt.length > 1024) _keepAskAt.remove(_keepAskAt.keys.first);
-      final ok = p.has('sig') &&
-          xprsVerify(p, archive.keyResolver?.call(from)) == XprsSigState.verified;
+      final signer = archive.keyResolver?.call(from);
+      if (signer == null && p.has('sig') && XprsKeepFor.instance.roomOf(from) > 0) {
+        // Somebody who has room here and whose key is not known yet: it is on
+        // its way, and their courier asks again within the minute (as for a
+        // check-in, above). They were told "no room for you" (2026-12-30).
+        _answeredIds.remove(cmdId);
+        XprsKeepFor.instance.wantKey?.call(from);
+        return;
+      }
+      final ok = p.has('sig') && xprsVerify(p, signer) == XprsSigState.verified;
       unawaited(XprsKeepFor.instance
           .asked(p, from: from, verified: ok, cmdId: cmdId)
           .then((r) => _airControl(selfBase, from, cmdId, r.code, m: r.m, size: r.size)));

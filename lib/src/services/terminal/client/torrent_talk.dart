@@ -13,6 +13,9 @@
  *                                    in a terminal, or one line of it
  *   {key}, {size}                    what is typed there (base64), and how
  *                                    large the terminal is now
+ *   {shown, why?}                 <- {show, type?, n}: a file or an address on
+ *                                    this computer, for a program of the person
+ *                                    at the terminal; the answer to number n
  *   {do: stop}                    -> {say}, then the keeper ends
  *   {do: leave}                      ends for a newer version of itself
  *
@@ -85,10 +88,13 @@ class TorrentRun {
 }
 
 /// What a keeper has to do, so whether it may end.
-typedef KeeperWork = ({int commands, int loading, int kept, int reading});
+typedef KeeperWork = ({int commands, int loading, int kept, int reading, bool gives});
 
 extension KeeperWorkOver on KeeperWork {
-  bool get none => commands == 0 && loading == 0 && kept == 0 && reading == 0;
+  bool get none => commands == 0 && !goesOn;
+
+  /// Something to do when nobody types.
+  bool get goesOn => loading > 0 || kept > 0 || reading > 0 || gives;
 }
 
 /// Bytes as a person reads them.

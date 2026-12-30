@@ -7,7 +7,7 @@
  *
  * It decides nothing of its own: the shelf, the follows and the downloads do.
  * What only the program behind it can answer (where torrents are kept, what is
- * shared on when nobody types) is injected.
+ * shared on when nobody types, a program that shows a file) is injected.
  */
 import 'dart:async';
 import 'dart:io';
@@ -18,7 +18,13 @@ import 'collection_follow_io.dart';
 import 'collection_ref.dart';
 import 'collection_shelf_io.dart';
 import 'torrent_downloads_io.dart';
+import 'torrent_play_io.dart' show playTypeOf;
 import 'torrent_search_io.dart' show TorrentFound;
+
+/// Shows [what], a file or an address on this computer, with a program of the
+/// person at the terminal; [type] when it is to be played (`video/mp4`). Answers
+/// '' once one has it, else why not.
+typedef TorrentShow = Future<String> Function(String what, {String type});
 
 class TorrentDesk {
   TorrentDesk({
@@ -28,6 +34,7 @@ class TorrentDesk {
     required this.share,
     required this.place,
     this.inOrder,
+    this.show,
     Future<bool> Function()? online,
   }) : online = online ?? (() async => RnsService.instance.isUp);
 
@@ -47,6 +54,9 @@ class TorrentDesk {
   /// null: as the shelf has them.
   final List<String> Function(List<String> here)? inOrder;
 
+  /// Null: there is nobody at a screen.
+  final TorrentShow? show;
+
   XprsCollectionShelf get _shelf => XprsCollectionShelf.instance;
   XprsCollectionFollows get _follows => XprsCollectionFollows.instance;
   TorrentDownloads get _loads => TorrentDownloads.instance;
@@ -62,6 +72,8 @@ class TorrentDesk {
 
   CollectionFollow? _row(String x6) =>
       _follows.follows.where((f) => f.id == x6 && f.prefix.isEmpty).firstOrNull;
+
+  bool _isOwn(String x6) => _shelf.list().any((r) => r.id == x6 && r.role == 'own');
 
   // ── What is here ─────────────────────────────────────────────────────────
 
@@ -96,7 +108,9 @@ class TorrentDesk {
             'mode': r.mode,
             if (r.check != null) 'check': r.check,
             if (r.private) 'private': true,
-            if (on.contains(r.id)) 'shared': true,
+            if (r.keptFor.isNotEmpty) 'for': r.keptFor,
+            // One that is shared with us is given to nobody from here.
+            if (on.contains(r.id) && (!r.private || r.role == 'own')) 'shared': true,
             if (r.path == null) 'list': false,
             if (r.job != null) ...{
               'state': 'reading',
@@ -163,6 +177,10 @@ class TorrentDesk {
   /// How long to look for a torrent nobody answers for, and how long whoever
   /// has one that is here may take to say that it has grown.
   static Duration findWithin = const Duration(minutes: 5);
+
+  /// When a list that nobody gives openly is asked for at the door of whoever
+  /// has it (a private one), and how often again.
+  static Duration knockAfter = const Duration(seconds: 6);
   static Duration newsWithin = const Duration(seconds: 20);
 
   /// The list of torrent [x6], from here or from whoever has it; it is only
@@ -200,16 +218,40 @@ class TorrentDesk {
       final sub = _shelf.listChanges.listen((_) {
         if (here() && !came.isCompleted) came.complete();
       });
+      Timer? door;
+      void knock() {
+        unawaited(_follows.knock('$x6|'));
+        door = Timer(knockAfter * 4, knock); // while somebody waits here for it
+      }
+
+      door = Timer(knockAfter, knock);
+      // Told no there: who gives it openly has some more time to say so.
+      final shut = Completer<void>();
+      Timer? soon;
+      final said = _follows.changes.listen((f) {
+        if (f.id == x6 && f.refused && f.check == 'closed') {
+          soon ??= Timer(knockAfter * 5, shut.complete);
+        }
+      });
       try {
-        if (!here()) await Future.any([came.future, stop]).timeout(findWithin, onTimeout: () {});
+        if (!here()) {
+          await Future.any([came.future, shut.future, stop]).timeout(findWithin, onTimeout: () {});
+        }
       } finally {
+        door?.cancel();
+        soon?.cancel();
+        await said.cancel();
         await sub.cancel();
       }
     }
     if (!here()) {
+      final f = _row(x6);
       throw StateError(stopped
           ? 'stopped'
-          : 'nobody who has $x6 was found in ${findWithin.inMinutes} minutes');
+          : f != null && f.refused && f.check == 'closed'
+              ? '$x6 is private, or nobody gives it now. Whoever shares it sees that you '
+                  'asked, as ${_follows.self()}, and can let you in'
+              : 'nobody who has $x6 was found in ${findWithin.inMinutes} minutes');
     }
     final now = _row(x6);
     if (now != null && now.disputed) {
@@ -233,7 +275,7 @@ class TorrentDesk {
   }
 
   /// What a person gave as an address, looked into: `{id, path, name}`.
-  Future<Map<String, Object?>> open(String text) async {
+  Future<Map<String, Object?>> lookInto(String text) async {
     final r = refOf(text);
     if (r == null) throw StateError('$text is not the address of a torrent');
     if (!await online()) throw StateError('no Reticulum hub answers. Is this computer online');
@@ -304,7 +346,7 @@ class TorrentDesk {
   /// it. One of our own is no longer shared, its folder stays.
   Future<Map<String, Object?>> drop(String x6, {bool files = false}) async {
     share(x6, false);
-    if (_shelf.list().any((r) => r.id == x6 && r.role == 'own')) {
+    if (_isOwn(x6)) {
       await _shelf.forget(x6);
       return const {'own': true};
     }
@@ -331,21 +373,96 @@ class TorrentDesk {
   }
 
   /// Shares [folder] of this computer; the same folder again is looked at anew.
-  Future<Map<String, Object?>> give(String folder) async {
+  /// [private]: only with the people who are let in, from the first moment.
+  Future<Map<String, Object?>> give(String folder, {bool private = false}) async {
     final at = pathOf(folder);
     if (!await Directory(at).exists()) {
       throw StateError('$folder is not a folder on this computer');
     }
     var x6 = _shelf.sharedFrom(at);
     if (x6 == null) {
-      final r = await _shelf.answerTo((q) => _shelf.create(q, at.split('/').last, at));
+      final r = await _shelf.answerTo((q) => _shelf.create(q, at.split('/').last, at, private: private));
       x6 = '${r['id']}';
     } else {
       final id = x6;
+      if (private) await _shelf.setPrivate(id, true);
       await _shelf.answerTo((q) => _shelf.add(q, id, at));
     }
     share(x6, true);
     return {'id': x6, 'name': _shelf.nameOf(x6)};
+  }
+
+  /// The file or the folder [from] of this computer, into [at] of a torrent of
+  /// one's own. It stays where it is and is read from there.
+  Future<Map<String, Object?>> add(String x6, String from, {String at = ''}) async {
+    if (!_isOwn(x6)) throw StateError('only a torrent of your own takes files');
+    final p = pathOf(from);
+    final type = await FileSystemEntity.type(p);
+    if (type != FileSystemEntityType.file && type != FileSystemEntityType.directory) {
+      throw StateError('$from is not on this computer');
+    }
+    final name = p.split('/').last;
+    // A folder comes in as a folder, not as what is in it.
+    final to = type == FileSystemEntityType.file ? at : at.isEmpty ? name : '$at/$name';
+    await _shelf.answerTo((q) => _shelf.add(q, x6, p, at: to));
+    return {'name': name};
+  }
+
+  /// Lets [who] into a private torrent of one's own, the whole of it or the
+  /// folder [under]: `{call}`, with a `note` when their message has to wait.
+  Future<Map<String, Object?>> invite(String x6, String who, {String under = ''}) async {
+    final said = await _shelf.invite(x6, who, under: under);
+    final call = XprsCollectionShelf.rosterCall(who);
+    final isIn = (_shelf.members(x6)['members'] as List).any((m) => (m as Map)['call'] == call);
+    if (said != null && !isIn) throw StateError(said);
+    return {'call': call, 'note': ?said};
+  }
+
+  // ── Looked at with a program of the person ───────────────────────────────
+
+  static String _name(String path) => path.split('/').last;
+
+  Future<void> _show(String what, String file, {String type = ''}) async {
+    final to = show;
+    final why = to == null ? 'There is no screen here to show it on' : await to(what, type: type);
+    if (why.isNotEmpty) throw StateError(file.isEmpty ? why : '$why. The file is\n$file\n');
+  }
+
+  /// The file [path] of torrent [x6], once it is here.
+  Future<Map<String, Object?>> open(String x6, String path) async {
+    if (_isOwn(x6) || (_row(x6)?.private ?? false)) {
+      // From where its owner keeps it, or from the door of a private one.
+      var at = '';
+      await _shelf.answerTo((q) => _shelf.open(q, x6, path, to: (f) async {
+            at = f;
+            return true;
+          }));
+      await _show(at, at);
+      return {'name': _name(path)};
+    }
+    final d = filesOf(x6, path).where((d) => d.state == TorrentState.done).firstOrNull;
+    if (d == null) {
+      throw StateError('${_name(path)} is not here yet. get loads it'
+          '${playTypeOf(path).isEmpty ? '' : ', play plays it while it loads'}');
+    }
+    await _show(d.file, d.file);
+    return {'name': _name(path)};
+  }
+
+  /// A film or a song, also while it loads: from now on it comes in order.
+  Future<Map<String, Object?>> play(String x6, String path) async {
+    if (playTypeOf(path).isEmpty) {
+      throw StateError('${_name(path)} is not a film or a song. open shows a file that is here');
+    }
+    await _follows.want('$x6|');
+    (Uri, String)? at;
+    await _shelf.answerTo((q) => _shelf.play(q, x6, path, to: (url, {required name, required type}) async {
+          at = (url, type);
+          return true;
+        }));
+    final (url, type) = at ?? (throw StateError('${_name(path)} cannot be played now'));
+    await _show(url.isScheme('file') ? url.toFilePath() : '$url', '', type: type);
+    return {'name': _name(path)};
   }
 }
 

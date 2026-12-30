@@ -45,6 +45,7 @@ import '../xprs/xprs_folder.dart' show xprsFileRefOf, xprsFileShaOf;
 import '../xprs/xprs_id.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_packet.dart';
+import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_sig.dart';
 import '../xprs/xprs_send.dart';
@@ -450,6 +451,7 @@ class XprsCollectionShelf {
     downloads
       ..knownHolders = _knownHolders
       ..gives = ((x6) => !_isAlone(x6))
+      ..atDoor = _privateRange
       ..onHolding = _onHolding;
     _startKeepFor();
     StationHost.torrentHeld = held;
@@ -1702,7 +1704,12 @@ class XprsCollectionShelf {
   ///
   /// [generation] above 0: the file as that version of the archive had it
   /// (an earlier content a pinned reference names, [resolve]).
-  void open(String req, String id, String filePath, {int generation = 0}) => unawaited(() async {
+  ///
+  /// [to]: who opens it, the system of this device when not said.
+  void open(String req, String id, String filePath,
+          {int generation = 0, Future<bool> Function(String path)? to}) =>
+      unawaited(() async {
+        final openFile = to ?? CoreHost.openFile;
         try {
           final zx = _localPath(id);
           if (generation > 0) {
@@ -1717,7 +1724,7 @@ class XprsCollectionShelf {
               }
               return to;
             });
-            _answer(req, {'opened': await CoreHost.openFile(out)});
+            _answer(req, {'opened': await openFile(out)});
             return;
           }
           final own = _own.any((p) => File(p).absolute.path == File(zx).absolute.path);
@@ -1774,7 +1781,7 @@ class XprsCollectionShelf {
             }
             out = d.file;
           }
-          _answer(req, {'opened': await CoreHost.openFile(out)});
+          _answer(req, {'opened': await openFile(out)});
         } catch (e) {
           _fail(req, e);
         }
@@ -1825,8 +1832,10 @@ class XprsCollectionShelf {
 
   Future<TorrentDownload> _download(String id, CollectionEntry e,
       {bool now = false, PieceOrder order = PieceOrder.any, bool hosted = false}) async {
-    final ph = await CollectionBookPool.instance
-        .use(_localPath(id), (b) => b.pieceListOf(e.path));
+    final door = _privateFollow(id);
+    final ph = door
+        ? null
+        : await CollectionBookPool.instance.use(_localPath(id), (b) => b.pieceListOf(e.path));
     await _calledAs(id, e);
     return downloads.add(
         x6: id,
@@ -1838,7 +1847,19 @@ class XprsCollectionShelf {
         pieceList: ph,
         order: order,
         hosted: hosted,
+        door: door,
         now: now);
+  }
+
+  /// A range of a file of a private torrent this person was let into, from
+  /// whoever shares it.
+  Future<({int status, Uint8List? bytes})?> _privateRange(TorrentDownload d, int offset, int length) async {
+    final f = XprsCollectionFollows.instance.follows
+        .where((f) => f.id == d.x6 && f.private && f.holder.isNotEmpty)
+        .firstOrNull;
+    if (f == null) return (status: 404, bytes: null);
+    final r = await doorRange(f.holder, xprsFileRefOf(d.shaHex, d.ext), offset, length);
+    return r == null ? null : (status: r.status, bytes: r.bytes);
   }
 
   /// Downloads the file [path] of torrent [id], or every file under a folder
@@ -1846,7 +1867,9 @@ class XprsCollectionShelf {
   /// added.
   /// Plays a video or a song of a torrent, here or still on its way
   /// ([TorrentDownloads.play]).
-  void play(String req, String id, String path) => unawaited(() async {
+  void play(String req, String id, String path,
+          {Future<bool> Function(Uri url, {required String name, required String type})? to}) =>
+      unawaited(() async {
         try {
           final e = await CollectionBookPool.instance
               .use(_localPath(id), (b) async => (await b.describe(path))?.file);
@@ -1855,17 +1878,15 @@ class XprsCollectionShelf {
           // This device's own file lies where its owner keeps it.
           final own = _byRef(e.shaHex);
           if (own != null && downloads.byHash(e.shaHex) == null) {
-            open(req, id, path);
+            open(req, id, path,
+                to: to == null ? null : (f) => to(Uri.file(f), name: name, type: playTypeOf(name)));
             return;
-          }
-          if (_privateFollow(id)) {
-            throw StateError('files of a private torrent are opened from its holder');
           }
           await _download(id, e, now: true, order: PieceOrder.sequential);
           final url = await downloads.play(e.shaHex);
           _answer(req, {
             'opened': url != null &&
-                await CoreHost.play(url, name: name, type: playTypeOf(name))
+                await (to ?? CoreHost.play)(url, name: name, type: playTypeOf(name))
           });
         } catch (e) {
           _fail(req, e);
@@ -1875,9 +1896,6 @@ class XprsCollectionShelf {
   void download(String req, String id, String path, {String order = '', bool now = false}) =>
       unawaited(() async {
         try {
-          if (_privateFollow(id)) {
-            throw StateError('files of a private torrent are opened from its holder');
-          }
           final want = order == 'sequential' ? PieceOrder.sequential : PieceOrder.any;
           final one = path.isEmpty
               ? null
@@ -1989,7 +2007,7 @@ class XprsCollectionShelf {
   /// Wi-Fi or on any network as its switch says.
   void _onCatalog(CollectionFollow f) => unawaited(() async {
         final path = f.keepPath;
-        if (path == null || f.private) return;
+        if (path == null) return;
         await _look(path);
         try {
           final was = f.version;
@@ -2142,6 +2160,11 @@ class XprsCollectionShelf {
     k
       ..import(PreferencesService.instanceSync?.xprsKeepFor ?? '')
       ..save = ((l) => PreferencesService.instanceSync?.xprsKeepFor = l)
+      ..wantKey = ((c) {
+        if (RnsService.instance.pubkeyForCallsign(c) != null) return;
+        unawaited(XprsPublisher.instance.askIdentity(c));
+        XprsFetch.instance.requestKey(c, reason: 'their torrents are kept here');
+      })
       ..kept = (() => {
             for (final f in XprsCollectionFollows.instance.follows)
               if (f.keptFor.isNotEmpty && f.admin != null) f.admin!: f.keptFor

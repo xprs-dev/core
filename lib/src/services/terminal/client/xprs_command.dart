@@ -158,8 +158,9 @@ class XprsCommandLine {
   final TorrentWords? torrent;
 
   /// The program that keeps them on this computer (torrent_keeper_io.dart):
-  /// `shell` the Torrents wapp in this terminal, `stop`, or `keeper` and
-  /// `module`, to be it and the process its wapp runs in.
+  /// `shell` the Torrents wapp in this terminal, `stop`, `start` with the
+  /// computer ([line] `on`, `off` or ''), or `keeper` and `module`, to be it and
+  /// the process its wapp runs in.
   final String keeper;
 
   /// What is asked of the wapp, for one command of it; '': its terminal.
@@ -203,11 +204,12 @@ four (X6ABCD) are read too, but somebody else can have the same four:
   xprs get X6ABCD --to DIR    somewhere else
   xprs get X6ABCD --keep      and go on sharing it until Ctrl+C
   xprs share FOLDER           share a folder of this computer until Ctrl+C
-  xprs torrents               all your torrents: list, find, get, pause, keep,
-                              remove. help shows the commands
+  xprs torrents               all your torrents: list, find, get, play, keep,
+                              share, people. help shows the commands
   xprs torrents pause 2       one of those commands, for a script
   xprs torrents folder DIR    keep your torrents there
   xprs torrents stop          end what goes on in the background
+  xprs torrents start on      start it with this computer; start off ends that
   Close the terminal and downloads go on in the background. Ctrl+C stops one;
   the same command goes on where it was.
 
@@ -233,6 +235,9 @@ Inside a session, Enter then ~. closes a connection that hangs.
         ['--keeper'] => const XprsCommandLine(keeper: 'keeper'),
         ['--module'] => const XprsCommandLine(keeper: 'module'),
         ['stop'] => const XprsCommandLine(keeper: 'stop'),
+        ['start'] => const XprsCommandLine(keeper: 'start'),
+        ['start', final w && ('on' || 'off')] => XprsCommandLine(keeper: 'start', line: w),
+        ['start', ...] => const XprsCommandLine(error: 'start takes on or off.'),
         // The words again as they were typed, for the shell to take apart.
         _ => XprsCommandLine(keeper: 'shell', line: [
             for (final a in args) _quoted.hasMatch(a) ? "'${a.replaceAll("'", "'\\''")}'" : a

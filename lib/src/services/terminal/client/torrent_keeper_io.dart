@@ -91,6 +91,7 @@ class XprsTorrentKeeper {
     }
     final log = await _logTo(logOf(home));
     _opened = station.open();
+    station.wanted = () => !_over.isCompleted && this.work.goesOn;
     door.listen(_came);
     final ends = [
       for (final s in [
@@ -197,6 +198,7 @@ class XprsTorrentKeeper {
         ].length,
         kept: station.on.length,
         reading: XprsCollectionShelf.instance.jobs.length,
+        gives: station.givesRoom,
       );
 
   void _look() {
@@ -249,6 +251,7 @@ class XprsTorrentKeeper {
     }
     if (m['key'] case final String k) return c.shell?.feed(base64Decode(k));
     if (m['size'] case [final int cols, final int rows]) return c.shell?.resize(cols, rows);
+    if (m['shown'] case final int n) return c.shown(n, '${m['why'] ?? ''}');
     switch (m['do']) {
       case 'shell':
         await _work(c, () => _shell(c, m));
@@ -260,12 +263,14 @@ class XprsTorrentKeeper {
         await _opened;
         final w = work;
         c
-          ..say(w.loading + w.kept == 0
+          ..say(!w.goesOn
               ? 'Nothing was on its way or shared.'
-              : 'Stopped. '
-                  '${w.loading == 0 ? '' : '${w.loading} file${w.loading == 1 ? '' : 's'} still to load, '}'
-                  '${w.kept == 0 ? '' : '${w.kept} torrent${w.kept == 1 ? '' : 's'} shared, '}'
-                  'which goes on with the next torrents command.')
+              : 'Stopped. ${[
+                  if (w.loading > 0) '${w.loading} file${w.loading == 1 ? '' : 's'} still to load',
+                  if (w.kept > 0) '${w.kept} torrent${w.kept == 1 ? '' : 's'} shared',
+                  if (w.gives) 'room for the torrents of others',
+                  'which goes on with the next torrents command.',
+                ].join(', ')}')
           ..send({'exit': 0});
         _end('told to stop');
       case 'folder':
@@ -308,7 +313,7 @@ class XprsTorrentKeeper {
   Future<int> _shell(_Command c, Map<String, Object?> m) async {
     final make = wapp;
     if (make == null) throw StateError('this program cannot run wapps');
-    final desk = station.deskFor('${m['cwd'] ?? '/'}', '${m['home'] ?? '/'}');
+    final desk = station.deskFor('${m['cwd'] ?? '/'}', '${m['home'] ?? '/'}', show: c.show);
     final over = Completer<void>();
     void leave() {
       if (!over.isCompleted) over.complete();
@@ -365,6 +370,20 @@ class _Command implements TorrentScreen {
   WappShell? shell;
   final Completer<void> _gone = Completer<void>();
   Future<void> get gone => _gone.future;
+
+  // ── Shown by a program at the terminal: this one has no screen ──
+  final Map<int, Completer<String>> _shows = {};
+  int _n = 0;
+  Future<String> show(String what, {String type = ''}) {
+    final n = ++_n;
+    final c = _shows[n] = Completer<String>();
+    send({'show': what, if (type.isNotEmpty) 'type': type, 'n': n});
+    return Future.any([c.future, gone.then((_) => 'The terminal is gone')])
+        .timeout(const Duration(seconds: 30), onTimeout: () => 'No program answered')
+        .whenComplete(() => _shows.remove(n));
+  }
+
+  void shown(int n, String why) => _shows[n]?.complete(why);
 
   void send(Map<String, Object?> m) {
     if (_ended) return;

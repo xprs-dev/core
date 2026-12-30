@@ -41,6 +41,25 @@ void main() {
     expect(n, 8, reason: 'dropped anew, tried anew');
   });
 
+  test('with no regular check of its own it goes on by itself, while it is wanted', () async {
+    var n = 0, wanted = true;
+    final r = HubRedial(
+        first: const Duration(milliseconds: 1),
+        tries: 2,
+        then: const Duration(milliseconds: 10),
+        wanted: () => wanted,
+        connected: () => const {},
+        attempt: () async => n++);
+    r.lost('hub:4242');
+    await wait(400);
+    expect(n, greaterThan(5));
+    wanted = false;
+    await wait(60);
+    final then = n;
+    await wait(100);
+    expect(n, then, reason: 'nothing left to do');
+  });
+
   test('a phone on battery, which holds no hubs, does nothing', () async {
     var n = 0;
     final r = HubRedial(

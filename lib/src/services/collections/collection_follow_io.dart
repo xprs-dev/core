@@ -466,6 +466,16 @@ class XprsCollectionFollows {
     return f;
   }
 
+  /// Nobody gave the list of [key] openly so far: it may be a private one this
+  /// person was let into, so its holder's door is asked as well (as for a
+  /// reference that does not say, [CollectionFollow.unsure]).
+  Future<bool> knock(String key) async {
+    final f = _follows[key];
+    if (f == null || f.root != null) return false;
+    if (!f.private) f.refused = true;
+    return askNow(key);
+  }
+
   /// Who holds the torrent of [f]'s key, asked by the key as a file is by its
   /// hash: right also where somebody else goes by the same X6.
   Future<void> _holdersByKey(CollectionFollow f) async {
@@ -911,7 +921,11 @@ class XprsCollectionFollows {
         _onHeard(XprsPacket.of({for (final e in p.fields) e.key: e.value, 'r': id}));
       }
     }
+    // Its list may be asked for on the open lanes just now, where nobody has it:
+    // it is read at the door as soon as that is over.
+    final open = _reading[f.key];
     _onResult(XprsPacket.of({'t': 'result', 'r': id, 'code': '200'}));
+    if (open != null) unawaited(open.whenComplete(() => keepNow(f.key)));
     return true;
   }
 

@@ -577,6 +577,9 @@ class PreferencesService {
   bool get xprsHosting => _prefs.getBool('xprs.hosting') ?? true;
   set xprsHosting(bool v) => _prefs.setBool('xprs.hosting', v);
 
+  /// Was that ever said, one way or the other?
+  bool get xprsHostingSaid => _prefs.getBool('xprs.hosting') != null;
+
   /// Whose torrents this device keeps whole, and up to what size
   /// (XprsKeepFor.export).
   String get xprsKeepFor => _prefs.getString('torrents.keepFor') ?? '';

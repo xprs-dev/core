@@ -443,6 +443,16 @@ void main() {
     expect(open.unsure, isFalse);
     expect(aired.single, contains('only:X6OPEN'));
 
+    // An address says neither: nobody gives it openly, so its holder is asked at
+    // the door as well, also while the open lanes are still being asked.
+    final unknown = await fol.follow(id, 'X1OWNR', prefix: 'p');
+    expect(unknown.private, isFalse);
+    letIn = true;
+    await fol.knock(unknown.key);
+    expect(unknown.private, isTrue);
+    letIn = false;
+    await fol.unfollow(unknown.key);
+
     // Or it is private, and the owner has yet to say yes: a message to this
     // person is reason to knock again, and then it opens.
     expect(open.check, 'closed');

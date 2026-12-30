@@ -186,27 +186,7 @@ import 'xprs_keep_for.dart';
     // What this device gives to others: read, or set with 'mb', 'on', or
     // 'call' and 'gb' (0 takes it back).
     case 'sharing':
-      final p = PreferencesService.instanceSync;
-      if (p == null) return (code: -3, value: null);
-      final mb = int.tryParse(s('mb')), gb = double.tryParse(s('gb').replaceAll(',', '.'));
-      if (mb != null) p.torrentHostMb = mb;
-      if (s('on').isNotEmpty) p.xprsHosting = s('on') == 'true';
-      if (s('call').isNotEmpty && gb != null) {
-        XprsKeepFor.instance.allow(s('call'), (gb * 1000000000).round());
-      }
-      if (mb != null || s('on').isNotEmpty) shelf.hostAll();
-      return (code: 0, value: {
-        'on': p.xprsHosting,
-        'mb': p.torrentHostMb,
-        'used': [for (final d in shelf.downloads.all) if (d.hosted) d.have].fold<int>(0, (n, x) => n + x),
-        'kept': [
-          for (final r in shelf.list())
-            if (r.keptFor.isNotEmpty) {'id': r.id, 'name': r.name, 'for': r.keptFor, 'bytes': r.hosted}
-        ],
-        'allowed': [
-          for (final e in XprsKeepFor.instance.allowed.entries) {'call': e.key, 'bytes': e.value}
-        ],
-      });
+      return _sharing(s);
     case 'forget':
       unawaited(shelf.forget(s('id')));
       return queued;
@@ -268,6 +248,31 @@ import 'xprs_keep_for.dart';
   return (code: -1, value: null);
 }
 
+({int code, Object? value}) _sharing(String Function(String k) s) {
+  final shelf = XprsCollectionShelf.instance;
+  final p = PreferencesService.instanceSync;
+  if (p == null) return (code: -3, value: null);
+  final mb = int.tryParse(s('mb')), gb = double.tryParse(s('gb').replaceAll(',', '.'));
+  if (mb != null) p.torrentHostMb = mb;
+  if (s('on').isNotEmpty) p.xprsHosting = s('on') == 'true';
+  if (s('call').isNotEmpty && gb != null) {
+    XprsKeepFor.instance.allow(s('call'), (gb * 1000000000).round());
+  }
+  if (mb != null || s('on').isNotEmpty) shelf.hostAll();
+  return (code: 0, value: {
+    'on': p.xprsHosting,
+    'mb': p.torrentHostMb,
+    'used': [for (final d in shelf.downloads.all) if (d.hosted) d.have].fold<int>(0, (n, x) => n + x),
+    'kept': [
+      for (final r in shelf.list())
+        if (r.keptFor.isNotEmpty) {'id': r.id, 'name': r.name, 'for': r.keptFor, 'bytes': r.hosted}
+    ],
+    'allowed': [
+      for (final e in XprsKeepFor.instance.allowed.entries) {'call': e.key, 'bytes': e.value}
+    ],
+  });
+}
+
 /// The requests of a terminal (TorrentDesk); null: one that every host has.
 ({int code, Object? value})? _atDesk(TorrentDesk desk, String Function(String k) s) {
   final shelf = XprsCollectionShelf.instance;
@@ -291,7 +296,7 @@ import 'xprs_keep_for.dart';
       });
     // An address ('ref'), looked into: {id, path, name}.
     case 'look':
-      return later(() => desk.open(s('ref')));
+      return later(() => desk.lookInto(s('ref')));
     // A torrent that is here, asked for news: {fresh}.
     case 'news':
       return later(() async => {'fresh': await desk.look(id)});
@@ -311,7 +316,25 @@ import 'xprs_keep_for.dart';
       });
     // A folder of this computer.
     case 'give':
-      return later(() => desk.give(s('folder')));
+      return later(() => desk.give(s('folder'), private: s('private') == 'true'));
+    // A file or a folder of this computer, into a torrent of one's own.
+    case 'add':
+      return later(() => desk.add(id, s('from'), at: s('at')));
+    // Lets somebody into a private torrent of one's own: {call, note?}.
+    case 'invite':
+      return later(() => desk.invite(id, s('who'), under: s('under')));
+    // A file shown by a program at the terminal, a film also while it loads.
+    case 'open':
+      return later(() => desk.open(id, path));
+    case 'play':
+      return later(() => desk.play(id, path));
+    // What this computer gives to others: every host's answer, and who it is.
+    case 'sharing':
+      final r = _sharing(s);
+      shelf.downloads.takesForOthers = PreferencesService.instanceSync?.xprsHosting ?? false;
+      return r.value is Map
+          ? (code: 0, value: {...r.value as Map, 'me': XprsCollectionFollows.instance.self()})
+          : r;
     // Where torrents are kept: {folder, suggested, move?, bytes?, from?}.
     case 'place':
       return later(() => desk.place(

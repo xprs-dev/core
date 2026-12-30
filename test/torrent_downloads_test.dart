@@ -680,6 +680,63 @@ void main() {
     });
   });
 
+  test('of a private torrent: through one door, in order, and given to nobody', () async {
+    var t = await open();
+    final from = <int>[];
+    var up = true, letIn = true;
+    Future<({int status, Uint8List? bytes})?> door(TorrentDownload d, int off, int n) async {
+      from.add(off);
+      if (!letIn) return (status: 404, bytes: null);
+      if (!up || off >= 2 << 20 && from.length < 12) return null;
+      return (status: 206, bytes: Uint8List.fromList(bytes.sublist(off, off + n)));
+    }
+
+    var held = 0;
+    t
+      ..onHolding = ((_) => held++)
+      ..atDoor = door;
+    TorrentDownload ask() => t.add(
+        x6: 'X6DEAR', name: 'Diary', path: 'Old/A trip.mp4', shaHex: sha, size: bytes.length,
+        ext: 'mp4', door: true);
+    var d = ask();
+    await until(() => d.have == 2 << 20 && d.state == TorrentState.finding, 'the door is silent');
+    expect(d.door, isTrue);
+    final h = Uint8List.fromList(crypto.sha256.convert(bytes).bytes);
+    expect(await t.pieceMaskAsync(h, pieceSizeForFile(bytes.length)), isNull);
+
+    // Begun again: it goes on where it was, and is still a private one.
+    await t.stop();
+    up = false;
+    t = await open();
+    t
+      ..onHolding = ((_) => held++)
+      ..atDoor = door;
+    d = t.byHash(sha)!;
+    expect(d.door, isTrue);
+    up = true;
+    from.clear();
+    from.addAll(List.filled(12, -1));
+    await until(() => d.state == TorrentState.done, 'done');
+    expect(from[12], 2 << 20, reason: 'nothing is read twice');
+    expect(File(d.file).readAsBytesSync(), bytes);
+    expect(asked, isEmpty, reason: 'no archive hears of it');
+    expect(held, 0, reason: 'nor that it is here');
+    expect(await t.pieceMaskAsync(h, pieceSizeForFile(bytes.length)), isNull);
+    expect(await t.readRangeAsync(h, 0, 10), isNull);
+
+    // The same file in an open torrent too: given as every other.
+    t.add(x6: 'X6FILM', name: 'Films', path: 'A trip.mp4', shaHex: sha, size: bytes.length, ext: 'mp4');
+    expect(await t.readRangeAsync(h, 0, 10), bytes.sublist(0, 10));
+
+    // Taken off its list by the owner: said, and not asked for ever.
+    await t.remove(sha, deleteFile: true);
+    letIn = false;
+    d = ask();
+    await until(() => d.state == TorrentState.failed, 'told no');
+    expect(d.error, contains('not shared with you'));
+    await t.stop();
+  });
+
   test('nothing is asked before a question can leave', () async {
     final up = Completer<void>();
     tracker.whenUp = () => up.future;

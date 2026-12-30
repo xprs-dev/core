@@ -11,7 +11,8 @@
  * time, [tries] times; the regular check goes on from there. Each wait has a
  * random part, because the hub lost all its clients in the same second and
  * they must not all come back in the same one. One-shot timers, and only
- * while a dropped hub is missing.
+ * while a dropped hub is missing. A program without a regular check of its own
+ * says how often it goes on after that ([then]).
  */
 import 'dart:async';
 import 'dart:math';
@@ -23,6 +24,7 @@ class HubRedial {
     this.wanted,
     this.first = const Duration(seconds: 3),
     this.tries = 6,
+    this.then,
     Random? random,
   }) : _random = random ?? Random();
 
@@ -38,12 +40,19 @@ class HubRedial {
 
   final Duration first;
   final int tries;
+
+  /// After [tries]: again each time this long has passed, while [wanted]. Null:
+  /// it ends there.
+  final Duration? then;
   final Random _random;
 
   final Set<String> _lost = {};
   Timer? _timer;
   int _n = 0;
   bool _trying = false;
+
+  /// Is one of its own attempts on its way?
+  bool get trying => _trying;
 
   /// The connection to [hub] dropped.
   void lost(String hub) {
@@ -57,12 +66,13 @@ class HubRedial {
     _timer?.cancel();
     _timer = null;
     _lost.removeAll(connected());
-    if (_lost.isEmpty || _n >= tries || !(wanted?.call() ?? true)) {
+    final slow = _n >= tries ? then : null;
+    if (_lost.isEmpty || (_n >= tries && slow == null) || !(wanted?.call() ?? true)) {
       _lost.clear();
       return;
     }
-    final ms = first.inMilliseconds << _n;
-    _n++;
+    final ms = slow?.inMilliseconds ?? first.inMilliseconds << _n;
+    if (slow == null) _n++;
     _timer = Timer(
         Duration(milliseconds: ms + _random.nextInt(ms + 1)), _try);
   }

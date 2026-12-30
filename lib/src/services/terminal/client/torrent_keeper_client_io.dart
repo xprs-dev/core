@@ -13,6 +13,7 @@ import '../../../util/this_program_io.dart';
 import '../../../util/typed_path.dart';
 import '../../log_service.dart';
 import 'torrent_keeper_io.dart';
+import 'torrent_programs_io.dart';
 import 'torrent_station_io.dart';
 import 'torrent_talk.dart';
 import 'xprs_command.dart';
@@ -22,6 +23,7 @@ import 'xprs_torrents_io.dart';
 class XprsTorrentCommand {
   XprsTorrentCommand(this.home,
       {this.version = '',
+      String name = 'xprs',
       List<String>? program,
       IOSink? out,
       IOSink? err,
@@ -29,9 +31,12 @@ class XprsTorrentCommand {
       this.verbose = false})
       : _program = program ?? ThisProgram.now.command,
         _in = input ?? stdin,
-        _screen = TerminalTorrentScreen(out ?? stdout, err ?? stderr);
+        _screen = TerminalTorrentScreen(out ?? stdout, err ?? stderr, name);
 
   final String home, version;
+
+  /// What was typed to get here: `xprs`, or `xprs-server`.
+  String get _name => _screen.name;
 
   /// What starts this program again.
   final List<String> _program;
@@ -67,7 +72,7 @@ class XprsTorrentCommand {
         }
         return _choose(k, _full(to));
       }, () async {
-        _screen.err('xprs: no background program can be started here$_why.');
+        _screen.err('$_name: no background program can be started here$_why.');
         return 1;
       });
 
@@ -104,9 +109,16 @@ class XprsTorrentCommand {
           await sizes?.cancel();
         }
       }, () async {
-        _screen.err('xprs: no background program can be started here$_why.');
+        _screen.err('$_name: no background program can be started here$_why.');
         return 1;
       }, signals: false);
+
+  /// Started with the computer: told ([on] null), or changed.
+  Future<int> start(bool? on) async {
+    final s = TorrentStart(home, _program);
+    _screen.say(on == null ? s.now : await s.set(on));
+    return 0;
+  }
 
   /// Ends the keeper; what it was doing goes on with the next command.
   Future<int> stop() async {
@@ -138,7 +150,7 @@ class XprsTorrentCommand {
     final suggested = '${now['suggested']}';
     if (!_typed) {
       _screen.say('Torrents are kept in $suggested. '
-          'Another place: xprs torrents folder DIR');
+          'Another place: $_name torrents folder DIR');
       return await _choose(k, suggested) == 0;
     }
     _screen.say('Where should torrents be kept?');
@@ -244,7 +256,7 @@ class XprsTorrentCommand {
     } on TimeoutException {
       await k.close();
       throw StateError('the background program does not answer. '
-          'xprs torrents stop ends it');
+          '$_name torrents stop ends it');
     }
     if (r.isEmpty) return null; // it was just ending
     final his = '${r['version'] ?? ''}';
@@ -253,7 +265,7 @@ class XprsTorrentCommand {
     if (!older && r['hello'] != kKeeperTalk) {
       await k.close();
       throw StateError('a newer version of this program has your torrents. '
-          'Use that one, or end it with its xprs torrents stop');
+          'Use that one, or end it with its torrents stop');
     }
     k.send({'do': 'leave'});
     await k.gone;
@@ -391,7 +403,7 @@ class _Keeper {
     if (code is int) return code;
     if (m['do'] == 'stop') return 0;
     if (_closed) return 130; // Ctrl+C twice
-    _screen.err('xprs: the background program has ended.');
+    _screen.err('${_screen.name}: the background program has ended.');
     return 1;
   }
 
@@ -404,12 +416,18 @@ class _Keeper {
     if (m['out'] case final String t) return _screen.raw(t);
     if (m['say'] case final String t) return _screen.say(t);
     if (m['busy'] case final String t) return _screen.busy(t);
-    if (m['err'] case final String t) return _screen.err(t);
+    if (m['err'] case final String t) return _screen.fault(t);
+    if (m case {'show': final String what, 'n': final int n}) return unawaited(_show(what, '${m['type'] ?? ''}', n));
     if (m['log'] case final String t) return _screen.err(t);
     _got.addAll(m);
     if (!m.containsKey('exit')) return;
     final a = _answer;
     if (a != null && !a.isCompleted) a.complete(_got);
+  }
+
+  Future<void> _show(String what, String type, int n) async {
+    final why = await TorrentPrograms().show(what, type: type);
+    send({'shown': n, if (why.isNotEmpty) 'why': why});
   }
 
   bool _closed = false;
@@ -426,8 +444,22 @@ class _Keeper {
 
 /// A terminal, or a file that takes what would be on one.
 class TerminalTorrentScreen implements TorrentScreen {
-  TerminalTorrentScreen(this._out, this._err);
+  TerminalTorrentScreen(this._out, this._err, [this.name = 'xprs']);
   final IOSink _out, _err;
+  final String name;
+
+  /// What the keeper says went wrong. It does not know who asks.
+  void fault(String text) => err(text.replaceFirst(RegExp('^xprs: '), '$name: '));
+
+  /// Whoever read it is gone (`| head`): nothing more to say, and what was asked
+  /// for goes on in the keeper, as with a terminal that was closed.
+  void _put(IOSink to, String text) {
+    try {
+      to.write(text);
+    } on FileSystemException {
+      exit(141);
+    }
+  }
 
   bool get _tty => identical(_out, stdout) && stdout.hasTerminal;
   bool _shown = false;
@@ -437,7 +469,7 @@ class TerminalTorrentScreen implements TorrentScreen {
   void busy(String text) {
     if (_tty) {
       final w = stdout.terminalColumns - 1;
-      _out.write('\r\x1b[K${text.length > w ? text.substring(0, w) : text}');
+      _put(_out, '\r\x1b[K${text.length > w ? text.substring(0, w) : text}');
       _shown = true;
       return;
     }
@@ -445,31 +477,33 @@ class TerminalTorrentScreen implements TorrentScreen {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _saidMs < 10000) return;
     _saidMs = now;
-    _out.writeln(text);
+    _put(_out, '$text\n');
   }
 
-  /// Exactly as it is: the terminal at the other end draws.
-  void raw(String text) => _out.write(text);
+  /// Exactly as it is: the terminal at the other end draws. A file or a script
+  /// gets lines as every other program writes them: the address in a variable
+  /// had a return at its end, and was none (2026-12-30).
+  void raw(String text) => _put(_out, _tty ? text : text.replaceAll('\r', ''));
 
   void clear() {
-    if (_shown) _out.write('\r\x1b[K');
+    if (_shown) _put(_out, '\r\x1b[K');
     _shown = false;
   }
 
   @override
   void say(String text) {
     clear();
-    _out.writeln(text);
+    _put(_out, '$text\n');
   }
 
   void ask(String question) {
     clear();
-    _out.write(question);
+    _put(_out, question);
   }
 
   @override
   void err(String text) {
     clear();
-    _err.writeln(text);
+    _put(_err, '$text\n');
   }
 }
