@@ -54,6 +54,22 @@ under two keys (XPRS.md 9.12): `archive:` since 2026-12-28, `hold:` before.
 the packet with `sig:` and `via:` removed, so a message keeps one identity at
 every hop. Dedup, replies, reactions and history replay all key on it.
 
+### Who is behind an account — `XprsIndex`
+
+`services/people/xprs_index.dart`. `await XprsIndex.instance.whoIs(idtype, value)`
+or `whoIsCall(callsign)` gives an `XprsWho`: key, `X1`, issued callsigns bound to
+that key, and how many keys claim the account (known only when it is one). Asks
+the canonical index at most once a day, never waits longer than 90 s, goes on with
+the kept answer. `known` / `knownCall` answer at once, without asking.
+
+### Words from one network into another — `XprsRouter`
+
+`services/bridges/xprs_router.dart`. A network joins with `XprsNetworkRules` and
+`say`; `cross(words, into: id)` returns '' or the reason in words; `answer` takes a
+reply back to where its addressee wrote from. Licence, owner, length, hourly
+budget, age, proof and repeats are decided there, for every network alike.
+`xprsCarriedMessage` (`xprs_origin.dart`) writes the packet of a gateway.
+
 ### Sealing a packet you composed, and reading it back — `XprsRedaction.sealedRedaction` / `openedWire`
 
 `sealedRedaction(plain, recipientKeyHex:)` takes a finished `t:message`

@@ -63,6 +63,8 @@ import '../xprs/xprs_inline_sender.dart';
 import '../media/media_fetch.dart';
 import '../media/media_preview.dart';
 import '../media/media_ref_index.dart';
+import '../bridges/xprs_network_xprs.dart';
+import '../bridges/xprs_router.dart';
 import '../radio/radio_service.dart';
 import '../reticulum/rns_service.dart';
 import '../social/archiver_service.dart';
@@ -804,6 +806,7 @@ class MeshService {
         XprsMailbox.instance.alsoOurs = XprsBots.instance.runs;
         // The radios on USB (XPRS.md 11.7.1): each an X4 this machine speaks
         // for, and a gateway for what is said on its frequency.
+        XprsRouter.instance.join(XprsAsNetwork());
         RadioService.instance
           ..air = ((w) async {
             await XprsPublisher.instance.publishWire(w);
@@ -983,6 +986,7 @@ class MeshService {
         XprsIngest.onHeardAny = (p) {
           XprsCatchup.instance.noteHeard(p);
           XprsFetch.instance.noteHeard(p);
+          RadioService.instance.overheard(p);
         };
         // A message addressed to us, heard on ANY bearer, goes to the courier
         // for verification, unsealing and delivery to the inbox. Before this

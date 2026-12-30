@@ -10,6 +10,10 @@ import 'dart:typed_data';
 import 'package:reticulum/reticulum.dart' show NostrKeyGenerator;
 import 'package:test/test.dart';
 import 'package:xprs_core/src/profile/device_identity.dart';
+import 'package:xprs_core/src/services/bridges/xprs_network_xprs.dart';
+import 'package:xprs_core/src/services/bridges/xprs_router.dart';
+import 'package:xprs_core/src/services/people/xprs_index.dart';
+import 'package:xprs_core/src/services/people/xprs_people.dart';
 import 'package:xprs_core/src/services/radio/aprs.dart';
 import 'package:xprs_core/src/services/radio/aprs_gateway.dart';
 import 'package:xprs_core/src/services/radio/ax25.dart';
@@ -24,6 +28,7 @@ import 'package:xprs_core/src/services/receive/wapp_delivery.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_origin.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsNowTs;
 
 Ax25Frame frame(String from, String info, {String to = 'APRS', List<String> path = const ['WIDE1-1']}) =>
     Ax25Frame(from, to, path, Uint8List.fromList(utf8.encode(info)));
@@ -65,6 +70,16 @@ List<Ax25Frame> receive(Uint8List b, {required int rate, required bool signed}) 
 }
 
 Map<String, String> onAprs() => XprsOrigin.fields(network: 'aprs', link: 'vhf', hz: 144800000);
+
+class _Air implements RadioCapture {
+  final sent = <Ax25Frame>[];
+  @override
+  void send(Uint8List frame, String carrier) => sent.add(Ax25Frame.parse(frame)!);
+  @override
+  void stop() {}
+  @override
+  dynamic noSuchMethod(Invocation i) => null;
+}
 
 void main() {
   const minute = 1798624800000; // a whole minute
@@ -377,6 +392,98 @@ void main() {
     for (final r in [a, b, c]) {
       r.stop();
     }
+  });
+
+  group('somebody else through this station', () {
+    AprsGateway gate() => AprsGateway(
+        station: () => 'X3N5K5', isOurs: (c) => c == 'CT7ME' || c == 'CT1ABC', operator: () => 'CT7ME', origin: onAprs);
+
+    test('the author within, the operator who transmits outside', () {
+      final g = gate()..take(frame('CT2XYZ-9', ':CT7ME    :anybody there?{1'), minute);
+      final a = g.addressed('@CT2XYZ-9 I am')!;
+      final f = Ax25Frame.parse(g.say('CT1ABC', a.to, a.text).single.bytes)!;
+      expect('$f', 'CT7ME>APZXPR,WIDE1-1:}CT1ABC>APZXPR,TCPIP,CT7ME*::CT2XYZ-9 :I am{1');
+      final own = Ax25Frame.parse(g.say('CT7ME-5', a.to, a.text).single.bytes)!;
+      expect(own.from, 'CT7ME-5', reason: 'the operator needs nobody to answer for them');
+      // The other end: for somebody there it is read, with who wrote it.
+      final far = AprsGateway(station: () => 'X3PTZM', isOurs: (c) => c == 'CT2XYZ-9', origin: onAprs);
+      final h = far.take(f, minute);
+      expect((h.took, h.from, h.text), (RadioTook.said, 'CT1ABC', 'I am'));
+      // And for nobody there it stays the business of others.
+      expect(AprsGateway(station: () => 'X3PTZM', isOurs: (_) => false, origin: onAprs).take(f, minute).took,
+          RadioTook.notForUs);
+    });
+
+    test('what was answered to them is acknowledged in their name', () {
+      final h = gate().take(frame('CT2XYZ-9', ':CT1ABC   :good{7'), minute);
+      expect(h.to, 'CT1ABC');
+      expect(Ax25Frame.parse(h.answer!.bytes)!.text, '}CT1ABC>APZXPR,TCPIP,CT7ME*::CT2XYZ-9 :ack7');
+    });
+
+    test('from XPRS to APRS and back, as far as the owner of the radio allows', () async {
+      final npub = NostrKeyGenerator.generateKeyPair().npub;
+      final x1 = 'X1${NostrKeyGenerator.deriveStationCallsign(npub).trim().toUpperCase().substring(2)}';
+      final people = XprsPeople.debugFresh()
+        ..note(npub, XprsIdType.callsign, x1, evidence: XprsIdEvidence.derived)
+        ..claimCallsign(npub, x1);
+      XprsRouter.instance = XprsRouter(
+          index: XprsIndex(people: people, askClaims: (_, _) async => false, askKeys: (_) async => false))
+        ..join(XprsAsNetwork(station: () => 'X3N5K5', deliver: (_, _) {}));
+      final s = RadioService.instance;
+      final wasVerified = s.verified, wasOperator = s.operatorCall, air = _Air();
+      s
+        ..deliver = ((_, _, _) {})
+        ..debugCapture = air
+        ..operatorCall = (() => 'CT7ME')
+        ..joinRouter();
+      final call = s.debugAdd('air2', simulated: true);
+      addTearDown(() {
+        s
+          ..verified = wasVerified
+          ..operatorCall = wasOperator
+          ..debugCapture = null
+          ..debugRemove('air2');
+        XprsRouter.instance = XprsRouter();
+      });
+      Map radio() => (s.stateJson()['radios'] as List).cast<Map>().firstWhere((r) => r['call'] == call);
+      var n = 0;
+      Future<int> says({bool signed = true}) async {
+        final before = air.sent.length;
+        s
+          ..verified = ((_) async => signed)
+          ..overheard(XprsPacket.of({
+            't': 'message', 'f': x1, 'ts': xprsNowTs(), 'scope': 'regional',
+            'm': '@CT2XYZ-9 hello ${n++}', 'sig': 'a' * 60,
+          }));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        return air.sent.length - before;
+      }
+
+      s.hear('air2', frame('CT2XYZ-9', ':CT9ZZZ   :hi{1').encode());
+      expect(radio()['use'], 'owner');
+      expect(await says(), 0, reason: 'only the owner');
+      expect(s.set({'radio': call, 'use': 'licensed'}), '');
+      expect(await says(), 0, reason: 'no licensed callsign');
+      people
+        ..stated(npub, XprsIdType.licence, 'CT1ABC', tsMs: 1)
+        ..claimCallsign(npub, 'CT1ABC');
+      expect(await says(signed: false), 0, reason: 'anybody can write a name');
+      expect(await says(), 1);
+      expect('${air.sent.last}', startsWith('CT7ME>APZXPR,WIDE1-1:}CT1ABC>APZXPR,TCPIP,CT7ME*::CT2XYZ-9 :hello 3{'));
+      expect((radio()['traffic'] as List).first['from'], 'CT1ABC');
+      s.set({'radio': call, 'use': 'chosen', 'allowed': ['CT3AAA']});
+      expect(await says(), 0);
+      s.set({'radio': call, 'allowed': [x1, 'no callsign']});
+      expect(radio()['allowed'], [x1]);
+      expect(await says(), 1);
+      // The answer is acknowledged for them, and theirs for a day.
+      s.hear('air2', frame('CT2XYZ-9', ':CT1ABC   :good{4').encode());
+      expect('${air.sent.last}', endsWith(':CT2XYZ-9 :ack4'));
+      s.set({'radio': call, 'use': 'nobody'});
+      expect(radio()['silent'], contains('receive only'));
+      expect(await says(), 0);
+      expect(s.canSend('vhf'), isFalse);
+    });
   });
 
   test('who may send, and what', () {

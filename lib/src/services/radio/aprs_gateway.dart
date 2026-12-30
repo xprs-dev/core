@@ -35,6 +35,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as hash;
 
 import '../xprs/xprs_id.dart' show xprsIdentifier;
+import '../xprs/xprs_origin.dart' show xprsCarriedMessage;
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs;
 import 'aprs.dart';
@@ -43,7 +44,18 @@ import 'radio_languages.dart' show RadioFrame, RadioHeard, RadioTook, kXprsToCal
 
 class AprsGateway {
   AprsGateway(
-      {required this.station, required this.isOurs, required this.origin, this.messages = true, this.positions = true});
+      {required this.station,
+      required this.isOurs,
+      required this.origin,
+      String Function()? operator,
+      this.messages = true,
+      this.positions = true})
+      : operator = operator ?? (() => '');
+
+  /// The issued callsign this station transmits under. Words of somebody else go
+  /// out inside a frame of its own, as APRS gateways carry them: the author
+  /// within, the operator who transmits outside.
+  final String Function() operator;
 
   /// The station that carries this in, for `via:`.
   final String Function() station;
@@ -51,8 +63,8 @@ class AprsGateway {
   /// The fields that say how it reached this radio (XprsOrigin.fields).
   final Map<String, String> Function() origin;
 
-  /// A callsign of somebody on this device: they are told of, and the sender
-  /// is told that it arrived.
+  /// A callsign of somebody on this device, or of somebody who spoke on APRS
+  /// through it: they are told of, and the sender is told that it arrived.
   final bool Function(String call) isOurs;
 
   /// What the owner lets in.
@@ -92,7 +104,8 @@ class AprsGateway {
         final words = a.kind == AprsKind.message ? '@${a.to} ${a.text}' : a.text;
         final owed = mine && a.number.isNotEmpty ? _frame(a.to, ':${a.from.padRight(9)}:ack${a.number}') : null;
         if (!messages) return no(RadioTook.off, words);
-        if (a.thirdParty) return no(RadioTook.notForUs, words);
+        // Another gateway carried it: only what is for somebody here.
+        if (a.thirdParty && !mine) return no(RadioTook.notForUs, words);
         _senders.add(a.from);
         if (_senders.length > 256) _senders.remove(_senders.first);
         final key = '${a.from}>${a.to}:${a.text}';
@@ -105,17 +118,17 @@ class AprsGateway {
         }
         _said[key] = nowMs;
         if (_said.length > 512) _said.remove(_said.keys.first);
-        final p = XprsPacket.of({
-          't': 'message',
-          'f': a.from,
-          ..._common(f, nowMs),
-          'm': words,
-          'via': station(),
-        });
+        final p = xprsCarriedMessage(
+            from: a.from,
+            words: words,
+            id: identifier(f),
+            atMs: nowMs,
+            station: station(),
+            origin: origin());
         _fromOf[xprsIdentifier(p)] = a.from;
         if (_fromOf.length > 512) _fromOf.remove(_fromOf.keys.first);
         return RadioHeard(RadioTook.said, a.from, words, [p],
-            raw: raw, through: through, answer: owed);
+            raw: raw, through: through, answer: owed, to: mine ? a.to : '', text: a.text, id: identifier(f));
       case AprsKind.position:
       case AprsKind.status:
         final words = _sum(a);
@@ -149,16 +162,28 @@ class AprsGateway {
   /// one that came in here, or begins with the name of somebody heard here.
   /// None for everything else, which is not APRS's to say.
   List<RadioFrame> answer(XprsPacket p) {
-    if (p.type != 'message') return const [];
-    var text = (p['m'] ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
-    var to = _fromOf[(p['r'] ?? '').trim()] ?? '';
+    final a = addressed(p['m'] ?? '', replyTo: p['r'] ?? '');
+    return a == null || p.type != 'message' ? const [] : say(p['f'] ?? '', a.to, a.text);
+  }
+
+  /// Whom on APRS [words] are for, and the words without the name; null when it
+  /// is nobody heard here.
+  ({String to, String text})? addressed(String words, {String replyTo = ''}) {
+    var text = words.replaceAll(RegExp(r'\s+'), ' ').trim();
+    var to = _fromOf[replyTo.trim()] ?? '';
     final named = RegExp(r'^@([A-Z0-9]{3,6}(?:-\d{1,2})?)\s+', caseSensitive: false).firstMatch(text);
     if (named != null) {
       final who = named.group(1)!.toUpperCase();
       if (to.isEmpty && _senders.contains(who)) to = who;
       if (who == to) text = text.substring(named.end);
     }
-    if (to.isEmpty || text.isEmpty) return const [];
+    return to.isEmpty || text.isEmpty ? null : (to: to, text: text);
+  }
+
+  bool heard(String call) => _senders.contains(call.trim().toUpperCase());
+
+  /// [text] of [from] to [to], in as many messages as it takes.
+  List<RadioFrame> say(String from, String to, String text) {
     // Three characters an APRS message never holds, and 67 are all it takes:
     // more goes in several, cut between words.
     text = text.replaceAll(RegExp(r'[{|~]'), '-');
@@ -171,14 +196,16 @@ class AprsGateway {
       }
       text = text.substring(part.length).trimLeft();
       _number = _number % 999 + 1;
-      out.add(_frame(p['f'] ?? '', ':${to.padRight(9)}:$part{$_number', words: '@$to $part'));
+      out.add(_frame(from, ':${to.padRight(9)}:$part{$_number', words: '@$to $part'));
     }
     return out;
   }
 
   RadioFrame _frame(String from, String info, {String words = ''}) {
-    final f = Ax25Frame(from.toUpperCase(), kXprsToCall, const ['WIDE1-1'],
-        Uint8List.fromList(utf8.encode(info)));
+    final author = from.toUpperCase(), op = operator().toUpperCase();
+    final own = op.isEmpty || author.split('-').first == op.split('-').first;
+    final f = Ax25Frame(own ? author : op, kXprsToCall, const ['WIDE1-1'],
+        Uint8List.fromList(utf8.encode(own ? info : '}$author>$kXprsToCall,TCPIP,$op*:$info')));
     return RadioFrame(f.encode(), words.isEmpty ? 'received your message' : words, '$f');
   }
 
@@ -187,7 +214,6 @@ class AprsGateway {
     return {
       'ts': xprsNowTs(minute),
       'scope': 'regional',
-      ...origin(),
       'zmid': identifier(f),
     };
   }

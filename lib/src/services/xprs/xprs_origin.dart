@@ -22,7 +22,7 @@
  */
 import 'xprs_packet.dart';
 import 'xprs_presence.dart' show xprsNetworkOf;
-import 'xprs_vocab.dart' show kXprsBearers;
+import 'xprs_vocab.dart' show kXprsBearers, xprsNowTs;
 
 class XprsOrigin {
   const XprsOrigin({this.network = '', this.link = '', this.freq = ''});
@@ -74,6 +74,30 @@ class XprsOrigin {
         'znet': network,
       };
 }
+
+/// The words of [from], of another network, as the packet a gateway writes for
+/// them (9.11.5): unsigned, dated to the minute, named by what that network
+/// calls the message, so that two gateways write one packet.
+XprsPacket xprsCarriedMessage(
+        {required String from,
+        required String words,
+        required String id,
+        required int atMs,
+        required String station,
+        required Map<String, String> origin,
+        String to = '',
+        String scope = 'regional'}) =>
+    XprsPacket.of({
+      't': 'message',
+      'f': from,
+      if (to.isNotEmpty) 'd': to,
+      'ts': xprsNowTs(atMs - atMs % 60000),
+      'scope': scope,
+      ...origin,
+      'zmid': id,
+      'm': words,
+      'via': station,
+    });
 
 /// A frequency as XPRS.md 14 writes one: megahertz with three decimals, and
 /// more only where the channel has them. One way, so that two stations on one

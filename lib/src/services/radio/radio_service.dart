@@ -40,17 +40,26 @@ import '../../profile/storage_paths.dart';
 import '../log_service.dart';
 import '../receive/core_state.dart';
 import '../receive/packet_gateway.dart';
-import '../xprs/xprs_callsign.dart' show xprsIsSelfGenerated;
+import '../bridges/xprs_router.dart';
+import '../people/xprs_index.dart' show XprsWho;
+import '../xprs/xprs_archive.dart';
+import '../xprs/xprs_callsign.dart' show xprsIsCallsignShaped, xprsIsSelfGenerated;
+import '../xprs/xprs_id.dart' show xprsIdentifier;
 import '../xprs/xprs_origin.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_self.dart';
-import '../xprs/xprs_vocab.dart' show xprsNowTs;
+import '../xprs/xprs_sig.dart';
+import '../xprs/xprs_vocab.dart' show xprsNowTs, xprsParseTs;
 import 'radio_capture.dart';
 import 'radio_languages.dart';
 import 'radio_types.dart';
 
 /// The APRS frequency of Europe and most of Region 1 (app/docs/spectrum.md 8.1).
 const int kAprsHz = 144800000;
+
+/// Whose words a radio sends: nobody, the people of this device, the callsigns
+/// its owner chose, everybody with an issued callsign.
+enum RadioUse { nobody, owner, chosen, licensed }
 
 class _Radio {
   _Radio(this.id);
@@ -73,10 +82,16 @@ class _Radio {
     for (final d in kRadioLanguages)
       d.id: d.make(RadioStation(
         call: () => DeviceIdentity.instance.callsign,
-        isOurs: (c) => XprsSelf.instance.isMine(c),
+        isOurs: (c) =>
+            XprsSelf.instance.isMine(c) || (d.rules != null && XprsRouter.instance.expects(d.rules!.id, c)),
+        operator: () => RadioService.instance.operatorCall(),
         origin: (network) => XprsOrigin.fields(network: network, link: link, hz: hz),
       )),
   };
+
+  /// Whose words it sends, as its owner decided.
+  RadioUse use = RadioUse.owner;
+  final Set<String> allowed = {};
 
   /// Languages its owner switched off.
   final Set<String> off = {};
@@ -117,8 +132,47 @@ class _Radio {
         'hz': hz,
         'gain': gain,
         'off': off.toList(),
+        'use': use.name,
+        'allowed': allowed.toList(),
         for (final l in languages.values) ...l.switches,
       };
+}
+
+/// A language of the radios here, for the router: words of others, said on the
+/// air by any radio whose owner allows it and that heard whom they are for.
+class _OnRadios implements XprsNetwork {
+  _OnRadios(this.service, this.def);
+  final RadioService service;
+  final RadioLanguageDef def;
+
+  @override
+  XprsNetworkRules get rules => def.rules!;
+
+  Iterable<_Radio> _ready() => service._radios.values
+      .where((r) => !r.off.contains(def.id) && service._mayAnswer(r));
+
+  @override
+  String refuses(XprsWho who, String as, String to) {
+    if (_ready().isEmpty) return 'No radio here can send now';
+    final heard = _ready().where((r) => r.languages[def.id]!.heard(to));
+    if (heard.isEmpty) return '$to was not heard here';
+    return heard.any((r) => service._admits(r, who, as)) ? '' : 'The owner of this radio does not share it';
+  }
+
+  @override
+  bool say(XprsCrossing c) {
+    for (final r in _ready()) {
+      final l = r.languages[def.id]!;
+      if (!l.heard(c.to) || !service._admits(r, c.who, c.as)) continue;
+      final frames = l.say(c.as, c.to, c.words.text);
+      if (frames.isEmpty) continue;
+      for (final f in frames) {
+        service._transmit(r, def, f, from: c.as);
+      }
+      return true;
+    }
+    return false;
+  }
 }
 
 class RadioService {
@@ -160,6 +214,7 @@ class RadioService {
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    joinRouter();
     try {
       final j = await xprsRootStorage().readJson(_file);
       for (final e in ((j?['radios'] as Map?) ?? const {}).entries) {
@@ -174,6 +229,13 @@ class RadioService {
       _settle = Timer(const Duration(seconds: 1), () => unawaited(scan()));
     }, onError: (_) {});
     await scan();
+  }
+
+  /// Each language that is another network takes part in the router.
+  void joinRouter() {
+    for (final d in kRadioLanguages) {
+      if (d.rules != null) XprsRouter.instance.join(_OnRadios(this, d));
+    }
   }
 
   void dispose() {
@@ -216,6 +278,9 @@ class RadioService {
       ..hz = (j['hz'] as num?)?.toInt() ?? kAprsHz
       ..gain = (j['gain'] as num?)?.toInt() ?? 60;
     r.off.addAll([for (final x in (j['off'] as List?) ?? const []) '$x']);
+    r
+      ..use = RadioUse.values.asNameMap()['${j['use']}'] ?? RadioUse.owner
+      ..allowed.addAll([for (final x in (j['allowed'] as List?) ?? const []) '$x']);
     for (final l in r.languages.values) {
       for (final k in l.switches.keys.toList()) {
         if (j[k] is bool) l.setSwitch(k, j[k] as bool);
@@ -363,7 +428,12 @@ class RadioService {
           unawaited(pass?.call(wire) ?? Future<void>.value());
         }
       }
-      if (h.answer case final a? when _mayAnswer(r)) _transmit(r, d, a);
+      if (h.answer case final a? when _mayAnswer(r)) _transmit(r, d, a, from: h.to);
+      // For somebody who spoke there through this station: back to where they are.
+      if (h.took == RadioTook.said && h.to.isNotEmpty && d.rules != null) {
+        XprsRouter.instance.answer(XprsWords(
+            network: d.rules!.id, account: h.from, to: h.to, text: h.text, id: h.id, atMs: now, link: r.link, hz: r.hz));
+      }
       return;
     }
     // A good checksum and nobody here knows the words: seen all the same.
@@ -386,6 +456,8 @@ class RadioService {
   /// has a way out at all.
   String _silent(_Radio r) => !(r.device?.simulated ?? false)
       ? 'it only listens'
+      : r.use == RadioUse.nobody
+          ? 'its owner set it to receive only'
       : xprsIsSelfGenerated(operatorCall())
           ? 'your profile needs a licensed callsign'
           : '';
@@ -395,6 +467,65 @@ class RadioService {
       () => ProfileService.instance.activeProfile?.wireCallsign ?? 'X1';
 
   bool _mayAnswer(_Radio r) => r.listening && _silent(r).isEmpty;
+
+  /// May [who], under the issued callsign [as], speak through [r]?
+  bool _admits(_Radio r, XprsWho who, String as) {
+    if (XprsSelf.instance.isMine(who.call) || XprsSelf.instance.isMine(as)) return r.use != RadioUse.nobody;
+    return switch (r.use) {
+      RadioUse.nobody || RadioUse.owner => false,
+      RadioUse.licensed => true,
+      RadioUse.chosen => r.allowed.contains(who.call) || r.allowed.contains(as),
+    };
+  }
+
+  /// Is [p] of who it says it is? The core's check, on the crypto worker.
+  Future<bool> Function(XprsPacket p) verified = (p) async {
+    final key = XprsArchive.instance.keyResolver?.call(NostrCrypto.bareCallsign(p['f'] ?? ''));
+    if (key == null) return false;
+    await xprsWarmVerdict(p, key);
+    return xprsVerify(p, key) == XprsSigState.verified;
+  };
+
+  /// A packet somebody else said on XPRS came through the door: words in the
+  /// Regional room, signed, that answer or name somebody a radio here heard are
+  /// said to them in their own language, where the owner shares the radio.
+  /// Cheap for everything else: this runs per packet.
+  void overheard(XprsPacket p) {
+    if (p.type != 'message' || _radios.isEmpty || !p.has('sig') || p.has('d') || p.has('n')) return;
+    if ((p['scope'] ?? '') != 'regional') return;
+    if (!_radios.values.any((r) => r.use.index > RadioUse.owner.index && _mayAnswer(r))) return;
+    final from = (p['f'] ?? '').trim().toUpperCase();
+    if (from.isEmpty || XprsSelf.instance.isMine(from)) return;
+    for (final d in kRadioLanguages) {
+      if (d.rules == null) continue;
+      for (final r in _radios.values) {
+        final a = r.off.contains(d.id) || !_mayAnswer(r)
+            ? null
+            : r.languages[d.id]!.addressed(p['m'] ?? '', replyTo: p['r'] ?? '');
+        if (a == null) continue;
+        unawaited(_carry(p, from, d.rules!.id, a));
+        break;
+      }
+    }
+  }
+
+  Future<void> _carry(XprsPacket p, String from, String into, ({String to, String text}) a) async {
+    try {
+      await XprsRouter.instance.cross(
+          XprsWords(
+              network: kXprsNetwork,
+              account: from,
+              to: a.to,
+              text: a.text,
+              id: xprsIdentifier(p),
+              atMs: xprsParseTs(p['ts']) ?? 0,
+              proven: await verified(p),
+              sealed: p.has('x')),
+          into: into);
+    } catch (e) {
+      LogService.instance.add('radio: not carried: $e');
+    }
+  }
 
   /// Can something go out on [link] now? What the bearer of that name asks.
   bool canSend(String link) => _radios.values.any((r) => r.link == link && _mayAnswer(r));
@@ -425,13 +556,13 @@ class RadioService {
     return went;
   }
 
-  void _transmit(_Radio r, RadioLanguageDef d, RadioFrame f) {
+  void _transmit(_Radio r, RadioLanguageDef d, RadioFrame f, {String from = ''}) {
     r.capture?.send(f.bytes, d.carrier);
     r.sent++;
     _note(r, {
       'at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
       'dir': 'out',
-      'from': operatorCall(),
+      'from': from.isEmpty ? operatorCall() : from,
       'kind': d.name,
       'carrier': kRadioCarriers[d.carrier]?.name ?? d.carrier,
       'words': f.words,
@@ -529,6 +660,15 @@ class RadioService {
       ..hz = hz
       ..gain = gain;
     if (j['nick'] != null) r.nick = '${j['nick']}'.trim();
+    if (RadioUse.values.asNameMap()['${j['use']}'] case final u?) r.use = u;
+    if (j['allowed'] case final List<dynamic> l) {
+      r.allowed
+        ..clear()
+        ..addAll([
+          for (final c in l.take(64))
+            if (xprsIsCallsignShaped('$c')) NostrCrypto.bareCallsign('$c').toUpperCase(),
+        ]);
+    }
     for (final l in r.languages.values) {
       for (final k in l.switches.keys.toList()) {
         if (j[k] is bool) l.setSwitch(k, j[k] as bool);
@@ -601,6 +741,8 @@ class RadioService {
                 'xprs': r.took['taken'] ?? 0,
                 'sent': r.sent,
                 'silent': _silent(r),
+                'use': r.use.name,
+                'allowed': r.allowed.toList(),
                 'simulated': r.device?.simulated ?? false,
                 'traffic': r.traffic.take(30).toList(),
               },
@@ -615,6 +757,7 @@ class RadioService {
 
   /// For tests: a radio without a device; simulated, it sends into [debugCapture].
   RadioCapture? debugCapture;
+  void debugRemove(String id) => _radios.remove(id);
   String debugAdd(String id, {bool simulated = false}) {
     final r = _radios[id] = _Radio(id);
     if (simulated) {

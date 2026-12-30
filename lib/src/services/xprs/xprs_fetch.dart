@@ -54,6 +54,7 @@ import 'xprs_monitor.dart';
 import 'xprs_packet.dart';
 import 'xprs_presence.dart' show xprsNetworkOf;
 import 'xprs_canonical.dart';
+import '../people/xprs_people.dart' show XprsIdType;
 import 'xprs_primary.dart';
 import 'xprs_publisher.dart';
 import 'xprs_vocab.dart';
@@ -229,7 +230,54 @@ class XprsFetch {
   /// to ask next time, and a likely holder of the files it described.
   String? lastAnswered(String call) => _lastGood[_base(call)];
 
+  /// Whose is [data], an identity of kind [idtype] (6.3.3 "the question the
+  /// other way")? Asked of hub1 or whoever stands in for it, then of our own
+  /// archives, then where identities meet. What comes back is the signed
+  /// statement and the key that proves it, through the receive door like any
+  /// replay; read it off XprsPeople. True when any archive brought one.
+  Future<bool> requestClaims(String idtype, String data, {String reason = ''}) {
+    final type = idtype.trim().toLowerCase();
+    final value = XprsIdType.normalise(type, data);
+    final self = _base(selfCallsign?.call() ?? XprsArchive.instance.selfCallsign);
+    if (type.isEmpty || value.isEmpty || self.isEmpty) return Future.value(false);
+    final what = '$type:$value';
+    final key = _keyOf(_kClaim, what);
+    final open = _open[key];
+    if (open != null) return open.done.future;
+    requested++;
+    final now = nowMs();
+    final candidates = <String>{
+      for (final a in [
+        ...primaryArchives?.call() ?? XprsCanonical.instance.archives,
+        ...archivers?.call() ??
+            PreferencesService.instanceSync?.xprsArchivers ??
+            const <String>[],
+        ...identityArchives?.call() ?? XprsCatchup.instance.namesArchives,
+      ])
+        if (_base(a).isNotEmpty && _base(a) != self) _base(a),
+    }.toList();
+    if (candidates.isEmpty ||
+        now - (_lastMs[key] ?? 0) < everyPerStation.inMilliseconds) {
+      skipped++;
+      return Future.value(false);
+    }
+    _lastMs[key] = now;
+    if (_lastMs.length > _rememberMax) _lastMs.remove(_lastMs.keys.first);
+    final f = _open[key] = _Fetch(what, candidates, self, _kClaim)
+      ..idtype = type
+      ..data = value;
+    LogService.instance.add('XPRS fetch: whose $type account'
+        '${reason.isEmpty ? "" : " ($reason)"}, ${candidates.length} archiver(s) to try (6.3.3)');
+    unawaited(tick());
+    return f.done.future;
+  }
+
   static const String _kMessage = 'message';
+
+  /// A claim is an identity packet asked for by what it states.
+  static const String _kClaim = 'claim';
+  static bool _small(String kind) =>
+      kind == _kIdentity || kind == _kMailbox || kind == _kClaim;
   static const String _kIdentity = 'identity';
   static const String _kFile = 'file';
   static const String _kMailbox = 'mailbox';
@@ -368,7 +416,7 @@ class XprsFetch {
       untilMs = f.untilMs;
     } else {
       final tries = f.more +
-          (f.kind == _kIdentity || f.kind == _kMailbox ? maxKeyTries : maxTries);
+          (_small(f.kind) ? maxKeyTries : maxTries);
       while (f.tried < f.candidates.length && f.tried < tries) {
         final a = f.candidates[f.tried];
         if (archiverBusy?.call(a) ??
@@ -425,7 +473,7 @@ class XprsFetch {
     final since = f.sinceMs ??= () {
       // A key binding is re-announced, never revised by an older one: ask far
       // back, and the newest-first page brings the one that counts.
-      if (f.kind == _kIdentity || f.kind == _kMailbox) {
+      if (_small(f.kind)) {
         return now - identityWindow.inMilliseconds;
       }
       // A publisher's files: what is newer than the newest description held,
@@ -444,8 +492,10 @@ class XprsFetch {
       'd': archiver,
       'ts': xprsNowTs(now),
       'cmd': 'history',
-      'kind': f.kind,
-      'only': f.call,
+      'kind': f.kind == _kClaim ? _kIdentity : f.kind,
+      'only': f.kind == _kClaim ? null : f.call,
+      'idtype': f.idtype.isEmpty ? null : f.idtype,
+      'data': f.data.isEmpty ? null : f.data,
       'since': xprsNowTs(since),
       'until': untilMs == null ? null : xprsNowTs(untilMs),
     });
@@ -513,7 +563,7 @@ class XprsFetch {
         if (code == 206 &&
             f.rowsThisAsk > 0 &&
             f.pages + 1 <
-                (f.kind == _kIdentity || f.kind == _kMailbox ? 1 : maxPages)) {
+                (_small(f.kind) ? 1 : maxPages)) {
           // More held than served: continue before the oldest row this page
           // brought (11.2.1), and only if that is progress.
           final oldest = f.oldestMs;
@@ -584,6 +634,10 @@ class XprsFetch {
       // A key fetch owns the station's own t:identity and nothing else; a
       // file fetch the publisher's own t:file (undirected: a description).
       // A mailbox fetch, the station's own declarations.
+      if (f.kind == _kClaim) {
+        if (p.type == _kIdentity && xprsStates(p, f.idtype, f.data)) return f;
+        continue;
+      }
       if (f.kind == _kIdentity || f.kind == _kMailbox) {
         if (p.type == f.kind && from == f.call) return f;
         continue;
@@ -643,6 +697,12 @@ class XprsFetch {
   }
 }
 
+/// Does [p] state [value] as an identity of kind [idtype] (6.3.3)?
+bool xprsStates(XprsPacket p, String idtype, String value) =>
+    p.type == 'identity' &&
+    (p['idtype'] ?? '').trim().toLowerCase() == idtype &&
+    (p['data'] ?? '').split(',').any((v) => XprsIdType.normalise(idtype, v) == value);
+
 class _Fetch {
   _Fetch(this.call, this.candidates, this.self, this.kind);
   final String call;
@@ -650,6 +710,9 @@ class _Fetch {
   /// for a publisher's file descriptions.
   final String kind;
   final String self;
+
+  /// A claim: the identity it is about.
+  String idtype = '', data = '';
   final List<String> candidates;
   final Set<String> viaRedirect = {};
   /// Asked, and never answered within the grace: asked again next round.

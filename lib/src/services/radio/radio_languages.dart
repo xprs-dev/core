@@ -29,6 +29,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../bridges/xprs_router.dart' show XprsNetworkRules;
 import '../xprs/xprs_packet.dart';
 import 'aprs_gateway.dart';
 import 'ax25.dart';
@@ -59,7 +60,7 @@ enum RadioTook { said, reported, taken, repeated, tooSoon, notForUs, off }
 
 class RadioHeard {
   const RadioHeard(this.took, this.from, this.words, this.packets,
-      {this.raw = '', this.through = '', this.answer});
+      {this.raw = '', this.through = '', this.answer, this.to = '', this.text = '', this.id = ''});
   final RadioTook took;
   final String from;
 
@@ -72,6 +73,10 @@ class RadioHeard {
 
   /// Who repeated it last, when it was not heard from its sender.
   final String through;
+
+  /// Words for somebody of this station ([RadioStation.isOurs]): who, the words
+  /// alone, and what the network calls the message.
+  final String to, text, id;
 
   /// What the language owes the sender at once (APRS: "received"), or null.
   /// Said only where this radio can send and a licensed operator answers for it.
@@ -87,12 +92,17 @@ class RadioFrame {
 
 /// Who is asking: what a language needs to know of this station.
 class RadioStation {
-  const RadioStation({required this.call, required this.isOurs, required this.origin});
+  const RadioStation(
+      {required this.call, required this.isOurs, required this.origin, required this.operator});
+
+  /// The issued callsign that answers for what is transmitted here (6.4.1).
+  final String Function() operator;
 
   /// The station that carries this in, for `via:`.
   final String Function() call;
 
-  /// A callsign of somebody on this device.
+  /// A callsign of somebody on this device, or of somebody it speaks for on
+  /// that network.
   final bool Function(String call) isOurs;
 
   /// The fields that say how words of [network] reached this radio: its
@@ -113,6 +123,17 @@ abstract class RadioLanguage {
   /// from the last), and XPRS, which can say anything, comes last.
   List<RadioFrame> write(XprsPacket p) => const [];
 
+  /// Whom, of those heard here, [words] are for, and the words without the
+  /// name; null when nobody. Asked before anything of others is sent.
+  ({String to, String text})? addressed(String words, {String replyTo = ''}) => null;
+
+  /// Was [call] heard here?
+  bool heard(String call) => false;
+
+  /// [text] of [from], who need not be the operator, to [to]. None where the
+  /// language has no way to name an author beside the one who transmits.
+  List<RadioFrame> say(String from, String to, String text) => const [];
+
   /// The owner's switches of this language, by name.
   Map<String, bool> get switches => const {};
   void setSwitch(String name, bool on) {}
@@ -131,8 +152,12 @@ class RadioFrequency {
 
 class RadioLanguageDef {
   const RadioLanguageDef(this.id, this.name, this.about, this.carrier, this.frequencies, this.make,
-      {this.switches = const {}});
+      {this.switches = const {}, this.rules});
   final String id, name;
+
+  /// What other networks have to know of it (xprs_router.dart). None for XPRS
+  /// itself, which is not another network.
+  final XprsNetworkRules? rules;
 
   /// One line for a person who does not know it.
   final String about;
@@ -170,7 +195,9 @@ final List<RadioLanguageDef> kRadioLanguages = [
       switches: {
         'messages': ('Messages into the Regional chat', 'People near you on XPRS see them too'),
         'positions': ('Positions and weather to the map', 'Where stations are, and what they measure'),
-      }),
+      },
+      // Five messages of 67 characters; a shared channel, so little of it.
+      rules: const XprsNetworkRules('aprs', licensed: true, longest: 335, hourly: 60, hourlyEach: 20)),
 ];
 
 /// XPRS in an AX.25 frame: the information field already is a packet
@@ -208,7 +235,7 @@ const String kXprsToCall = 'APZXPR';
 class AprsOnAir extends RadioLanguage {
   AprsOnAir(RadioStation at)
       : gateway = AprsGateway(
-            station: at.call, isOurs: at.isOurs, origin: () => at.origin('aprs'));
+            station: at.call, isOurs: at.isOurs, operator: at.operator, origin: () => at.origin('aprs'));
   final AprsGateway gateway;
 
   @override
@@ -230,4 +257,14 @@ class AprsOnAir extends RadioLanguage {
 
   @override
   List<RadioFrame> write(XprsPacket p) => gateway.answer(p);
+
+  @override
+  ({String to, String text})? addressed(String words, {String replyTo = ''}) =>
+      gateway.addressed(words, replyTo: replyTo);
+
+  @override
+  bool heard(String call) => gateway.heard(call);
+
+  @override
+  List<RadioFrame> say(String from, String to, String text) => gateway.say(from, to, text);
 }

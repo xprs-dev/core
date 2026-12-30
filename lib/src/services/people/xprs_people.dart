@@ -937,6 +937,7 @@ class XprsPeople {
         _put(h, now);
       }
     }
+    if (watchers.isNotEmpty) _tell();
     return changed;
   }
 
@@ -1118,7 +1119,19 @@ class XprsPeople {
   // turns (a lease can lapse by time alone).
   final Map<String, String?> _holderMemo = {};
   int _memoMinute = 0;
-  void _changed() => _holderMemo.clear();
+  void _changed() {
+    _holderMemo.clear();
+    _tell();
+  }
+
+  /// Told when a statement or the holder of a callsign changed: whoever waits
+  /// to learn who somebody is (XprsIndex). Cheap and never throwing.
+  final Set<void Function()> watchers = {};
+  void _tell() {
+    for (final w in watchers.toList()) {
+      w();
+    }
+  }
 
   /// The key [npub] claims [callsign], in an identity packet it signed and
   /// this station heard NOW (or this station's own). Returns what became of

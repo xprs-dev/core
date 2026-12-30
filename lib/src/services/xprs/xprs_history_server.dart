@@ -32,6 +32,7 @@ import '../mesh/mesh_store.dart';
 import '../preferences_service.dart';
 import '../collections/xprs_keep_for.dart';
 import '../people/xprs_people.dart';
+import 'xprs_fetch.dart' show xprsStates;
 import 'xprs_archive.dart';
 import 'xprs_archivers_known.dart' show kXprsArchiverStaleAfter;
 import 'xprs_conditions.dart';
@@ -381,7 +382,59 @@ class XprsHistoryServer {
   /// What an ask is asking, for "the same question narrowed" vs "another
   /// question beside it" (12.9.4): its types and its `only:`.
   static String _question(XprsPacket p) =>
-      '${(_kinds(p) ?? const <String>[]).join(',')}|${_base(p['only'] ?? '')}';
+      '${(_kinds(p) ?? const <String>[]).join(',')}|${_base(p['only'] ?? '')}'
+      '|${p['idtype'] ?? ''}|${p['data'] ?? ''}';
+
+  /// What a `kind:identity` ask wants to know the owner of (6.3.3 "the
+  /// question the other way"), or null when it asks something else.
+  static ({String idtype, String value})? _claimAsked(XprsPacket p) {
+    final kinds = _kinds(p);
+    if (kinds == null || kinds.length != 1 || kinds.first != 'identity') return null;
+    final idtype = (p['idtype'] ?? '').trim().toLowerCase();
+    final value = XprsIdType.normalise(idtype, p['data'] ?? '');
+    return idtype.isEmpty || value.isEmpty ? null : (idtype: idtype, value: value);
+  }
+
+  /// Who says [value] is theirs: of each, the key, the callsigns issued to them
+  /// with their bindings, and the statement, as they signed them. All in one
+  /// answer: a stranger has few asks an hour (31.2), and three per account ran
+  /// out at the first. More than one person is said to be so (at most four):
+  /// the asker has to see that nobody is known.
+  List<Map<String, dynamic>> _claims(String idtype, String value,
+      {required bool Function(String call) mayTell}) {
+    final people = XprsPeople.instance;
+    final out = <Map<String, dynamic>>[];
+    for (final h in people
+        .holders(idtype, value, min: XprsIdEvidence.signed, people: true)
+        .take(4)) {
+      final call = people.valuesOf(h, XprsIdType.callsign).firstOrNull ?? '';
+      if (call.isEmpty || !mayTell(call)) continue;
+      Map<String, dynamic>? key, said, licences;
+      for (final r in XprsArchive.instance
+          .query(from: call, types: const ['identity'], limit: 24)) {
+        final p = XprsPacket.parse('${r['wire'] ?? ''}');
+        if (p == null || !p.has('sig')) continue;
+        if (!p.has('idtype') && p.has('k')) key ??= r;
+        if (xprsStates(p, idtype, value)) said ??= r;
+        if (p['idtype'] == XprsIdType.licence) licences ??= r;
+        if (key != null && said != null && licences != null) break;
+      }
+      if (said == null) continue;
+      out.addAll([?key, if (!identical(licences, said)) ?licences]);
+      for (final c in people
+          .valuesOf(h, XprsIdType.licence, min: XprsIdEvidence.signed)
+          .where((c) => people.leaseHolder(c) == h)
+          .take(3)) {
+        for (final r in XprsArchive.instance.query(from: c, types: const ['identity'], limit: 8)) {
+          if (XprsPacket.parse('${r['wire'] ?? ''}')?['k'] != h) continue;
+          out.add(r);
+          break;
+        }
+      }
+      out.add(said);
+    }
+    return out;
+  }
 
   void _stop(_Replay r) {
     r.stopped = true;
@@ -1318,6 +1371,15 @@ class XprsHistoryServer {
     final ownOnly = !servingRoom &&
         !_fellowMember(p['only'], from, person) &&
         _ownOnlyFor(from, selfBase: selfBase);
+    if (_claimAsked(p) case final asked?) {
+      final all = _claims(asked.idtype, asked.value,
+          mayTell: (c) => !ownOnly || _isOwn(c, selfBase) || c == person);
+      final may = [
+        for (final r in all)
+          if (_admitted(r, bearer) && !_notTheHolder(r)) r,
+      ];
+      return (rows: may, until: null, withheld: all.length - may.length);
+    }
     // `only:x1abcd@example.org`: the e-mail kept for that address, asked by
     // the person whose it is (architecture.md 4, "E-mail is asked for").
     // Served by any gateway, public archive or not: it is nowhere else.

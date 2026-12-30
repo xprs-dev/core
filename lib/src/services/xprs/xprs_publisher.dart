@@ -2312,6 +2312,7 @@ class XprsPublisher {
       final s = s0.type == XprsIdType.ble || s0.type == XprsIdType.wlan
           ? s0
           : StatedIdentities(s0.type, s0.values, scope: 'global');
+      final before = _statedLast[s.type];
       final wire = composeIdentityStatement(
           call: profile.wireCallsign,
           idtype: s.type,
@@ -2326,6 +2327,12 @@ class XprsPublisher {
         _statedLast.remove(s.type);
       } else {
         _statedLast[s.type] = '${s.scope}|${s.values.join(',')}';
+      }
+      // A list of issued callsigns is worth nothing without the binding of
+      // each (6.4.2): with a new one on it they are said again, also when
+      // the person goes on speaking as their X1.
+      if (s.type == XprsIdType.licence && s.values.isNotEmpty && before != _statedLast[s.type]) {
+        await publishIdentity();
       }
       // Our own record says the same as everybody else's will.
       XprsPeople.instance.stated(profile.npub, s.type,
