@@ -753,8 +753,8 @@ class XprsPerson {
     await a.flushNow();
     const types = ['message', 'reaction'];
     final rows = [
-      ...a.query(types: types, from: other, to: [call], limit: talkRows),
-      ...a.query(types: types, from: call, to: [other], limit: talkRows),
+      ...await a.queryLater(types: types, from: other, to: [call], limit: talkRows),
+      ...await a.queryLater(types: types, from: call, to: [other], limit: talkRows),
     ]..sort((x, y) => (x['ts'] as int).compareTo(y['ts'] as int));
     for (final r in rows) {
       if (_gone) return;
@@ -769,7 +769,8 @@ class XprsPerson {
 
   /// Their mail held on this station, opened once a login, oldest first.
   /// Opening one is a curve operation, so each is a turn of its own and the
-  /// station goes on working between them.
+  /// station goes on working between them. They are looked up on the archive's
+  /// reading thread.
   Future<void> _readHere() => _here ??= () async {
         final a = XprsArchive.instance;
         // What was heard in the last seconds is still waiting to be written.
@@ -777,10 +778,10 @@ class XprsPerson {
         const types = ['message', 'reaction'];
         final rows = <Object?, Map<String, dynamic>>{
           for (final r in [
-            ...a.query(types: types, to: [call], limit: mailRows),
+            ...await a.queryLater(types: types, to: [call], limit: mailRows),
             // Apart: a busy conversation must not push out the letters.
-            ...a.query(types: const ['message'], to: [call], fromEmail: true, limit: mailRows),
-            ...a.query(types: types, from: call, limit: mailRows),
+            ...await a.queryLater(types: const ['message'], to: [call], fromEmail: true, limit: mailRows),
+            ...await a.queryLater(types: types, from: call, limit: mailRows),
           ])
             if ('${r['to'] ?? ''}'.isNotEmpty) r['id']: r,
         }.values.toList()

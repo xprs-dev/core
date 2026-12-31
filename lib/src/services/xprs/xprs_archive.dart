@@ -30,6 +30,7 @@ import 'dart:typed_data';
 
 
 import '../../storage/store_db.dart';
+import '../../storage/store_worker.dart';
 import 'package:reticulum/reticulum.dart';
 import '../log_service.dart';
 import '../receive/core_state.dart';
@@ -456,6 +457,7 @@ class XprsArchive {
   int opened = 0;
 
   void init(String path) {
+    _path = path;
     close();
     opened++;
     try {
@@ -737,6 +739,11 @@ class XprsArchive {
   /// The wire bytes the spool holds (what the byte cap measures).
   int get dataBytes => _counts.values.fold(0, (a, c) => a + c[1]);
 
+  void _closeReader() {
+    _db?.dispose();
+    _db = null;
+  }
+
   /// How many records the spool holds (the `count:` of 13.0.1).
   int get dataCount => _counts.values.fold(0, (a, c) => a + c[0]);
 
@@ -749,6 +756,8 @@ class XprsArchive {
     _gen++;
     _writer?.close();
     _writer = null;
+    unawaited(_reader?.then((w) => w?.close()));
+    _reader = null;
     final ops = [..._ops, for (final e in _touched.entries) ['touch', e.key, e.value]];
     _ops.clear();
     _touched.clear();
@@ -1624,6 +1633,12 @@ class XprsArchive {
       _db = null;
       return 'open failed: $e';
     }
+  }
+
+  /// Open the store as the reading thread's archive: nothing is written here.
+  void openReader(String path, String? secret) {
+    _isReader = true;
+    _db = openStoreDbWithSecret(path, secret, autoCompact: false);
   }
 
   /// One batch, on the writer thread: everything [flush] does, a slice of
@@ -3458,7 +3473,7 @@ class XprsArchive {
         corrections: corrections);
     final ms = sw.elapsedMilliseconds;
     if (ms >= 200) {
-      LogService.instance.add('perf: archive query took ${ms}ms '
+      LogService.instance.add('perf: archive query took ${ms}ms${_isReader ? ' on its own thread' : ''} '
           '(rows=${rows.length} limit=$limit types=${types?.join(',')} '
           'since=${sinceMs != null} until=${untilMs != null} '
           'only=${only ?? ''} from=${from ?? ''} to=${to?.join(',')} '
@@ -3467,6 +3482,77 @@ class XprsArchive {
           'kind=${fromKind?.name ?? ''} rank=${rankFor != null})');
     }
     return rows;
+  }
+
+  // ── Reading on a thread of its own ──────────────────────────────────────
+
+  /// This instance IS the reading thread's archive ([_ArchiveReader]).
+  bool _isReader = false;
+  Future<StoreWorker?>? _reader;
+  String _path = '';
+
+  /// Asks answered by the thread since the last [drainReaderStats], the
+  /// milliseconds they took there, and the slowest.
+  static int _readerAsks = 0, _readerMs = 0, _readerSlowest = 0;
+  static ({int asks, int ms, int slowest}) drainReaderStats() {
+    final s = (asks: _readerAsks, ms: _readerMs, slowest: _readerSlowest);
+    _readerAsks = _readerMs = _readerSlowest = 0;
+    return s;
+  }
+
+  /// [query] for whoever can wait for the answer: read on a thread of its own,
+  /// so that nobody else waits for the disk (app performance.md 8.65). The
+  /// thread starts with the first ask. Where there are no threads (the web, a
+  /// store without a writer thread) the same rows are read here.
+  Future<List<Map<String, dynamic>>> queryLater({
+    int? sinceMs,
+    int? untilMs,
+    List<String>? types,
+    List<String>? to,
+    String? from,
+    bool fromEmail = false,
+    bool toEmail = false,
+    int limit = 60,
+  }) async {
+    if (_db == null) return const [];
+    if (offThreadWrites && !_isWriter && !_isReader) {
+      final gen = _gen;
+      final w = await (_reader ??= startStoreWorker(
+          _path, storeSecretFor(_path), _ArchiveReader.open,
+          name: 'xprs-archive-reader'));
+      if (gen != _gen) return const []; // closed meanwhile
+      final got = await w?.call('query', {
+        'since': sinceMs,
+        'until': untilMs,
+        'types': types,
+        'to': to,
+        'from': from,
+        'fromEmail': fromEmail,
+        'toEmail': toEmail,
+        'limit': limit,
+        'typeIndex': _typeIndex,
+        'callTypeIndex': _callTypeIndex,
+      });
+      if (gen != _gen) return const [];
+      if (got is List && got.length == 2) {
+        final ms = got[0] as int;
+        _readerAsks++;
+        _readerMs += ms;
+        if (ms > _readerSlowest) _readerSlowest = ms;
+        return [for (final r in got[1] as List) (r as Map).cast<String, dynamic>()];
+      }
+      // It ended: the next ask starts another.
+      if (w != null && !w.alive) _reader = null;
+    }
+    return query(
+        sinceMs: sinceMs,
+        untilMs: untilMs,
+        types: types,
+        to: to,
+        from: from,
+        fromEmail: fromEmail,
+        toEmail: toEmail,
+        limit: limit);
   }
 
   /// What was filed after [after], in the order it was filed, whenever it was
@@ -3547,6 +3633,8 @@ class XprsArchive {
     // other standing question: one idx_pk_type range per type, below, once
     // the index exists.)
     if (id == null &&
+        // The reading thread is not told what was filed since.
+        !_isReader &&
         corrections &&
         sinceMs == null &&
         untilMs == null &&
@@ -3745,10 +3833,25 @@ class XprsArchive {
         aboutCalls.isNotEmpty &&
         byType &&
         aboutCalls.length * {...types}.length <= _aboutRangesMax;
+    // WHAT WAS SENT TO SOMEBODY, of a few types, the same way: idx_pk_to holds
+    // every command and answer addressed to them too, and `toc = ? AND type IN
+    // (message)` walked them all: 2.6 s at a login on n5 (2026-12-31).
+    final toTyped = _callTypeIndex &&
+        types != null &&
+        types.isNotEmpty &&
+        to != null &&
+        to.any((d) => d.trim().isNotEmpty) &&
+        {...to}.length * {...types}.length <= _aboutRangesMax &&
+        rankFor == null &&
+        !callTyped &&
+        ownNames.isEmpty &&
+        onlyCall == null &&
+        fromKind == null &&
+        (id == null || id.trim().isEmpty);
     // A caller that only reads conversations (message + reaction) must not
     // have its window eaten by the observation chatter, which outnumbers
     // everything else on a busy bench.
-    if (types != null && types.isNotEmpty && !byType && !callTyped) {
+    if (types != null && types.isNotEmpty && !byType && !callTyped && !toTyped) {
       where.write(' AND type IN (${List.filled(types.length, '?').join(',')})');
       args.addAll(types);
     }
@@ -3918,6 +4021,16 @@ class XprsArchive {
               toNobody
                   ? ("toc = '' AND type = ?", [t], 'idx_pk_tt')
                   : ('type = ?', [t], 'idx_pk_type')
+          ],
+          lim);
+    } else if (toTyped) {
+      rows = _byIndexRows(
+          db,
+          where,
+          args,
+          [
+            for (final d in {for (final d in to) d.trim().isEmpty ? '' : _base(d)})
+              for (final t in {...types}) ('toc = ? AND type = ?', [d, t], 'idx_pk_tt')
           ],
           lim);
     } else {
@@ -4481,3 +4594,33 @@ class _RoomRows {
 /// named when the planner's own choice is known to be the wrong one (it takes
 /// the first index an equality fits); null leaves the choice to it.
 typedef _Half = (String, List<Object?>, String?);
+
+/// The archive as its reading thread sees it ([XprsArchive.queryLater]).
+class _ArchiveReader implements StoreWorkerTarget {
+  static StoreWorkerTarget open(String path, String? secret) {
+    XprsArchive.instance.openReader(path, secret);
+    return _ArchiveReader();
+  }
+
+  @override
+  Object? handle(String op, Object? arg) {
+    final a = XprsArchive.instance, q = arg as Map;
+    a
+      .._typeIndex = q['typeIndex'] as bool
+      .._callTypeIndex = q['callTypeIndex'] as bool;
+    final sw = Stopwatch()..start();
+    final rows = a.query(
+        sinceMs: q['since'] as int?,
+        untilMs: q['until'] as int?,
+        types: (q['types'] as List?)?.cast<String>(),
+        to: (q['to'] as List?)?.cast<String>(),
+        from: q['from'] as String?,
+        fromEmail: q['fromEmail'] as bool,
+        toEmail: q['toEmail'] as bool,
+        limit: q['limit'] as int);
+    return [sw.elapsedMilliseconds, rows];
+  }
+
+  @override
+  void close() => XprsArchive.instance._closeReader();
+}

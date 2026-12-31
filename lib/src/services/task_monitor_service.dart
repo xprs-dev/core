@@ -87,6 +87,10 @@ class TaskMonitorService {
         final s = aw.entries.map((e) => '${e.key}=${e.value}').join(' ');
         LogService.instance.add('perf: archive-writer $s');
       }
+      final ar = XprsArchive.drainReaderStats();
+      if (ar.asks > 0) {
+        LogService.instance.add('perf: archive-reader asks=${ar.asks} ms=${ar.ms} slowest=${ar.slowest}');
+      }
       final ev = RnsService.instance.nostrEventStats;
       if (ev.isNotEmpty && ev.values.any((v) => v > 0)) {
         final s = ev.entries.map((e) => '${e.key}=${e.value}').join(' ');
