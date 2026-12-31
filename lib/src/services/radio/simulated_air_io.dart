@@ -8,7 +8,8 @@
 /// the electromagnetic wave is missing, so what is seen here is what a radio
 /// shows. Copying the files to a second machine joins the two.
 ///
-/// It shows up only where somebody made the folder: `XPRS_RADIO_AIR`, or
+/// Any radio plugged in can be told to simulate, on its page. A machine without
+/// one has a stand-in where somebody made the folder: `XPRS_RADIO_AIR`, or
 /// `station/air` where XPRS keeps its files, or `radio-air` among the files a
 /// phone shares over its cable.
 library;
@@ -23,13 +24,16 @@ import 'packet_modem.dart';
 
 const int simulatedRate = 960000;
 
+/// Where the air is made when a radio is told to simulate and there is none.
+String simulatedAirAt(String base) => '$base/station/air';
+
 /// The folder of the air on this machine, or null. [base] is where XPRS keeps
 /// its files.
 String? simulatedAir(String base) {
   final phone = RegExp(r'^/data/(?:user/\d+|data)/([\w.]+)/').firstMatch(base);
   for (final d in [
     Platform.environment['XPRS_RADIO_AIR'] ?? '',
-    '$base/station/air',
+    simulatedAirAt(base),
     if (phone != null) '/storage/emulated/0/Android/data/${phone.group(1)}/files/radio-air',
   ]) {
     if (d.isNotEmpty && Directory(d).existsSync()) return d;
@@ -69,18 +73,19 @@ class SimulatedAir {
     }
   }
 
-  /// What was said since the last look, as the samples of a receiver on [hz];
-  /// a sender too far from it is not heard, as on a real band.
-  List<Uint8List> heard(int hz, math.Random rnd) {
+  /// What was said since the last look, as the samples of a radio tuned to
+  /// [centre]; a sender outside its band is not heard, as on a real one, nor
+  /// later.
+  List<Uint8List> heard(int centre, int rate, math.Random rnd) {
     final out = <Uint8List>[];
     for (final f in _files()) {
       if (!_seen.add(f.path.split('/').last)) continue;
       try {
         final j = jsonDecode(f.readAsStringSync()) as Map;
-        final off = (j['hz'] as num).toInt() - hz;
-        if (j['carrier'] != 'ax25' || off.abs() > 12000) continue;
+        final off = (j['hz'] as num).toInt() - centre;
+        if (j['carrier'] != 'ax25' || off.abs() > rate * 0.45) continue;
         out.add(samples(PacketModem.modulate(base64Decode('${j['frame']}')), rnd,
-            offset: off + 300.0 - rnd.nextInt(600)));
+            rate: rate, offset: off - rate / 4 + 300.0 - rnd.nextInt(600)));
       } catch (_) {
         // Half a file, or none of ours.
       }
@@ -91,18 +96,18 @@ class SimulatedAir {
   static double _gauss(math.Random r) =>
       math.sqrt(-2 * math.log(1 - r.nextDouble())) * math.cos(2 * math.pi * r.nextDouble());
 
-  /// [sound] as the samples an RTL2832 gives when it is tuned as FmReceiver
-  /// asks. [silent] sound values of noise alone when there is none.
+  /// [sound] as the samples an RTL2832 gives when it is tuned a quarter of its
+  /// rate below the sender, and [offset] further. [silent] sound values of noise alone when there is none.
   static Uint8List samples(Float64List? sound, math.Random rnd,
-      {int silent = 0, double offset = 0, double level = 24, double noise = 10}) {
-    const per = simulatedRate ~/ kAudioRate;
+      {int silent = 0, int rate = simulatedRate, double offset = 0, double level = 24, double noise = 10}) {
+    final per = rate ~/ kAudioRate;
     final n = sound?.length ?? silent;
     final out = Uint8List(n * per * 2);
     var turn = 0.0;
     var at = 0;
     for (var k = 0; k < n; k++) {
       for (var j = 0; j < per; j++) {
-        turn += 2 * math.pi * (simulatedRate / 4 + (sound?[k] ?? 0) + offset) / simulatedRate;
+        turn += 2 * math.pi * (rate / 4 + (sound?[k] ?? 0) + offset) / rate;
         final a = sound == null ? 0.0 : level;
         out[at++] = (a * math.cos(turn) + noise * _gauss(rnd) + 127.5).round().clamp(0, 255);
         out[at++] = (a * math.sin(turn) + noise * _gauss(rnd) + 127.5).round().clamp(0, 255);

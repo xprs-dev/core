@@ -12,6 +12,7 @@ class RadioDevice {
     required this.name,
     required this.permitted,
     this.simulated = false,
+    this.air = '',
   });
 
   /// The same one again when it is plugged in tomorrow.
@@ -22,24 +23,42 @@ class RadioDevice {
   /// This account may open it.
   final bool permitted;
 
-  /// Not a radio but a stand-in on the simulated air: the only kind that can
-  /// send. There is no code here that transmits on a real one.
+  /// On the simulated air and not at an antenna: the only way anything is sent.
+  /// There is no code here that transmits on a real one.
   final bool simulated;
+
+  /// The folder of the simulated air, for a radio told to simulate.
+  final String air;
+
+  RadioDevice get simulation => simulated || air.isEmpty
+      ? this
+      : RadioDevice(id: id, path: air, name: name, permitted: true, simulated: true, air: air);
+}
+
+/// A frequency to listen on, and the carriers listened for there.
+class RadioTuning {
+  const RadioTuning(this.hz, this.carriers);
+  final int hz;
+  final List<String> carriers;
 }
 
 enum RadioEventKind { frame, level, error, ended }
 
 class RadioEvent {
-  const RadioEvent.frame(this.carrier, Uint8List this.bytes, this.level, this.offset)
+  const RadioEvent.frame(this.hz, this.carrier, Uint8List this.bytes, this.level, this.offset)
       : kind = RadioEventKind.frame, floor = 0, nearly = 0, why = '';
-  const RadioEvent.level(this.level, this.floor, this.nearly)
+  const RadioEvent.level(this.hz, this.level, this.floor, this.nearly)
       : kind = RadioEventKind.level, bytes = null, carrier = '', offset = 0, why = '';
   const RadioEvent.error(this.why)
-      : kind = RadioEventKind.error, bytes = null, carrier = '', level = 0, offset = 0, floor = 0, nearly = 0;
+      : kind = RadioEventKind.error, hz = 0, bytes = null, carrier = '', level = 0, offset = 0, floor = 0, nearly = 0;
   const RadioEvent.ended()
-      : kind = RadioEventKind.ended, bytes = null, carrier = '', level = 0, offset = 0, floor = 0, nearly = 0, why = '';
+      : kind = RadioEventKind.ended, hz = 0, bytes = null, carrier = '', level = 0, offset = 0, floor = 0, nearly = 0, why = '';
 
   final RadioEventKind kind;
+
+  /// The frequency it is about.
+  final int hz;
+
   /// The carrier that heard it (radio_languages.dart).
   final String carrier;
   final Uint8List? bytes;

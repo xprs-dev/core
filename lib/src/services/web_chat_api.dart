@@ -75,6 +75,7 @@ import 'xprs/xprs_hosting.dart';
 import 'xprs/xprs_id.dart';
 import 'names/names_keeper.dart';
 import 'xprs/xprs_history_server.dart' show XprsHistoryServer;
+import 'xprs/xprs_origin.dart' show xprsStaysHere;
 import 'xprs/xprs_packet.dart';
 import 'xprs/xprs_parts.dart';
 import 'xprs/xprs_open_group_mods.dart';
@@ -3922,15 +3923,21 @@ List<Map<String, dynamic>> archivePublicRows(
   // busy room shows on the next poll instead of after the archive's
   // twenty-second gap between timed writes.
   a.flushBeforeRead();
-  final open = a.query(
-    sinceMs: sinceMs,
-    untilMs: untilMs,
-    types: types,
-    to: const [''],
-    from: from,
-    room: room,
-    limit: limit,
-  );
+  final open = [
+    for (final r in a.query(
+      sinceMs: sinceMs,
+      untilMs: untilMs,
+      types: types,
+      to: const [''],
+      from: from,
+      room: room,
+      limit: limit,
+    ))
+      // Said on a simulated radio: for whoever tries it out in the app here.
+      if (!'${r['wire'] ?? ''}'.contains(' zsim:') ||
+          !xprsStaysHere(XprsPacket.parse('${r['wire']}') ?? XprsPacket.of(const {})))
+        r,
+  ];
   // A room is undirected traffic: a visitor's own mail is no room's.
   if (room != null || visitor == null || visitor.isEmpty) return open;
   final mine = <Map<String, dynamic>>[

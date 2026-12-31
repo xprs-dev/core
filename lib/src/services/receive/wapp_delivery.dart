@@ -298,6 +298,7 @@ class WappDelivery {
       if (o.isForeign && !o.vouches) 'carriedOpen': true,
       if (o.link.isNotEmpty) 'carriedLink': o.link,
       if (o.freq.isNotEmpty) 'carriedFreq': o.freq,
+      if (o.simulated) 'carriedSim': true,
     };
   }
 

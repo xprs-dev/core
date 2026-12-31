@@ -80,6 +80,7 @@ Stream<void> radioChanges() => !Platform.isLinux
 /// [base] is where XPRS keeps its files (for the simulated air).
 List<RadioDevice> listRadios(String base) {
   final out = <RadioDevice>[];
+  final air = simulatedAir(base);
   final dir = Directory('/sys/class/video4linux');
   if (Platform.isLinux && dir.existsSync()) {
     final names = [
@@ -117,11 +118,13 @@ List<RadioDevice> listRadios(String base) {
         path: '/dev/$name',
         name: _model(vid, pid, product, readOr('$sys/name')),
         permitted: _mayOpen('/dev/$name'),
+        air: air ?? simulatedAirAt(base),
       ));
     }
   }
-  final air = simulatedAir(base);
-  if (air != null) {
+  // A stand-in where there is no radio, so that a phone or a second machine can
+  // be the other end; a radio that is there simulates itself.
+  if (air != null && (out.isEmpty || Platform.environment.containsKey('XPRS_RADIO_AIR'))) {
     out.add(RadioDevice(
         id: 'simulated', path: air, name: 'Simulated radio', permitted: true, simulated: true));
   }
@@ -157,9 +160,8 @@ class RadioCapture {
   /// Returned at once, so that whoever asked holds it before the first event.
   static RadioCapture start(
     RadioDevice device,
-    int hz,
-    int gain,
-    List<String> carriers, {
+    List<RadioTuning> on,
+    int gain, {
     required void Function(RadioCapture from, RadioEvent e) onEvent,
   }) {
     final inbox = ReceivePort();
@@ -178,14 +180,14 @@ class RadioCapture {
       final l = m as List;
       switch (l[0]) {
         case 'frame':
-          onEvent(c, RadioEvent.frame(l[4] as String, l[1] as Uint8List, l[2] as double, l[3] as double));
+          onEvent(c, RadioEvent.frame(l[5] as int, l[4] as String, l[1] as Uint8List, l[2] as double, l[3] as double));
         case 'level':
-          onEvent(c, RadioEvent.level(l[1] as double, l[2] as double, l[3] as int));
+          onEvent(c, RadioEvent.level(l[4] as int, l[1] as double, l[2] as double, l[3] as int));
         case 'error':
           onEvent(c, RadioEvent.error(l[1] as String));
       }
     });
-    unawaited(Isolate.spawn(_work, (inbox.sendPort, device.path, hz, gain, carriers),
+    unawaited(Isolate.spawn(_work, (inbox.sendPort, device.path, [for (final t in on) (t.hz, t.carriers)], gain),
             debugName: 'radio', onExit: inbox.sendPort)
         .then((_) {}, onError: (Object e) {
       onEvent(c, RadioEvent.error('$e'));
@@ -196,7 +198,7 @@ class RadioCapture {
   }
 
   /// Put [frame] on the air. Taken by a simulated radio alone.
-  void send(Uint8List frame, String carrier) => _ctl?.send([frame, carrier]);
+  void send(Uint8List frame, String carrier, int hz) => _ctl?.send([frame, carrier, hz]);
 
   void stop() {
     _stopped = true;
@@ -204,65 +206,124 @@ class RadioCapture {
   }
 }
 
-Future<void> _work((SendPort, String, int, int, List<String>) a) async {
-  final (out, path, hz, gain, carriers) = a;
+/// One channel at work: its receiver, its decoders and how strong it is.
+class _Channel {
+  _Channel(this.hz, int rate, bool signed, int centre, List<String> carriers, this.out)
+      : rx = FmReceiver(rate: rate, signed: signed, shift: hz - centre) {
+    decoders = [
+      for (final id in carriers)
+        if (kRadioCarriers[id] case final d?)
+          d.make((f) => out.send(['frame', f, rx.levelDb, rx.offsetHz, id, hz])),
+    ];
+  }
+  final int hz;
+  final SendPort out;
+  final FmReceiver rx;
+  late final List<RadioCarrier> decoders;
+  double peak = -120, quiet = 0;
+
+  void take(Uint8List b) {
+    final sound = rx.take(b);
+    for (final d in decoders) {
+      d.take(sound);
+    }
+    peak = math.max(peak, rx.levelDb);
+  }
+
+  /// Somebody is speaking there now.
+  bool get busy => quiet != 0 && rx.levelDb > quiet + 8;
+
+  void say() {
+    // The noise of the channel: falls at once, rises slowly.
+    quiet = quiet == 0 || rx.levelDb < quiet ? rx.levelDb : quiet + 0.05 * (rx.levelDb - quiet);
+    out.send(['level', peak, quiet, decoders.fold<int>(0, (n, d) => n + d.nearly), hz]);
+    peak = -120;
+  }
+}
+
+/// The channels of a radio, turn by turn. What it is given are the samples of
+/// the frequency [centre] says.
+class _Listening {
+  _Listening(List<(int, List<String>)> on, int rate, bool signed, SendPort out)
+      : turns = radioTurns([for (final (hz, _) in on) hz], rate) {
+    for (final t in turns) {
+      channels.add([
+        for (final (hz, carriers) in on)
+          if (t.hz.contains(hz)) _Channel(hz, rate, signed, t.centre, carriers, out),
+      ]);
+    }
+  }
+
+  /// How long a turn is, and how long at most while somebody speaks.
+  static const int turnMs = 5000, holdMs = 15000;
+
+  final List<RadioTurn> turns;
+  final List<List<_Channel>> channels = [];
+  final Stopwatch _said = Stopwatch()..start(), _turn = Stopwatch()..start();
+  int _at = 0;
+  int get centre => turns[_at].centre;
+
+  /// Takes [b]; true when the radio has to be tuned to [centre], which is new.
+  bool take(Uint8List b) {
+    // Just tuned: what was on its way is still from before.
+    if (turns.length > 1 && _turn.elapsedMilliseconds < 80) return false;
+    final now = channels[_at];
+    for (final c in now) {
+      c.take(b);
+    }
+    if (_said.elapsedMilliseconds >= 2000) {
+      _said.reset();
+      for (final c in now) {
+        c.say();
+      }
+    }
+    if (turns.length < 2 || _turn.elapsedMilliseconds < turnMs) return false;
+    if (_turn.elapsedMilliseconds < holdMs && now.any((c) => c.busy)) return false;
+    _at = (_at + 1) % turns.length;
+    _turn.reset();
+    return true;
+  }
+}
+
+Future<void> _work((SendPort, String, List<(int, List<String>)>, int) a) async {
+  final (out, path, on, gain) = a;
   final ctl = ReceivePort();
   var stop = false;
-  void Function(Uint8List frame, String carrier)? transmit;
+  void Function(Uint8List frame, String carrier, int hz)? transmit;
   ctl.listen((m) {
     if (m is List) {
-      transmit?.call(m[0] as Uint8List, m[1] as String);
+      transmit?.call(m[0] as Uint8List, m[1] as String, m[2] as int);
     } else {
       stop = true;
     }
   });
   out.send(ctl.sendPort);
 
-  FmReceiver? rx;
-  var quiet = 0.0;
-  final decoders = [
-    for (final id in carriers)
-      if (kRadioCarriers[id] case final d?)
-        d.make((f) => out.send(['frame', f, rx!.levelDb, rx!.offsetHz, id])),
-  ];
-  final since = Stopwatch()..start();
-  var peak = -120.0;
-  void took(Uint8List b) {
-    final sound = rx!.take(b);
-    for (final d in decoders) {
-      d.take(sound);
-    }
-    peak = math.max(peak, rx!.levelDb);
-    if (since.elapsedMilliseconds < 2000) return;
-    since.reset();
-    // The noise of the channel: falls at once, rises slowly.
-    quiet = quiet == 0 || rx!.levelDb < quiet ? rx!.levelDb : quiet + 0.05 * (rx!.levelDb - quiet);
-    out.send(['level', peak, quiet, decoders.fold<int>(0, (n, d) => n + d.nearly)]);
-    peak = -120;
-  }
-
   try {
     if (!path.startsWith('/dev/')) {
+      Directory(path).createSync(recursive: true);
       final air = SimulatedAir(path)..open();
-      transmit = (frame, carrier) => air.send(frame, carrier, hz);
-      rx = FmReceiver(rate: simulatedRate, signed: false);
+      transmit = air.send;
+      final rate = radioRate([for (final (hz, _) in on) hz], signed: false);
+      final l = _Listening(on, rate, false, out);
       final rnd = math.Random();
       // A tenth of a second of an empty channel, again and again: the pace of
       // a radio, whose samples never stop.
-      final empty = SimulatedAir.samples(null, rnd, silent: kAudioRate ~/ 10);
+      final empty = SimulatedAir.samples(null, rnd, rate: rate, silent: kAudioRate ~/ 10);
       for (final _ in Iterable<int>.generate(1 << 40)) {
         if (stop) return;
-        took(empty);
-        for (final b in air.heard(hz, rnd)) {
+        final said = air.heard(l.centre, rate, rnd);
+        for (final b in said) {
           for (var at = 0; at < b.length; at += 65536) {
-            took(Uint8List.sublistView(b, at, math.min(at + 65536, b.length)));
+            l.take(Uint8List.sublistView(b, at, math.min(at + 65536, b.length)));
           }
         }
+        l.take(empty);
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       return;
     }
-    await _device(path, hz, gain, out, () => stop, (r) => rx = r, took);
+    await _device(path, on, gain, out, () => stop);
   } catch (e) {
     out.send(['error', '$e']);
   } finally {
@@ -270,8 +331,8 @@ Future<void> _work((SendPort, String, int, int, List<String>) a) async {
   }
 }
 
-Future<void> _device(String path, int hz, int gain, SendPort out, bool Function() stopped,
-    void Function(FmReceiver) made, void Function(Uint8List) took) async {
+Future<void> _device(String path, List<(int, List<String>)> on, int gain, SendPort out,
+    bool Function() stopped) async {
   final c = _Libc();
   final name = path.toNativeUtf8();
   final buf = malloc<Uint8>(65536);
@@ -302,10 +363,9 @@ Future<void> _device(String path, int hz, int gain, SendPort out, bool Function(
       return c.ioctl(fd, _sFreq, arg) == 0;
     }
 
-    // A HackRF does not go below a million samples; a stick is asked for as
-    // few as it can, because each one costs the processor.
-    final rate = signed ? 1920000 : 960000;
-    if (!tune(4, 0, rate) || !tune(5, 1, FmReceiver.tuneFor(hz, rate))) {
+    final rate = radioRate([for (final (hz, _) in on) hz], signed: signed);
+    final l = _Listening(on, rate, signed, out);
+    if (!tune(4, 0, rate) || !tune(5, 1, l.centre)) {
       out.send(['error', c.errno == _ebusy ? 'in use by another program' : 'does not take this frequency']);
       return;
     }
@@ -314,7 +374,7 @@ Future<void> _device(String path, int hz, int gain, SendPort out, bool Function(
     d.setUint32(4, 5, Endian.host);
     if (c.ioctl(fd, _gFreq, arg) == 0) {
       final got = d.getUint32(8, Endian.host);
-      if ((got - FmReceiver.tuneFor(hz, rate)).abs() > 1000) {
+      if ((got - l.centre).abs() > 1000) {
         out.send(['error', 'does not reach this frequency']);
         return;
       }
@@ -331,7 +391,6 @@ Future<void> _device(String path, int hz, int gain, SendPort out, bool Function(
       d.setInt32(4, lo + ((hi - lo) * gain / 100 / step).round() * step, Endian.host);
       c.ioctl(fd, _sCtrl, arg);
     }
-    made(FmReceiver(rate: rate, signed: signed));
     pfd.ref
       ..fd = fd
       ..events = _pollin;
@@ -341,7 +400,10 @@ Future<void> _device(String path, int hz, int gain, SendPort out, bool Function(
       final n = c.read(fd, buf, 65536);
       if (n > 0) {
         silent = 0;
-        took(buf.asTypedList(n));
+        if (l.take(buf.asTypedList(n)) && !tune(5, 1, l.centre)) {
+          out.send(['error', 'does not reach this frequency']);
+          return;
+        }
       } else if (n == 0 || c.errno != _eagain) {
         out.send(['error', c.errno == _ebusy ? 'in use by another program' : 'the radio was unplugged']);
         return;

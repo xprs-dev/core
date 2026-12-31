@@ -70,6 +70,18 @@ reply back to where its addressee wrote from. Licence, owner, length, hourly
 budget, age, proof and repeats are decided there, for every network alike.
 `xprsCarriedMessage` (`xprs_origin.dart`) writes the packet of a gateway.
 
+### Several channels out of one stream of samples: `radioTurns`, `FmReceiver`
+
+`services/radio/fm_receiver.dart`, pure. `radioTurns(hz, rate)` says which
+frequencies are heard at once and where to tune, `radioRate(hz, signed:)` how many
+samples to ask for, and one `FmReceiver(shift:)` per channel takes its own out of
+the same bytes. About 3% of a core of n5 for each.
+
+### Words that were only simulated: `xprsStaysHere`
+
+`services/xprs/xprs_origin.dart`. True for a packet a simulated radio brought in.
+Whatever hands packets to somebody else asks it first.
+
 ### Sealing a packet you composed, and reading it back — `XprsRedaction.sealedRedaction` / `openedWire`
 
 `sealedRedaction(plain, recipientKeyHex:)` takes a finished `t:message`

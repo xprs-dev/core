@@ -8,7 +8,9 @@
  *          out where the callsign already says it (3.2: MT, MC, TG, an e-mail
  *          address);
  *   link:  the bearer it was heard on, from the list of 15.6.1: `vhf`, `lora`;
- *   freq:  the frequency, on a radio: `144.800MHz`.
+ *   freq:  the frequency, on a radio: `144.800MHz`;
+ *   zsim:  it was heard on a simulated radio, and stays on this station
+ *          ([xprsStaysHere]).
  *
  * They travel with the packet: the archive keeps them, every station that
  * passes it on hands them over, and whoever turns it into a third format, or
@@ -25,7 +27,7 @@ import 'xprs_presence.dart' show xprsNetworkOf;
 import 'xprs_vocab.dart' show kXprsBearers, xprsNowTs;
 
 class XprsOrigin {
-  const XprsOrigin({this.network = '', this.link = '', this.freq = ''});
+  const XprsOrigin({this.network = '', this.link = '', this.freq = '', this.simulated = false});
 
   /// Said by a person or a station of ours: nothing brought it in.
   static const none = XprsOrigin();
@@ -33,6 +35,9 @@ class XprsOrigin {
   /// `aprs`, `meshtastic`, `telegram`...; empty for none.
   final String network;
   final String link, freq;
+
+  /// Heard on a simulated radio.
+  final bool simulated;
 
   bool get isForeign => network.isNotEmpty;
 
@@ -63,17 +68,24 @@ class XprsOrigin {
       network: network,
       link: kXprsBearers.contains(link) ? link : '',
       freq: _freq.hasMatch(freq) ? freq : '',
+      simulated: xprsStaysHere(p),
     );
   }
 
   /// The fields a gateway writes, for a packet from [network] heard on [link]
   /// at [hz].
-  static Map<String, String> fields({required String network, required String link, int hz = 0}) => {
+  static Map<String, String> fields({required String network, required String link, int hz = 0, bool simulated = false}) => {
         'link': link,
         if (hz > 0) 'freq': xprsFreq(hz),
         'znet': network,
+        if (simulated) 'zsim': '1',
       };
 }
+
+/// Words a simulated radio brought in are for whoever is trying it out here:
+/// they are not served, shown or handed on to anybody else. Never true for a
+/// signed packet, which its author said in earnest.
+bool xprsStaysHere(XprsPacket p) => p.has('zsim') && !p.has('sig');
 
 /// The words of [from], of another network, as the packet a gateway writes for
 /// them (9.11.5): unsigned, dated to the minute, named by what that network

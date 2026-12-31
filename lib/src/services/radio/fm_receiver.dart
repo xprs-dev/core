@@ -8,7 +8,9 @@
  *   1. the radio is tuned a quarter of its rate BELOW the channel, because
  *      every cheap receiver has a false signal exactly in the middle. Moving
  *      the channel back to the middle is then a swap of I and Q, no
- *      multiplication;
+ *      multiplication. Where several channels are heard at once, each has a
+ *      receiver of its own on the same samples and sits where it sits: then
+ *      it is one multiplication a sample ([radioTurns] says where to tune);
  *   2. three running sums (a CIC filter) bring the rate down to 192 kHz with
  *      additions only. This is the only work done for every sample;
  *   3. a real filter leaves 48 kHz of one channel, and the turn of the
@@ -26,11 +28,62 @@ const int kAudioRate = 48000;
 /// The rate between the running sums and the filter.
 const int _midRate = 192000;
 
+/// Where the radio is tuned for the channels [hz], all heard at once.
+class RadioTurn {
+  const RadioTurn(this.centre, this.hz);
+  final int centre;
+  final List<int> hz;
+}
+
+/// [hz] in as few turns as a radio of [rate] samples a second allows, the turn
+/// of the first channel first. One turn: everything is heard all the time. More:
+/// the radio goes from one to the next.
+List<RadioTurn> radioTurns(List<int> hz, int rate) {
+  final sorted = [...hz]..sort();
+  final groups = <List<int>>[];
+  for (final h in sorted) {
+    // The edges of the band are weak, and there has to be room to keep the
+    // false signal in the middle off every channel.
+    if (groups.isNotEmpty && h - groups.last.first <= rate * 0.65) {
+      groups.last.add(h);
+    } else {
+      groups.add([h]);
+    }
+  }
+  final out = [
+    for (final g in groups)
+      RadioTurn(g.length == 1 ? FmReceiver.tuneFor(g.single, rate) : _centre(g, rate), g),
+  ];
+  if (hz.isNotEmpty) {
+    out.insert(0, out.removeAt(out.indexWhere((t) => t.hz.contains(hz.first))));
+  }
+  return out;
+}
+
+/// The frequency furthest from every channel of [g] that has them all inside.
+int _centre(List<int> g, int rate) {
+  final edge = (rate * 0.36).round();
+  var best = (g.first + g.last) ~/ 2, room = -1;
+  for (var c = g.last - edge; c <= g.first + edge; c += 5000) {
+    final near = g.map((h) => (h - c).abs()).reduce(math.min);
+    if (near > room) (best, room) = (c, near);
+  }
+  return best;
+}
+
+/// The samples a second to ask of a radio: a HackRF does not go below a
+/// million; a stick is asked for as few as will do, because each one costs the
+/// processor, and for more when that spares it taking turns.
+int radioRate(List<int> hz, {required bool signed}) =>
+    signed || radioTurns(hz, 1920000).length < radioTurns(hz, 960000).length ? 1920000 : 960000;
+
 class FmReceiver {
   /// [rate] is the rate of the radio, a multiple of 192000. [signed]: the
   /// samples are signed bytes (HackRF) and not unsigned ones (RTL2832).
-  FmReceiver({required this.rate, required this.signed})
-      : _dec = rate ~/ _midRate {
+  /// [shift]: how far above the frequency the radio is tuned to the channel is.
+  FmReceiver({required this.rate, required this.signed, int? shift})
+      : _dec = rate ~/ _midRate,
+        _step = shift == null || shift * 4 == rate ? 0 : (shift / rate * 4294967296).round() {
     if (rate % _midRate != 0) {
       throw ArgumentError.value(rate, 'rate', 'not a multiple of $_midRate');
     }
@@ -43,6 +96,13 @@ class FmReceiver {
   final bool signed;
   final int _dec;
   late final double _scale;
+
+  /// The turn of the channel for every sample, a whole circle being 2^32; 0
+  /// for the quarter that needs no multiplication.
+  final int _step;
+  int _turn = 0;
+  static final Int32List _cos = Int32List.fromList(
+      [for (var k = 0; k < 1024; k++) (4096 * math.cos(2 * math.pi * k / 1024)).round()]);
 
   /// Where the radio has to be tuned to hear [hz].
   static int tuneFor(int hz, int rate) => hz - rate ~/ 4;
@@ -85,6 +145,9 @@ class FmReceiver {
     var n = 0;
     var power = 0.0, turned = 0.0;
     var phase = _phase, count = _count;
+    final step = _step;
+    var turn = _turn;
+    final scale = step == 0 ? _scale : _scale / 4096;
     var i1 = _i1, i2 = _i2, i3 = _i3, q1 = _q1, q2 = _q2, q3 = _q3;
     for (var k = 0; k < pairs; k++) {
       var i = bytes[2 * k], q = bytes[2 * k + 1];
@@ -97,21 +160,29 @@ class FmReceiver {
       }
       // The channel sits a quarter of the rate above the middle: turn back
       // by a quarter of a circle for every sample.
-      switch (phase) {
-        case 0:
-          i1 += i;
-          q1 += q;
-        case 1:
-          i1 += q;
-          q1 -= i;
-        case 2:
-          i1 -= i;
-          q1 -= q;
-        default:
-          i1 -= q;
-          q1 += i;
+      if (step != 0) {
+        final a = turn >> 22;
+        final c = _cos[a], s = _cos[(a + 768) & 1023];
+        turn = (turn + step) & 0xffffffff;
+        i1 += i * c + q * s;
+        q1 += q * c - i * s;
+      } else {
+        switch (phase) {
+          case 0:
+            i1 += i;
+            q1 += q;
+          case 1:
+            i1 += q;
+            q1 -= i;
+          case 2:
+            i1 -= i;
+            q1 -= q;
+          default:
+            i1 -= q;
+            q1 += i;
+        }
+        phase = (phase + 1) & 3;
       }
-      phase = (phase + 1) & 3;
       i2 += i1;
       i3 += i2;
       q2 += q1;
@@ -131,8 +202,8 @@ class FmReceiver {
       final b3 = b2 - _cq3;
       _cq3 = b2;
       // Written twice, so that the filter reads one straight run.
-      _hi[_at] = _hi[_at + 48] = a3 * _scale;
-      _hq[_at] = _hq[_at + 48] = b3 * _scale;
+      _hi[_at] = _hi[_at + 48] = a3 * scale;
+      _hq[_at] = _hq[_at + 48] = b3 * scale;
       _at = (_at + 1) % 48;
       if (++_skip < 4) continue;
       _skip = 0;
@@ -151,6 +222,7 @@ class FmReceiver {
       out[n++] = hz;
     }
     _phase = phase;
+    _turn = turn;
     _count = count;
     _i1 = i1;
     _i2 = i2;

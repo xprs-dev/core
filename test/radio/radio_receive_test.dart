@@ -73,8 +73,12 @@ Map<String, String> onAprs() => XprsOrigin.fields(network: 'aprs', link: 'vhf', 
 
 class _Air implements RadioCapture {
   final sent = <Ax25Frame>[];
+  final on = <int>[];
   @override
-  void send(Uint8List frame, String carrier) => sent.add(Ax25Frame.parse(frame)!);
+  void send(Uint8List frame, String carrier, int hz) {
+    sent.add(Ax25Frame.parse(frame)!);
+    on.add(hz);
+  }
   @override
   void stop() {}
   @override
@@ -117,6 +121,131 @@ void main() {
       final s = samples(Float64List(kAudioRate * 5), rate: 960000, signed: false, noise: 60);
       expect(receive(s, rate: 960000, signed: false), isEmpty);
     });
+  });
+
+  group('several frequencies', () {
+    test('together where the radio is wide enough, in turn where not', () {
+      List<List<int>> t(List<int> hz, int rate) => [for (final x in radioTurns(hz, rate)) x.hz];
+      expect(t([144800000], 960000), [[144800000]]);
+      expect(radioTurns([144800000], 960000).single.centre, 144560000);
+      expect(t([145825000, 144800000], 1920000), [[144800000, 145825000]]);
+      expect(t([145825000, 144800000], 960000), [[145825000], [144800000]], reason: 'the first one first');
+      expect(t([144800000, 437550000, 145825000], 1920000), [[144800000, 145825000], [437550000]]);
+      // A stick takes more samples only when that spares it taking turns.
+      expect(radioRate([144800000], signed: false), 960000);
+      expect(radioRate([144800000, 145825000], signed: false), 1920000);
+      expect(radioRate([144800000, 437550000], signed: false), 960000);
+      expect(radioRate([144800000], signed: true), 1920000);
+      final rnd = math.Random(3);
+      for (var k = 0; k < 200; k++) {
+        final hz = {for (var i = 0; i < 4; i++) 144000000 + rnd.nextInt(80) * 25000}.toList();
+        for (final x in radioTurns(hz, 1920000)) {
+          for (final h in x.hz) {
+            expect((h - x.centre).abs(), inInclusiveRange(12500, 1920000 * 0.36 + 1), reason: '$hz');
+          }
+        }
+      }
+    });
+
+    test('two senders at once, each on its frequency', () {
+      const hz = [144800000, 145825000], rate = 1920000;
+      final centre = radioTurns(hz, rate).single.centre;
+      final sent = [
+        for (final (k, h) in hz.indexed)
+          samples(PacketModem.modulate(frame('CT${k + 1}ABC', '>on $h').encode()),
+              rate: rate, signed: true, noise: 10, off: h - centre - rate / 4, seed: k),
+      ];
+      final both = Uint8List(math.min(sent[0].length, sent[1].length) & ~1);
+      int signed(int b) => b > 127 ? b - 256 : b;
+      for (var i = 0; i < both.length; i++) {
+        both[i] = ((signed(sent[0][i]) + signed(sent[1][i])) ~/ 2) & 0xff;
+      }
+      for (final (k, h) in hz.indexed) {
+        final got = <String>[];
+        final rx = FmReceiver(rate: rate, signed: true, shift: h - centre);
+        final modem = PacketModem((f) => got.add('${Ax25Frame.parse(f)}'));
+        for (var at = 0; at < both.length; at += 65536) {
+          modem.take(rx.take(Uint8List.sublistView(both, at, math.min(at + 65536, both.length))));
+        }
+        expect(got, ['CT${k + 1}ABC>APRS,WIDE1-1:>on $h']);
+      }
+    });
+
+    test('added, removed, one of them the first; answered where somebody was heard', () {
+      final s = RadioService.instance;
+      final air = _Air(), was = s.operatorCall, door = <String>[];
+      s
+        ..debugCapture = air
+        ..operatorCall = (() => 'CT7ME')
+        ..deliver = ((w, bearer, freq) => door.add('$bearer $freq ${utf8.decode(w)}'));
+      final call = s.debugAdd('many', simulated: true);
+      addTearDown(() => s
+        ..operatorCall = was
+        ..debugCapture = null
+        ..debugRemove('many'));
+      Map radio() => (s.stateJson()['radios'] as List).cast<Map>().firstWhere((r) => r['call'] == call);
+      List tuned() => [for (final t in radio()['tuned'] as List) t['freq']];
+      s.set({'radio': call, 'use': 'owner'});
+      expect(s.set({'radio': call, 'remove': '144.800'}), contains('needs one'));
+      expect(s.set({'radio': call, 'add': '437,55'}), '');
+      expect(s.set({'radio': call, 'add': '437.550 MHz'}), contains('already'));
+      expect(tuned(), ['144.800', '437.550']);
+      expect((radio()['tuned'] as List).first['turns'], isTrue);
+      expect((radio()['tuned'] as List).first['name'], contains('Europe'));
+
+      s.hear('many', frame('CT2XYZ-7', ':CT9ZZZ   :hi from above{1').encode(), hz: 437550000);
+      expect(door.single, startsWith('uhf 437.550MHz t:message f:CT2XYZ-7'));
+      expect(door.single, contains(' link:uhf freq:437.550MHz '));
+      expect(door.single, contains(' zsim:1 '), reason: 'only simulated');
+      expect((radio()['traffic'] as List).first['freq'], '437.550');
+      // The publisher asks the bearer of the first frequency; the answer goes
+      // where the person is.
+      String says(String m) => 't:message f:CT7ME ts:2026-12-30_12:00:00 scope:regional m:$m';
+      expect(s.send('vhf', says('@CT2XYZ-7 hello')), isTrue);
+      expect(air.on.last, 437550000);
+      expect(s.send('vhf', says('hello all')), isTrue);
+      expect(air.on.last, 144800000);
+      // A second radio here that did not hear them stays out of the answer.
+      final second = s.debugAdd('second', simulated: true);
+      s.set({'radio': second, 'use': 'owner'});
+      final said = air.sent.length;
+      expect(s.send('vhf', says('@CT2XYZ-7 once more')), isTrue);
+      expect(air.sent.length, said + 1);
+      expect(s.send('vhf', says('hello all of you')), isTrue);
+      expect(air.sent.length, said + 3);
+      s.debugRemove('second');
+
+      // What is listened for is said of each frequency.
+      s.set({'radio': call, 'freq': '437.550', 'protocol': 'aprs', 'listen': false});
+      expect([for (final t in radio()['tuned'] as List) (t['protocols'] as List).last['on']], [true, false]);
+      s.hear('many', frame('CT2XYZ-7', ':CT9ZZZ   :again{2').encode(), hz: 437550000);
+      expect(door, hasLength(1));
+      s.hear('many', frame('CT2XYZ-7', ':CT9ZZZ   :down here{3').encode(), hz: 144800000);
+      expect(door, hasLength(2));
+
+      expect(s.set({'radio': call, 'first': '437.550'}), '');
+      expect(tuned(), ['437.550', '144.800']);
+      expect(s.canSend('uhf'), isTrue);
+      expect(s.set({'radio': call, 'remove': '437.550'}), '');
+      expect(tuned(), ['144.800']);
+      for (final f in ['145.825', '144.390', '432.5']) {
+        expect(s.set({'radio': call, 'add': f}), '');
+      }
+      expect(s.set({'radio': call, 'add': '145.175'}), contains('at most'));
+      expect(s.set({'radio': call, 'first': '50'}), contains('does not listen there'));
+    });
+  });
+
+  test('what was simulated is marked, and stays here', () {
+    final fields = XprsOrigin.fields(network: 'aprs', link: 'vhf', hz: 144800000, simulated: true);
+    final wire = XprsPacket.of(
+        {'t': 'message', 'f': 'CT1ABC', 'ts': '2026-12-30_12:00:00', ...fields, 'm': 'hi', 'via': 'X3N5K5'}).encode();
+    XprsPacket parse(String w) => XprsPacket.parse(w)!;
+    expect(xprsStaysHere(parse(wire)), isTrue);
+    expect(WappDelivery.carriedFields(parse(wire))['carriedSim'], isTrue);
+    expect(xprsStaysHere(parse(wire.replaceAll(' zsim:1', ''))), isFalse);
+    expect(xprsStaysHere(parse('t:message f:CT1ABC ts:2026-12-30_12:00:00 zsim:1 m:hi sig:${'a' * 60}')), isFalse,
+        reason: 'said in earnest by its author');
   });
 
   group('APRS', () {
@@ -372,19 +501,19 @@ void main() {
     expect(lines.every((l) => l['dir'] == 'in'), isTrue);
 
     // One language off: still seen in the traffic, taken in no more.
-    expect(s.set({'radio': call, 'protocol': 'aprs', 'listen': false}), '');
+    expect(s.set({'radio': call, 'freq': '144.8', 'protocol': 'aprs', 'listen': false}), '');
     s.hear('bench', frame('CT1ABC', ':CT2XYZ   :again{2').encode());
     expect(door, hasLength(2));
     final now = (s.stateJson()['radios'] as List).single as Map;
     expect((now['traffic'] as List).first['took'], 'off');
-    expect((now['protocols'] as List).map((p) => '${p['id']} ${p['on']}'), ['xprs true', 'aprs false']);
+    expect(((now['tuned'] as List).single['protocols'] as List).map((p) => '${p['id']} ${p['on']}'), ['xprs true', 'aprs false']);
 
     // Words nobody here knows are a line too.
     s.hear('bench', Uint8List.fromList([1, 2, 255]));
     expect((((s.stateJson()['radios'] as List).single as Map)['traffic'] as List).first['raw'], '01 02 ff');
-    expect(s.set({'radio': call, 'freq': '12 volts'}), isNotEmpty);
-    expect(s.set({'radio': call, 'freq': 'nan'}), contains('is a number'));
-    expect(s.set({'radio': call, 'freq': '9'}), contains('between 24 and 2000'));
+    expect(s.set({'radio': call, 'add': '12 volts'}), isNotEmpty);
+    expect(s.set({'radio': call, 'add': 'nan'}), contains('is a number'));
+    expect(s.set({'radio': call, 'add': '9'}), contains('between 24 and 2000'));
     expect(s.stateJson()['places'], isNotEmpty);
     expect(jsonEncode(s.stateJson()), isNot(contains('nsec')));
   });
@@ -395,22 +524,22 @@ void main() {
     final device = RadioDevice(id: 's', path: dir.path, name: 's', permitted: true, simulated: true);
     final got = <String>[];
     final first = Completer<void>(), second = Completer<void>();
-    final a = RadioCapture.start(device, 144800000, 60, ['ax25'], onEvent: (_, e) {});
-    final b = RadioCapture.start(device, 144805000, 60, ['ax25'], onEvent: (_, e) {
+    final a = RadioCapture.start(device, const [RadioTuning(144800000, ['ax25'])], 60, onEvent: (_, e) {});
+    final b = RadioCapture.start(device, const [RadioTuning(144805000, ['ax25'])], 60, onEvent: (_, e) {
       if (e.kind != RadioEventKind.frame) return;
       got.add('${Ax25Frame.parse(e.bytes!)}');
       if (got.length == 1) first.complete();
       if (got.length == 2) second.complete();
     });
     final far = <String>[];
-    final c = RadioCapture.start(device, 145825000, 60, ['ax25'], onEvent: (_, e) {
+    final c = RadioCapture.start(device, const [RadioTuning(145825000, ['ax25'])], 60, onEvent: (_, e) {
       if (e.kind == RadioEventKind.frame) far.add('heard');
     });
     await Future<void>.delayed(const Duration(seconds: 2));
-    a.send(frame('CT1ABC', ':CT2XYZ   :hello{1').encode(), 'ax25');
+    a.send(frame('CT1ABC', ':CT2XYZ   :hello{1').encode(), 'ax25', 144800000);
     await first.future.timeout(const Duration(seconds: 20));
     a.send(XprsOnAir().write(XprsPacket.of(
-        {'t': 'message', 'f': 'CT1ABC', 'ts': '2026-12-30_12:00:00', 'scope': 'regional', 'm': 'hello in XPRS'})).single.bytes, 'ax25');
+        {'t': 'message', 'f': 'CT1ABC', 'ts': '2026-12-30_12:00:00', 'scope': 'regional', 'm': 'hello in XPRS'})).single.bytes, 'ax25', 144800000);
     await second.future.timeout(const Duration(seconds: 20));
     expect(got.first, 'CT1ABC>APRS,WIDE1-1::CT2XYZ   :hello{1');
     expect(got.last, 'CT1ABC>APZXPR:t:message f:CT1ABC ts:2026-12-30_12:00:00 scope:regional m:hello in XPRS');
@@ -486,7 +615,9 @@ void main() {
       }
 
       s.hear('air2', frame('CT2XYZ-9', ':CT9ZZZ   :hi{1').encode());
-      expect(radio()['use'], 'owner');
+      expect(radio()['use'], 'nobody', reason: 'a new radio receives only, until its owner decides');
+      expect(s.canSend('vhf'), isFalse);
+      s.set({'radio': call, 'use': 'owner'});
       expect(await says(), 0, reason: 'only the owner');
       expect(s.set({'radio': call, 'use': 'licensed'}), '');
       expect(await says(), 0, reason: 'no licensed callsign');
@@ -497,11 +628,17 @@ void main() {
       expect(await says(), 1);
       expect('${air.sent.last}', startsWith('CT7ME>APZXPR,WIDE1-1:}CT1ABC>APZXPR,TCPIP,CT7ME*::CT2XYZ-9 :hello 3{'));
       expect((radio()['traffic'] as List).first['from'], 'CT1ABC');
-      s.set({'radio': call, 'use': 'chosen', 'allowed': ['CT3AAA']});
+      s.set({'radio': call, 'use': 'chosen'});
+      expect(s.set({'radio': call, 'allow': 'ct3aaa-7'}), '');
       expect(await says(), 0);
-      s.set({'radio': call, 'allowed': [x1, 'no callsign']});
-      expect(radio()['allowed'], [x1]);
+      for (final no in ['no callsign', '', 'X3N5K5', 'X4HACK', 'LISBOA', 'MT0C39F654']) {
+        expect(s.set({'radio': call, 'allow': no}), contains('callsign of a person'), reason: no);
+      }
+      expect(s.set({'radio': call, 'allow': x1}), '');
+      expect(radio()['allowed'], ['CT3AAA', x1]);
       expect(await says(), 1);
+      s.set({'radio': call, 'disallow': 'CT3AAA'});
+      expect(radio()['allowed'], [x1]);
       // The answer is acknowledged for them, and theirs for a day.
       s.hear('air2', frame('CT2XYZ-9', ':CT1ABC   :good{4').encode());
       expect('${air.sent.last}', endsWith(':CT2XYZ-9 :ack4'));
@@ -513,7 +650,7 @@ void main() {
         return air.sent.length - before;
       })(), 0, reason: 'under the issued callsign the publisher has sent it already');
       s.set({'radio': call, 'use': 'nobody'});
-      expect(radio()['silent'], contains('receive only'));
+      expect(radio()['silent'], 'set to receive only');
       expect(await says(), 0);
       expect(s.canSend('vhf'), isFalse);
     });
@@ -525,7 +662,12 @@ void main() {
     final call = s.debugAdd('air', simulated: true);
     final real = s.debugAdd('real');
     Map radio(String c) => (s.stateJson()['radios'] as List).cast<Map>().firstWhere((r) => r['call'] == c);
-    expect(radio(real)['silent'], 'it only listens');
+    expect(radio(real)['silent'], 'set to receive only');
+    s
+      ..set({'radio': real, 'use': 'licensed'})
+      ..set({'radio': call, 'use': 'licensed'});
+    expect(radio(real)['silent'], contains('simulation only'), reason: 'nothing here transmits on a real one');
+    expect(s.canSend('vhf'), isFalse);
     expect(radio(call)['silent'], contains('licensed callsign'));
     expect(s.canSend('vhf'), isFalse);
     // What may not go: nothing but words in the Regional room.

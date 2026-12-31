@@ -10,9 +10,9 @@ Stream<void> radioChanges() => const Stream.empty();
 List<RadioDevice> listRadios(String base) => const [];
 
 class RadioCapture {
-  static RadioCapture start(RadioDevice device, int hz, int gain, List<String> carriers,
+  static RadioCapture start(RadioDevice device, List<RadioTuning> on, int gain,
           {required void Function(RadioCapture from, RadioEvent e) onEvent}) =>
       throw UnsupportedError('no radio here');
-  void send(Uint8List frame, String carrier) {}
+  void send(Uint8List frame, String carrier, int hz) {}
   void stop() {}
 }

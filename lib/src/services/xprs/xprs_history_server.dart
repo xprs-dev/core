@@ -49,6 +49,7 @@ import 'xprs_group_chain.dart' show xprsIsFounding;
 import 'xprs_group_keys.dart';
 import 'xprs_id.dart';
 import 'xprs_ingest.dart';
+import 'xprs_origin.dart' show xprsStaysHere;
 import 'xprs_owned_stations.dart';
 import 'xprs_packet.dart';
 import 'xprs_presence.dart' show xprsNetworkOf;
@@ -1743,6 +1744,7 @@ class XprsHistoryServer {
   static bool _admitted(Map<String, dynamic> r, String bearer) {
     final pk = XprsPacket.parse(r['wire'] as String? ?? '');
     if (pk == null) return true;
+    if (xprsStaysHere(pk)) return false;
     final reach = xprsScopeReach(pk);
     if (!xprsReachAdmits(reach, xprsBearerReach(bearer))) return false;
     final own = r['own'] == true || r['own'] == 1;
