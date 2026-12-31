@@ -149,9 +149,12 @@ abstract class RadioLanguage {
 }
 
 class RadioFrequency {
-  const RadioFrequency(this.hz, this.name);
+  const RadioFrequency(this.hz, this.name, {this.sky = false});
   final int hz;
   final String name;
+
+  /// Usually a satellite: what somebody who chooses it starts with.
+  final bool sky;
 }
 
 class RadioLanguageDef {
@@ -192,7 +195,7 @@ final List<RadioLanguageDef> kRadioLanguages = [
         RadioFrequency(144390000, 'APRS in North America'),
         RadioFrequency(145175000, 'APRS in Australia'),
         RadioFrequency(144640000, 'APRS in Japan'),
-        RadioFrequency(145825000, 'APRS over the space station'),
+        RadioFrequency(145825000, 'APRS over the space station', sky: true),
         RadioFrequency(432500000, 'APRS in Europe, 70 cm'),
       ],
       (at) => AprsOnAir(at),

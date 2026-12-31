@@ -75,11 +75,12 @@ class _Tuned {
   double level = -120, floor = -120;
   int nearly = 0, frames = 0;
 
-  /// How far off its owner says it is heard, in hertz, where that is set by hand.
-  int shift = 0;
-
-  /// What passes there, learned by listening.
+  /// Its owner listens for a satellite there, and not for stations on the ground:
+  /// it is followed through its shift, and what passes is learned by listening.
+  late bool sky = kRadioLanguages.any((d) => d.frequencies.any((f) => f.hz == hz && f.sky));
   late final PassWatch watch = PassWatch(hz);
+
+  void _set(Object? sky) => this.sky = sky is bool ? sky : this.sky;
 
   List<String> get carriers => {
         for (final d in kRadioLanguages)
@@ -89,7 +90,7 @@ class _Tuned {
   Map<String, dynamic> get settings => {
         'hz': hz,
         'off': off.toList(),
-        if (shift != 0) 'shift': shift,
+        'sky': sky,
         if (watch.passes.isNotEmpty) 'passes': [for (final p in watch.passes) p.kept],
       };
 }
@@ -112,10 +113,6 @@ class _Radio {
   /// On the simulated air and not at its antenna.
   bool simulate = false;
   int gain = 60;
-
-  /// The shift of a frequency that flies past is found by listening beside it too;
-  /// else its owner says it, for each frequency.
-  bool seeks = true;
   int stayMs = 0;
 
   /// The frequencies it listens on. What the people here say goes out on the
@@ -220,7 +217,6 @@ class _Radio {
         'simulate': simulate,
         'tuned': [for (final t in tuned) t.settings],
         'gain': gain,
-        'doppler': seeks ? 'auto' : 'hand',
         'use': use.name,
         'allowed': allowed.toList(),
         for (final l in languages.values) ...l.switches,
@@ -386,7 +382,6 @@ class RadioService {
       ..model = '${j['model'] ?? ''}'
       ..on = j['on'] == true
       ..simulate = j['simulate'] == true
-      ..seeks = j['doppler'] != 'hand'
       ..gain = (j['gain'] as num?)?.toInt() ?? 60;
     // One frequency and its languages, as they were kept until 1.6.2.
     final tuned = [
@@ -394,8 +389,8 @@ class RadioService {
         if (t is Map && t['hz'] is num)
           _Tuned((t['hz'] as num).toInt())
             ..off.addAll([for (final x in (t['off'] as List?) ?? const []) '$x'])
-            ..shift = (t['shift'] as num?)?.toInt() ?? 0
-            ..watch.passes.addAll([for (final p in (t['passes'] as List?) ?? const []) ?HeardPass.read(p)]),
+            ..watch.passes.addAll([for (final p in (t['passes'] as List?) ?? const []) ?HeardPass.read(p)])
+            .._set(t['sky']),
     ];
     if (tuned.isNotEmpty) {
       r.tuned
@@ -490,7 +485,7 @@ class RadioService {
   }
 
   static List<RadioTuning> _tunings(_Radio r) =>
-      [for (final t in r.tuned) RadioTuning(t.hz, t.carriers, ears: r.seeks ? dopplerEars(t.hz) : [t.shift])];
+      [for (final t in r.tuned) RadioTuning(t.hz, t.carriers, ears: t.sky ? dopplerEars(t.hz) : const [0])];
 
   /// Where something passes now, or is expected, the radio stays as long; asked
   /// for only when it takes turns. Runs with the level, every two seconds.
@@ -503,7 +498,7 @@ class RadioService {
       }
     }
     if (r.stayMs > now + 3000) return;
-    for (final t in r.tuned) {
+    for (final t in r.tuned.where((t) => t.sky)) {
       final next = t.watch.next(now);
       final until = t.watch.passing
           ? now + PassWatch.silent
@@ -569,7 +564,7 @@ class RadioService {
     r.frames++;
     r.offset = offset;
     final now = DateTime.now().millisecondsSinceEpoch;
-    t.watch.note(now, offset, level);
+    if (t.sky) t.watch.note(now, offset, level);
     for (final d in kRadioLanguages) {
       if (d.carrier != carrier) continue;
       final language = r.languages[d.id]!;
@@ -784,7 +779,7 @@ class RadioService {
       _changed();
       return '';
     }
-    String tuning() => jsonEncode([r!.simulate, r.gain, r.seeks, for (final t in r.tuned) [t.hz, t.carriers, t.shift]]);
+    String tuning() => jsonEncode([r!.simulate, r.gain, for (final t in r.tuned) [t.hz, t.carriers, t.sky]]);
     final was = tuning();
     for (final what in ['add', 'remove', 'first', 'freq']) {
       if (j[what] == null) continue;
@@ -794,7 +789,7 @@ class RadioService {
       if (what == 'add') {
         if (t != null) return 'It listens there already';
         if (r.tuned.length >= _Radio.tunedMax) return 'A radio listens on ${_Radio.tunedMax} frequencies at most';
-        r.tuned.add(_Tuned(hz));
+        r.tuned.add(_Tuned(hz).._set(j['sky']));
         continue;
       }
       if (t == null) return 'It does not listen there';
@@ -808,11 +803,7 @@ class RadioService {
             ..insert(0, t);
         default:
           final protocol = '${j['protocol'] ?? ''}';
-          if (j['shift'] != null) {
-            final k = double.tryParse('${j['shift']}'.trim().toLowerCase().replaceAll('khz', '').replaceAll(',', '.').trim());
-            if (k == null || !k.isFinite || k.abs() > 20) return 'Write the shift in kHz, between -20 and 20, for example -3.5';
-            t.shift = (k * 1000).round();
-          }
+          t._set(j['sky']);
           if (r.languages.containsKey(protocol) && j['listen'] is bool) {
             j['listen'] as bool ? t.off.remove(protocol) : t.off.add(protocol);
           }
@@ -836,7 +827,6 @@ class RadioService {
       r.gain = ((num.tryParse('${j['gain']}') ?? r.gain).round()).clamp(0, 100);
     }
     if (j['simulate'] is bool) r.simulate = j['simulate'] as bool;
-    if (j['doppler'] == 'auto' || j['doppler'] == 'hand') r.seeks = j['doppler'] == 'auto';
     if (j['nick'] != null) r.nick = '${j['nick']}'.trim();
     if (RadioUse.values.asNameMap()['${j['use']}'] case final u?) r.use = u;
     final again = was != tuning();
@@ -895,10 +885,10 @@ class RadioService {
           'floor': t.floor.round(),
           'frames': t.frames,
           'nearly': t.nearly,
-          'hand': (t.shift / 1000).toStringAsFixed(1),
+          'sky': t.sky,
           // What was measured there; nothing of it is known beforehand.
-          if (t.watch.shift case final s?) 'shift': '${s < 0 ? '' : '+'}${(s / 1000).toStringAsFixed(1)}',
-          'passing': t.watch.passing,
+          if (t.sky) if (t.watch.shift case final s?) 'shift': '${s < 0 ? '' : '+'}${(s / 1000).toStringAsFixed(1)}',
+          'passing': t.sky && t.watch.passing,
           'passes': t.watch.passes.length,
           'lasts': (t.watch.lasts / 60000).ceil(),
           'last': (t.watch.passes.lastOrNull?.end ?? 0) ~/ 1000,
@@ -933,7 +923,6 @@ class RadioService {
                 'error': r.error,
                 'freq': _mhz(r.hz),
                 'gain': r.gain,
-                'doppler': r.seeks ? 'auto' : 'hand',
                 'switches': [
                   for (final d in kRadioLanguages)
                     if (r.tuned.any((t) => !t.off.contains(d.id)))
@@ -968,7 +957,7 @@ class RadioService {
         'places': [
           for (final d in kRadioLanguages)
             for (final f in d.frequencies)
-              {'freq': _mhz(f.hz), 'name': f.name},
+              {'freq': _mhz(f.hz), 'name': f.name, 'sky': f.sky},
         ],
       };
 
