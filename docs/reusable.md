@@ -2666,3 +2666,17 @@ on the core needs no error zone for them.
 
 A bench of seven stations with no way out: `portal/test/interop_three_archives.py`,
 with a server built with `-DXPRS_BENCH_FAST=true`.
+
+## Who does not answer: LxmfAway (2026-12-31)
+
+`services/reticulum/lxmf_away.dart`, used by `RnsService.sendLxmf` for every
+address. Before sending something that nobody waits for (a copy, a statement) ask
+`RnsService.instance.lxmfAnswers(destHex)`; when it says no, keep it and listen to
+`RnsService.instance.lxmfBack`. A loop of its own per message or per service is the
+fault this replaced. The class is pure and takes a clock, for other lanes.
+
+## A name for a call from the platform: StallWatch.nowIn (2026-12-31)
+
+The first word a callback says of itself is what `perf: main isolate busy` and
+`held` call it: `StallWatch.nowIn('the heartbeat')`. For entry points that come from
+the platform (channels, streams), which have no place in the code to be named by.
