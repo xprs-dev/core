@@ -21,6 +21,7 @@ import 'dart:async';
 
 import '../xprs/xprs_callsign.dart' show xprsLooksIssued;
 import '../xprs/xprs_fetch.dart';
+import '../xprs/xprs_monitor.dart';
 import '../xprs/xprs_publisher.dart';
 import 'xprs_people.dart';
 
@@ -113,6 +114,12 @@ class XprsIndex {
     }
 
     if (settled()) return known(idtype, v);
+    // The account says itself who it is, in the name it goes by there.
+    if (!known(idtype, v).known) {
+      for (final c in callsignsIn(nameThere(v))) {
+        if (await name(idtype, v, c)) return whoIsCall(known(idtype, v).call);
+      }
+    }
     await _refresh('$idtype|$v', known(idtype, v).known, settled, () async {
       // The owner is known here: their own record says whether it still stands.
       final owner = people.ownerOf(idtype, v);
@@ -120,6 +127,16 @@ class XprsIndex {
     });
     return known(idtype, v);
   }
+
+  /// What an account calls itself on its own network, or ''.
+  String Function(String account) nameThere = (a) => XprsMonitor.instance.foreignNickOf(a) ?? '';
+
+  /// The callsigns in a name people go by: `Max X1WATT`, `CT1ABC-boat`.
+  static List<String> callsignsIn(String name) => [
+        for (final m in _words.allMatches(name.toUpperCase()))
+          if (m[0]!.length >= 4 && (_x1.hasMatch(m[0]!) || xprsLooksIssued(m[0]!))) m[0]!,
+      ].take(2).toList();
+  static final RegExp _words = RegExp(r'[A-Z0-9]+'), _x1 = RegExp(r'^X1[A-Z0-9]{4,}$');
 
   /// The account [value] of kind [idtype], speaking on its own network, says it
   /// is [call]. True when [call] states the account as well: the link is proven,

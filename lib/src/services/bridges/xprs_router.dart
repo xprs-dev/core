@@ -259,8 +259,8 @@ class XprsRouter {
     if (!to.licensed) return '';
     if (!who.known) {
       return who.claims > 0
-          ? 'This account has not said yet which XPRS profile it belongs to'
-          : 'This account is not linked to an XPRS profile';
+          ? 'Put your X1 callsign in your name here, or send it to ${station()}'
+          : 'Add ${w.account} to your XPRS profile, and your X1 callsign to your name here';
     }
     if (_name(w, to, who).isEmpty) return 'That profile has no licensed callsign';
     return '';
@@ -283,10 +283,13 @@ class XprsRouter {
     final b = _wayBack(w.network, w.to, w.account);
     if (b == null || b.network == kXprsNetwork) return false;
     final net = _networks[b.network], to = rulesOf(b.network);
-    // Not onto another licensed band under a name nobody proved.
-    final why = to.licensed
-        ? 'only licensed people may speak there'
-        : w.simulated && b.room.isEmpty && !(net?.simulated ?? false)
+    // On licensed spectrum they speak as the person they are, like anybody who
+    // writes there first: account, `X1`, issued callsign.
+    if (to.licensed) {
+      unawaited(_toLicensed(w, b, to));
+      return true;
+    }
+    final why = w.simulated && b.room.isEmpty && !(net?.simulated ?? false)
             ? 'it was heard on a simulated radio'
             : b.room.isEmpty && net == null
                 ? 'this station has no way there'
@@ -300,17 +303,45 @@ class XprsRouter {
     }
     if (ok) {
       crossed++;
+      // And back again: a conversation is more than one answer.
+      if (b.room.isEmpty) {
+        _note(_back, _key(to, to.namesAuthor ? w.account : station(), b.account),
+            (network: w.network, account: w.account, room: '', gateway: '', id: w.id, ms: nowMs()));
+      }
     } else {
       LogService.instance.add('router: an answer from ${w.network} to ${b.network} is not said: '
           '${why.isEmpty ? 'it could not be sent' : why}');
-      // They are waiting for somebody who will not read it: said to them once.
-      if (!_told.containsKey('${w.network}|${w.account}|${b.account}')) {
-        _note(_told, '${w.network}|${w.account}|${b.account}', nowMs());
-        _networks[w.network]?.tell(w.account,
-            'Your answer did not reach ${b.account} on ${to.name}: ${why.isEmpty ? 'it could not be sent' : why}.');
-      }
+      _sayWhy(w, b.account, to, why.isEmpty ? 'It could not be sent' : why);
     }
     return ok;
+  }
+
+  Future<void> _toLicensed(XprsWords w, _Back b, XprsNetworkRules to) async {
+    final v = XprsWords(
+        network: w.network, account: w.account, to: b.account, text: w.text, id: w.id, atMs: w.atMs,
+        proven: _knownThere(w.network), simulated: w.simulated, link: w.link, hz: w.hz);
+    final why = await cross(v, into: to.id);
+    if (why.isNotEmpty) _sayWhy(v, b.account, to, why);
+  }
+
+  /// They are waiting for somebody who will not read it: told why, once a day.
+  void _sayWhy(XprsWords w, String to, XprsNetworkRules net, String why) {
+    final k = '${w.network}|${w.account}|$to|$why', last = _told[k];
+    if (last != null && nowMs() - last < backFor.inMilliseconds) return;
+    _note(_told, k, nowMs());
+    _networks[w.network]?.tell(w.account, 'Not sent to $to on ${net.name}. $why.');
+  }
+
+  /// Do boards bring words of [network] in from its own channel, with the account
+  /// that wrote them?
+  bool _knownThere(String network) => rulesOf(network).readsRoom && rulesOf(network).provesWriter;
+
+  /// Somebody there sent this station a callsign and nothing else: who they are.
+  Future<void> _introduced(XprsWords w, String call) async {
+    final linked = await index.name(w.network, w.account, call);
+    _networks[w.network]?.tell(w.account, linked
+        ? 'Linked: here you are $call.'
+        : '$call has not named ${w.account} yet. Add it in XPRS: Bridges, ${rulesOf(w.network).name}, My other nodes.');
   }
 
   /// Is [p] an answer to somebody this station spoke for? Then it is not mail for
@@ -336,7 +367,13 @@ class XprsRouter {
     if (from.isEmpty) return;
     if (to.isNotEmpty && gateway.isEmpty) {
       // Somebody there answers this station, which spoke for somebody else.
-      if (origin.isForeign && to == station()) answer(_wordsOf(p, origin, from));
+      if (!origin.isForeign || to != station()) return;
+      final w = _wordsOf(p, origin, from), only = w.text.trim().toUpperCase();
+      if (_knownThere(w.network) && XprsIndex.callsignsIn(only).firstOrNull == only) {
+        unawaited(_introduced(w, only));
+      } else {
+        answer(w);
+      }
       return;
     }
     if (gateway.isEmpty && (p['scope'] ?? '') != 'regional') return;
@@ -375,12 +412,13 @@ class XprsRouter {
 
   Future<void> _carry(XprsPacket p, XprsWords w, XprsNetworkRules into, ({String to, String text}) a, bool own) async {
     try {
-      // What another station's gateway wrote proves nothing; our own bot was
-      // told by the network itself. Checked only where it is asked for.
+      // On XPRS the signature says who it is; elsewhere the account does, and
+      // whose it is, is asked of the index.
       final proven = into.licensed &&
-          (own || w.gateway.isNotEmpty || (w.network == kXprsNetwork && await verified(p)));
-      await cross(_wordsOf(p, XprsOrigin.of(p), w.account, gateway: w.gateway, to: a.to, text: a.text, proven: proven),
-          into: into.id);
+          (own || w.gateway.isNotEmpty || (w.network == kXprsNetwork ? await verified(p) : _knownThere(w.network)));
+      final v = _wordsOf(p, XprsOrigin.of(p), w.account, gateway: w.gateway, to: a.to, text: a.text, proven: proven);
+      final why = await cross(v, into: into.id);
+      if (why.isNotEmpty) _sayWhy(v, a.to, into, why);
     } catch (e) {
       LogService.instance.add('router: not carried: $e');
     }

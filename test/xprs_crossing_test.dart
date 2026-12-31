@@ -45,7 +45,9 @@ void main() {
   late XprsPeople people;
   late _Ham ham;
   late List<XprsPacket> air;
-  var on = true;
+  var on = true, zmid = 100;
+  final npub = NostrKeyGenerator.generateKeyPair().npub;
+  final x1 = 'X1${NostrKeyGenerator.deriveStationCallsign(npub).trim().toUpperCase().substring(2)}';
 
   XprsNodesNetwork nodes(String id, String heard) => XprsNodesNetwork(xprsNetworkRules(id),
       station: () => _us, on: () => on, air: (w) => air.add(XprsPacket.parse(w)!), heard: (c) => c == heard);
@@ -80,13 +82,13 @@ void main() {
     expect(p['m'], 'CT1ABC-7 (APRS): are you at the harbour?');
     expect(p.has('zmid') || p.has('znet') || p.has('via'), isFalse,
         reason: 'the boards refuse what a gateway wrote; this is a message of the station');
-    // Their answer reaches the station, and may not go onto licensed spectrum.
+    // Their answer: nobody knows who that node is, so they are told what to do,
+    // once.
     await hears({'f': _mt, 'd': _us, 'scope': 'regional', 'zmid': 'b2', 'm': 'yes', 'via': 'X3BRD0'});
     expect(ham.said, isEmpty);
-    // They are told, once, that nobody there reads it.
     expect(air.last['d'], _mt);
-    expect(air.last['m'], 'Your answer did not reach CT1ABC-7 on APRS: only licensed people may speak there.');
-    expect(air.last.encode().length + 65, lessThanOrEqualTo(250));
+    expect(air.last['m'], startsWith('Not sent to CT1ABC-7 on APRS. Add $_mt to your XPRS profile'));
+    expect(utf8.encode(air.last.encode()).length + 65, lessThanOrEqualTo(250));
     await hears({'f': _mt, 'd': _us, 'scope': 'regional', 'zmid': 'b3', 'm': 'yes!', 'via': 'X3BRD0'});
     expect(air, hasLength(2));
     // Not mail for the owner of the station; what another node writes is.
@@ -121,15 +123,67 @@ void main() {
     expect(air, hasLength(1));
   });
 
-  test('a mesh proves nobody to a station of radio amateurs', () async {
+  /// The person: an `X1` that states its node and its issued callsign.
+  void person({String licence = 'CT1ABC'}) {
     people
-      ..note(_npub, XprsIdType.callsign, 'X1QZ3N', evidence: XprsIdEvidence.derived)
-      ..stated(_npub, 'meshtastic', _mt, tsMs: 1)
-      ..named('meshtastic', _mt, _npub)
-      ..stated(_npub, XprsIdType.licence, 'CT1ABC', tsMs: 1)
-      ..claimCallsign(_npub, 'CT1ABC');
-    await hears({'f': _mt, 'scope': 'regional', 'zmid': 'e', 'm': '@CT2XYZ-9 hi', 'via': 'X3BRD0'});
-    expect(ham.said, isEmpty, reason: 'anybody can send under the number of a node');
+      ..note(npub, XprsIdType.callsign, x1, evidence: XprsIdEvidence.derived)
+      ..claimCallsign(npub, x1)
+      ..stated(npub, 'meshtastic', _mt, tsMs: 1);
+    if (licence.isNotEmpty) {
+      people
+        ..stated(npub, XprsIdType.licence, licence, tsMs: 1)
+        ..claimCallsign(npub, licence);
+    }
+  }
+
+  Future<void> onMesh(String m, {String d = ''}) => hears({
+        'f': _mt, if (d.isNotEmpty) 'd': d, 'scope': 'regional', 'zmid': '${zmid++}', 'm': m, 'via': 'X3BRD0'});
+
+  test('a node, its X1, their issued callsign: from a mesh onto amateur radio and back', () async {
+    person();
+    var name = 'Max';
+    r.index.nameThere = (_) => name;
+    await onMesh('@CT2XYZ-9 hello');
+    expect(ham.said, isEmpty, reason: 'the node has not said it is theirs');
+    expect(air.last['m'], contains('Put your X1 callsign in your name here'));
+    // Its name says it, as people write theirs.
+    name = 'Max-$x1';
+    await onMesh('@CT2XYZ-9 hello');
+    expect(ham.said, ['CT1ABC > CT2XYZ-9: hello']);
+    // The answer goes back to the node.
+    expect(r.answer(XprsWords(network: 'aprs', account: 'CT2XYZ-9', to: 'CT1ABC', text: 'good', id: 'q', atMs: r.nowMs())), isTrue);
+    expect((air.last['d'], air.last['m']), (_mt, 'CT2XYZ-9 (APRS): good'));
+    // And what they answer to that crosses too, with no name written.
+    await onMesh('see you', d: _us);
+    expect(ham.said.last, 'CT1ABC > CT2XYZ-9: see you');
+  });
+
+  test('the issued callsign in the name of the node is enough, somebody elses is not', () async {
+    person();
+    r.index.nameThere = (_) => 'CT1ABC-boat';
+    await onMesh('@CT2XYZ-9 hello');
+    expect(ham.said, hasLength(1));
+    // A node that calls itself by a callsign whose person does not state it.
+    await hears({'f': 'MTAAAAAAAA', 'scope': 'regional', 'zmid': 'f1', 'm': '@CT2XYZ-9 it is me', 'via': 'X3BRD0'});
+    expect(ham.said, hasLength(1));
+  });
+
+  test('or the node sends its X1 to the station, once', () async {
+    await onMesh(x1, d: _us);
+    expect(air.last['m'], contains('My other nodes'));
+    person();
+    await onMesh(x1.toLowerCase(), d: _us);
+    expect(air.last['m'], 'Linked: here you are $x1.');
+    await onMesh('@CT2XYZ-9 hello');
+    expect(ham.said, ['CT1ABC > CT2XYZ-9: hello']);
+  });
+
+  test('a person with no issued callsign is told so', () async {
+    person(licence: '');
+    r.index.nameThere = (_) => x1;
+    await onMesh('@CT2XYZ-9 hello');
+    expect(ham.said, isEmpty);
+    expect(air.last['m'], 'Not sent to CT2XYZ-9 on APRS. That profile has no licensed callsign.');
   });
 
   test('a long message goes in packets that hold their signature, or not at all', () {

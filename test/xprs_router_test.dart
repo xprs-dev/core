@@ -79,7 +79,7 @@ void main() {
   });
 
   test('refused with the reason, whatever the network', () async {
-    expect(await r.cross(words('hi'), into: 'ham'), contains('not linked'));
+    expect(await r.cross(words('hi'), into: 'ham'), contains('Add coop-7 to your XPRS profile'));
     link('coop-7', licence: '');
     expect(await r.cross(words('hi'), into: 'ham'), contains('no licensed callsign'));
     link('coop-7');
@@ -113,7 +113,7 @@ void main() {
     people
       ..note(_npub, XprsIdType.callsign, 'X1QZ3N', evidence: XprsIdEvidence.derived)
       ..stated('npub1forger', 'pigeon', 'coop-7', tsMs: 1);
-    expect(await r.cross(words('hi'), into: 'ham'), contains('has not said yet'));
+    expect(await r.cross(words('hi'), into: 'ham'), contains('Put your X1 callsign in your name here'));
     // Names somebody who does not state it: nothing is linked.
     expect(await r.introduce(words('it is me'), 'CT1ABC'), isFalse);
     people
@@ -126,7 +126,7 @@ void main() {
     expect(await r.cross(words('hi'), into: 'ham'), '');
     // Withdrawn by the holder: over, and no forger moves up.
     people.stated(_npub, 'pigeon', '-', tsMs: 2);
-    expect(await r.cross(words('hi'), into: 'ham'), contains('has not said yet'));
+    expect(await r.cross(words('hi'), into: 'ham'), contains('Put your X1 callsign in your name here'));
   });
 
   test('an hour has room for so much, of one and of all', () async {

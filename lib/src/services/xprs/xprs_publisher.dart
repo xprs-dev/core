@@ -2304,6 +2304,14 @@ class XprsPublisher {
         XprsPeople.instance.named(e.key, v, profile.npub);
       }
     }
+    // On this device its owner's word about their own nodes is enough; elsewhere
+    // the node says it itself (XprsIndex.whoIs).
+    for (final i in profile.identities) {
+      if (!xprsNetworkRules(i.type).readsRoom) continue;
+      for (final v in i.values) {
+        XprsPeople.instance.named(i.type, v, profile.npub);
+      }
+    }
     // A kind stated before and no longer on the profile is withdrawn.
     for (final was in _statedLast.keys.toList()) {
       if (!sets.any((s) => s.type == was)) {
