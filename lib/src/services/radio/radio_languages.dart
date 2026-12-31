@@ -180,26 +180,26 @@ class RadioLanguageDef {
 /// Every language this build understands, in the order a frame is offered:
 /// the one that can be told for certain comes first.
 final List<RadioLanguageDef> kRadioLanguages = [
-  RadioLanguageDef('xprs', 'XPRS', 'Messages of this network, sent by licensed operators', 'ax25',
+  RadioLanguageDef('xprs', 'XPRS', 'XPRS between licensed operators', 'ax25',
       const [], (_) => XprsOnAir()),
   RadioLanguageDef(
       'aprs',
       'APRS',
-      'Messages, positions and weather of radio amateurs',
+      'The network of radio amateurs',
       'ax25',
       const [
-        RadioFrequency(144800000, 'APRS in Europe, Africa and the Middle East'),
+        RadioFrequency(144800000, 'APRS in Europe and Africa'),
         RadioFrequency(144390000, 'APRS in North America'),
         RadioFrequency(145175000, 'APRS in Australia'),
         RadioFrequency(144640000, 'APRS in Japan'),
-        RadioFrequency(145825000, 'APRS over the space station and satellites'),
-        RadioFrequency(432500000, 'APRS in Europe, 70 cm band'),
+        RadioFrequency(145825000, 'APRS over the space station'),
+        RadioFrequency(432500000, 'APRS in Europe, 70 cm'),
       ],
       (at) => AprsOnAir(at),
       switches: {
-        'messages': ('Messages into the Regional chat', 'People near you on XPRS see them too'),
-        'bulletins': ('Announcements into the Regional chat', 'Bulletins said to everybody, often repeated'),
-        'positions': ('Positions and weather to the map', 'Where stations are, and what they measure'),
+        'messages': ('Messages in the chat', 'Shown in the Regional chat'),
+        'bulletins': ('Announcements in the chat', 'Notices, often repeated'),
+        'positions': ('Positions on the map', 'Also weather and sensors'),
       },
       // Five messages of 67 characters; a shared channel, so little of it.
       rules: const XprsNetworkRules('aprs', licensed: true, longest: 335, hourly: 60, hourlyEach: 20)),
