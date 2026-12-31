@@ -44,4 +44,25 @@ void main() {
         contains('X1FUT'),
         reason: 'once its date has come, it counts like anybody');
   });
+
+  test('an author a gateway brought in says its network; a simulated one is left out', () {
+    a.init('${dir.path}/a.zx');
+    final at = _ts(now.subtract(const Duration(minutes: 5)));
+    void hear(String wire) => a.admit(XprsPacket.parse(wire)!,
+        bearer: 'lan', nowMs: nowMs);
+    hear('t:message f:CT2XYZ ts:$at scope:regional link:vhf freq:144.800MHz '
+        'znet:aprs zmid:1 via:X3GATE m:hello');
+    hear('t:message f:CT3SIM ts:$at scope:regional link:vhf znet:aprs zsim:1 '
+        'zmid:2 via:X3GATE m:hello');
+    hear('t:message f:MT0C39F654 ts:$at scope:regional link:lora zmid:3 '
+        'via:X3GATE m:hello');
+    hear('t:identity f:CT1ABC ts:$at nick:x');
+    a.flush();
+    final day = {
+      for (final r in a.activeSince(nowMs - 24 * 3600 * 1000, nowMs: nowMs))
+        r.call: r.net,
+    };
+    expect(day, {'CT2XYZ': 'aprs', 'MT0C39F654': '', 'CT1ABC': ''},
+        reason: 'the callsign of a node says its network itself');
+  });
 }

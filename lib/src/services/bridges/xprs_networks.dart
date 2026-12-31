@@ -62,6 +62,13 @@ class XprsNetworkRules {
 
   /// Older words are not news there.
   final Duration maxAge;
+
+  /// Somebody heard there is somebody this station can reach: the network is
+  /// on the air around it, and a gateway that heard them says words back.
+  /// Not a network reached through an account alone, nor one where every word
+  /// is a letter between two people: those are shown, and never added to how
+  /// many are in reach (xprs_activity.dart).
+  bool get inReach => !offAir && !private;
 }
 
 const Map<String, XprsNetworkRules> kXprsNetworks = {

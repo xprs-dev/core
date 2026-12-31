@@ -17,7 +17,6 @@
  */
 import '../xprs/xprs_activity.dart';
 import '../xprs/xprs_archive.dart';
-import '../xprs/xprs_names.dart';
 import 'station_browse.dart';
 import 'station_routes.dart';
 
@@ -38,10 +37,23 @@ Map<String, dynamic>? stationReadGuest(Map<String, dynamic> q) {
       final now = XprsActivity.nowMs(), since = now - XprsActivity.day.inMilliseconds;
       final rows = [
         for (final r in XprsArchive.instance.names(limit: 500))
-          if (r.tsMs >= since && XprsNames.tabOf(r.call) != 'group' && XprsNames.tabOf(r.call) != null)
-            {'call': r.call, 'ts': (r.tsMs > now ? now : r.tsMs) ~/ 1000},
+          // Whoever counts for the owner (XprsActivity.who): no group and
+          // no torrent, each with what they are.
+          if (r.tsMs >= since)
+            if (XprsActivity.who(r.call.trim().toUpperCase()) case final w?)
+              {
+                'call': r.call,
+                'ts': (r.tsMs > now ? now : r.tsMs) ~/ 1000,
+                'net': w.net,
+                if (w.kind.isNotEmpty) 'kind': w.kind,
+              },
       ];
-      return {'day': rows.length, 'offset': from, 'rows': rows.skip(from).take(200).toList()};
+      return {
+        'day': rows.length,
+        'reach': rows.length,
+        'offset': from,
+        'rows': rows.skip(from).take(200).toList(),
+      };
     case 'host':
       final s = XprsArchive.instance.archiverName.toUpperCase().split('-').first;
       return {'call': s, 'station': s};

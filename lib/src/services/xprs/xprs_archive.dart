@@ -41,6 +41,7 @@ import 'xprs_archiver_access.dart';
 import 'xprs_archive_writer.dart';
 import 'xprs_directory.dart' show XprsDirectoryEntry, kXprsServiceFragments;
 import 'xprs_group_chain.dart' show xprsIsFounding;
+import 'xprs_origin.dart';
 import 'xprs_packet.dart';
 import 'xprs_parts.dart';
 import 'xprs_presence.dart';
@@ -574,6 +575,18 @@ class XprsArchive {
         )''');
       // Who said anything since a time ([activeSince]): a range on pts.
       db.execute('CREATE INDEX IF NOT EXISTS idx_newest_pts ON newest(pts)');
+      // The authors a gateway brought in from another network, where the
+      // callsign does not say so itself (an APRS station: XPRS.md 9.11.5),
+      // with the network and the time of the newest packet carried: what
+      // [activeSince] names the network of an author from. A row per such
+      // author, kept at flush and read by its key.
+      db.execute('''
+        CREATE TABLE IF NOT EXISTS carried(
+          fromc TEXT PRIMARY KEY,
+          net   TEXT NOT NULL,
+          pts   INTEGER NOT NULL,
+          sim   INTEGER NOT NULL
+        )''');
       // Who has a name here: one row per callsign with a VERIFIED t:identity,
       // its newest nick and when it last announced itself. What Search asks
       // (names); kept at flush beside the identities themselves, so finding a
@@ -976,6 +989,7 @@ class XprsArchive {
     }
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final newest = <String, int>{};
+    final carried = <String, ({String net, int pts, bool sim})>{};
     try {
       db.execute('BEGIN');
       lap('begin'); // the wait for the writer lock, when somebody holds it
@@ -1143,6 +1157,15 @@ class XprsArchive {
           if (fromc.isNotEmpty) {
             final t = xprsParseTs(p['ts']) ?? e.nowMs;
             if ((newest[fromc] ?? -1) < t) newest[fromc] = t;
+            // Brought in by a gateway under a callsign that does not name
+            // its network: remembered, so that a count can tell an APRS
+            // station from an XPRS one.
+            if (xprsNetworkOf(fromc) == null) {
+              final o = XprsOrigin.of(p);
+              if (o.isForeign && (carried[fromc]?.pts ?? -1) < t) {
+                carried[fromc] = (net: o.network, pts: t, sim: o.simulated);
+              }
+            }
           }
           admitted++;
           if (p.type == 'identity') identities.add(fromc);
@@ -1202,6 +1225,11 @@ class XprsArchive {
           'INSERT INTO newest(fromc, pts) VALUES(?, ?) '
           'ON CONFLICT(fromc) DO UPDATE SET pts = MAX(pts, excluded.pts)',
           [c, t]));
+      carried.forEach((c, o) => db.execute(
+          'INSERT INTO carried(fromc, net, pts, sim) VALUES(?, ?, ?, ?) '
+          'ON CONFLICT(fromc) DO UPDATE SET net = excluded.net, '
+          'pts = excluded.pts, sim = excluded.sim WHERE excluded.pts >= pts',
+          [c, o.net, o.pts, o.sim ? 1 : 0]));
       lap('tidy');
       _saveCounts(db);
       db.execute('COMMIT');
@@ -3301,19 +3329,41 @@ class XprsArchive {
   /// later than [nowMs] plus a few minutes of clock skew is left out: dated
   /// tomorrow, by a wrong clock or on purpose, it would otherwise count as
   /// active for good, since that column only ever moves up.
-  List<({String call, int tsMs})> activeSince(int sinceMs,
+  ///
+  /// `net` is the network a gateway brought the author in from, when the
+  /// newest thing held of them came that way and their callsign does not say
+  /// it (`aprs`); empty for everybody else. An author heard only on a
+  /// simulated radio is left out: that stays on this station.
+  List<({String call, int tsMs, String net})> activeSince(int sinceMs,
       {int limit = 5000, int? nowMs}) {
     final db = _db;
     if (db == null) return const [];
     final until = (nowMs ?? DateTime.now().millisecondsSinceEpoch) + _futureSkewMs;
-    return [
-      for (final r in db.select(
-          'SELECT fromc, pts FROM newest WHERE pts >= ? AND pts <= ? '
-          'ORDER BY pts DESC LIMIT ?',
-          [sinceMs, until, limit]))
-        (call: r['fromc'] as String, tsMs: (r['pts'] as num).toInt()),
-    ];
+    final out = <({String call, int tsMs, String net})>[];
+    for (final r in db.select(
+        'SELECT fromc, pts FROM newest WHERE pts >= ? AND pts <= ? '
+        'ORDER BY pts DESC LIMIT ?',
+        [sinceMs, until, limit])) {
+      final call = r['fromc'] as String;
+      final pts = (r['pts'] as num).toInt();
+      var net = '';
+      // Only a callsign somebody was issued can have come from a network
+      // that does not name itself in it: one keyed read for those.
+      if (!_ownPrefix.hasMatch(call) && xprsNetworkOf(call) == null) {
+        final c = db.select(
+            'SELECT net, pts, sim FROM carried WHERE fromc = ?', [call]);
+        if (c.isNotEmpty && (c.first['pts'] as num).toInt() >= pts) {
+          if ((c.first['sim'] as num).toInt() != 0) continue;
+          net = c.first['net'] as String;
+        }
+      }
+      out.add((call: call, tsMs: pts, net: net));
+    }
+    return out;
   }
+
+  /// A callsign XPRS derives from a key (`X1` to `X6`): never carried in.
+  static final RegExp _ownPrefix = RegExp(r'^X[1-6]');
 
   /// How far ahead of its arrival a packet's own time may be (clock skew).
   static const int _futureSkewMs = 5 * 60 * 1000;

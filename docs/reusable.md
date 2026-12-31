@@ -1638,17 +1638,26 @@ builds the head exactly as `composeStatus` does (`_statusHead`) and returns
 `250 - bytes`, with a signature of the real length in place of signing. Below zero the
 post would need parts.
 
-## Who is online now and who was active in 24 h: `XprsActivity` (2026-12-06)
+## Who was active in 24 h, on which network, and who is in reach: `XprsActivity` (2026-12-06, census 2026-12-31)
 
-`lib/src/services/xprs/xprs_activity.dart`. `XprsActivity.now()` gives
-`online` (presence, `RnsService.xprsPresence`) and `day` (the archive's newest
-packet per author in the last 24 h, `XprsArchive.activeSince`, plus everybody
-online), filtered by `xprsKindOf` (no groups, no other networks) and without
-this station's own callsign, cached for a minute. Every "how many people"
-number reads it: the launcher card and the Mesh wapp
-(`hal_station_read {"get":"active"}`). History older than a day is the
-archives' (a search asks them), never a count here. Test seams:
-`onlineCalls`, `archiveSince`, `nowMs`, `me`; `reset()`.
+`lib/src/services/xprs/xprs_activity.dart`. `XprsActivity.now()` gives `day`:
+everybody active in the last 24 h (`XprsActive`: callsign, time, `net`, `kind`,
+`online`), from the archive's newest packet per author
+(`XprsArchive.activeSince`, which also says the network an author was carried
+in from, `aprs`) plus whoever is heard now (`RnsService.xprsPresence`), without
+this station's own callsigns, cached for a minute. Beside it: `reachCount` (how
+many of them a message can get to: everybody on XPRS and on the networks on the
+air, `XprsNetworkRules.inReach`; Telegram, e-mail and LXMF are listed and not
+added), `byNet`, `byKind` (`user`, `station`, `bot`, `device`), `online`, and
+`totals()` for a screen. `XprsActivity.who(call)` is the one rule for the
+network and the kind of a callsign, null for a group, a torrent or no callsign.
+A Reticulum announce alone makes nobody active; a node whose person is active
+on XPRS counts as that person. Every "how many" number reads it: the launcher
+card, the notification and the Mesh wapp (`hal_station_read {"get":"active"}`).
+History older than a day is the archives' (a search asks them), never a count
+here. A new network needs one line in `xprs_networks.dart` and nothing here.
+Test seams: `onlineCalls`, `archiveSince`, `personOf`, `nowMs`, `me`;
+`reset()`.
 
 ## Who already has a copy: `XprsCopyLedger` (2026-12-07)
 
