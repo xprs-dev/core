@@ -59,6 +59,8 @@ import '../xprs/xprs_group_act.dart';
 import '../xprs/xprs_profiles.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_monitor.dart';
+import '../xprs/xprs_activity.dart';
+import '../bridges/xprs_networks.dart';
 import '../xprs/xprs_qos.dart' show xprsTsEpoch;
 import '../xprs/xprs_presence.dart';
 import '../xprs/xprs_primary.dart' show kXprsPrimaryHost;
@@ -3968,7 +3970,24 @@ class RnsService {
     // THE DEVICES, NAMED. Built once and consulted by identity and by
     // callsign, so a node carries its verdict rather than the widget guessing
     // one from the label (`xprs_presence.dart`).
-    final present = xprsPresence(nowMs: nowMs);
+    //
+    // And only who counts (XprsActivity, 2026-12-31): a device that said
+    // something in the last 24 h or is heard now. An announce alone named 340
+    // people on a phone whose day held 89, and the graph drew and counted
+    // them all while the list beside it said 207. "Who is in the room"
+    // (localOnly) is another question and keeps everybody it hears.
+    final act = localOnly ? null : XprsActivity.now();
+    final activeCalls = <String>{
+      if (act != null)
+        for (final r in act.day)
+          if (r.isXprs) _bareUpper(r.call),
+    };
+    final present = act == null
+        ? xprsPresence(nowMs: nowMs)
+        : [
+            for (final d in xprsPresence(nowMs: nowMs))
+              if (activeCalls.contains(_bareUpper(d.callsign))) d,
+          ];
     final deviceById = <String, XprsDevice>{
       for (final d in present)
         if (d.identityHex.isNotEmpty) d.identityHex: d,
@@ -4267,6 +4286,42 @@ class RnsService {
           },
         });
         edges.add({'from': identityHex ?? 'self', 'to': id, 'kind': 'xprs'});
+      }
+      // Whoever a gateway brought in from a network on the air (Meshtastic,
+      // MeshCore, APRS: XprsNetworkRules.inReach), as the day holds them.
+      // They are reached by radio through a gateway, so they stand with the
+      // radio lanes. A network behind an account (Telegram) is not drawn.
+      if (act != null && (service == null || service.isEmpty) && role == null) {
+        for (final r in act.day) {
+          if (r.isXprs || !r.inReach) continue;
+          final call = r.call.toUpperCase();
+          if (q.isNotEmpty && !call.toLowerCase().contains(q)) continue;
+          final id = 'net:${r.net}:$call';
+          nodes.add({
+            'id': id,
+            'label': call,
+            'kind': 'xprs',
+            'class': 'user',
+            'mobility': '',
+            'services': const <String>[],
+            'xprs': false,
+            'hops': 1,
+            'via': 'radio',
+            'relayer': '',
+            'meta': {
+              'callsign': call,
+              'pubkey': '',
+              'role': xprsNetworkRules(r.net).name,
+              'net': r.net,
+              'caps': const <String>[],
+              'capacity': 0,
+              'firstSeen': r.tsMs,
+              'lastSeen': r.tsMs,
+              'reachable': r.online,
+            },
+          });
+          edges.add({'from': identityHex ?? 'self', 'to': id, 'kind': 'xprs'});
+        }
       }
     }
 
