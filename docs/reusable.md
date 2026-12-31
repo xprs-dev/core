@@ -74,6 +74,13 @@ reply back to where its addressee wrote from. Licence, owner, length, hourly
 budget, age, proof and repeats are decided there, for every network alike.
 `xprsCarriedMessage` (`xprs_origin.dart`) writes the packet of a gateway.
 
+### Where a satellite is and when it passes: `Orbit`, `Place`, `SatelliteOrbits`
+
+`services/radio/orbit.dart`, pure: `Orbit(Tle.parse(l1, l2)!)`, then `look(place, ms)`
+(height, direction, distance, speed away, `shift(hz)`) and `passes(place, from)`.
+`SatelliteOrbits` (`satellites.dart`) reads and keeps the published lines. By hand:
+`radio_bench passes LAT,LON`, and `radio_bench pass LAT,LON MHZ` listens to one.
+
 ### Several channels out of one stream of samples: `radioTurns`, `FmReceiver`
 
 `services/radio/fm_receiver.dart`, pure. `radioTurns(hz, rate)` says which

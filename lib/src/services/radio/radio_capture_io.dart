@@ -187,7 +187,7 @@ class RadioCapture {
           onEvent(c, RadioEvent.error(l[1] as String));
       }
     });
-    unawaited(Isolate.spawn(_work, (inbox.sendPort, device.path, [for (final t in on) (t.hz, t.carriers)], gain),
+    unawaited(Isolate.spawn(_work, (inbox.sendPort, device.path, on, gain),
             debugName: 'radio', onExit: inbox.sendPort)
         .then((_) {}, onError: (Object e) {
       onEvent(c, RadioEvent.error('$e'));
@@ -208,21 +208,36 @@ class RadioCapture {
 
 /// One channel at work: its receiver, its decoders and how strong it is.
 class _Channel {
-  _Channel(this.hz, int rate, bool signed, int centre, List<String> carriers, this.out)
-      : rx = FmReceiver(rate: rate, signed: signed, shift: hz - centre) {
+  _Channel(this.on, int rate, bool signed, this.centre, this.out)
+      : rx = FmReceiver(rate: rate, signed: signed, shift: on.hz - centre) {
     decoders = [
-      for (final id in carriers)
+      for (final id in on.carriers)
         if (kRadioCarriers[id] case final d?)
           d.make((f) => out.send(['frame', f, rx.levelDb, rx.offsetHz, id, hz])),
     ];
   }
-  final int hz;
+  final RadioTuning on;
+  final int centre;
+  int get hz => on.hz;
   final SendPort out;
   final FmReceiver rx;
+  int _at = 0, _off = 0;
+
+  /// Goes with a sender that flies past; looked at with every block.
+  void _follow() {
+    final d = on.drift, now = DateTime.now().millisecondsSinceEpoch;
+    if (d.isEmpty) return;
+    while (_at + 1 < d.length && d[_at + 1].$1 <= now) {
+      _at++;
+    }
+    if (d[_at].$2 != _off) rx.move(hz - centre + (_off = d[_at].$2));
+  }
+
   late final List<RadioCarrier> decoders;
   double peak = -120, quiet = 0;
 
   void take(Uint8List b) {
+    _follow();
     final sound = rx.take(b);
     for (final d in decoders) {
       d.take(sound);
@@ -244,12 +259,12 @@ class _Channel {
 /// The channels of a radio, turn by turn. What it is given are the samples of
 /// the frequency [centre] says.
 class _Listening {
-  _Listening(List<(int, List<String>)> on, int rate, bool signed, SendPort out)
-      : turns = radioTurns([for (final (hz, _) in on) hz], rate) {
+  _Listening(List<RadioTuning> on, int rate, bool signed, SendPort out)
+      : turns = radioTurns([for (final c in on) c.hz], rate) {
     for (final t in turns) {
       channels.add([
-        for (final (hz, carriers) in on)
-          if (t.hz.contains(hz)) _Channel(hz, rate, signed, t.centre, carriers, out),
+        for (final c in on)
+          if (t.hz.contains(c.hz)) _Channel(c, rate, signed, t.centre, out),
       ]);
     }
   }
@@ -285,7 +300,7 @@ class _Listening {
   }
 }
 
-Future<void> _work((SendPort, String, List<(int, List<String>)>, int) a) async {
+Future<void> _work((SendPort, String, List<RadioTuning>, int) a) async {
   final (out, path, on, gain) = a;
   final ctl = ReceivePort();
   var stop = false;
@@ -304,7 +319,7 @@ Future<void> _work((SendPort, String, List<(int, List<String>)>, int) a) async {
       Directory(path).createSync(recursive: true);
       final air = SimulatedAir(path)..open();
       transmit = air.send;
-      final rate = radioRate([for (final (hz, _) in on) hz], signed: false);
+      final rate = radioRate([for (final c in on) c.hz], signed: false);
       final l = _Listening(on, rate, false, out);
       final rnd = math.Random();
       // A tenth of a second of an empty channel, again and again: the pace of
@@ -331,7 +346,7 @@ Future<void> _work((SendPort, String, List<(int, List<String>)>, int) a) async {
   }
 }
 
-Future<void> _device(String path, List<(int, List<String>)> on, int gain, SendPort out,
+Future<void> _device(String path, List<RadioTuning> on, int gain, SendPort out,
     bool Function() stopped) async {
   final c = _Libc();
   final name = path.toNativeUtf8();
@@ -363,7 +378,7 @@ Future<void> _device(String path, List<(int, List<String>)> on, int gain, SendPo
       return c.ioctl(fd, _sFreq, arg) == 0;
     }
 
-    final rate = radioRate([for (final (hz, _) in on) hz], signed: signed);
+    final rate = radioRate([for (final c in on) c.hz], signed: signed);
     final l = _Listening(on, rate, signed, out);
     if (!tune(4, 0, rate) || !tune(5, 1, l.centre)) {
       out.send(['error', c.errno == _ebusy ? 'in use by another program' : 'does not take this frequency']);

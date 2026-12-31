@@ -83,7 +83,7 @@ class FmReceiver {
   /// [shift]: how far above the frequency the radio is tuned to the channel is.
   FmReceiver({required this.rate, required this.signed, int? shift})
       : _dec = rate ~/ _midRate,
-        _step = shift == null || shift * 4 == rate ? 0 : (shift / rate * 4294967296).round() {
+        _step = _stepOf(shift, rate) {
     if (rate % _midRate != 0) {
       throw ArgumentError.value(rate, 'rate', 'not a multiple of $_midRate');
     }
@@ -99,8 +99,14 @@ class FmReceiver {
 
   /// The turn of the channel for every sample, a whole circle being 2^32; 0
   /// for the quarter that needs no multiplication.
-  final int _step;
+  int _step;
   int _turn = 0;
+  static int _stepOf(int? shift, int rate) =>
+      shift == null || shift * 4 == rate ? 0 : (shift / rate * 4294967296).round();
+
+  /// The channel is heard [shift] above the tuned frequency from now on: a
+  /// sender that flies past.
+  void move(int shift) => _step = _stepOf(shift, rate);
   static final Int32List _cos = Int32List.fromList(
       [for (var k = 0; k < 1024; k++) (4096 * math.cos(2 * math.pi * k / 1024)).round()]);
 

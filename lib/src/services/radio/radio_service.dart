@@ -51,10 +51,14 @@ import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_presence.dart' show xprsAddressKind;
 import '../xprs/xprs_self.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs, xprsParseTs;
+import '../preferences_service.dart';
+import '../reticulum/rns_service.dart';
 import 'fm_receiver.dart' show radioTurns;
+import 'orbit.dart';
 import 'radio_capture.dart';
 import 'radio_languages.dart';
 import 'radio_types.dart';
+import 'satellites.dart';
 
 /// The APRS frequency of Europe and most of Region 1 (app/docs/spectrum.md 8.1).
 const int kAprsHz = 144800000;
@@ -105,7 +109,30 @@ class _Radio {
   final List<_Tuned> tuned = [_Tuned(kAprsHz)];
   static const int tunedMax = 4;
   int get hz => tuned.first.hz;
-  _Tuned? channel(int hz) => tuned.where((t) => t.hz == hz).firstOrNull;
+  _Tuned? channel(int hz) => [...tuned, ?visit].where((t) => t.hz == hz).firstOrNull;
+
+  /// The satellites it follows, each on its frequency, and where its antenna is
+  /// when that is not where this device is.
+  final Map<String, int> sky = {};
+  String place = '';
+
+  /// What passes next, what is passing now, and the frequency that is listened to
+  /// only meanwhile.
+  List<(Satellite, Pass)> passes = [];
+  (Satellite, Pass)? over;
+  _Tuned? visit;
+  int plannedMs = 0, plan = 0, turnMs = 0;
+  Timer? turn;
+
+  /// What it is tuned to at this moment.
+  List<int> hears = [];
+
+  /// Tuned for a pass, or back: nothing about it is news.
+  bool quiet = false;
+
+  /// How many packets the last pass of each satellite brought, and when.
+  final Map<String, (int, int)> brought = {};
+  int _before = 0;
 
   /// The frequency of the frame being read.
   int at = 0;
@@ -204,6 +231,8 @@ class _Radio {
         'gain': gain,
         'use': use.name,
         'allowed': allowed.toList(),
+        'sky': sky,
+        'place': place,
         for (final l in languages.values) ...l.switches,
       };
 }
@@ -287,7 +316,7 @@ class RadioService {
       PacketGateway.instance.receive(wire, bearer: bearer, freq: freq, lane: RxLane.advert);
 
   final Map<String, _Radio> _radios = {};
-  StreamSubscription<void>? _plugged;
+  StreamSubscription<void>? _plugged, _uplink;
   Timer? _settle;
   bool _started = false;
   Future<void> _saving = Future.value();
@@ -318,6 +347,12 @@ class RadioService {
       _settle?.cancel();
       _settle = Timer(const Duration(seconds: 1), () => unawaited(scan()));
     }, onError: (_) {});
+    _uplink = RnsService.instance.uplinkUps.listen((_) {
+      SatelliteOrbits.instance.uplink();
+      for (final r in _radios.values) {
+        if (r.on && r.sky.isNotEmpty && r.passes.isEmpty) unawaited(_plan(r));
+      }
+    });
     await scan();
   }
 
@@ -330,9 +365,11 @@ class RadioService {
 
   void dispose() {
     _plugged?.cancel();
+    _uplink?.cancel();
     _settle?.cancel();
     for (final r in _radios.values) {
       r.again?.cancel();
+      r.turn?.cancel();
       r.capture?.stop();
     }
   }
@@ -367,7 +404,11 @@ class RadioService {
       ..model = '${j['model'] ?? ''}'
       ..on = j['on'] == true
       ..simulate = j['simulate'] == true
+      ..place = '${j['place'] ?? ''}'
       ..gain = (j['gain'] as num?)?.toInt() ?? 60;
+    for (final e in ((j['sky'] as Map?) ?? const {}).entries) {
+      if (e.value is num && _satellite('${e.key}') != null) r.sky['${e.key}'] = (e.value as num).toInt();
+    }
     // One frequency and its languages, as they were kept until 1.6.2.
     final tuned = [
       for (final t in (j['tuned'] as List?) ?? [j])
@@ -423,6 +464,7 @@ class RadioService {
 
   /// One write after the other: two at once would leave the older one.
   Future<void> _save() => _saving = _saving.then((_) async {
+        if (!_keeps) return;
         final out = <String, dynamic>{};
         for (final r in _radios.values) {
           if (r.nsec.isEmpty) continue;
@@ -445,7 +487,8 @@ class RadioService {
     if (d == null || r.capture != null) return;
     r.again?.cancel();
     r.error = '';
-    for (final t in r.tuned) {
+    final on = _listensOn(r);
+    for (final t in [...r.tuned, ?r.visit]) {
       t
         ..level = -120
         ..floor = -120;
@@ -456,13 +499,116 @@ class RadioService {
       return;
     }
     r
-      ..capture = RadioCapture.start(d, [for (final t in r.tuned) RadioTuning(t.hz, t.carriers)], r.gain,
-          onEvent: (c, e) => _event(r, c, e))
+      ..capture = RadioCapture.start(d, on, r.gain, onEvent: (c, e) => _event(r, c, e))
+      ..hears = [for (final t in on) t.hz]
       ..sinceMs = DateTime.now().millisecondsSinceEpoch;
     LogService.instance.add('radio: ${r.callsign} (${d.name}) listens on '
-        '${[for (final t in r.tuned) xprsFreq(t.hz)].join(', ')}${d.simulated ? ', simulated' : ''}');
+        '${[for (final t in on) xprsFreq(t.hz)].join(', ')}${d.simulated ? ', simulated' : ''}');
     _changed();
-    _announce(r);
+    if (!r.quiet) _announce(r);
+    r.quiet = false;
+    if (r.plannedMs == 0 && r.sky.isNotEmpty) unawaited(_plan(r));
+  }
+
+  // ── what flies past ─────────────────────────────────────────────────
+
+  static Satellite? _satellite(String id) => kSatellites.where((s) => s.id == id).firstOrNull;
+
+  /// Where the antenna of [r] is, and who says so.
+  static (Place?, String) _placeOf(_Radio r) {
+    if (Place.parse(r.place) case final p?) return (p, 'radio');
+    final prefs = PreferencesService.instanceSync;
+    final p = Place.parse(prefs?.positionFixed ?? '') ?? Place.parse(prefs?.positionLastFix ?? '');
+    return (p, p == null ? '' : 'device');
+  }
+
+  /// What [r] listens on now. While a satellite passes it comes first, with what
+  /// can be heard beside it; the rest waits until it has set.
+  static List<RadioTuning> _listensOn(_Radio r) {
+    final o = r.over, orbit = o == null ? null : SatelliteOrbits.instance.of(o.$1.norad), place = _placeOf(r).$1;
+    final main = o == null ? null : r.channel(r.sky[o.$1.id] ?? 0);
+    if (o == null || orbit == null || place == null || main == null) {
+      return [for (final t in r.tuned) RadioTuning(t.hz, t.carriers)];
+    }
+    final beside = radioTurns({main.hz, for (final t in r.tuned) t.hz}.toList(), 1920000).first.hz;
+    return [
+      RadioTuning(main.hz, main.carriers, drift: [
+        for (var ms = o.$2.start - _early; ms <= o.$2.end; ms += 1000) (ms, orbit.look(place, ms).shift(main.hz)),
+      ]),
+      for (final t in r.tuned)
+        if (t.hz != main.hz && beside.contains(t.hz)) RadioTuning(t.hz, t.carriers),
+    ];
+  }
+
+  /// Tuned this long before it rises.
+  static const int _early = 5000;
+
+  /// Work out what passes over [r] in the next two days.
+  Future<void> _plan(_Radio r) async {
+    r.turn?.cancel();
+    final mine = ++r.plan;
+    r.plannedMs = DateTime.now().millisecondsSinceEpoch;
+    if (r.on && r.sky.isNotEmpty) {
+      final of = SatelliteOrbits.instance;
+      for (final id in r.sky.keys.toList()) {
+        await of.refresh(_satellite(id)!.norad);
+      }
+      final place = _placeOf(r).$1;
+      final all = place == null
+          ? const <(int, Pass)>[]
+          : await offThread(_passesOf, (
+              [
+                for (final id in r.sky.keys)
+                  if (of.of(_satellite(id)!.norad) case final o?) (o.tle.norad, o.tle.line1, o.tle.line2),
+              ],
+              place.lat,
+              place.lon,
+              r.plannedMs
+            ));
+      if (mine != r.plan) return; // asked again meanwhile
+      r.passes = [for (final (n, p) in all) (kSatellites.firstWhere((s) => s.norad == n), p)];
+    } else {
+      r.passes = [];
+    }
+    _turn(r);
+    _changed();
+  }
+
+  /// Something rises or sets: listen to it, or go back. And say when to look
+  /// again.
+  void _turn(_Radio r) {
+    r.turn?.cancel();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    r.passes.removeWhere((p) => p.$2.end <= now || !r.sky.containsKey(p.$1.id));
+    final next = r.passes.firstOrNull;
+    final over = r.on && next != null && next.$2.start - _early <= now ? next : null;
+    if (over?.$1.id != r.over?.$1.id || over?.$2.start != r.over?.$2.start) {
+      if (r.over case final o?) r.brought[o.$1.id] = (o.$2.end, (r.visit?.frames ?? r.channel(r.sky[o.$1.id] ?? 0)?.frames ?? 0) - r._before);
+      r
+        ..over = over
+        ..visit = null;
+      if (over != null) {
+        final hz = r.sky[over.$1.id]!;
+        if (r.channel(hz) == null) r.visit = _Tuned(hz);
+        r._before = r.channel(hz)!.frames;
+      }
+      LogService.instance.add('radio: ${r.callsign}: ${over == null ? 'nothing passes any more' : '${over.$1.name} rises, up to ${over.$2.top.round()} degrees'}');
+      if (r.capture != null) {
+        r.quiet = true;
+        r.capture!.stop(); // starts again when it has let go of the device
+      }
+      _changed();
+    }
+    if (!r.on || r.sky.isEmpty) return;
+    // Orbits are read anew once a day; with none, sooner.
+    final plan = r.plannedMs + (r.passes.isEmpty ? SatelliteOrbits.againAfter : const Duration(hours: 12)).inMilliseconds;
+    r.turnMs = over != null ? over.$2.end : next != null && next.$2.start - _early < plan ? next.$2.start - _early : plan;
+    r.turn = Timer(Duration(milliseconds: (r.turnMs - now).clamp(1000, 86400000)), () => _look(r));
+  }
+
+  void _look(_Radio r) {
+    final due = r.plannedMs + (r.passes.isEmpty ? SatelliteOrbits.againAfter : const Duration(hours: 12)).inMilliseconds;
+    r.over == null && DateTime.now().millisecondsSinceEpoch >= due ? unawaited(_plan(r)) : _turn(r);
   }
 
   void _event(_Radio r, RadioCapture from, RadioEvent e) {
@@ -474,6 +620,8 @@ class RadioService {
       case RadioEventKind.level:
         if (!identical(r.capture, from)) return;
         r.failures = 0;
+        // A machine that slept past the moment: its timer did too.
+        if (r.turnMs > 0 && DateTime.now().millisecondsSinceEpoch > r.turnMs + 2000) _look(r);
         r.channel(e.hz)
           ?..level = e.level
           ..floor = e.floor
@@ -724,11 +872,30 @@ class RadioService {
     if (j['forget'] == true) {
       if (r.device != null) return 'It is plugged in';
       r.again?.cancel();
+      r.turn?.cancel();
       _radios.remove(r.id);
       unawaited(CoreHost.secureStore.write(_secret(r.id), '').catchError((_) {}));
       unawaited(_save());
       _changed();
       return '';
+    }
+    final skyWas = jsonEncode([r.on, r.sky, r.place, r.simulate]);
+    if (j['place'] != null) {
+      final typed = '${j['place']}'.trim();
+      final p = Place.parse(typed.replaceAll(RegExp(r'[()°]'), '').replaceAll(RegExp(r'\s+'), typed.contains(',') ? '' : ','));
+      if (typed.isNotEmpty && p == null) return 'Write the place as two numbers, for example 50.11, 8.68';
+      r.place = p == null ? '' : '$p';
+    }
+    if (_satellite('${j['sky']}') case final s?) {
+      final at = '${j['at'] ?? ''}'.trim();
+      if (at.isEmpty) {
+        r.sky.remove(s.id);
+      } else {
+        final (hz, why) = _hz(at);
+        if (why.isNotEmpty) return why;
+        if (r.sky[s.id] != hz) r.over = null;
+        r.sky[s.id] = hz;
+      }
     }
     final was = jsonEncode([r.simulate, r.gain, for (final t in r.tuned) [t.hz, t.carriers]]);
     for (final what in ['add', 'remove', 'first', 'freq']) {
@@ -795,6 +962,7 @@ class RadioService {
       r.error = '';
       r.capture!.stop(); // starts again when it has let go of the device
     }
+    if (skyWas != jsonEncode([r.on, r.sky, r.place, r.simulate])) unawaited(_plan(r));
     unawaited(_save());
     _changed();
     return '';
@@ -848,6 +1016,52 @@ class RadioService {
     ];
   }
 
+  static List<Map<String, Object>> _skyJson(_Radio r) {
+    final now = DateTime.now().millisecondsSinceEpoch, place = _placeOf(r).$1;
+    return [
+      for (final s in kSatellites)
+        {
+          'id': s.id,
+          'title': s.name,
+          'info': s.about,
+          'at': _mhz(r.sky[s.id] ?? s.hz.first),
+          'follow': r.sky.containsKey(s.id),
+          'choices': [
+            for (final hz in {...s.hz, ?r.sky[s.id]})
+              {
+                'freq': _mhz(hz),
+                'usual': hz == s.hz.first,
+                // Of its owner's frequencies, those not heard meanwhile.
+                'waits': [
+                  for (final turn in radioTurns({hz, for (final t in r.tuned) t.hz}.toList(), 1920000).skip(1))
+                    ...turn.hz.map(_mhz),
+                ].join(', '),
+              },
+          ],
+          // Days since its orbit was measured; -1 for none.
+          'age': SatelliteOrbits.instance.of(s.norad) == null ? -1 : SatelliteOrbits.instance.age(s.norad).inDays,
+          if (r.brought[s.id] case (final ms, final n)?) ...{'last': ms ~/ 1000, 'brought': n},
+          if (r.over?.$1.id == s.id)
+            if (SatelliteOrbits.instance.of(s.norad) case final o? when place != null) ...{
+              'up': o.look(place, now).up.round(),
+              'towards': windOf(o.look(place, now).towards),
+              'until': r.over!.$2.end ~/ 1000,
+              'got': (r.channel(r.sky[s.id] ?? 0)?.frames ?? 0) - r._before,
+            },
+          'passes': [
+            for (final (_, p) in r.passes.where((p) => p.$1.id == s.id).take(6))
+              {
+                'start': p.start ~/ 1000,
+                'end': p.end ~/ 1000,
+                'top': p.top.round(),
+                'from': windOf(p.from),
+                'to': windOf(p.to),
+              },
+          ],
+        },
+    ];
+  }
+
   Map<String, Object> stateJson() => {
         'supported': radiosSupported,
         'radios': [
@@ -863,6 +1077,7 @@ class RadioService {
                 'listening': r.listening,
                 'error': r.error,
                 'freq': _mhz(r.hz),
+                'hears': ([...r.hears]..sort()).map(_mhz).join(', '),
                 'gain': r.gain,
                 'switches': [
                   for (final d in kRadioLanguages)
@@ -891,6 +1106,9 @@ class RadioService {
                 // A stand-in has no antenna to go back to.
                 'antenna': !(r.device?.simulated ?? r.id == 'simulated'),
                 'tuned': _tunedJson(r),
+                'place': '${_placeOf(r).$1 ?? ''}',
+                'placed': _placeOf(r).$2,
+                'sky': _skyJson(r),
                 'traffic': r.traffic.take(30).toList(),
               },
         ],
@@ -903,16 +1121,29 @@ class RadioService {
       };
 
   /// For tests: a radio without a device; simulated, it sends into [debugCapture].
+  /// Nothing is kept from then on: a test never writes where a person's settings are.
+  bool _keeps = true;
   RadioCapture? debugCapture;
   void debugRemove(String id) => _radios.remove(id);
-  String debugAdd(String id, {bool simulated = false}) {
+  String debugAdd(String id, {bool simulated = false, String air = ''}) {
+    _keeps = false;
     final r = _radios[id] = _Radio(id);
     if (simulated) {
       r
-        ..device = RadioDevice(id: id, path: '', name: id, permitted: true, simulated: true)
+        ..device = RadioDevice(id: id, path: air, name: id, permitted: true, simulated: true)
         ..capture = debugCapture;
     }
     _wear(r, NostrKeyGenerator.generateKeyPair().nsec);
     return r.callsign;
   }
+}
+
+/// The passes of several satellites, on a worker.
+List<(int, Pass)> _passesOf((List<(int, String, String)>, double, double, int) a) {
+  final (orbits, lat, lon, from) = a;
+  final place = Place(lat, lon);
+  return [
+    for (final (norad, l1, l2) in orbits)
+      for (final p in Orbit(Tle.parse(l1, l2)!).passes(place, from)) (norad, p),
+  ]..sort((a, b) => a.$2.start.compareTo(b.$2.start));
 }
