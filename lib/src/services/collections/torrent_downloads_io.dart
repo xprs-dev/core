@@ -1352,7 +1352,8 @@ class TorrentDownloads implements AsyncRangedFileSource {
               if (player.plays(d.shaHex)) player.piece(d.shaHex, i);
               final had = d.have;
               d.have += bytes.length;
-              d.state = TorrentState.loading;
+              // A piece that was under way when it was paused does not start it again.
+              if (!run.stopped) d.state = TorrentState.loading;
               CollectionStats.instance.receivedBytes(bytes.length);
               if (had == 0) onHolding?.call(d.x6);
             }
@@ -1505,8 +1506,8 @@ class TorrentDownloads implements AsyncRangedFileSource {
         at += b.length;
         d
           ..have = at
-          ..state = TorrentState.loading
-          ..speed = rate.at(at);
+          ..state = run.stopped ? d.state : TorrentState.loading
+          ..speed = run.stopped ? 0 : rate.at(at);
         if (player.plays(d.shaHex)) {
           await sink.flush();
           player.upTo(d.shaHex, at);
@@ -1578,8 +1579,8 @@ class TorrentDownloads implements AsyncRangedFileSource {
           at += bytes.length;
           d
             ..have = at
-            ..state = TorrentState.loading
-            ..speed = rate.at(at);
+            ..state = run.stopped ? d.state : TorrentState.loading
+            ..speed = run.stopped ? 0 : rate.at(at);
           if (player.plays(d.shaHex)) {
             await sink.flush();
             player.upTo(d.shaHex, at);
