@@ -63,7 +63,7 @@ import 'xprs_station_api.dart';
 import 'xprs_publisher.dart';
 import 'xprs_same_station.dart';
 import 'xprs_sig.dart';
-import 'xprs_presence.dart' show xprsIsEmailLetter, xprsIsEmailNotice;
+import 'xprs_presence.dart' show xprsIsEmailLetter, xprsIsOneWay, xprsOnlyForWhoAsks;
 import 'xprs_vocab.dart';
 import 'package:xprs_core/src/platform/core_host.dart';
 import '../../profile/device_identity.dart';
@@ -1393,11 +1393,12 @@ class XprsHistoryServer {
   /// joining a week later would have been given none of them.
   static const Duration rosterFreshLook = Duration(days: 6);
 
-  static bool _isEmailRow(Map<String, dynamic> r) {
+  /// A row that is told to the person it is for, and to nobody else.
+  static bool _isPersonalRow(Map<String, dynamic> r) {
     final w = '${r['wire'] ?? ''}';
-    if (r['type'] != 'message' || !w.contains('@')) return false;
+    if (r['type'] != 'message' || !w.contains('@') && !xprsIsOneWay('${r['from'] ?? ''}')) return false;
     final q = XprsPacket.parse(w);
-    return q != null && (xprsIsEmailNotice(q) || xprsIsEmailLetter(q));
+    return q != null && (xprsOnlyForWhoAsks(q) || xprsIsEmailLetter(q));
   }
 
   /// One page of a `cmd:history` answer, the same on every door: what [from]
@@ -1770,8 +1771,11 @@ class XprsHistoryServer {
     // callsign. Rows filed before the lease existed (or before this archive
     // heard hub1) stay in the spool and are not handed on.
     covered.removeWhere(_notTheHolder);
-    if (covered.any(_isEmailRow) && !proven()) {
-      covered.removeWhere(_isEmailRow);
+    if (covered.any(_isPersonalRow)) {
+      final asker = proven() ? _base(from) : '';
+      covered.removeWhere((r) =>
+          _isPersonalRow(r) &&
+          (asker.isEmpty || _base('${r['from'] ?? ''}') != asker && _base('${r['to'] ?? ''}') != asker));
     }
     // A hosted room's rows go to whom it is shared with and to nobody else
     // (10.10.1), whatever else the ask matched.

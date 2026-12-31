@@ -23,15 +23,19 @@ const int _sync = 0x7CD215D8, _idle = 0x7A89C197;
 
 /// One message: whom it is for (the number of the pager), its kind, the words.
 class PagerMessage {
-  const PagerMessage(this.pager, this.kind, this.baud, this.text);
+  const PagerMessage(this.pager, this.kind, this.baud, this.text, {this.raw = ''});
   final int pager, kind, baud;
   final String text;
 
-  Uint8List encode() => Uint8List.fromList(utf8.encode('POCSAG\t$baud\t$pager\t$kind\t$text'));
+  /// The letters as they were sent, before anything was made of them.
+  final String raw;
+
+  Uint8List encode() => Uint8List.fromList(utf8.encode('POCSAG\t$baud\t$pager\t$kind\t$text\t${Uri.encodeComponent(raw)}'));
   static PagerMessage? parse(Uint8List b) {
     final p = utf8.decode(b, allowMalformed: true).split('\t');
     if (p.length < 5 || p[0] != 'POCSAG') return null;
-    return PagerMessage(int.tryParse(p[2]) ?? 0, int.tryParse(p[3]) ?? 0, int.tryParse(p[1]) ?? 0, p.sublist(4).join(' '));
+    return PagerMessage(int.tryParse(p[2]) ?? 0, int.tryParse(p[3]) ?? 0, int.tryParse(p[1]) ?? 0, p[4],
+        raw: p.length > 5 ? Uri.decodeComponent(p[5]) : '');
   }
 }
 
@@ -110,19 +114,6 @@ class Pocsag implements RadioCarrier {
 
   /// The words of a message out of its bits: letters of seven, or figures of four.
   static String words(List<int> bits, int kind) {
-    String letters() {
-      final out = StringBuffer();
-      for (var k = 0; k + 7 <= bits.length; k += 7) {
-        var c = 0;
-        for (var j = 0; j < 7; j++) {
-          c |= bits[k + j] << j;
-        }
-        if (c == 0 || c == 3 || c == 4) break;
-        out.writeCharCode(c);
-      }
-      return '$out';
-    }
-
     String figures() {
       final out = StringBuffer();
       for (var k = 0; k + 4 <= bits.length; k += 4) {
@@ -131,13 +122,34 @@ class Pocsag implements RadioCarrier {
       return '$out'.trimRight();
     }
 
-    var a = letters();
+    var a = letters(bits);
     final readable = a.runes.where((c) => c >= 32 && c < 127 || c == 10 || c == 13).length;
     if (kind == 0 || readable < a.length * 0.9) return figures();
     // Some networks move every letter up by one: a blank is a `!` then.
     if ('!'.allMatches(a).length > ' '.allMatches(a).length + 1) {
-      a = String.fromCharCodes([for (final c in a.codeUnits) c > 32 ? c - 1 : c]);
+      a = moved(a);
     }
+    return plain(a);
+  }
+
+  static String letters(List<int> bits) {
+    final out = StringBuffer();
+    for (var k = 0; k + 7 <= bits.length; k += 7) {
+      var c = 0;
+      for (var j = 0; j < 7; j++) {
+        c |= bits[k + j] << j;
+      }
+      if (c == 0 || c == 3 || c == 4) break;
+      out.writeCharCode(c);
+    }
+    return '$out';
+  }
+
+  /// Every letter one back.
+  static String moved(String a) => String.fromCharCodes([for (final c in a.codeUnits) c > 32 ? c - 1 : c]);
+
+  /// With the letters of German, and one blank between words.
+  static String plain(String a) {
     const german = {'{': '\u00e4', '|': '\u00f6', '}': '\u00fc', '~': '\u00df'};
     return a.replaceAllMapped(RegExp('[{|}~]'), (m) => german[m[0]]!).replaceAll(RegExp(r'\s+'), ' ').trim();
   }
@@ -314,7 +326,7 @@ class _Rate {
       if (_broken) {
         lost++;
       } else {
-        frame(PagerMessage(p, _kind, baud, Pocsag.words(_bits, _bits.isEmpty ? 3 : _kind)).encode());
+        frame(PagerMessage(p, _kind, baud, Pocsag.words(_bits, _bits.isEmpty ? 3 : _kind), raw: Pocsag.letters(_bits)).encode());
       }
     }
     _pager = null;

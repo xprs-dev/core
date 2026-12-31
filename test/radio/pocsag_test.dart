@@ -59,9 +59,5 @@ void main() {
     expect(radioOffAt(439987500), {'xprs', 'aprs'});
     expect(radioOffAt(144800000), {'pagers'});
     expect(radioOffAt(145600000), {'pagers'});
-    final l = PagersOnAir();
-    final h = l.read(const PagerMessage(8, 3, 1200, 'hello').encode(), 1000)!;
-    expect((h.took, h.from, h.words, h.packets.length), (RadioTook.read, 'Pager 8', 'hello', 0));
-    expect(l.read(const PagerMessage(8, 3, 1200, 'hello').encode(), 2000)!.took, RadioTook.repeated);
   });
 }

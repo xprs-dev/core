@@ -39,7 +39,7 @@
  */
 library;
 
-import 'xprs_presence.dart' show xprsIsEmailDest, xprsIsEmailNotice;
+import 'xprs_presence.dart' show xprsIsEmailDest, xprsOnlyForWhoAsks;
 import 'dart:async';
 
 import '../log_service.dart';
@@ -323,7 +323,7 @@ class XprsMailbox {
 
   static bool worthKeeping(XprsPacket p) {
     // The devices of the person ask the gateway for it (architecture.md 4).
-    if (xprsIsEmailNotice(p)) return false;
+    if (xprsOnlyForWhoAsks(p)) return false;
     if (p.type == 'command') {
       final cmd = p['cmd'];
       if (p.has('x') || (cmd != 'history' && cmd != 'file')) return false;
@@ -841,7 +841,7 @@ class XprsMailbox {
         continue;
       }
       // Parked by a version that pushed e-mail: its reader asks for it.
-      if (hp != null && xprsIsEmailNotice(hp)) {
+      if (hp != null && xprsOnlyForWhoAsks(hp)) {
         drop?.call(m.key);
         continue;
       }

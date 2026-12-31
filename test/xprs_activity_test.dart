@@ -154,4 +154,9 @@ void main() {
     expect(XprsActivity.now().dayCount, 2,
         reason: 'the day as soon as the archive opens, not a minute later');
   });
+
+  test('the number of a pager is an address, not somebody heard', () {
+    XprsActivity.archiveSince = (_) => [said('X1TODAY', 6 * h), said('PG1234567', h, net: 'pager')];
+    expect(XprsActivity.compute(t).day.map((r) => r.call), ['X1TODAY']);
+  });
 }

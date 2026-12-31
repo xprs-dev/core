@@ -17,6 +17,7 @@ class XprsNetworkRules {
       this.namesAuthor = true,
       this.readsRoom = false,
       this.offAir = false,
+      this.oneWay = false,
       this.longest = 0,
       this.hourly = 0,
       this.hourlyEach = 0,
@@ -53,6 +54,9 @@ class XprsNetworkRules {
   /// Reached through an account only: nothing for it goes on the air.
   final bool offAir;
 
+  /// It only speaks: who is heard there has no way to receive an answer.
+  final bool oneWay;
+
   /// The longest message in characters; 0 for no limit worth naming.
   final int longest;
 
@@ -83,6 +87,7 @@ const Map<String, XprsNetworkRules> kXprsNetworks = {
   'telegram': XprsNetworkRules('telegram', name: 'Telegram', provesWriter: true, offAir: true),
   'lxmf': XprsNetworkRules('lxmf', name: 'LXMF', provesWriter: true, private: true, offAir: true),
   'email': XprsNetworkRules('email', name: 'E-mail', provesWriter: true, private: true),
+  'pager': XprsNetworkRules('pager', name: 'Pager', offAir: true, oneWay: true),
 };
 
 /// The rules of [id]; of a network this build does not know, those of one where

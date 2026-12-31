@@ -84,6 +84,10 @@ enum XprsSealRefusal {
   /// It answers somebody on a network where the law asks for an issued callsign
   /// (6.4.1), and this person has none on their profile.
   needsLicence,
+
+  /// Whoever is written to is on a network that only speaks (a pager): it would
+  /// reach nobody.
+  oneWay,
 }
 
 /// A body that was built, or the reason it was not.

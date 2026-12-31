@@ -1609,7 +1609,7 @@ class XprsIngest {
     // An e-mail notice is not carried: it is kept here, where the devices of
     // the person ask for it (architecture.md 4, "E-mail is asked for"),
     // protected, because this gateway is the only place it is.
-    if (xprsIsEmailNotice(p)) {
+    if (xprsOnlyForWhoAsks(p)) {
       if (bearer == 'email') {
         XprsArchive.instance.admit(p, bearer: bearer, tier: Tier.followed);
         return;

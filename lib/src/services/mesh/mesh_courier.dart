@@ -65,7 +65,7 @@ import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_body.dart';
 import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_own_devices.dart';
-import '../xprs/xprs_presence.dart' show xprsDestOf, xprsIsEmailDest, xprsIsEmailNotice;
+import '../xprs/xprs_presence.dart' show xprsDestOf, xprsIsEmailDest, xprsOnlyForWhoAsks;
 import '../bridges/email/xprs_email_bridge.dart';
 import '../xprs/xprs_group_read.dart';
 import '../xprs/xprs_key_handover.dart';
@@ -632,6 +632,7 @@ class MeshCourier {
           'the recipient is on another network, which cannot open it (9.11.5)',
         XprsSealRefusal.notMember => 'this station is not a member of that group',
         XprsSealRefusal.needsLicence => 'an answer there needs an issued callsign (6.4.1)',
+        XprsSealRefusal.oneWay => 'that network only speaks, nobody receives there',
       };
 
   /// `YYYY-MM-DD_HH:MM:SS` in UTC (docs/XPRS.md section 4.8).
@@ -1302,7 +1303,7 @@ class MeshCourier {
 
   void _acknowledge(XprsPacket p, String via,
       {List<String> partIds = const [], String id = ''}) {
-    if (_answeredByItsAccount(p) || xprsIsEmailNotice(p)) return;
+    if (_answeredByItsAccount(p) || xprsOnlyForWhoAsks(p)) return;
     final self = MeshService.instance.tableCallsign;
     // A repeat is answered with the receipt already signed for it: a
     // signature is a curve operation on the isolate that draws, and a
@@ -1431,7 +1432,7 @@ class MeshCourier {
     if (id.isEmpty ||
         p.type != 'message' ||
         _answeredByItsAccount(p) ||
-        xprsIsEmailNotice(p)) {
+        xprsOnlyForWhoAsks(p)) {
       return;
     }
     final now = DateTime.now().millisecondsSinceEpoch;

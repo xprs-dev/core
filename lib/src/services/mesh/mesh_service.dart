@@ -15,7 +15,7 @@
 import '../bridges/email/xprs_email_bridge.dart';
 import '../people/xprs_person_copies.dart';
 import '../xprs/xprs_lxmf_bridge.dart';
-import '../xprs/xprs_presence.dart' show XprsKind, xprsIsEmailDest, xprsIsEmailNotice, xprsKindOf;
+import '../xprs/xprs_presence.dart' show XprsKind, xprsIsEmailDest, xprsOnlyForWhoAsks, xprsKindOf;
 import '../../profile/iwi_profile.dart';
 import '../../profile/device_identity.dart';
 import '../xprs/xprs_checkin_point.dart';
@@ -4262,7 +4262,7 @@ class MeshService {
           continue;
         }
         // Parked by a version that pushed e-mail: its reader asks for it.
-        if (xprsIsEmailNotice(held)) {
+        if (xprsOnlyForWhoAsks(held)) {
           _dropHeld(m.key);
           continue;
         }

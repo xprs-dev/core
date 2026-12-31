@@ -100,7 +100,8 @@ class XprsSendOutcome {
   /// of another network through a gateway, 4 held in the outbox until the
   /// recipient's key arrives (sealed then), -1 asked to seal and could not
   /// yet (no key heard), -3 asked to seal a message to another network,
-  /// which can never be sealed, 0 malformed or refused for another reason.
+  /// which can never be sealed, -5 whoever it is for cannot receive (a pager),
+  /// 0 malformed or refused for another reason.
   int get code {
     if (form == 'x') return 1;
     if (form == 'm') return foreign ? 3 : 2;
@@ -110,6 +111,7 @@ class XprsSendOutcome {
       XprsSealRefusal.foreignNetwork => -3,
       XprsSealRefusal.notMember => -2,
       XprsSealRefusal.needsLicence => -4,
+      XprsSealRefusal.oneWay => -5,
       _ => 0,
     };
   }
@@ -232,6 +234,10 @@ class XprsSend {
     // began under (XprsSelf), so somebody who wrote to EA/CT1ABC is answered
     // as EA/CT1ABC after the operator has made CT1ABC active again.
     final self = _selfFor(dest);
+    if (xprsIsOneWay(dest)) {
+      refused++;
+      return const XprsSendOutcome(form: '', id: '', parts: 0, refusal: XprsSealRefusal.oneWay);
+    }
     final original = editOf.trim().toLowerCase();
     // An answer to an e-mail names the mail it answers, by the name mail has
     // for it (`Message-ID`), which goes into the mail and never on the air.

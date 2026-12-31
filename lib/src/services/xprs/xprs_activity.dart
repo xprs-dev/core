@@ -206,6 +206,8 @@ class XprsActivity {
     // that person.
     rows.removeWhere((c, r) {
       if (r.isXprs) return false;
+      // The number of a pager is whom words were for: nobody was heard there.
+      if (xprsNetworkRules(r.net).oneWay) return true;
       final person = personOf(c);
       return person != null && (rows[_bare(person)]?.isXprs ?? false);
     });

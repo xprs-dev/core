@@ -1229,7 +1229,7 @@ class XprsMonitor {
     final live = _stations[c]?.foreignNick;
     if (live != null) return live;
     if (xprsKindOf(c) != XprsKind.foreign) return null;
-    return XprsProfiles.instance.keptForeignNick(c);
+    return XprsProfiles.instance.keptForeignNick(c) ?? xprsPlainNameOf(c);
   }
 
   /// What the callsign says the station is (`user`, `station`, `device`,
@@ -1258,7 +1258,7 @@ class XprsMonitor {
         if (nick != null && nick.isNotEmpty) 'nick': nick,
       };
     }
-    final nick = st?.foreignNick;
+    final nick = st?.foreignNick ?? xprsPlainNameOf(callsign);
     return {
       'kind': xprsKindWord(k),
       'network': xprsNetworkOf(callsign.trim().toUpperCase()) ?? '',

@@ -27,8 +27,12 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
+
 import '../bridges/xprs_networks.dart';
+import '../xprs/xprs_origin.dart' show xprsCarriedMessage;
 import '../xprs/xprs_packet.dart';
+import '../xprs/xprs_vocab.dart' show xprsNowTs;
 import 'aprs_gateway.dart';
 import 'ax25.dart';
 import 'packet_modem.dart';
@@ -55,8 +59,9 @@ final Map<String, RadioCarrierDef> kRadioCarriers = {
   'pocsag': RadioCarrierDef('pocsag', 'POCSAG', Pocsag.new),
 };
 
-/// What became of a frame, for the list a person reads.
-enum RadioTook { said, reported, taken, repeated, tooSoon, notForUs, off, read }
+/// What became of a frame, for the list a person reads. `toYou`: private words for
+/// somebody here. `service`: clocks and names, which nobody said.
+enum RadioTook { said, reported, taken, repeated, tooSoon, notForUs, off, read, toYou, service }
 
 class RadioHeard {
   const RadioHeard(this.took, this.from, this.words, this.packets,
@@ -93,7 +98,13 @@ class RadioFrame {
 /// Who is asking: what a language needs to know of this station.
 class RadioStation {
   const RadioStation(
-      {required this.call, required this.isOurs, required this.origin, required this.operator, this.senderOf});
+      {required this.call, required this.isOurs, required this.origin, required this.operator, this.senderOf, this.hz, this.pagerOf});
+
+  /// The frequency of the frame being read.
+  final int Function()? hz;
+
+  /// Whose pager has this number, of the people here; null when nobody's.
+  final String? Function(int pager)? pagerOf;
 
   /// Who sent the message [id] of [network], if this radio brought it in within
   /// a day; what a language forgot at a restart.
@@ -215,9 +226,12 @@ final List<RadioLanguageDef> kRadioLanguages = [
       'Text messages to pagers (POCSAG)',
       'pocsag',
       const [
-        RadioFrequency(439987500, 'Pagers of radio amateurs in Europe (DAPNET)'),
+        RadioFrequency(PagersOnAir.dapnetHz, 'Pagers of radio amateurs in Europe (DAPNET)'),
       ],
-      (_) => PagersOnAir(),
+      (at) => PagersOnAir(at),
+      switches: {
+        'news': ('News in the chat', 'Sent to all pagers. Shown in the Regional chat'),
+      },
       asked: true),
 ];
 
@@ -234,24 +248,107 @@ Set<String> radioOffAt(int hz) {
   };
 }
 
-/// Messages to pagers. They are shown on the page of the radio and go nowhere else:
-/// no packet comes of one, so nothing is kept, shown to others or passed on.
+/// Messages to pagers. One to a single pager is private (owner, 31 December): it
+/// becomes a one-to-one message for the person here whose pager it is, and of the
+/// others nothing is kept or passed on. What is sent to every pager is news, and is
+/// said in the Regional chat.
+///
+/// Nothing in a frame says which of the two it is; the number does, and every network
+/// has its own. Those of DAPNET are in its software (SkyperProtocol.java).
 class PagersOnAir extends RadioLanguage {
+  PagersOnAir(this.at);
+  final RadioStation at;
+  static const int dapnetHz = 439987500;
+
+  /// The clocks, and the callsign every sender says of itself.
+  static const Set<int> _service = {8, 200, 208, 216, 224, 2504};
+  static const int _names = 4512, _news = 4520, _channels = 1000;
+
+  static const int againMs = 10 * 60 * 1000, newsAgainMs = 12 * 60 * 60 * 1000;
   final Map<String, int> _said = {};
+  bool news = true;
+
+  @override
+  Map<String, bool> get switches => {'news': news};
+  @override
+  void setSwitch(String name, bool on) {
+    if (name == 'news') news = on;
+  }
+
+  static String nameOf(int pager) => 'PG${'$pager'.padLeft(7, '0')}';
 
   @override
   RadioHeard? read(Uint8List frame, int nowMs) {
     final m = PagerMessage.parse(frame);
     if (m == null) return null;
-    final who = 'Pager ${m.pager}', key = '${m.pager}|${m.text}', had = _said[key];
-    _said
-      ..remove(key)
-      ..[key] = nowMs;
-    if (_said.length > 256) _said.remove(_said.keys.first);
+    final raw = 'POCSAG ${m.baud} baud, pager ${m.pager}, kind ${m.kind}';
+    if (at.hz?.call() == dapnetHz) {
+      if (_service.contains(m.pager)) {
+        return RadioHeard(RadioTook.service, m.pager == 8 ? 'A sender' : 'Clock', m.text, const [], raw: raw);
+      }
+      if (m.pager == _names || m.pager == _news) return _skyper(m, raw, nowMs);
+      if (m.pager > _channels && m.pager < _channels + 96) return _toAll(m.pager, m.text, raw, nowMs);
+    }
+    final who = 'Pager ${m.pager}', words = m.text.isEmpty ? 'A call without words' : m.text;
     // A network of many senders says each message several times.
-    return RadioHeard(had != null && nowMs - had < 600000 ? RadioTook.repeated : RadioTook.read, who,
-        m.text.isEmpty ? 'A call without words' : m.text, const [],
-        raw: 'POCSAG ${m.baud} baud, pager ${m.pager}, kind ${m.kind}');
+    if (_again('${m.pager}|$words', nowMs, againMs)) {
+      return RadioHeard(RadioTook.repeated, who, words, const [], raw: raw);
+    }
+    final whose = at.pagerOf?.call(m.pager) ?? '';
+    return whose.isEmpty
+        ? RadioHeard(RadioTook.read, who, words, const [], raw: raw)
+        : RadioHeard(RadioTook.toYou, who, words, [_message(m.pager, words, nowMs, to: whose)], raw: raw);
+  }
+
+  /// News as the Skyper pagers take it: the channel and a number before the words,
+  /// and every letter moved up by one. Or the name of a channel.
+  RadioHeard _skyper(PagerMessage m, String raw, int nowMs) {
+    final names = m.pager == _names, a = m.raw, head = names ? 3 : 2;
+    final channel = a.length > head ? a.codeUnitAt(names ? 1 : 0) - 0x1f : 0;
+    if (channel < 1 || channel > 95) return RadioHeard(RadioTook.service, 'News', m.text, const [], raw: raw);
+    final words = Pocsag.plain(Pocsag.moved(a.substring(head)));
+    if (!names) return _toAll(_channels + channel, words, raw, nowMs);
+    return RadioHeard(RadioTook.service, 'News channel $channel', words, [
+      if (news && words.isNotEmpty)
+        XprsPacket.of({
+          't': 'identity',
+          'f': nameOf(_channels + channel),
+          'ts': xprsNowTs(nowMs - nowMs % 60000),
+          'scope': 'regional',
+          ...at.origin('pager'),
+          'nick': words,
+          'via': at.call(),
+        }),
+    ], raw: raw);
+  }
+
+  RadioHeard _toAll(int channel, String words, String raw, int nowMs) {
+    final who = 'News ${channel - _channels}';
+    if (words.isEmpty || !news) return RadioHeard(RadioTook.off, who, words, const [], raw: raw);
+    // Sent for both kinds of pager, and again and again.
+    if (_again('$channel|$words', nowMs, newsAgainMs)) {
+      return RadioHeard(RadioTook.repeated, who, words, const [], raw: raw);
+    }
+    return RadioHeard(RadioTook.said, who, words, [_message(channel, words, nowMs)], raw: raw);
+  }
+
+  XprsPacket _message(int pager, String words, int nowMs, {String to = ''}) => xprsCarriedMessage(
+      from: nameOf(pager),
+      words: words,
+      // The same news is the same message at every station; a private one is said
+      // again on another day in the same words, and is another one.
+      id: sha256.convert(utf8.encode('$pager|$words${to.isEmpty ? '' : '|${nowMs ~/ againMs}'}')).toString().substring(0, 16),
+      atMs: nowMs,
+      station: at.call(),
+      origin: at.origin('pager'),
+      to: to,
+      scope: to.isEmpty ? 'regional' : '');
+
+  bool _again(String key, int nowMs, int within) {
+    final had = _said.remove(key);
+    _said[key] = nowMs;
+    if (_said.length > 512) _said.remove(_said.keys.first);
+    return had != null && nowMs - had < within;
   }
 }
 

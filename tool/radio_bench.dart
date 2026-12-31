@@ -103,7 +103,7 @@ Future<void> main(List<String> args) async {
     return;
   }
   if (args.length >= 5 && args[0] == 'page') {
-    SimulatedAir(args[1]).send(PagerMessage(int.parse(args[2]), 3, 1200, args[3]).encode(), 'pocsag', (double.parse(args[4]) * 1e6).round());
+    SimulatedAir(args[1]).send(PagerMessage(int.parse(args[2]), 3, 1200, args[3], raw: args[3]).encode(), 'pocsag', (double.parse(args[4]) * 1e6).round());
     return;
   }
   if (args.length >= 4 && args[0] == 'send') {

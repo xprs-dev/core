@@ -25,6 +25,7 @@
 library;
 
 import 'package:reticulum/reticulum.dart';
+import '../bridges/xprs_networks.dart' show xprsNetworkRules;
 import 'xprs_callsign.dart';
 import 'xprs_packet.dart';
 
@@ -214,6 +215,7 @@ String? xprsNetworkOf(String callsign) {
   if (c != c.toUpperCase() || !xprsIsForeignNodeNumber(c)) return null;
   if (c.startsWith('LX')) return 'lxmf';
   if (c.startsWith('TG')) return 'telegram';
+  if (c.startsWith('PG')) return 'pager';
   return c.startsWith('MT') ? 'meshtastic' : 'meshcore';
 }
 
@@ -239,6 +241,26 @@ bool xprsIsEmailNotice(XprsPacket p) =>
     p.type == 'message' &&
     (p['f'] ?? '').contains('@') &&
     !(p['d'] ?? '').contains('@');
+
+/// Words for one person that came from another network and are for nobody else: a
+/// mail, or a call to their pager. They stay at the station that has them until that
+/// person asks, with their signature: no copy is handed on, and no receipt is owed.
+bool xprsOnlyForWhoAsks(XprsPacket p) => xprsIsEmailNotice(p) || xprsIsFromOneWay(p) && (p['d'] ?? '').isNotEmpty;
+
+/// Said on a network where nobody can be answered ([XprsNetworkRules.oneWay]).
+bool xprsIsFromOneWay(XprsPacket p) =>
+    p.type == 'message' && !p.has('sig') && xprsIsOneWay(p['f'] ?? '');
+
+/// How a name of another network reads when that network gives it no other: the
+/// number on the pager. Null for all that need the name somebody chose.
+String? xprsPlainNameOf(String callsign) =>
+    xprsNetworkOf(callsign) == 'pager' ? 'Pager ${int.parse(callsign.trim().substring(2))}' : null;
+
+/// Is [callsign] of a network that only speaks?
+bool xprsIsOneWay(String callsign) {
+  final net = xprsNetworkOf(callsign);
+  return net != null && xprsNetworkRules(net).oneWay;
+}
 
 /// A letter a person wrote to an e-mail address. The gateway keeps it beside
 /// the notices, and it is asked for in the same way (9.11.5).

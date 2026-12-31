@@ -176,10 +176,16 @@ class _Radio {
             XprsSelf.instance.isMine(c) || (d.rules != null && XprsRouter.instance.expects(d.rules!.id, c)),
         operator: () => RadioService.instance.operatorCall(),
         senderOf: _senderOf,
+        hz: () => at == 0 ? hz : at,
+        pagerOf: (n) => pagers[n],
         origin: (network) => XprsOrigin.fields(
             network: network, link: linkOf(at == 0 ? hz : at), hz: at == 0 ? hz : at, simulated: simulated),
       )),
   };
+
+  /// The pagers of the people here, by number: whose each one is.
+  final Map<int, String> pagers = {};
+  static const int pagersMax = 8;
 
   /// Whose words it sends, as its owner decided.
   RadioUse use = RadioUse.nobody;
@@ -243,6 +249,7 @@ class _Radio {
         'gain': gain,
         'use': use.name,
         'allowed': allowed.toList(),
+        if (pagers.isNotEmpty) 'pagers': {for (final e in pagers.entries) '${e.key}': e.value},
         for (final l in languages.values) ...l.switches,
       };
 }
@@ -421,7 +428,10 @@ class RadioService {
     }
     r
       ..use = RadioUse.values.asNameMap()['${j['use']}'] ?? RadioUse.nobody
-      ..allowed.addAll([for (final x in (j['allowed'] as List?) ?? const []) '$x']);
+      ..allowed.addAll([for (final x in (j['allowed'] as List?) ?? const []) '$x'])
+      ..pagers.addAll({
+        for (final e in ((j['pagers'] as Map?) ?? const {}).entries) ?int.tryParse('${e.key}'): '${e.value}',
+      });
     for (final l in r.languages.values) {
       for (final k in l.switches.keys.toList()) {
         if (j[k] is bool) l.setSwitch(k, j[k] as bool);
@@ -637,8 +647,9 @@ class RadioService {
         } catch (e) {
           LogService.instance.add('radio: not taken in: $e');
         }
-        // What was only simulated stays here: the neighbours are real.
-        if (language.translates && !r.simulated) {
+        // What was only simulated stays here: the neighbours are real. So do words
+        // for one person.
+        if (language.translates && !r.simulated && !p.has('d')) {
           unawaited(pass?.call(wire) ?? Future<void>.value());
         }
       }
@@ -666,9 +677,9 @@ class RadioService {
     });
   }
 
-  /// Said again, or not wanted here. A report that came too soon for the map is
+  /// Said again, not wanted here, or a clock. A report that came too soon for the map is
   /// new all the same: somebody uses the frequency.
-  static const _countsNot = {RadioTook.repeated, RadioTook.off};
+  static const _countsNot = {RadioTook.repeated, RadioTook.off, RadioTook.service};
 
   /// A frame without the way it took: a repeater writes itself into that.
   static String _said(String raw) => raw.substring(raw.indexOf(':') + 1);
@@ -695,6 +706,9 @@ class RadioService {
     final on = p?.wireCallsign ?? 'X1';
     return xprsIsSelfGenerated(on) ? p?.heldLicences.firstOrNull ?? on : on;
   };
+
+  /// The person here, by their callsign.
+  String Function() person = () => ProfileService.instance.activeProfile?.wireCallsign ?? '';
 
   bool _mayAnswer(_Radio r) => r.listening && _silent(r).isEmpty;
 
@@ -812,7 +826,8 @@ class RadioService {
   // ── what a wapp asks ────────────────────────────────────────────────
 
   /// Set one radio: `{"radio":"X4ABCD", "on":, "simulate":, "gain":, "nick":,
-  /// "use":, "allow":, "disallow":, "messages":, "positions":}`, any of them.
+  /// "use":, "allow":, "disallow":, "pager":, "noPager":, "messages":, "positions":}`,
+  /// any of them.
   /// Its frequencies: `add` and `remove` one, `first` is the one it speaks on,
   /// and `freq` with `protocol` and `listen` says what is listened for there.
   /// Returns '' or why not.
@@ -875,6 +890,20 @@ class RadioService {
       }
       if (r.allowed.length >= 64) return 'The list holds 64 callsigns';
       r.allowed.add(c);
+    }
+    for (final what in ['pager', 'noPager']) {
+      if (j[what] == null) continue;
+      final typed = '${j[what]}'.replaceAll(RegExp(r'\s'), '');
+      final n = RegExp(r'^\d{1,7}$').hasMatch(typed) ? int.parse(typed) : 0;
+      if (what == 'noPager') {
+        r.pagers.remove(n);
+        continue;
+      }
+      if (n < 1 || n > 2097151) return 'The number of a pager is between 1 and 2097151';
+      if (!r.pagers.containsKey(n) && r.pagers.length >= _Radio.pagersMax) return 'The list holds ${_Radio.pagersMax} pagers';
+      final me = person();
+      if (me.isEmpty) return 'There is no profile here yet';
+      r.pagers[n] = me;
     }
     if (j['gain'] != null) {
       r.gain = ((num.tryParse('${j['gain']}') ?? r.gain).round()).clamp(0, 100);
@@ -1005,6 +1034,7 @@ class RadioService {
                 'silent': _silent(r),
                 'use': r.use.name,
                 'allowed': r.allowed.toList(),
+                'pagers': [for (final e in r.pagers.entries) {'number': '${e.key}', 'whose': e.value}],
                 'operator': xprsIsSelfGenerated(operatorCall()) ? '' : operatorCall(),
                 'simulated': r.simulated,
                 // A stand-in has no antenna to go back to.
