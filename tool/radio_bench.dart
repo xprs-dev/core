@@ -3,8 +3,13 @@
 //   dart compile exe tool/radio_bench.dart -o /tmp/radio_bench && /tmp/radio_bench
 //   /tmp/radio_bench send FOLDER CT1ABC-9 ':CT7ME    :hello{1' [144.800]
 //     a handheld that speaks APRS, on the simulated air of FOLDER
+//   /tmp/radio_bench page FOLDER 1234567 'words' 439.9875
+//     a message to a pager, on the simulated air
 //   /tmp/radio_bench listen 144.800,145.825 600
 //     the radio plugged in here, for ten minutes: what it hears, and whether it lasts
+//   /tmp/radio_bench tape FILE 960000 unsigned [OUT]
+//     what a recording of a radio holds (v4l2-ctl --stream-to), tuned a quarter of its
+//     rate below the channel; OUT gets the sound of what was strong, 16 bit, 48000
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -14,6 +19,7 @@ import 'dart:typed_data';
 import 'package:xprs_core/src/services/radio/ax25.dart';
 import 'package:xprs_core/src/services/radio/fm_receiver.dart';
 import 'package:xprs_core/src/services/radio/packet_modem.dart';
+import 'package:xprs_core/src/services/radio/pocsag.dart';
 import 'package:xprs_core/src/services/radio/radio_capture_io.dart';
 import 'package:xprs_core/src/services/radio/radio_types.dart';
 import 'package:xprs_core/src/services/radio/simulated_air_io.dart';
@@ -25,14 +31,17 @@ Ax25Frame _frame(String from, String info, [List<String> path = const ['WIDE1-1'
 Future<void> _listen(List<int> hz, int seconds) async {
   final radio = listRadios('/nonexistent').firstWhere((d) => !d.simulated);
   final done = Completer<void>();
-  final levels = <int, int>{};
+  final levels = <int, int>{}, floor = <int, double>{};
   final since = Stopwatch()..start();
-  final c = RadioCapture.start(radio, [for (final h in hz) RadioTuning(h, const ['ax25'], ears: dopplerEars(h))], 60, onEvent: (_, e) {
+  final c = RadioCapture.start(radio, [for (final h in hz) RadioTuning(h, h > 400000000 && h < 470000000 ? const ['ax25', 'pocsag'] : const ['ax25'], ears: const [0])], int.parse(Platform.environment['GAIN'] ?? '60'), onEvent: (_, e) {
     switch (e.kind) {
       case RadioEventKind.level:
         levels[e.hz] = (levels[e.hz] ?? 0) + 1;
+        final up = e.level - e.floor;
+        if (up > 6) stdout.writeln('${DateTime.now()} ${e.hz} something at ${e.level.toStringAsFixed(1)} dB, ${up.toStringAsFixed(1)} above the noise, nearly read ${e.nearly}');
+        floor[e.hz] = e.floor;
       case RadioEventKind.frame:
-        stdout.writeln('${DateTime.now()} ${e.hz} ${e.offset.round()} Hz off, ${e.level.toStringAsFixed(1)} dB: ${Ax25Frame.parse(e.bytes!)}');
+        stdout.writeln('${DateTime.now()} ${e.hz} ${e.offset.round()} Hz off, ${e.level.toStringAsFixed(1)} dB: ${e.carrier == 'pocsag' ? utf8.decode(e.bytes!) : Ax25Frame.parse(e.bytes!)}');
       case RadioEventKind.error:
         stdout.writeln('after ${since.elapsed.inSeconds} s: ${e.why}');
       case RadioEventKind.ended:
@@ -41,12 +50,48 @@ Future<void> _listen(List<int> hz, int seconds) async {
   });
   Timer(Duration(seconds: seconds), c.stop);
   await done.future;
-  stdout.writeln('${radio.name}: ${since.elapsed.inSeconds} s, levels told $levels');
+  stdout.writeln('${radio.name}: ${since.elapsed.inSeconds} s, levels told $levels, noise ${floor.map((k, v) => MapEntry(k, v.round()))}');
+}
+
+void _tape(String file, int rate, bool signed, String? out) {
+  final f = File(file).openSync();
+  final sound = out == null ? null : File(out).openSync(mode: FileMode.write);
+  final rx = FmReceiver(rate: rate, signed: signed);
+  var at = 0.0;
+  final p = Pocsag((b) => stdout.writeln('${at.toStringAsFixed(1)} s, ${rx.offsetHz.round()} Hz off: ${utf8.decode(b)}'));
+  final m = PacketModem((b) => stdout.writeln('${at.toStringAsFixed(1)} s: ${Ax25Frame.parse(b)}'));
+  final piece = Uint8List(rate * 2 ~/ 10);
+  var floor = 0.0, strong = false;
+  while (f.readIntoSync(piece) == piece.length) {
+    final s = rx.take(piece);
+    p.take(s);
+    m.take(s);
+    at += 0.1;
+    final now = rx.levelDb;
+    if (floor == 0 || now < floor) floor = now;
+    floor += 0.02;
+    final up = now > floor + 8;
+    if (up != strong) {
+      stdout.writeln('${at.toStringAsFixed(1)} s: ${up ? 'a signal' : 'gone'}, ${now.toStringAsFixed(1)} dB over ${floor.toStringAsFixed(1)}, ${rx.offsetHz.round()} Hz off, nearly ${p.nearly}');
+      strong = up;
+    }
+    if (strong && sound != null) {
+      sound.writeFromSync(Uint8List.sublistView(Int16List.fromList([for (final v in s) v.clamp(-32000, 32000).round()])));
+    }
+  }
 }
 
 Future<void> main(List<String> args) async {
   if (args.length >= 3 && args[0] == 'listen') {
     await _listen([for (final m in args[1].split(',')) (double.parse(m) * 1e6).round()], int.parse(args[2]));
+    return;
+  }
+  if (args.length >= 4 && args[0] == 'tape') {
+    _tape(args[1], int.parse(args[2]), args[3] == 'signed', args.length > 4 ? args[4] : null);
+    return;
+  }
+  if (args.length >= 5 && args[0] == 'page') {
+    SimulatedAir(args[1]).send(PagerMessage(int.parse(args[2]), 3, 1200, args[3]).encode(), 'pocsag', (double.parse(args[4]) * 1e6).round());
     return;
   }
   if (args.length >= 4 && args[0] == 'send') {

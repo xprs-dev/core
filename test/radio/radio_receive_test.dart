@@ -217,7 +217,7 @@ void main() {
 
       // What is listened for is said of each frequency.
       s.set({'radio': call, 'freq': '437.550', 'protocol': 'aprs', 'listen': false});
-      expect([for (final t in radio()['tuned'] as List) (t['protocols'] as List).last['on']], [true, false]);
+      expect([for (final t in radio()['tuned'] as List) (t['protocols'] as List).firstWhere((p) => p['id'] == 'aprs')['on']], [true, false]);
       s.hear('many', frame('CT2XYZ-7', ':CT9ZZZ   :again{2').encode(), hz: 437550000);
       expect(door, hasLength(1));
       s.hear('many', frame('CT2XYZ-7', ':CT9ZZZ   :down here{3').encode(), hz: 144800000);
@@ -368,7 +368,7 @@ void main() {
       expect((h.took, h.words, h.packets.length), (RadioTook.off, 'Net tonight at 21:00', 0));
       g.bulletins = true;
       expect(g.take(f, minute).packets.single['m'], 'Net tonight at 21:00');
-      expect(kRadioLanguages.last.switches.keys, contains('bulletins'));
+      expect(kRadioLanguages.firstWhere((d) => d.id == 'aprs').switches.keys, contains('bulletins'));
     });
 
     test('text without a type reads as it was written', () {
@@ -506,7 +506,7 @@ void main() {
     expect(door, hasLength(2));
     final now = (s.stateJson()['radios'] as List).single as Map;
     expect((now['traffic'] as List).first['took'], 'off');
-    expect(((now['tuned'] as List).single['protocols'] as List).map((p) => '${p['id']} ${p['on']}'), ['xprs true', 'aprs false']);
+    expect(((now['tuned'] as List).single['protocols'] as List).map((p) => '${p['id']} ${p['on']}'), ['xprs true', 'aprs false', 'pagers false']);
 
     // Words nobody here knows are a line too.
     s.hear('bench', Uint8List.fromList([1, 2, 255]));

@@ -21,6 +21,7 @@ import 'dart:typed_data';
 
 import 'fm_receiver.dart';
 import 'packet_modem.dart';
+import 'pocsag.dart';
 
 const int simulatedRate = 960000;
 
@@ -83,8 +84,11 @@ class SimulatedAir {
       try {
         final j = jsonDecode(f.readAsStringSync()) as Map;
         final off = (j['hz'] as num).toInt() - centre;
-        if (j['carrier'] != 'ax25' || off.abs() > rate * 0.45) continue;
-        out.add(samples(PacketModem.modulate(base64Decode('${j['frame']}')), rnd,
+        if (off.abs() > rate * 0.45) continue;
+        final frame = base64Decode('${j['frame']}');
+        final pager = j['carrier'] == 'pocsag' ? PagerMessage.parse(frame) : null;
+        if (pager == null && j['carrier'] != 'ax25') continue;
+        out.add(samples(pager == null ? PacketModem.modulate(frame) : Pocsag.modulate(pager), rnd,
             rate: rate, offset: off - rate / 4 + 300.0 - rnd.nextInt(600)));
       } catch (_) {
         // Half a file, or none of ours.

@@ -3,11 +3,11 @@
  *
  *   A CARRIER is how bits travel on a channel: tones, a rate, how a frame
  *   begins and ends, its checksum. It turns the signal into frames and knows
- *   nothing of what they say. Today: AX.25 at 1200 baud.
+ *   nothing of what they say. Today: AX.25 at 1200 baud, and POCSAG.
  *
  *   A LANGUAGE is what a frame says: who sent it, in which words, and which
  *   XPRS packets come of it (XPRS.md 9.11.5). It names the carrier it rides
- *   on. Today: XPRS and APRS, both on AX.25.
+ *   on. Today: XPRS and APRS, both on AX.25, and the messages of pagers.
  *
  * They are apart because they do not go together one to one. Several languages
  * share a carrier on one frequency, as XPRS and APRS do: each frame is offered
@@ -16,8 +16,6 @@
  * hands the same sound to each.
  *
  * To add one:
- *   - pagers (POCSAG, 512 to 2400 baud on a narrow FM channel): a carrier
- *     beside PacketModem, and a language that reads its messages;
  *   - aircraft (ADS-B, 1090 MHz): a carrier that needs the samples
  *     themselves and not the sound, so FmReceiver is not in its way, and a
  *     language that writes positions.
@@ -34,6 +32,7 @@ import '../xprs/xprs_packet.dart';
 import 'aprs_gateway.dart';
 import 'ax25.dart';
 import 'packet_modem.dart';
+import 'pocsag.dart';
 
 /// A decoder at work on one channel.
 abstract class RadioCarrier {
@@ -53,10 +52,11 @@ class RadioCarrierDef {
 /// Every carrier this build can decode.
 final Map<String, RadioCarrierDef> kRadioCarriers = {
   'ax25': RadioCarrierDef('ax25', 'AX.25, 1200 baud', PacketModem.new),
+  'pocsag': RadioCarrierDef('pocsag', 'POCSAG', Pocsag.new),
 };
 
 /// What became of a frame, for the list a person reads.
-enum RadioTook { said, reported, taken, repeated, tooSoon, notForUs, off }
+enum RadioTook { said, reported, taken, repeated, tooSoon, notForUs, off, read }
 
 class RadioHeard {
   const RadioHeard(this.took, this.from, this.words, this.packets,
@@ -159,12 +159,16 @@ class RadioFrequency {
 
 class RadioLanguageDef {
   const RadioLanguageDef(this.id, this.name, this.about, this.carrier, this.frequencies, this.make,
-      {this.switches = const {}, this.rules});
+      {this.switches = const {}, this.rules, this.asked = false});
   final String id, name;
 
   /// What other networks have to know of it (xprs_router.dart). None for XPRS
   /// itself, which is not another network.
   final XprsNetworkRules? rules;
+
+  /// Listened for only on its own preset frequencies, or where a person switches it
+  /// on: what is heard there may be meant for one person.
+  final bool asked;
 
   /// One line for a person who does not know it.
   final String about;
@@ -205,7 +209,51 @@ final List<RadioLanguageDef> kRadioLanguages = [
         'positions': ('Positions on the map', 'Also weather and sensors'),
       },
       rules: xprsNetworkRules('aprs')),
+  RadioLanguageDef(
+      'pagers',
+      'Pagers',
+      'Text messages to pagers (POCSAG)',
+      'pocsag',
+      const [
+        RadioFrequency(439987500, 'Pagers of radio amateurs in Europe (DAPNET)'),
+      ],
+      (_) => PagersOnAir(),
+      asked: true),
 ];
+
+/// What a radio listens for on [hz] before its owner says otherwise: on a preset
+/// what is known to be there, elsewhere everything that is not only [asked] for.
+Set<String> radioOffAt(int hz) {
+  final there = {
+    for (final d in kRadioLanguages)
+      if (d.frequencies.any((f) => f.hz == hz)) d.carrier,
+  };
+  return {
+    for (final d in kRadioLanguages)
+      if (there.isEmpty ? d.asked : !there.contains(d.carrier)) d.id,
+  };
+}
+
+/// Messages to pagers. They are shown on the page of the radio and go nowhere else:
+/// no packet comes of one, so nothing is kept, shown to others or passed on.
+class PagersOnAir extends RadioLanguage {
+  final Map<String, int> _said = {};
+
+  @override
+  RadioHeard? read(Uint8List frame, int nowMs) {
+    final m = PagerMessage.parse(frame);
+    if (m == null) return null;
+    final who = 'Pager ${m.pager}', key = '${m.pager}|${m.text}', had = _said[key];
+    _said
+      ..remove(key)
+      ..[key] = nowMs;
+    if (_said.length > 256) _said.remove(_said.keys.first);
+    // A network of many senders says each message several times.
+    return RadioHeard(had != null && nowMs - had < 600000 ? RadioTook.repeated : RadioTook.read, who,
+        m.text.isEmpty ? 'A call without words' : m.text, const [],
+        raw: 'POCSAG ${m.baud} baud, pager ${m.pager}, kind ${m.kind}');
+  }
+}
 
 /// XPRS in an AX.25 frame: the information field already is a packet
 /// (app/docs/spectrum.md 8.1), signed by its author. It goes on as it is.

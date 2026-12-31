@@ -70,8 +70,23 @@ class _Tuned {
   _Tuned(this.hz);
   final int hz;
 
-  /// Languages its owner switched off.
-  final Set<String> off = {};
+  /// Languages that are not listened for there.
+  late final Set<String> off = radioOffAt(hz);
+
+  /// As it was kept. What is not named in it came with a later version.
+  void _restore(Map t) {
+    final on = t['on'];
+    if (on is List) {
+      for (final d in kRadioLanguages) {
+        if ((t['off'] as List?)?.contains(d.id) ?? false) off.add(d.id);
+        if (on.contains(d.id)) off.remove(d.id);
+      }
+    } else {
+      off.addAll([for (final x in (t['off'] as List?) ?? const []) '$x']);
+    }
+    watch.passes.addAll([for (final p in (t['passes'] as List?) ?? const []) ?HeardPass.read(p)]);
+    _set(t['sky']);
+  }
   double level = -120, floor = -120;
   int nearly = 0, frames = 0;
 
@@ -90,6 +105,7 @@ class _Tuned {
   Map<String, dynamic> get settings => {
         'hz': hz,
         'off': off.toList(),
+        'on': [for (final d in kRadioLanguages) if (!off.contains(d.id)) d.id],
         'sky': sky,
         if (watch.passes.isNotEmpty) 'passes': [for (final p in watch.passes) p.kept],
       };
@@ -388,9 +404,7 @@ class RadioService {
       for (final t in (j['tuned'] as List?) ?? [j])
         if (t is Map && t['hz'] is num)
           _Tuned((t['hz'] as num).toInt())
-            ..off.addAll([for (final x in (t['off'] as List?) ?? const []) '$x'])
-            ..watch.passes.addAll([for (final p in (t['passes'] as List?) ?? const []) ?HeardPass.read(p)])
-            .._set(t['sky']),
+            .._restore(t),
     ];
     if (tuned.isNotEmpty) {
       r.tuned
