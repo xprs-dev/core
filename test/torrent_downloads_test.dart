@@ -34,7 +34,7 @@ class _Seed {
   final RnsIdentity id;
   final Uint8List bytes, list;
   int given = 0;
-  bool up = true;
+  bool up = true, gives = true;
   int msEach = 1;
 }
 
@@ -50,7 +50,7 @@ class _Peer implements SwarmPeer {
   @override
   Future<Uint8List?> range(int o, int n) async {
     await Future<void>.delayed(Duration(milliseconds: s.msEach));
-    if (!s.up) {
+    if (!s.up || !s.gives) {
       dead = true;
       return null;
     }
@@ -972,6 +972,34 @@ void main() {
       heard!(KnockAnswer.gives);
       await until(() => d.state == TorrentState.done && e.state == TorrentState.done, 'both whole');
       expect(d.view()['wait'], isNull);
+      await t.stop();
+    });
+
+    test('a yes that comes while others are still tried is acted on at once', () async {
+      TorrentDownloads.lookAgain = const [Duration(seconds: 60)];
+      TorrentDownloads.lookWhileLoading = const Duration(minutes: 5);
+      says = KnockAnswer.asking;
+      // It says what it has and gives nothing before its owner said yes; the
+      // other one named does not answer for a long time.
+      seeds[0].up = true;
+      seeds[0].gives = false;
+      known = ['X3SEEDA', 'X3GONE'];
+      final gone = Completer<KnockAnswer>();
+      final t = (await open())
+        ..whenThere = ((_, _) async => true)
+        ..knock = (holder, {required self, required ref, namedBy = '', later}) {
+          if (holder == 'X3GONE') return gone.future;
+          knocks.add(holder);
+          heard = later;
+          return Future.value(says);
+        };
+      final d = film(t);
+      await until(() => d.waits?.why == TorrentWait.asking || knocks.isNotEmpty, 'asked');
+      await Future<void>.delayed(const Duration(milliseconds: 300)); // given up by now
+      seeds[0].gives = true;
+      heard!(KnockAnswer.gives);
+      await until(() => d.state == TorrentState.done, 'whole, with the other one still silent');
+      gone.complete(KnockAnswer.silent);
       await t.stop();
     });
 

@@ -232,7 +232,7 @@ class XprsTorrents {
       final looks = waits.isEmpty ? 'finding sources' : torrentWaitWords(waits.first.why, waits.first.who);
       final left = speed > 0 && from > 0 ? Duration(seconds: (all - have) ~/ speed) : null;
       _to.busy('${all == 0 ? 100 : have * 100 ~/ all}%  ${keeperSize(have)} of ${keeperSize(all)}'
-          '${from == 0 ? (have >= all ? '' : '  $looks') : '  ${keeperSize(speed)}/s  from $from${direct == 0 ? '' : ' ($direct direct)'}'}'
+          '${from == 0 || (speed == 0 && waits.isNotEmpty) ? (have >= all ? '' : '  $looks') : '  ${keeperSize(speed)}/s  from $from${direct == 0 ? '' : ' ($direct direct)'}'}'
           '${left == null ? '' : '  ${left.inHours > 0 ? '${left.inHours} h ' : ''}${left.inMinutes % 60} min ${left.inSeconds % 60} s left'}');
     }
 

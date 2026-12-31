@@ -142,6 +142,10 @@ class TorrentDownload {
     return null;
   }
 
+  /// Nothing comes, and it is not over: a holder may be connected and wait for
+  /// its owner.
+  bool get _waiting => !over && state != TorrentState.paused && state != TorrentState.checking && speed == 0;
+
   /// What another program of this person says of it ([told]).
   void waitsFor(String? why, String who) {
     _waits.clear();
@@ -236,7 +240,7 @@ class TorrentDownload {
           'from': sources.where((s) => s.connected).length,
         if (sources.any((s) => s.connected && s.direct))
           'direct': sources.where((s) => s.connected && s.direct).length,
-        if (state == TorrentState.finding)
+        if (_waiting)
           if (waits case final w?)
             ...{'wait': w.why.name, 'who': w.who, 'words': torrentWaitWords(w.why, w.who)},
       };
@@ -246,7 +250,7 @@ class TorrentDownload {
         ...toJson(),
         'speed': speed,
         if (error != null) 'error': error,
-        if (state == TorrentState.finding)
+        if (_waiting)
           if (waits case final w?)
             ...{'wait': w.why.name, 'who': w.who, 'words': torrentWaitWords(w.why, w.who)},
         'sources': [
@@ -275,6 +279,10 @@ class _Run {
 
   /// Holders being asked to come up now, each once at a time.
   final Set<String> knocking = {};
+
+  /// Puts a holder that was named before to work again, by callsign: it said yes
+  /// while this run was busy with others.
+  final Map<String, void Function()> back = {};
   final Set<int> pieces = {};
   Completer<void> wake = Completer<void>();
   void poke() {
@@ -525,7 +533,11 @@ class TorrentDownloads implements AsyncRangedFileSource {
               for (final x in _all) {
                 if (x.x6 != d.x6 || !_runs.containsKey(x.shaHex)) continue;
                 _saidOf(x, holder, a);
-                _runs[x.shaHex]?.poke();
+                final r = _runs[x.shaHex]!..poke();
+                if (a != KnockAnswer.gives) continue;
+                unawaited(whenThere(holder, upWithin).then((_) {
+                  if (!r.stopped) r.back[holder]?.call();
+                }, onError: (_) {}));
               }
             }).then(said, onError: (Object e) {
           LogService.instance.add('torrents: ${_tag(d)}: $holder not asked: $e');
@@ -1245,6 +1257,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
           to(SwarmSource(i, tier: tracker.tierOf(call)));
         }
 
+        run.back[call] = there;
         there();
         // It gives by itself, or it is asked to come up and give.
         if (await _wake(d, run, call, by, now: id == null)) {

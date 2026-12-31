@@ -700,7 +700,7 @@ class XprsHistoryServer {
     // A collection is asked by its archive (`file:`) or by its X6 (`only:`,
     // as a group's traffic is asked, plan-collections §2b.5).
     final askedX6 = (p['only'] ?? '').startsWith('X6');
-    final far = !selfIsAsking &&
+    late final far = !selfIsAsking &&
         !freely &&
         xprsBearerReach(bearer) != XprsReach.local &&
         xprsLocalLaneOfStation(from, nowMs: now) == null;

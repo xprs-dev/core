@@ -143,4 +143,35 @@ void main() {
     g.answer(g.asks.single.key, yes: true);
     expect(wants('X1MEMB'), isTrue, reason: 'a file of it');
   });
+
+  test('whoever is told yes and does not come lets it sleep again', () async {
+    powered = false;
+    XprsGiving.awakeAfter = const Duration(milliseconds: 60);
+    addTearDown(() => XprsGiving.awakeAfter = const Duration(minutes: 2));
+    g.nowMs = () => DateTime.now().millisecondsSinceEpoch;
+    wants('X3ASKR');
+    expect(awake, [true]);
+    // Bytes that leave push the end back, silence brings it.
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    g.left(sha(film));
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(awake, [true]);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(awake, [true, false]);
+    expect(g.isAwake, isFalse);
+  });
+
+  test('asking again and again without coming does not keep it awake', () {
+    powered = false;
+    for (var i = 0; i < XprsGiving.vainMost; i++) {
+      expect(wants('X3ASKR'), isTrue);
+    }
+    expect(wants('X3ASKR'), isFalse);
+    now += XprsGiving.vainRest.inMilliseconds + 1;
+    expect(wants('X3ASKR'), isTrue);
+    g.left(sha(film));
+    for (var i = 0; i < XprsGiving.vainMost; i++) {
+      expect(wants('X3ASKR'), isTrue, reason: 'bytes left: from the start');
+    }
+  });
 }

@@ -207,6 +207,12 @@ class XprsGiving {
     }
     final r = ruleOf(when);
     if (r == GiveRule.always || (r == GiveRule.ask && _granted(key))) {
+      if (when != null) {
+        // The last ones were told yes and nobody came for a byte.
+        if (tired) return false;
+        _vain++;
+        _vainMs = nowMs();
+      }
       if (when != null) _used(r == GiveRule.always ? _always : _yes!, key);
       coming(now: true);
       return true;
@@ -301,8 +307,18 @@ class XprsGiving {
     return null;
   }
 
+  /// How many were told yes in a row without a byte leaving. Each of them keeps
+  /// the device awake for a while, so asking and not coming would keep it awake
+  /// for ever: after [vainMost] it rests for [vainRest].
+  static const int vainMost = 6;
+  static const Duration vainRest = Duration(minutes: 30);
+  int _vain = 0, _vainMs = 0;
+  bool get tired =>
+      _vain >= vainMost && nowMs() - _vainMs < vainRest.inMilliseconds;
+
   /// Bytes of [shaHex] left.
   void left(String shaHex) {
+    _vain = 0;
     if (whenOf(net(), powered()) == null) return;
     if (_loose.containsKey(shaHex.toLowerCase())) return;
     coming();

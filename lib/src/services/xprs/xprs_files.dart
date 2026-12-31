@@ -345,6 +345,10 @@ class XprsFileServer {
         air(408);
         return 408;
       }
+      if (gives == false && XprsGiving.instance.tired) {
+        air(429);
+        return 429;
+      }
       if (gives == null) {
         air(429, m: XprsKnock.askingWords);
         return 429;

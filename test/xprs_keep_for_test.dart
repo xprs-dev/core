@@ -115,6 +115,11 @@ void main() {
     known = XprsCrypto.publicKeyXOnly(d);
     await Future<void>.delayed(const Duration(milliseconds: 1100));
     await hear();
+    // Checked and signed on the crypto worker: longer than a moment on a busy
+    // machine.
+    for (var i = 0; i < 100 && aired.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
     expect(XprsPacket.parse(aired.single)!['code'], '202');
     expect(kept, {key: ana.callsign});
   });
