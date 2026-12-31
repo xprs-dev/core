@@ -37,13 +37,12 @@ class RadioDevice {
 
 /// A frequency to listen on, and the carriers listened for there.
 class RadioTuning {
-  const RadioTuning(this.hz, this.carriers, {this.drift = const []});
+  const RadioTuning(this.hz, this.carriers, {this.ears = const [0]});
   final int hz;
   final List<String> carriers;
 
-  /// How far off a sender that flies past is heard, and when: moments in
-  /// milliseconds since 1970, in order, and hertz.
-  final List<(int, int)> drift;
+  /// How far off, in hertz, it is listened for as well.
+  final List<int> ears;
 }
 
 enum RadioEventKind { frame, level, error, ended }
