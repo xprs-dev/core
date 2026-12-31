@@ -151,6 +151,11 @@ class XprsTcp {
         XprsHistoryServer.instance.markAnswered(xprsIdentifier(p));
       }
 
+      // An ask for the archive the same, before the funnel sees it.
+      final inline = _saidToUs(p, selfBase) &&
+          XprsHistoryServer.instance.answersInline(p);
+      if (inline) XprsHistoryServer.instance.markAnswered(xprsIdentifier(p));
+
       // For a station on another socket, or the answer of one: it goes on.
       XprsKnock.instance.arrived(p, label);
 
@@ -275,25 +280,19 @@ class XprsTcp {
       }
 
       // The whole reason this port serves text: catching up from the spool.
-      // Served here, inline, and marked answered so the paced replay the
-      // funnel would also start (the same ask reaches the history server
-      // through the internet lane) does not send the page a second time.
-      // Only what this socket will answer: an ask to the person or to the
-      // device's X3, the archiver; serveInline answers both.
-      if ((p['cmd'] ?? '') == 'history' && (to == selfBase || toDevice)) {
-        XprsHistoryServer.instance.markAnswered(xprsIdentifier(p));
-      }
-      final page =
-          XprsHistoryServer.instance.serveInline(p,
-              selfBase: selfBase, bearer: local ? 'lan' : 'tcp');
-      if (page.isNotEmpty) {
-        served++;
-        for (final w in page) {
-          reply(w);
-        }
-        LogService.instance.add(
-            'XPRS/tcp: served ${page.length - 2 < 0 ? 0 : page.length - 2} '
-            'packet(s) to $label');
+      // An ask to the person or to the device's X3, the archiver, is answered
+      // here, on this socket alone (marked above); the funnel answers the rest.
+      if (inline) {
+        unawaited(XprsHistoryServer.instance
+            .serveInlineLater(p, selfBase: selfBase, bearer: local ? 'lan' : 'tcp')
+            .then((page) {
+          if (page.isEmpty) return;
+          served++;
+          page.forEach(reply);
+          LogService.instance.add(
+              'XPRS/tcp: served ${page.length - 2 < 0 ? 0 : page.length - 2} '
+              'packet(s) to $label');
+        }));
       }
     }
 

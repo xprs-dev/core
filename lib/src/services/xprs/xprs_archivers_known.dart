@@ -291,29 +291,59 @@ void xprsForgetKnownArchivers() {
   _metered.clear();
 }
 
-List<XprsKnownArchiver> _readKnown(XprsArchive archive, int now, int limit) {
+/// [xprsKnownArchivers] read on the archive's own thread, for whoever can wait:
+/// beside a busy disk that read held the main isolate of n5 for a second
+/// (app performance.md 8.66). The answer is kept for the other one too.
+Future<List<XprsKnownArchiver>> xprsKnownArchiversLater({int? nowMs, int limit = 500}) async {
+  final archive = XprsArchive.instance;
+  if (!archive.ready) return const [];
+  final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+  final news = xprsArchiverNews.value, opened = archive.opened;
+  final byCall = _byArchiver(await archive.queryLater(types: const ['service'], limit: limit));
   final out = <XprsKnownArchiver>[];
-  final seen = <String>{};
-  // Newest first, grouped by archiver: the newest says what every
-  // announcement carries, the older ones the facts that take turns.
-  final byCall = <String, List<XprsPacket>>{};
-  for (final r in archive.query(types: const ['service'], limit: limit)) {
-    final s = XprsPacket.parse(r['wire'] as String? ?? '');
-    if (s == null) continue;
-    final f = (s['f'] ?? '').trim().toUpperCase();
-    if (f.isEmpty) continue;
-    (byCall[f] ??= []).add(s);
-  }
   for (final MapEntry(key: f, value: rows) in byCall.entries) {
-    if (!seen.add(f)) continue;
-    final s = xprsMergeServices(rows);
-    final o = archive.query(from: f, types: const ['observation'], limit: 1);
-    final op = o.isEmpty ? null : XprsPacket.parse(o.first['wire'] as String);
-    final i = archive.query(from: f, types: const ['identity'], limit: 1);
-    final ip = i.isEmpty ? null : XprsPacket.parse(i.first['wire'] as String);
-    final k = XprsKnownArchiver.from(s, op, nowMs: now, identity: ip);
-    if (k != null) out.add(k);
+    final o = await archive.queryLater(from: f, types: const ['observation'], limit: 1);
+    final i = await archive.queryLater(from: f, types: const ['identity'], limit: 1);
+    if (_knownOf(rows, o, i, now) case final k?) out.add(k);
   }
+  if (opened != archive.opened) return const []; // another file meanwhile
+  final list = List<XprsKnownArchiver>.unmodifiable(out..sort(xprsCompareArchivers));
+  _known[limit] = (list: list, atMs: now, news: news, opened: opened);
+  return list;
+}
+
+/// The announcements by archiver, newest first: the newest says what every
+/// announcement carries, the older ones the facts that take turns.
+Map<String, List<XprsPacket>> _byArchiver(List<Map<String, dynamic>> rows) {
+  final byCall = <String, List<XprsPacket>>{};
+  for (final r in rows) {
+    final s = XprsPacket.parse(r['wire'] as String? ?? '');
+    final f = (s?['f'] ?? '').trim().toUpperCase();
+    if (s != null && f.isNotEmpty) (byCall[f] ??= []).add(s);
+  }
+  return byCall;
+}
+
+XprsKnownArchiver? _knownOf(List<XprsPacket> services, List<Map<String, dynamic>> observation,
+    List<Map<String, dynamic>> identity, int now) {
+  XprsPacket? first(List<Map<String, dynamic>> r) =>
+      r.isEmpty ? null : XprsPacket.parse(r.first['wire'] as String);
+  return XprsKnownArchiver.from(xprsMergeServices(services), first(observation),
+      nowMs: now, identity: first(identity));
+}
+
+List<XprsKnownArchiver> _readKnown(XprsArchive archive, int now, int limit) {
+  final byCall = _byArchiver(archive.query(types: const ['service'], limit: limit));
+  final out = [
+    for (final MapEntry(key: f, value: rows) in byCall.entries)
+      if (_knownOf(
+              rows,
+              archive.query(from: f, types: const ['observation'], limit: 1),
+              archive.query(from: f, types: const ['identity'], limit: 1),
+              now)
+          case final k?)
+        k
+  ];
   out.sort(xprsCompareArchivers);
   return out;
 }

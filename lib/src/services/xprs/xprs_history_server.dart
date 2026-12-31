@@ -881,15 +881,7 @@ class XprsHistoryServer {
       notFound++;
       // A miss is not a dead end (12.9): when the ask named a callsign and
       // gossip knows who HAS heard it, the 404 carries `m:try` naming them.
-      final asked = _base(p['only'] ?? '');
-      final tries = asked.isEmpty
-          ? const <String>[]
-          : servingRoom
-              ? [
-                  for (final c in roomPeers?.call(asked) ?? const <String>[])
-                    if (c != from && c != selfBase) c,
-                ].take(3).toList()
-              : tryFor(asked, selfBase: selfBase, asker: from);
+      final tries = _triesFor(p, from: from, selfBase: selfBase, servingRoom: servingRoom);
       _airControl(selfBase, from, cmdId, 404,
           m: tries.isEmpty ? null : 'try ${tries.join(',')}');
       return;
@@ -941,17 +933,113 @@ class XprsHistoryServer {
     }
     final more = paged.until != null;
     final page = _withArchiverObservations(archive, rows, bearer: bearer);
-    // The keys ride the same page (12.9.4): an observation about the asked
-    // callsign is signed by its OBSERVER, and an asker who has never met
-    // that observer cannot verify it — so a page of sightings without the
-    // observers' identities is a page of claims the asker must discard.
-    // Prepend the newest stored `t:identity` of every observation signer on
-    // the page, once each, before the observations they vouch for.
-    // A group's page the same (2026-12-10): whether a post stands is decided
-    // against the roster, and a member's acts and posts verify only against
-    // that member's key. Served without the authors' identities, a station
-    // that never met them read every post of a closed group as a stranger's
-    // and showed none.
+    _keysFirst(page, rows, from: from, onlyBase: onlyBase);
+    final until = paged.until;
+    void control(int code) {
+      if (code == 206 && until != null) _left206(from, p, until, now);
+      if (!directedOnly) {
+        return _airControl(selfBase, from, cmdId, code,
+            until: code == 206 ? until : null);
+      }
+      final r = _unsigned(selfBase, from, cmdId, code,
+          until: code == 206 ? until : null);
+      void send(XprsPacket p) => unawaited(_sendDirected(from, p.encode()));
+      _signsAway
+          ? unawaited(_signAway(selfBase, r).then(send))
+          : send(_signHere(selfBase, r));
+    }
+
+    var i = 0;
+    final replay = _Replay(from, question);
+    if (directedOnly) {
+      _directed.add(replay);
+      directedServed++;
+    } else {
+      _radio = replay;
+    }
+    // The directed lane is a datagram nobody retries (RnsService keeps its
+    // retry ladder for people's messages), so a send that fails is a page
+    // that never arrives while the log said it was served. Seen on X3PTZM:
+    // its route to a fresh station went the wrong way for forty seconds,
+    // the six packets of a directory answer were all lost, and the asker,
+    // told nothing, waited half an hour to ask again. A failed send stops
+    // the replay and says so; the asker asks again (XprsCatchup).
+    void lost(String what) {
+      _stop(replay);
+      directedLost++;
+      LogService.instance.add('XPRS: history for $from — directed $what '
+          'not delivered, replay stopped');
+    }
+
+    void start() {
+      replay.timer = Timer.periodic(
+          directedOnly ? directedInterPacket : interPacket, (t) {
+        if (i < page.length) {
+          // The stored wire, byte for byte — the author's packet, the
+          // author's signature (11.2.1, 12.2).
+          bytesServed += page[i].length;
+          if (directedOnly) {
+            final n = i;
+            unawaited(_sendDirected(from, page[n]).then((ok) {
+              if (!ok && !replay.stopped) lost('packet ${n + 1}');
+            }));
+          } else {
+            unawaited(_air('xprs-hist:$i', page[i], const Duration(seconds: 10),
+                to: from));
+          }
+          i++;
+          return;
+        }
+        _stop(replay);
+        if (more) {
+          pages206++;
+        } else {
+          pages200++;
+        }
+        control(more ? 206 : 200);
+      });
+    }
+
+    if (!directedOnly) {
+      control(202);
+      start();
+    } else {
+      final r = _unsigned(selfBase, from, cmdId, 202);
+      unawaited(() async {
+        final signed = _signsAway ? await _signAway(selfBase, r) : _signHere(selfBase, r);
+        final ok = await _sendDirected(from, signed.encode());
+        if (replay.stopped) return;
+        if (!ok) return lost('202');
+        start();
+      }());
+    }
+    LogService.instance.add('XPRS: history for $from — ${page.length} '
+        'packet${page.length == 1 ? "" : "s"}${more ? ", more held" : ""}'
+        '${directedOnly ? " (directed, beside the radio replay)" : ""}');
+  }
+
+  /// The answers this station left at 206, by asker and question: where
+  /// the page stopped, and when. A continuation names the same question with
+  /// `until:` at that point (the asker adds the boundary second back, 11.2.1).
+  final Map<String, ({int untilMs, int atMs})> _open206 = {};
+
+  static String _chainKey(String from, XprsPacket p) =>
+      '$from|${p['since'] ?? ''}|${p['kind'] ?? ''}|${p['only'] ?? ''}|${p['file'] ?? ''}';
+
+  /// The keys ride the same page (12.9.4): an observation about the asked
+  /// callsign is signed by its OBSERVER, and an asker who has never met
+  /// that observer cannot verify it — so a page of sightings without the
+  /// observers' identities is a page of claims the asker must discard.
+  /// Prepend the newest stored `t:identity` of every observation signer on
+  /// the page, once each, before the observations they vouch for.
+  /// A group's page the same (2026-12-10): whether a post stands is decided
+  /// against the roster, and a member's acts and posts verify only against
+  /// that member's key. Served without the authors' identities, a station
+  /// that never met them read every post of a closed group as a stranger's
+  /// and showed none.
+  void _keysFirst(List<String> page, Iterable<Map<String, dynamic>> rows,
+      {required String from, required String onlyBase}) {
+    final archive = XprsArchive.instance;
     final groupPage = onlyBase.startsWith('X5') || xprsIsOpenGroupName(onlyBase);
     {
       final signers = <String>{};
@@ -1021,93 +1109,7 @@ class XprsHistoryServer {
       }
       page.insertAll(0, ids);
     }
-    final until = paged.until;
-    void control(int code) {
-      if (code == 206 && until != null) _left206(from, p, until, now);
-      if (!directedOnly) {
-        return _airControl(selfBase, from, cmdId, code,
-            until: code == 206 ? until : null);
-      }
-      final r = _result(selfBase, from, cmdId, code,
-          until: code == 206 ? until : null);
-      if (r != null) unawaited(_sendDirected(from, r.encode()));
-    }
-
-    var i = 0;
-    final replay = _Replay(from, question);
-    if (directedOnly) {
-      _directed.add(replay);
-      directedServed++;
-    } else {
-      _radio = replay;
-    }
-    // The directed lane is a datagram nobody retries (RnsService keeps its
-    // retry ladder for people's messages), so a send that fails is a page
-    // that never arrives while the log said it was served. Seen on X3PTZM:
-    // its route to a fresh station went the wrong way for forty seconds,
-    // the six packets of a directory answer were all lost, and the asker,
-    // told nothing, waited half an hour to ask again. A failed send stops
-    // the replay and says so; the asker asks again (XprsCatchup).
-    void lost(String what) {
-      _stop(replay);
-      directedLost++;
-      LogService.instance.add('XPRS: history for $from — directed $what '
-          'not delivered, replay stopped');
-    }
-
-    void start() {
-      replay.timer = Timer.periodic(
-          directedOnly ? directedInterPacket : interPacket, (t) {
-        if (i < page.length) {
-          // The stored wire, byte for byte — the author's packet, the
-          // author's signature (11.2.1, 12.2).
-          bytesServed += page[i].length;
-          if (directedOnly) {
-            final n = i;
-            unawaited(_sendDirected(from, page[n]).then((ok) {
-              if (!ok && !replay.stopped) lost('packet ${n + 1}');
-            }));
-          } else {
-            unawaited(_air('xprs-hist:$i', page[i], const Duration(seconds: 10),
-                to: from));
-          }
-          i++;
-          return;
-        }
-        _stop(replay);
-        if (more) {
-          pages206++;
-        } else {
-          pages200++;
-        }
-        control(more ? 206 : 200);
-      });
-    }
-
-    if (!directedOnly) {
-      control(202);
-      start();
-    } else {
-      final r = _result(selfBase, from, cmdId, 202);
-      unawaited(() async {
-        final ok = r != null && await _sendDirected(from, r.encode());
-        if (replay.stopped) return;
-        if (!ok) return lost('202');
-        start();
-      }());
-    }
-    LogService.instance.add('XPRS: history for $from — ${page.length} '
-        'packet${page.length == 1 ? "" : "s"}${more ? ", more held" : ""}'
-        '${directedOnly ? " (directed, beside the radio replay)" : ""}');
   }
-
-  /// The answers this station left at 206, by asker and question: where
-  /// the page stopped, and when. A continuation names the same question with
-  /// `until:` at that point (the asker adds the boundary second back, 11.2.1).
-  final Map<String, ({int untilMs, int atMs})> _open206 = {};
-
-  static String _chainKey(String from, XprsPacket p) =>
-      '$from|${p['since'] ?? ''}|${p['kind'] ?? ''}|${p['only'] ?? ''}|${p['file'] ?? ''}';
 
   void _left206(String from, XprsPacket p, String until, int now) {
     final u = xprsParseTs(until);
@@ -1811,28 +1813,40 @@ class XprsHistoryServer {
 
   void _airControl(String self, String to, String cmdId, int code,
       {String? m, int? size, String? until}) {
-    final p = _result(self, to, cmdId, code, m: m, size: size, until: until);
-    if (p == null) return;
     // A slot per answer: keyed by the code alone, two askers answered the
     // same code within the slot's life shared one advert and the second
     // displaced the first.
-    unawaited(_air('xprs-hist:c$code:$cmdId', p.encode(),
-        const Duration(seconds: 30), to: to));
+    void air(XprsPacket p) => unawaited(_air('xprs-hist:c$code:$cmdId',
+        p.encode(), const Duration(seconds: 30), to: to));
+    final p = _unsigned(self, to, cmdId, code, m: m, size: size, until: until);
+    _signsAway ? unawaited(_signAway(self, p).then(air)) : air(_signHere(self, p));
   }
 
-  XprsPacket? _result(String self, String to, String cmdId, int code,
+  /// Answers are signed on the crypto thread (a signature is 10 ms here and
+  /// tens on a phone, and half of what answering others cost the main isolate
+  /// of n5 was that, 2026-12-31): where the host runs threads at all.
+  static bool get _signsAway => XprsArchive.instance.writesOffThread;
+
+  XprsPacket _signHere(String self, XprsPacket p) {
+    final d = _keyFor(self);
+    return d == null ? p : xprsSign(p, d);
+  }
+
+  Future<XprsPacket> _signAway(String self, XprsPacket p) async {
+    final d = _keyFor(self);
+    return d == null ? p : await xprsSignAway(p, d);
+  }
+
+  XprsPacket _unsigned(String self, String to, String cmdId, int code,
       {String? m, int? size, String? until}) {
     final now = DateTime.now().toUtc();
     String two(int n) => n.toString().padLeft(2, '0');
     final ts = '${now.year}-${two(now.month)}-${two(now.day)}_'
         '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
-    var p = XprsPacket.of({
+    return XprsPacket.of({
       't': 'result', 'f': self, 'd': to, 'ts': ts, 'r': cmdId,
       'code': '$code', 'size': size?.toString(), 'until': until, 'm': m,
     });
-    final d = _keyFor(self);
-    if (d != null) p = xprsSign(p, d);
-    return p;
   }
 
   /// The key a packet `f:` [self] is signed with: the device's own for its
@@ -1879,14 +1893,52 @@ class XprsHistoryServer {
   /// door as on the paced one, which had the rule alone.
   List<String> serveInline(XprsPacket cmd,
       {required String selfBase, String bearer = 'lan'}) {
-    if (cmd.type != 'command' || (cmd['cmd'] ?? '') != 'history') return [];
+    final a = _inline(cmd, selfBase: selfBase, bearer: bearer);
+    return a == null
+        ? []
+        : [
+            _signHere(a.self, a.head).encode(),
+            ...a.records,
+            if (a.tail case final t?) _signHere(a.self, t).encode(),
+          ];
+  }
+
+  /// [serveInline], its result codes signed on the crypto thread where there
+  /// is one (XprsTcp).
+  Future<List<String>> serveInlineLater(XprsPacket cmd,
+      {required String selfBase, String bearer = 'lan'}) async {
+    if (!_signsAway) return serveInline(cmd, selfBase: selfBase, bearer: bearer);
+    final a = _inline(cmd, selfBase: selfBase, bearer: bearer);
+    if (a == null) return const [];
+    final signed = await Future.wait([
+      _signAway(a.self, a.head),
+      if (a.tail case final t?) _signAway(a.self, t),
+    ]);
+    return [signed.first.encode(), ...a.records, if (a.tail != null) signed.last.encode()];
+  }
+
+  /// Is [p] a question [serveInline] answers itself? Then the socket marks it
+  /// answered BEFORE the funnel sees it, or the paced replay answers it too:
+  /// marked afterwards, every ask on a socket was worked out, signed and sent
+  /// twice (n5, 2026-12-31). A question about a torrent is the funnel's.
+  bool answersInline(XprsPacket p) =>
+      p.type == 'command' &&
+      (p['cmd'] ?? '') == 'history' &&
+      XprsArchive.instance.ready &&
+      !(collectionHistory != null &&
+          (p.has('file') || (p['only'] ?? '').startsWith('X6')));
+
+  ({String self, XprsPacket head, List<String> records, XprsPacket? tail})? _inline(
+      XprsPacket cmd,
+      {required String selfBase, required String bearer}) {
+    if (cmd.type != 'command' || (cmd['cmd'] ?? '') != 'history') return null;
     // A question about a torrent is answered from the torrent
     // ([_answerCollection], which the same line reached first), not from the
     // spool: the spool's empty 404 went out beside the real answer and the
     // asker took it as final (2026-12-27).
     if (collectionHistory != null &&
         (cmd.has('file') || (cmd['only'] ?? '').startsWith('X6'))) {
-      return [];
+      return null;
     }
     // Where an answer's time goes, said when it is felt (the stall watch
     // named this handler holding the Pi's server for seconds, 2026-11-23).
@@ -1911,7 +1963,8 @@ class XprsHistoryServer {
     }
   }
 
-  List<String> _serveInline(XprsPacket cmd,
+  ({String self, XprsPacket head, List<String> records, XprsPacket? tail})? _serveInline(
+      XprsPacket cmd,
       {required String selfBase,
       required void Function(String) lap,
       String bearer = 'lan'}) {
@@ -1921,30 +1974,36 @@ class XprsHistoryServer {
     final asked = _base(cmd['d'] ?? '');
     if (asked != selfBase) {
       final dev = DeviceIdentity.instance;
-      if (!dev.ready || !dev.isDevice(asked)) return [];
+      if (!dev.ready || !dev.isDevice(asked)) return null;
       selfBase = dev.callsign;
     }
     final archive = XprsArchive.instance;
-    if (!archive.ready) return [];
+    if (!archive.ready) return null;
     final from = _base(cmd['f'] ?? '');
-    if (from.isEmpty) return [];
+    if (from.isEmpty) return null;
     lap('start');
     if (cmd.has('sig')) {
       final state = xprsVerify(cmd, archive.keyResolver?.call(from));
-      if (state == XprsSigState.forged) return [];
+      if (state == XprsSigState.forged) return null;
     }
     lap('verify');
     final now = DateTime.now().millisecondsSinceEpoch;
     archive.flushBeforeRead(nowMs: now);
     lap('flush');
     final cmdId = xprsIdentifier(cmd);
+    ({String self, XprsPacket head, List<String> records, XprsPacket? tail}) only(
+            int code, {String? m}) =>
+        (
+          self: selfBase,
+          head: _unsigned(selfBase, from, cmdId, code, m: m),
+          records: const [],
+          tail: null
+        );
     // A hosted room on this lane as on the air (10.10.1): shared peers only.
     final onlyBase = _base(cmd['only'] ?? '');
     final roomVerdict = onlyBase.startsWith('X5') ? hostedRoom?.call(onlyBase, from) : null;
     if (roomVerdict == false) {
-      return [
-        if (_result(selfBase, from, cmdId, 404) case final p?) p.encode()
-      ];
+      return only(404);
     }
     final servingRoom = roomVerdict == true;
     final paged = _page(cmd,
@@ -1960,25 +2019,39 @@ class XprsHistoryServer {
     lap('query');
     answered++;
     if (rows.isEmpty && paged.until == null) {
-      final out = [
-        if (_result(selfBase, from, cmdId, 404) case final p?) p.encode()
-      ];
-      lap('answer');
-      return out;
+      // As on the paced door: held but not to be told on this lane (403), and
+      // who else to ask (12.9).
+      if (paged.withheld > 0) return only(403, m: 'scope');
+      final tries = _triesFor(cmd, from: from, selfBase: selfBase, servingRoom: servingRoom);
+      return only(404, m: tries.isEmpty ? null : 'try ${tries.join(',')}');
     }
+    if (!_isOwn(from, selfBase)) _recordAsk(from, now, bearer: bearer);
     if (paged.until != null) _left206(from, cmd, paged.until!, now);
     final records = _withArchiverObservations(archive, rows, bearer: bearer);
+    _keysFirst(records, rows, from: from, onlyBase: onlyBase);
     for (final w in records) {
       bytesServed += w.length;
     }
+    lap('keys');
+    return (
+      self: selfBase,
+      head: _unsigned(selfBase, from, cmdId, 202),
+      records: records,
+      tail: _unsigned(selfBase, from, cmdId, paged.until != null ? 206 : 200,
+          until: paged.until),
+    );
+  }
+
+  /// Who a 404 to [from] names (12.9), on either door.
+  List<String> _triesFor(XprsPacket p,
+      {required String from, required String selfBase, required bool servingRoom}) {
+    final asked = _base(p['only'] ?? '');
+    if (asked.isEmpty) return const [];
+    if (!servingRoom) return tryFor(asked, selfBase: selfBase, asker: from);
     return [
-      if (_result(selfBase, from, cmdId, 202) case final p?) p.encode(),
-      ...records,
-      if (_result(selfBase, from, cmdId, paged.until != null ? 206 : 200,
-              until: paged.until)
-          case final p?)
-        p.encode(),
-    ];
+      for (final c in roomPeers?.call(asked) ?? const <String>[])
+        if (c != from && c != selfBase) c,
+    ].take(3).toList();
   }
 
   /// The page's wires, each `t:service` followed by the newest observation

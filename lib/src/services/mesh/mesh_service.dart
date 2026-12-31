@@ -3695,11 +3695,25 @@ class MeshService {
       _knownMs = 0;
     }
     if (now - _knownMs >= 10 * 60000) {
-      _knownMs = now;
-      _known = {for (final k in xprsKnownArchivers(nowMs: now)) k.callsign: k};
+      // With a list in hand the new one is read on the archive's thread and
+      // taken when it is there; the first is needed now.
+      if (_known.isNotEmpty && XprsArchive.instance.writesOffThread) {
+        if (!_knownReading) {
+          _knownMs = now;
+          _knownReading = true;
+          unawaited(xprsKnownArchiversLater(nowMs: now).then((l) {
+            if (l.isNotEmpty) _known = {for (final k in l) k.callsign: k};
+          }).whenComplete(() => _knownReading = false));
+        }
+      } else {
+        _knownMs = now;
+        _known = {for (final k in xprsKnownArchivers(nowMs: now)) k.callsign: k};
+      }
     }
     return _known;
   }
+
+  bool _knownReading = false;
 
   /// Every archiver heard, as offers carrying what the cache of
   /// announcements knows of each (13.0.5): heard on a bearer, or announced
