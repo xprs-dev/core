@@ -21,6 +21,7 @@ import 'package:xprs_core/src/services/radio/fm_receiver.dart';
 import 'package:xprs_core/src/services/radio/packet_modem.dart';
 import 'package:xprs_core/src/services/radio/pocsag.dart';
 import 'package:xprs_core/src/services/radio/radio_capture_io.dart';
+import 'package:xprs_core/src/services/radio/radio_plan.dart';
 import 'package:xprs_core/src/services/radio/radio_types.dart';
 import 'package:xprs_core/src/services/radio/simulated_air_io.dart';
 
@@ -33,14 +34,25 @@ Future<void> _listen(List<int> hz, int seconds) async {
   final done = Completer<void>();
   final levels = <int, int>{}, floor = <int, double>{};
   final since = Stopwatch()..start();
-  final c = RadioCapture.start(radio, [for (final h in hz) RadioTuning(h, h > 400000000 && h < 470000000 ? const ['ax25', 'pocsag'] : const ['ax25'], ears: const [0])], int.parse(Platform.environment['GAIN'] ?? '60'), onEvent: (_, e) {
+  final said = <int, RadioActivity>{};
+  RadioPlan? plan;
+  var at = 0;
+
+  final c = RadioCapture.start(radio, [for (final h in hz) RadioTuning(h, h > 400000000 && h < 470000000 ? const ['ax25', 'pocsag'] : const ['ax25'], ears: const [0])], int.parse(Platform.environment['GAIN'] ?? '60'), onEvent: (c, e) {
+    final now = DateTime.now().millisecondsSinceEpoch;
     switch (e.kind) {
+      case RadioEventKind.groups:
+        plan = RadioPlan(e.together, (hz) => said.putIfAbsent(hz, RadioActivity.new));
+        stdout.writeln('${DateTime.now()} heard together: ${e.together}');
       case RadioEventKind.level:
+        if (plan?.tick(now, e.hz) case final to?) c.go(to);
+        if (e.hz != at) stdout.writeln('${DateTime.now()} now on ${at = e.hz}');
         levels[e.hz] = (levels[e.hz] ?? 0) + 1;
         final up = e.level - e.floor;
         if (up > 6) stdout.writeln('${DateTime.now()} ${e.hz} something at ${e.level.toStringAsFixed(1)} dB, ${up.toStringAsFixed(1)} above the noise, nearly read ${e.nearly}');
         floor[e.hz] = e.floor;
       case RadioEventKind.frame:
+        plan?.heard(now, e.hz);
         stdout.writeln('${DateTime.now()} ${e.hz} ${e.offset.round()} Hz off, ${e.level.toStringAsFixed(1)} dB: ${e.carrier == 'pocsag' ? utf8.decode(e.bytes!) : Ax25Frame.parse(e.bytes!)}');
       case RadioEventKind.error:
         stdout.writeln('after ${since.elapsed.inSeconds} s: ${e.why}');

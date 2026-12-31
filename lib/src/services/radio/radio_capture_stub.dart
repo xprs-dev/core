@@ -14,6 +14,6 @@ class RadioCapture {
           {required void Function(RadioCapture from, RadioEvent e) onEvent}) =>
       throw UnsupportedError('no radio here');
   void send(Uint8List frame, String carrier, int hz) {}
-  void stay(int hz, int untilMs) {}
+  void go(int hz) {}
   void stop() {}
 }

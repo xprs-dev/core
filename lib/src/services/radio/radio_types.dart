@@ -45,19 +45,23 @@ class RadioTuning {
   final List<int> ears;
 }
 
-enum RadioEventKind { frame, level, error, ended }
+enum RadioEventKind { groups, frame, level, error, ended }
 
 class RadioEvent {
+  /// Which frequencies the radio hears at once: said once, as it starts.
+  const RadioEvent.groups(this.together)
+      : kind = RadioEventKind.groups, hz = 0, bytes = null, carrier = '', level = 0, offset = 0, floor = 0, nearly = 0, why = '';
   const RadioEvent.frame(this.hz, this.carrier, Uint8List this.bytes, this.level, this.offset)
-      : kind = RadioEventKind.frame, floor = 0, nearly = 0, why = '';
+      : kind = RadioEventKind.frame, together = const [], floor = 0, nearly = 0, why = '';
   const RadioEvent.level(this.hz, this.level, this.floor, this.nearly)
-      : kind = RadioEventKind.level, bytes = null, carrier = '', offset = 0, why = '';
+      : kind = RadioEventKind.level, together = const [], bytes = null, carrier = '', offset = 0, why = '';
   const RadioEvent.error(this.why)
-      : kind = RadioEventKind.error, hz = 0, bytes = null, carrier = '', level = 0, offset = 0, floor = 0, nearly = 0;
+      : kind = RadioEventKind.error, together = const [], hz = 0, bytes = null, carrier = '', level = 0, offset = 0, floor = 0, nearly = 0;
   const RadioEvent.ended()
-      : kind = RadioEventKind.ended, hz = 0, bytes = null, carrier = '', level = 0, offset = 0, floor = 0, nearly = 0, why = '';
+      : kind = RadioEventKind.ended, together = const [], hz = 0, bytes = null, carrier = '', level = 0, offset = 0, floor = 0, nearly = 0, why = '';
 
   final RadioEventKind kind;
+  final List<List<int>> together;
 
   /// The frequency it is about.
   final int hz;

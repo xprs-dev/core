@@ -183,6 +183,8 @@ class RadioCapture {
           onEvent(c, RadioEvent.frame(l[5] as int, l[4] as String, l[1] as Uint8List, l[2] as double, l[3] as double));
         case 'level':
           onEvent(c, RadioEvent.level(l[4] as int, l[1] as double, l[2] as double, l[3] as int));
+        case 'groups':
+          onEvent(c, RadioEvent.groups([for (final g in l[1] as List) (g as List).cast<int>()]));
         case 'error':
           onEvent(c, RadioEvent.error(l[1] as String));
       }
@@ -200,8 +202,9 @@ class RadioCapture {
   /// Put [frame] on the air. Taken by a simulated radio alone.
   void send(Uint8List frame, String carrier, int hz) => _ctl?.send([frame, carrier, hz]);
 
-  /// Stay on [hz] until [untilMs], where it takes turns.
-  void stay(int hz, int untilMs) => _ctl?.send((hz, untilMs));
+  /// Go to [hz], when what is being said has ended. For frequencies that cannot be
+  /// heard at once.
+  void go(int hz) => _ctl?.send(hz);
 
   void stop() {
     _stopped = true;
@@ -275,19 +278,28 @@ class _Listening {
           if (t.hz.contains(c.hz)) _Channel(c, rate, signed, t.centre, out),
       ]);
     }
+    out.send(['groups', [for (final t in turns) t.hz]]);
   }
 
-  /// How long a turn is, and how long at most while somebody speaks.
-  static const int turnMs = 5000, holdMs = 15000;
+  /// How long at most it waits for the end of what is being said.
+  static const int holdMs = 15000;
 
   final List<RadioTurn> turns;
   final List<List<_Channel>> channels = [];
   final Stopwatch _said = Stopwatch()..start(), _turn = Stopwatch()..start();
+  final Stopwatch _calm = Stopwatch()..start(), _asked = Stopwatch();
   int _at = 0;
 
-  /// A frequency to stay on, and until when: something is passing there, or is
-  /// expected.
-  int stay = 0, stayMs = 0;
+  /// A frequency to go to (radio_plan.dart decides), 0 for none.
+  int _want = 0;
+  void go(int hz) {
+    if (_want == hz) return;
+    _want = hz;
+    _asked
+      ..reset()
+      ..start();
+  }
+
   int get centre => turns[_at].centre;
 
   /// Takes [b]; true when the radio has to be tuned to [centre], which is new.
@@ -298,25 +310,23 @@ class _Listening {
     for (final c in now) {
       c.take(b);
     }
+    if (now.any((c) => c.busy)) _calm.reset();
     if (_said.elapsedMilliseconds >= 2000) {
       _said.reset();
       for (final c in now) {
         c.say();
       }
     }
-    if (turns.length < 2 || _turn.elapsedMilliseconds < turnMs) return false;
-    if (stay != 0 && DateTime.now().millisecondsSinceEpoch < stayMs) {
-      final there = turns.indexWhere((t) => t.hz.contains(stay));
-      if (there >= 0) {
-        if (there == _at) return false;
-        _at = there;
-        _turn.reset();
-        return true;
-      }
-    }
-    if (_turn.elapsedMilliseconds < holdMs && now.any((c) => c.busy)) return false;
-    _at = (_at + 1) % turns.length;
+    if (_want == 0) return false;
+    // To its end, and a little longer: a decoder reads the last words from what
+    // comes after them.
+    if (_calm.elapsedMilliseconds < 300 && _asked.elapsedMilliseconds < holdMs) return false;
+    final there = turns.indexWhere((t) => t.hz.contains(_want));
+    _want = 0;
+    if (there < 0 || there == _at) return false;
+    _at = there;
     _turn.reset();
+    _said.reset();
     return true;
   }
 }
@@ -328,10 +338,8 @@ Future<void> _work((SendPort, String, List<RadioTuning>, int) a) async {
   void Function(Uint8List frame, String carrier, int hz)? transmit;
   _Listening? at;
   ctl.listen((m) {
-    if (m is (int, int)) {
-      at
-        ?..stay = m.$1
-        ..stayMs = m.$2;
+    if (m is int) {
+      at?.go(m);
     } else if (m is List) {
       transmit?.call(m[0] as Uint8List, m[1] as String, m[2] as int);
     } else {

@@ -29,7 +29,6 @@
  */
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:hex/hex.dart';
@@ -56,6 +55,7 @@ import 'fm_receiver.dart' show dopplerEars, radioTurns;
 import 'pass_watch.dart';
 import 'radio_capture.dart';
 import 'radio_languages.dart';
+import 'radio_plan.dart';
 import 'radio_types.dart';
 
 /// The APRS frequency of Europe and most of Region 1 (app/docs/spectrum.md 8.1).
@@ -85,8 +85,12 @@ class _Tuned {
       off.addAll([for (final x in (t['off'] as List?) ?? const []) '$x']);
     }
     watch.passes.addAll([for (final p in (t['passes'] as List?) ?? const []) ?HeardPass.read(p)]);
+    activity.restore(t['activity']);
     _set(t['sky']);
   }
+
+  /// How much is said there.
+  final RadioActivity activity = RadioActivity();
   double level = -120, floor = -120;
   int nearly = 0, frames = 0;
 
@@ -107,6 +111,7 @@ class _Tuned {
         'off': off.toList(),
         'on': [for (final d in kRadioLanguages) if (!off.contains(d.id)) d.id],
         'sky': sky,
+        if (activity.minutes > 0) 'activity': activity.kept,
         if (watch.passes.isNotEmpty) 'passes': [for (final p in watch.passes) p.kept],
       };
 }
@@ -129,7 +134,10 @@ class _Radio {
   /// On the simulated air and not at its antenna.
   bool simulate = false;
   int gain = 60;
-  int stayMs = 0;
+
+  /// Where it listens, when it cannot be everywhere at once. Known when it runs.
+  RadioPlan? plan;
+  int planned = 0, planKeptMs = 0;
 
   /// The frequencies it listens on. What the people here say goes out on the
   /// first; an answer, where who is answered was heard.
@@ -501,9 +509,8 @@ class RadioService {
   static List<RadioTuning> _tunings(_Radio r) =>
       [for (final t in r.tuned) RadioTuning(t.hz, t.carriers, ears: t.sky ? dopplerEars(t.hz) : const [0])];
 
-  /// Where something passes now, or is expected, the radio stays as long; asked
-  /// for only when it takes turns. Runs with the level, every two seconds.
-  void _stay(_Radio r) {
+  /// Where the radio goes next, if anywhere. Runs with the level, every two seconds.
+  void _follow(_Radio r, int hz) {
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final t in r.tuned) {
       if (t.watch.close(now)) {
@@ -511,23 +518,30 @@ class RadioService {
         unawaited(_save());
       }
     }
-    if (r.stayMs > now + 3000) return;
-    for (final t in r.tuned.where((t) => t.sky)) {
-      final next = t.watch.next(now);
-      final until = t.watch.passing
-          ? now + PassWatch.silent
-          : next != null && next.$1 <= now
-              ? next.$2
-              : 0;
-      if (until <= now) continue;
-      r.stayMs = math.min(until, now + PassWatch.silent);
-      r.capture?.stay(t.hz, r.stayMs);
-      return;
+    final plan = r.plan;
+    if (plan == null) return;
+    // Something passes there now, or is due.
+    final pass = r.tuned
+        .where((t) => t.sky && (t.watch.passing || (t.watch.next(now)?.$1 ?? now + 1) <= now))
+        .firstOrNull
+        ?.hz;
+    final to = plan.tick(now, hz, pass: pass);
+    if (to != null) r.capture?.go(to);
+    // What it learned is kept, at most every ten minutes.
+    if (plan.decided != r.planned && now - r.planKeptMs > 600000) {
+      r
+        ..planned = plan.decided
+        ..planKeptMs = now;
+      unawaited(_save());
     }
   }
 
   void _event(_Radio r, RadioCapture from, RadioEvent e) {
     switch (e.kind) {
+      case RadioEventKind.groups:
+        if (!identical(r.capture, from)) return;
+        r.plan = RadioPlan(e.together, (hz) => r.channel(hz)?.activity ?? RadioActivity(),
+            sky: (hz) => r.channel(hz)?.sky ?? false, known: (hz) => (r.channel(hz)?.watch.cycle ?? 0) > 0);
       case RadioEventKind.frame:
         if (identical(r.capture, from)) {
           hear(r.id, e.bytes!, hz: e.hz, carrier: e.carrier, level: e.level, offset: e.offset);
@@ -535,7 +549,7 @@ class RadioService {
       case RadioEventKind.level:
         if (!identical(r.capture, from)) return;
         r.failures = 0;
-        _stay(r);
+        _follow(r, e.hz);
         r.channel(e.hz)
           ?..level = e.level
           ..floor = e.floor
@@ -558,7 +572,11 @@ class RadioService {
         _changed();
       case RadioEventKind.ended:
         // The device is free only now: what was set meanwhile starts here.
-        if (identical(r.capture, from)) r.capture = null;
+        if (identical(r.capture, from)) {
+          r
+            ..capture = null
+            ..plan = null;
+        }
         if (r.on && r.error.isEmpty && r.device != null) {
           _run(r);
         }
@@ -588,6 +606,16 @@ class RadioService {
       if (!off) r.noteHeard(h.from, hz);
       final took = off ? RadioTook.off : h.took;
       r.took[took.name] = (r.took[took.name] ?? 0) + 1;
+      // For where to listen, a message counts once, whoever says it again.
+      if (!_countsNot.contains(took) &&
+          !r.traffic.any((l) =>
+              l['from'] == h.from &&
+              l['words'] == h.words &&
+              l['dir'] == 'in' &&
+              _said('${l['raw']}') == _said(h.raw) &&
+              now ~/ 1000 - (l['at'] as int) < 600)) {
+        r.plan == null ? t.activity.heard(now) : r.plan!.heard(now, hz);
+      }
       _note(r, {
         'at': now ~/ 1000,
         'dir': 'in',
@@ -637,6 +665,16 @@ class RadioService {
       'raw': [for (final b in bytes.take(96)) b.toRadixString(16).padLeft(2, '0')].join(' '),
     });
   }
+
+  /// Said again, or not wanted here. A report that came too soon for the map is
+  /// new all the same: somebody uses the frequency.
+  static const _countsNot = {RadioTook.repeated, RadioTook.off};
+
+  /// A frame without the way it took: a repeater writes itself into that.
+  static String _said(String raw) => raw.substring(raw.indexOf(':') + 1);
+
+  /// How many new messages were counted on [hz].
+  int debugHeard(String id, int hz) => _radios[id]?.channel(hz)?.activity.messages.round() ?? 0;
 
   // ── sending ─────────────────────────────────────────────────────────
 
@@ -710,6 +748,7 @@ class RadioService {
 
   void _transmit(_Radio r, RadioLanguageDef d, RadioFrame f, int hz, {String from = ''}) {
     r.capture?.send(f.bytes, d.carrier, hz);
+    r.plan?.wait(DateTime.now().millisecondsSinceEpoch, hz);
     r.sent++;
     _note(r, {
       'at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
@@ -887,7 +926,8 @@ class RadioService {
   static List<Map<String, Object>> _tunedJson(_Radio r) {
     // A HackRF takes a wide band whatever it is asked, a stick what it needs.
     final hz = [for (final t in r.tuned) t.hz];
-    final turns = radioTurns(hz, 1920000).length > 1;
+    final plan = r.listening ? r.plan : null;
+    final turns = plan?.turns ?? radioTurns(hz, 1920000).length > 1;
     return [
       for (final (k, t) in r.tuned.indexed)
         {
@@ -895,6 +935,12 @@ class RadioService {
           'name': _place(t.hz),
           'first': k == 0,
           'turns': turns,
+          if (turns && plan != null && plan.groups.any((g) => g.contains(t.hz))) ...{
+            'now': plan.groups[plan.at].contains(t.hz),
+            'busy': plan.busy(t.hz),
+            'hourly': ?t.activity.hourly,
+            'share': ?plan.share(t.hz),
+          },
           'level': t.level.round(),
           'floor': t.floor.round(),
           'frames': t.frames,

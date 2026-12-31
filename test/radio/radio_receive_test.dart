@@ -480,6 +480,23 @@ void main() {
     DeviceIdentity.instance.resetForTest();
   });
 
+  test('for where to listen, each new message counts, and what a repeater says again does not', () {
+    final s = RadioService.instance..deliver = ((_, _, _) {});
+    s.debugAdd('count');
+    addTearDown(() => s.debugRemove('count'));
+    void hear(String from, String text, [List<String> path = const []]) =>
+        s.hear('count', Ax25Frame(from, 'APRS', path, Uint8List.fromList(utf8.encode(text))).encode());
+    for (var k = 0; k < 10; k++) {
+      hear('CT2XYZ-9', '>on the way, number $k');
+    }
+    expect(s.debugHeard('count', 144800000), 10, reason: 'one station that reports often uses the frequency');
+    hear('CT2XYZ-9', '>on the way, number 9', ['CT1DIG*']);
+    hear('CT2XYZ-9', '>on the way, number 9');
+    expect(s.debugHeard('count', 144800000), 10);
+    hear('CT1ABC', '>on the way, number 9');
+    expect(s.debugHeard('count', 144800000), 11, reason: 'the same words of somebody else');
+  });
+
   test('the service hands both to the one door and passes on the translated one', () async {
     final s = RadioService.instance;
     final door = <String>[], out = <String>[];
