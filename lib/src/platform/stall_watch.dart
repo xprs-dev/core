@@ -75,6 +75,13 @@ class StallWatch {
   /// A callback inside the current outermost one has already been named:
   /// the outer one, which only contains it, is not reported again.
   bool _namedInside = false;
+
+  /// What the callback running now is, said by itself: a call that comes from
+  /// the platform (a heard packet, the heartbeat) has no place in the code to be
+  /// named by, and three seconds of every minute were `() => void`. The first
+  /// word said counts; it ends with the callback.
+  static String? _label;
+  static void nowIn(String what) => _label ??= what;
   int _minute = -1;
   int _lines = 0;
 
@@ -214,7 +221,11 @@ class StallWatch {
     _depth--;
     timed++;
     final us = _clock.elapsedMicroseconds - t0;
-    if (_depth == 0) _busy(us, f, site);
+    final said = _label;
+    if (_depth == 0) {
+      _label = null;
+      _busy(us, f, site, said);
+    }
     if (us < thresholdMs * 1000) {
       if (_depth == 0) _namedInside = false;
       return;
@@ -241,7 +252,9 @@ class StallWatch {
           '${deepFor.inMinutes} min to name the next one';
     }
     if (++_lines > maxPerMinute) return;
-    var name = site == null
+    var name = said != null
+        ? said
+        : site == null
         ? '$f$deepNote'
         : _isTimerSite(site)
             ? 'timer from ${_siteOf(site)}'
@@ -257,7 +270,7 @@ class StallWatch {
 
   /// Add one outermost callback to the minute; at a new minute, say the
   /// last one's share and its biggest places.
-  void _busy(int us, Function f, StackTrace? site) {
+  void _busy(int us, Function f, StackTrace? site, [String? said]) {
     final minute = _clock.elapsedMilliseconds ~/ 60000;
     if (minute != _busyMinute) {
       if (_busyMinute >= 0 && _busyCalls > 0) _sayBusy();
@@ -270,7 +283,9 @@ class StallWatch {
     _busyCalls++;
     if (us < busyMinMs * 1000) return;
     String name;
-    if (site != null) {
+    if (said != null) {
+      name = said;
+    } else if (site != null) {
       name = _siteNames[site] ??= (_isTimerSite(site)
           ? 'timer from ${_siteOf(site)}'
           : 'callback from ${_siteOf(site)}');

@@ -1904,7 +1904,7 @@ class MeshService {
       unawaited(XprsCanonical.instance.reconsider());
       triplicateSweep();
       _learnArchives();
-      XprsHosting.instance.sweep();
+      if (PowerState.instance.worksForOthers) XprsHosting.instance.sweep();
       _dialArchivers();
       lap('dial');
       if (sw.elapsedMilliseconds >= 250) {
@@ -3931,6 +3931,8 @@ class MeshService {
   void _measureArchive(List<ArchiverOffer> offers, String self, int now) {
     final prefs = PreferencesService.instanceSync;
     if (_measuring || prefs == null || !prefs.xprsArchiverAuto) return;
+    // On battery only while there is nobody to leave mail with.
+    if (!PowerState.instance.worksForOthers && prefs.xprsArchivers.isNotEmpty) return;
     if (RnsService.instance.onMeteredNetwork || !RnsService.instance.isUp) return;
     final dev = DeviceIdentity.instance;
     final next = XprsArchiverChoice.instance.toMeasure(offers,
@@ -3968,6 +3970,12 @@ class MeshService {
     if (RnsService.instance.onMeteredNetwork || !RnsService.instance.isUp) return;
     final me = NostrCrypto.bareCallsign(tableCallsign).toUpperCase();
     final known = _knownArchivers(now).keys.toList();
+    // The map of all archives is for whoever serves others; a phone on battery
+    // needs the three it uses.
+    if (!PowerState.instance.worksForOthers && known.length >= 3) {
+      _learnNextMs = now + 10 * 60000;
+      return;
+    }
     final from = <String>{
       ...XprsCanonical.instance.archives,
       ...?PreferencesService.instanceSync?.xprsArchivers,

@@ -487,6 +487,7 @@ class XprsCollectionShelf {
       await _look(p);
     }
     PowerState.instance.powered.addListener(_onPower);
+    PowerState.instance.profile.addListener(_onProfile);
     PowerState.instance.addForegroundListener(_onForeground);
     _subs
       ..add(follows.changes.listen((_) => _listChanged()))
@@ -569,6 +570,11 @@ class XprsCollectionShelf {
   final List<Map<String, String>> _pending = [];
 
   /// Plugged in: what waited for the charger goes on.
+  /// On the charger again: what was not fetched for others meanwhile.
+  void _onProfile() {
+    if (PowerState.instance.worksForOthers) _hostDue();
+  }
+
   void _onPower() {
     if (!PowerState.instance.isPowered) return;
     _batteryRead = 0;
@@ -582,6 +588,7 @@ class XprsCollectionShelf {
     XprsServedCollection.working = null;
     XprsCollectionFollows.instance.onCatalog = null;
     PowerState.instance.powered.removeListener(_onPower);
+    PowerState.instance.profile.removeListener(_onProfile);
     PowerState.instance.removeForegroundListener(_onForeground);
     _worker?.send('stop');
     _workerIso?.kill(priority: Isolate.immediate);
@@ -2109,8 +2116,9 @@ class XprsCollectionShelf {
       () => (PreferencesService.instanceSync?.torrentHostMb ?? 0) * 1000000;
 
   /// May this device fetch for others now: on Wi-Fi or a cable, and its owner
-  /// left hosting on.
+  /// left hosting on. On battery a phone works for its owner only.
   static Future<bool> Function() hostsNow = () async {
+    if (!PowerState.instance.worksForOthers) return false;
     if (!(PreferencesService.instanceSync?.xprsHosting ?? true)) return false;
     final k = await CapacityGovernor.instance.detectNetwork();
     return k == NetKind.wifi || k == NetKind.ethernet;
@@ -2149,9 +2157,9 @@ class XprsCollectionShelf {
   Future<void> _hostNow(CollectionFollow f) async {
     if (f.private || f.alone || f.looked || f.keepFiles || f.check == 'broken' || f.prefix.isNotEmpty) return;
     if (!_hosting.add(f.id)) return;
-    _hostedAt[f.key] = (DateTime.now().millisecondsSinceEpoch, f.version);
     try {
       if (hostRoom() <= 0 || !await hostsNow()) return;
+      _hostedAt[f.key] = (DateTime.now().millisecondsSinceEpoch, f.version);
       final hosted = {
         for (final x in XprsCollectionFollows.instance.follows)
           if (!x.private && !x.alone && !x.looked && !x.keepFiles) x.id

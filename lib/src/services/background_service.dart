@@ -139,7 +139,8 @@ abstract class BackgroundService {
   /// when the Dart timer is throttled in the background).
   Future<void> tickNow() => _runTick();
 
-  /// The shortest gap between two ticks right now: the declared interval,
+  /// The shortest gap between two ticks right now: the declared interval (a
+  /// wapp that asked for three minutes was ticked thirty times a minute),
   /// stretched in the saving tiers. The multipliers are deliberately coarse —
   /// five and ten — because the point is a different order of cost, not a
   /// tuned one.
@@ -152,9 +153,12 @@ abstract class BackgroundService {
         return interval.inMilliseconds * 5;
       case PowerTier.low:
         return interval.inMilliseconds * 10;
+      // The heartbeat of the phone comes every two seconds and asks everybody.
+      // A little less than the interval: the service's own timer may be a few
+      // milliseconds early, and must not lose its turn for it.
       case PowerTier.active:
       case PowerTier.idle:
-        return 0;
+        return interval.inMilliseconds * 9 ~/ 10;
     }
   }
 

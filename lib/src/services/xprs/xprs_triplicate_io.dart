@@ -12,6 +12,7 @@ import 'package:reticulum/reticulum.dart' show NostrCrypto;
 
 import '../../profile/device_identity.dart';
 import '../people/xprs_person_archives.dart';
+import '../power_state.dart';
 import '../preferences_service.dart';
 import '../receive/packet_gateway.dart';
 import '../reticulum/rns_service.dart';
@@ -106,7 +107,7 @@ void startTriplicate() {
     const XprsArchiveTriplicate(),
     _call,
     byPacket: (a, w) => XprsPublisher.instance.handTo(a, w),
-  );
+  )..works = () => PowerState.instance.worksForOthers;
   t.import(PreferencesService.instanceSync?.xprsCopiesState ?? '');
   StationHost.copies = (who, query, body) => t.answer(who, query, body);
 }
@@ -124,11 +125,13 @@ void triplicateOffer(XprsPacket p) {
 
 int _savedAt = 0;
 
-/// The minute sweep. Nothing over mobile data: the packets of 12.9.9 go on.
+/// The minute sweep. Nothing over mobile data or on battery: the packets of
+/// 12.9.9 go on, and the comparison finds the rest on the charger.
 void triplicateSweep() {
   final t = XprsTriplicate.instance;
   final rns = RnsService.instance;
   if (t == null || !XprsArchive.instance.ready || !rns.isUp || rns.onMeteredNetwork) return;
+  if (!PowerState.instance.worksForOthers) return;
   final n = t.compared;
   unawaited(t.sweep().then((_) {
     if (t.compared == n || t.compared == _savedAt) return;

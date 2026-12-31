@@ -34,6 +34,7 @@ import '../../platform/off_thread.dart';
 import '../flash/flash_catalog_io.dart' show flashSha256OfFile;
 import '../folders/folder_event.dart' show pieceSizeForFile;
 import '../log_service.dart';
+import '../power_state.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_folder.dart' show xprsFileRefOf;
 import '../xprs/xprs_knock.dart';
@@ -654,6 +655,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
       }
     }
     RnsService.instance.addFileSource(this);
+    PowerState.instance.profile.addListener(_onProfile);
     _subs
       ..add(RnsService.instance.uplinkUps.listen((_) => _pokeAll()))
       ..add(RnsService.instance.relayPeerFound.listen((_) => _pokeAll()));
@@ -661,6 +663,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
   }
 
   Future<void> stop() async {
+    PowerState.instance.profile.removeListener(_onProfile);
     player.stop();
     for (final r in _runs.values) {
       r.stop();
@@ -1094,6 +1097,24 @@ class TorrentDownloads implements AsyncRangedFileSource {
 
   final Map<String, Completer<void>> _ended = {};
 
+  /// Files taken for others wait while the device runs on its battery.
+  bool Function() worksForOthers = () => PowerState.instance.worksForOthers;
+
+  void _onProfile() {
+    if (!worksForOthers()) {
+      for (final d in _all.where((d) => d.hosted && _runs.containsKey(d.shaHex)).toList()) {
+        d
+          ..state = TorrentState.waiting
+          ..speed = 0
+          ..sources = const [];
+        _runs[d.shaHex]?.stop();
+        _say(d);
+      }
+      _save();
+    }
+    _next();
+  }
+
   void _next({TorrentDownload? over}) {
     if (!_started) return;
     // One that somebody waits for does not wait for the others.
@@ -1112,6 +1133,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
         continue;
       }
       if (othersFirst?.call(d.shaHex) ?? false) continue;
+      if (d.hosted && !worksForOthers()) continue;
       _begin(d);
     }
     final want = _runs.isNotEmpty;

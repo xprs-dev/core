@@ -80,6 +80,10 @@ class XprsTriplicate {
   /// Hands one record to an archive no link reaches.
   final Future<bool> Function(String partner, String wire)? byPacket;
   final int Function() nowMs;
+
+  /// Does this device work for others now? On battery what came waits for the
+  /// charger; its author left it with the other archives too.
+  bool Function() works = () => true;
   final void Function(String line) log;
   static void _log(String s) => LogService.instance.add(s);
 
@@ -212,7 +216,7 @@ class XprsTriplicate {
         any |= (m[p] ??= {}).add(id);
       }
     }
-    if (any) _soon ??= Timer(handAfter, () => unawaited(flush()));
+    if (any && works()) _soon ??= Timer(handAfter, () => unawaited(flush()));
   }
 
   /// Offers what waits to everybody in reach.

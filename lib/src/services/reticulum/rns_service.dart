@@ -67,6 +67,7 @@ import '../xprs/xprs_vocab.dart';
 import 'package:reticulum/reticulum.dart';
 import '../log_service.dart';
 import '../power_state.dart';
+import 'lxmf_away.dart';
 import 'rns_iface_kind.dart';
 import '../media_disk_cache.dart';
 import '../social/direct_follow_resolver.dart';
@@ -338,6 +339,44 @@ class RnsService {
   /// again when the holder is back, not at its six-hourly cadence
   /// (XprsCollectionFollows).
   Stream<String> get nodeBack => _nodeBack.stream;
+
+  /// Who does not answer over LXMF, by address (lxmf_away.dart). An address
+  /// reached without the internet is not in it: one packet there costs little.
+  final LxmfAway lxmfAway = LxmfAway();
+
+  /// An LXMF address that had not answered, answered: its hex. What was kept
+  /// for it goes now.
+  Stream<String> get lxmfBack => _lxmfBack.stream;
+  final StreamController<String> _lxmfBack = StreamController<String>.broadcast();
+
+  /// Would a copy for [destHex] be sent now, or only wait there?
+  bool lxmfAnswers(String destHex) {
+    final d = destHex.trim().toLowerCase();
+    return lxmfAway.mayTry(d) || lxmfPathIsLocal(d);
+  }
+
+  void _lxmfHere(String destHex) {
+    final d = destHex.toLowerCase();
+    if (!lxmfAway.here(d)) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final e in _lxmfRetries) {
+      if (e['dest'] == d) e['at'] = now;
+    }
+    _armLxmfPump();
+    _lxmfBack.add(d);
+  }
+
+  /// [destHex] may be back: the oldest thing waiting for it finds out.
+  void _lxmfHint(String destHex) {
+    final d = destHex.toLowerCase();
+    if (d.isEmpty || !lxmfAway.hint(d)) return;
+    for (final e in _lxmfRetries) {
+      if (e['dest'] != d) continue;
+      e['at'] = DateTime.now().millisecondsSinceEpoch;
+      _armLxmfPump();
+      return;
+    }
+  }
   final StreamController<String> _nodeBack =
       StreamController<String>.broadcast();
   // Per-uplink last-inbound wall-clock, keyed by the uplink's via tag
@@ -2478,7 +2517,8 @@ class RnsService {
     'lanNobodyDropped': _lan?.nobodyDropped ?? 0,
     'lanSpared': _lan?.spared ?? 0,
     'lanPeers': _lan?.peerCount ?? 0,
-    'datagrams': {
+            'lxmfAway': lxmfAway.count,
+        'datagrams': {
       'sent': datagramsSent,
       'noPath': datagramsNoPath,
       'tooBig': datagramsTooBig,
@@ -2770,6 +2810,7 @@ class RnsService {
         now - n.lastSeenMs > 600000 ||
         (n.via.isNotEmpty && n.via != via)) {
       _nodeBack.add(key);
+      _lxmfHint(_lxmfDestHexForPub(n.publicKeyHex));
     }
     if (n.firstHeardMs == 0) n.firstHeardMs = now;
     n.heardCount++;
@@ -2948,7 +2989,7 @@ class RnsService {
         oldestKey = k;
       }
     });
-    if (oldestKey != null) _observed.remove(oldestKey);
+    if (oldestKey != null) _observed.remove(oldestKey)?.unname();
   }
 
   /// Drop nodes not heard for [_observedStaleMs]. Called on a slow periodic
@@ -2956,7 +2997,11 @@ class RnsService {
   /// never returned.
   void sweepObserved() {
     final cutoff = DateTime.now().millisecondsSinceEpoch - _observedStaleMs;
-    _observed.removeWhere((_, v) => v.lastSeenMs < cutoff);
+    _observed.removeWhere((_, v) {
+      if (v.lastSeenMs >= cutoff) return false;
+      v.unname();
+      return true;
+    });
   }
 
   /// Encode a NOSTR pubkey hex to an npub for display, or '' if absent/malformed.
@@ -3176,6 +3221,7 @@ class RnsService {
     final c = callsign.trim().toUpperCase();
     if (d.length != 32 || c.isEmpty) return;
     _lxmfCallsignAt[d] = DateTime.now().millisecondsSinceEpoch;
+    _lxmfHint(d);
     if (_lxmfCallsign[d] == c) return;
     final held = _lxmfCallsign[d] ?? '';
     if (held.isNotEmpty && held != c) {
@@ -3477,9 +3523,7 @@ class RnsService {
     String? best;
     int bestScore = -1;
     int bestSeen = -1;
-    for (final n in _observed.values) {
-      final named = n.bareCall == want || n.bareLxmf == want;
-      if (!named) continue;
+    for (final n in _ObservedNode.named[want] ?? const <_ObservedNode>{}) {
       final d = _lxmfDestHexForPub(n.publicKeyHex);
       if (d.isEmpty) continue;
       final trusted = _bareUpper(_lxmfCallsign[d.toLowerCase()] ?? '') == want;
@@ -4747,6 +4791,7 @@ class RnsService {
           },
           onUnverified: XprsLxmfBridge.instance.holdUnverified,
           onMessage: (m) {
+            _lxmfHere(_hex(m.sourceHash));
             // Wapp datagrams ride LXMF too — route them to the wapp inbox instead
             // of surfacing them as chat messages.
             if (_routeWappLxmf(m)) {
@@ -8661,6 +8706,7 @@ class RnsService {
 
   /// The recipient proved [m]: it has it, so nothing is sent again.
   void _lxmfProved(LxmfMessage m) {
+    _lxmfHere(_hex(m.destinationHash));
     final key = _txKey(_hex(m.destinationHash), m.packed);
     final i = _lxmfRetries.indexWhere((e) => e['key'] == key);
     if (i < 0) return;
@@ -8793,6 +8839,14 @@ class RnsService {
             .txAdvance(e['key'] as String? ?? '', e['try'] as int, e['at'] as int);
         continue;
       }
+      // Nobody answers there: all that waits for it waits for one attempt. In
+      // memory only, a hundred rows of it are not worth a hundred writes.
+      final away = destHex.toLowerCase();
+      if (!lxmfAway.mayTry(away) && !_pathIsLocal(dh)) {
+        final next = lxmfAway.nextAt(away);
+        e['at'] = next > now ? next : now + 2000;
+        continue;
+      }
       if (t != null && !t.hasPath(dh)) t.requestPath(dh);
       // Same bytes as the original attempt — same hash end to end.
       final msg = LxmfMessage.unpack(e['packed'] as Uint8List);
@@ -8803,8 +8857,10 @@ class RnsService {
       }
       // A rung of the ladder is not fresh evidence about the route: it must
       // not drop the path everything else to this peer is using.
+      final attempt = lxmfAway.begin(away);
       final outcome = await r.deliver(msg,
           timeout: const Duration(seconds: 12), dropPathOnFailure: false);
+      _lxmfSaid(away, outcome, attempt);
       if (!_lxmfRetries.contains(e)) continue; // proved meanwhile
       // Only a CONFIRMED delivery retires a retry. An unacknowledged single
       // packet keeps its place in the ladder, which is the whole point.
@@ -8832,6 +8888,21 @@ class RnsService {
       }
     }
   }
+
+  void _lxmfSaid(String dest, LxmfDelivery outcome, int attempt) {
+    switch (outcome) {
+      case LxmfDelivery.confirmed:
+        lxmfAway.unsaid(dest);
+        _lxmfHere(dest);
+      case LxmfDelivery.sentUnconfirmed:
+        lxmfAway.unsaid(dest);
+      case LxmfDelivery.failed:
+        lxmfAway.failed(dest, attempt);
+    }
+  }
+
+  static final RegExp _wireTypeRe = RegExp(r'(?:^| )t:([a-z]+)');
+  static String _wireType(String wire) => _wireTypeRe.firstMatch(wire)?.group(1) ?? '';
 
   /// Send an LXMF message to [destHex] (a peer's LXMF delivery destination hash,
   /// learned from its announce). Returns true once delivered over the link.
@@ -8908,7 +8979,12 @@ class RnsService {
     // request) and wait briefly. This lets delivery reach a peer whose announce
     // never passively flooded to us over busy/asymmetric public hubs.
     final t = _transport;
-    if (t != null && !t.hasPath(dh)) {
+    // Nobody answers there: this waits with the rest for the next attempt.
+    final away = destHex.trim().toLowerCase();
+    final waits = !lxmfAway.mayTry(away,
+            urgent: arm && (title != 'xprs' || _wireType(content) == 'message')) &&
+        !_pathIsLocal(dh);
+    if (!waits && t != null && !t.hasPath(dh)) {
       t.requestPath(dh);
       // 3s, not more: on a LAN the (now answered — see onPathRequest) path
       // request resolves in well under a second, and on WAN the fast retry
@@ -8926,6 +9002,19 @@ class RnsService {
       stampCost: stampCost,
     );
     onCreated?.call(msg.hash);
+    if (waits) {
+      r.hold(msg);
+      // An ask or a sighting is old by the time somebody is back.
+      if (!const {'command', 'observation'}.contains(title == 'xprs' ? _wireType(content) : '')) {
+        _queueLxmfRetry(destHex, msg.packed, title, content, fields);
+      }
+      if (arm) {
+        MeshCourier.instance
+            .armLxmf(destHex: destHex, text: content, private: private);
+      }
+      return false;
+    }
+    final attempt = lxmfAway.begin(away);
     // Say which of the two things actually happened. The router logs "stored
     // message for relay" BEFORE it tries the direct link (deliberately — see
     // LxmfRouter.send_), so that line alone reads as failure even when the
@@ -8938,6 +9027,7 @@ class RnsService {
     final outcome = await r.deliver(msg,
         timeout: const Duration(seconds: 10), proofWithin: proofWithin);
     final ok = outcome == LxmfDelivery.confirmed;
+    _lxmfSaid(away, outcome, attempt);
     final who = destHex.length >= 8 ? destHex.substring(0, 8) : destHex;
     LogService.instance.add(switch (outcome) {
       LxmfDelivery.confirmed => 'RNS/lxmf: delivered to $who over a direct link',
@@ -14496,7 +14586,34 @@ class _ObservedNode {
   String? get callsign => _callsign;
   set callsign(String? v) {
     _callsign = v;
+    final was = bareCall;
     bareCall = RnsService._bareUpper(v ?? '');
+    if (bareCall != was) _named(was);
+  }
+
+  /// The nodes by the names they go by, kept as the names are set: every
+  /// packet asks for a name, and a walk of four thousand nodes for each was a
+  /// seventh of the main isolate of a server (performance.md 8.67).
+  static final Map<String, Set<_ObservedNode>> named = {};
+
+  void _named(String was) {
+    if (was.isNotEmpty && was != bareCall && was != bareLxmf) _drop(was);
+    for (final n in [bareCall, bareLxmf]) {
+      if (n.isNotEmpty) (named[n] ??= {}).add(this);
+    }
+  }
+
+  void _drop(String name) {
+    final s = named[name];
+    if (s == null) return;
+    s.remove(this);
+    if (s.isEmpty) named.remove(name);
+  }
+
+  /// This node leaves the table.
+  void unname() {
+    _drop(bareCall);
+    _drop(bareLxmf);
   }
 
   String? _callsign;
@@ -14525,7 +14642,9 @@ class _ObservedNode {
   set lxmfName(String? v) {
     _lxmfName = v;
     lxmfCall = RnsService.lxmfCallOf(v);
+    final was = bareLxmf;
     bareLxmf = RnsService._bareUpper(lxmfCall);
+    if (bareLxmf != was) _named(was);
   }
 
   String? _lxmfName;

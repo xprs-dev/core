@@ -1244,6 +1244,41 @@ class XprsPublisher {
     if (_deferred.length > deferredMax) _deferred.removeAt(0);
   }
 
+  /// Copies for an archive that does not answer, by its address; they go when
+  /// it does. Bounded, the oldest first: what falls out is found by the daily
+  /// comparison of the archives (12.9.9). In memory only, for the same reason.
+  final Map<String, List<String>> _awayCopies = {};
+  static const int awayCopiesMax = 200;
+  StreamSubscription<String>? _backSub;
+
+  int get awayCopies => _awayCopies.values.fold(0, (n, l) => n + l.length);
+
+  void _keepForAway(String destHex, String wire) {
+    _backSub ??= RnsService.instance.lxmfBack.listen((d) => unawaited(_giveAwayCopies(d)));
+    final l = _awayCopies[destHex.toLowerCase()] ??= [];
+    if (l.contains(wire)) return;
+    l.add(wire);
+    if (l.length > awayCopiesMax) l.removeAt(0);
+  }
+
+  Future<void> _giveAwayCopies(String destHex) async {
+    final l = _awayCopies.remove(destHex);
+    if (l == null) return;
+    // One after the other; the rest waits again when it is gone again.
+    for (var i = 0; i < l.length; i++) {
+      if (!RnsService.instance.lxmfAnswers(destHex)) {
+        for (final w in l.skip(i)) {
+          _keepForAway(destHex, w);
+        }
+        return;
+      }
+      deposited++;
+      await RnsService.instance
+          .sendLxmf(destHex: destHex, title: 'xprs', content: l[i])
+          .catchError((_) => false);
+    }
+  }
+
   /// A socket or a hub arrived: place what was waiting. Whatever still has
   /// nowhere to go is kept again by [depositArchivers] itself.
   void flushDeferredDeposits() {
@@ -1536,6 +1571,14 @@ class XprsPublisher {
             LogService.instance.add(
                 'XPRS: $what not deposited — no destination known for $call '
                 '($depositNoDest so far)');
+          }
+          continue;
+        }
+        // It does not answer (LxmfAway): kept, not sent into the hole again.
+        if (!RnsService.instance.lxmfAnswers(hex)) {
+          if (what != 'observation') {
+            _keepForAway(hex, w);
+            handed++;
           }
           continue;
         }
