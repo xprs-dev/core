@@ -22,6 +22,7 @@ import 'package:xprs_core/src/services/folders/folder_event.dart'
     show pieceSizeForFile;
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_ingest.dart';
+import 'package:xprs_core/src/services/xprs/xprs_knock.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_vocab.dart';
 
@@ -921,6 +922,75 @@ void main() {
       await expectLater(ask, throwsStateError);
       expect(window.rows, isEmpty);
       expect(window.route({'op': 'downloads'}, null), isNull);
+    });
+  });
+
+  group('the holder is a phone asleep', () {
+    late List<String> knocks;
+    late KnockAnswer says;
+    void Function(KnockAnswer)? heard;
+    setUp(() {
+      known = ['X3SEEDA'];
+      seeds[0].up = false;
+      knocks = [];
+      says = KnockAnswer.gives;
+      TorrentDownloads.knockAfter = const Duration(milliseconds: 30);
+    });
+    Future<TorrentDownloads> asleep() async => (await open())
+      ..whenThere = ((_, _) async => seeds[0].up)
+      ..knock = (holder, {required self, required ref, namedBy = '', void Function(KnockAnswer)? later}) async {
+        knocks.add('$holder $namedBy');
+        heard = later;
+        if (says == KnockAnswer.gives) seeds[0].up = true;
+        return says;
+      };
+
+    for (final small in [false, true]) {
+      test('it is asked, comes up, and gives (${small ? 'a small file' : 'in pieces'})', () async {
+        TorrentDownloads.lookAgain = const [Duration(seconds: 30)];
+        final t = await asleep();
+        final d = small
+            ? t.add(x6: 'X6FILM', name: 'Films', path: 'a.bin', shaHex: sha, size: bytes.length)
+            : film(t);
+        await until(() => d.state == TorrentState.done, 'whole');
+        expect(knocks, ['X3SEEDA X3ARCH']);
+        await t.stop();
+      });
+    }
+
+    test('its owner is asked: said so, once for the torrent, and a late yes is enough', () async {
+      TorrentDownloads.lookAgain = const [Duration(seconds: 30)];
+      says = KnockAnswer.asking;
+      final t = await asleep();
+      final d = film(t);
+      final e = t.add(x6: 'X6FILM', name: 'Films', path: 'list.bin', shaHex: ph, size: list.length);
+      await until(() => d.waits?.why == TorrentWait.asking && e.waits?.why == TorrentWait.asking, 'both wait');
+      expect(knocks, hasLength(1));
+      expect(torrentWaitWords(d.waits!.why, d.waits!.who), 'waiting for the owner to allow it');
+      expect(d.view()['wait'], 'asking');
+      seeds[0].up = true;
+      heard!(KnockAnswer.gives);
+      await until(() => d.state == TorrentState.done && e.state == TorrentState.done, 'both whole');
+      expect(d.view()['wait'], isNull);
+      await t.stop();
+    });
+
+    test('refused: said so', () async {
+      says = KnockAnswer.refuses;
+      final t = await asleep();
+      final d = film(t);
+      await until(() => d.waits?.why == TorrentWait.refused, 'refused');
+      expect(knocks, hasLength(1), reason: 'looked for again and again, asked once');
+      await t.stop();
+    });
+
+    test('one that gives by itself is not asked, nor for others who follow', () async {
+      seeds[0].up = true;
+      final t = await asleep();
+      final d = film(t);
+      await until(() => d.state == TorrentState.done, 'whole');
+      expect(knocks, isEmpty);
+      await t.stop();
     });
   });
 }

@@ -37,6 +37,8 @@ import 'xprs_archive.dart';
 import 'xprs_archivers_known.dart' show kXprsArchiverStaleAfter;
 import 'xprs_conditions.dart';
 import 'xprs_files.dart';
+import 'xprs_knock.dart';
+import '../files/giving.dart';
 import 'xprs_folder.dart' show xprsFileShaOf;
 import '../social/archiver_service.dart';
 import 'xprs_gossip.dart';
@@ -120,6 +122,10 @@ class XprsHistoryServer {
   /// Null when no such catalog is kept. Set by the collections.
   Future<({List<XprsPacket> lines, Map<String, XprsPacket> about})?> Function(String x6)?
       keptCollection;
+
+  /// The name and size of private collection [x6] of this device when [who] was
+  /// let into it, else null. Set by the collections.
+  ({String name, int bytes})? Function(String x6, String who)? memberOf;
 
   /// What the described files of collection [x6] are (XPRS.md 7.7.1): by
   /// file hash (hex), a `t:file` with the title and description in `m:`
@@ -694,6 +700,29 @@ class XprsHistoryServer {
     // A collection is asked by its archive (`file:`) or by its X6 (`only:`,
     // as a group's traffic is asked, plan-collections §2b.5).
     final askedX6 = (p['only'] ?? '').startsWith('X6');
+    final far = !selfIsAsking &&
+        !freely &&
+        xprsBearerReach(bearer) != XprsReach.local &&
+        xprsLocalLaneOfStation(from, nowMs: now) == null;
+    // Somebody far away who was let into a private torrent: its list goes
+    // through its door, over a link. This ask makes the device come up for it.
+    // Anybody else is answered as if it were not here, below.
+    if (cmd == 'history' && askedX6 && far && p.has('sig')) {
+      final x6 = _base(p['only'] ?? '');
+      final m = memberOf?.call(x6, from);
+      if (m != null &&
+          xprsVerify(p, archive.keyResolver?.call(from)) == XprsSigState.verified) {
+        void say(bool yes) => yes
+            ? _airControl(selfBase, from, cmdId, 202)
+            : _airControl(selfBase, from, cmdId, 403);
+        final gives = XprsGiving.instance.wants(from, x6,
+            of: x6, name: m.name, bytes: m.bytes, later: say);
+        gives == null
+            ? _airControl(selfBase, from, cmdId, 429, m: XprsKnock.askingWords)
+            : say(gives);
+        return;
+      }
+    }
     if (cmd == 'history' && (p.has('file') || askedX6) && collections != null) {
       final k = '$from|${p['file']}|${p['only'] ?? ''}';
       final last = _collectionAskAt[k];
@@ -747,8 +776,12 @@ class XprsHistoryServer {
     // other "over budget" on every continuation (2026-12-01), and the
     // backlog stayed where the first page left it.
     final continuing = cmd == 'history' && _continues(from, p, now);
+    // An ask for a file is a question about one torrent and costs a signature
+    // check and an answer: its own meter, not the spool's.
     if (!selfIsAsking && !freely && !servingRoom && !peerAsking && !continuing &&
-        !_budgetAllows(from, now, bearer: bearer)) {
+        !(cmd == 'file'
+            ? _fileAskAllows(from, now)
+            : _budgetAllows(from, now, bearer: bearer))) {
       refused429++;
       refusedBudget++;
       LogService.instance
@@ -761,7 +794,6 @@ class XprsHistoryServer {
     // above it is shared with `cmd:history` — for us, not a duplicate, not
     // forged, within budget — and everything below is the history reader.
     if (cmd == 'file') {
-      if (!selfIsAsking) _recordAsk(from, now, bearer: bearer);
       // A private file is served only to a caller whose signature verifies as
       // the callsign it claims (§11.2). Compute that here, where the key
       // resolver lives; the server gates on it. The preamble above already
@@ -774,6 +806,7 @@ class XprsHistoryServer {
           from: from,
           cmdId: cmdId,
           sigVerified: sigVerified,
+          far: far,
           // An acceptance states the file's exact length (spec 11.2), so the
           // asker can fetch by pieces without a second question.
           air: (code, {String? m}) => _airControl(selfBase, from, cmdId, code,
@@ -1094,6 +1127,30 @@ class XprsHistoryServer {
     if (open == null || now - open.atMs > 3600000) return false;
     if (u < open.untilMs || u > open.untilMs + 1000) return false;
     _open206.remove(k);
+    return true;
+  }
+
+  /// Asks for files an hour: one person, and everybody together. The limits for
+  /// history (6, 2 and 12) counted files, and a torrent has many: a phone
+  /// refused 23 of 47 in a night (2026-12-30).
+  static const int filesPerHour = 60, filesPerHourAll = 240;
+  final Map<String, List<int>> _fileAsks = {};
+  int _fileAsksFrom = 0, _fileAsksAll = 0;
+
+  bool _fileAskAllows(String from, int now) {
+    if (now - _fileAsksFrom > 3600000) {
+      _fileAsksFrom = now;
+      _fileAsksAll = 0;
+      _fileAsks.clear();
+    }
+    final alwaysOnScale =
+        (PreferencesService.instanceSync?.xprsAlwaysOn ?? false) ? 100 : 1;
+    final mine = _fileAsks.putIfAbsent(from, () => [])
+      ..removeWhere((t) => now - t > 3600000);
+    if (mine.length >= filesPerHour * alwaysOnScale ||
+        _fileAsksAll >= filesPerHourAll * alwaysOnScale) return false;
+    mine.add(now);
+    _fileAsksAll++;
     return true;
   }
 

@@ -27,6 +27,7 @@ import '../../profile/device_identity.dart';
 import 'xprs_archive.dart';
 import 'xprs_history_server.dart';
 import 'xprs_id.dart';
+import 'xprs_knock.dart';
 import 'xprs_mailbox.dart';
 import '../receive/packet_gateway.dart';
 import 'xprs_packet.dart';
@@ -70,6 +71,7 @@ class XprsLinePeers {
     if (c.isEmpty) return;
     _peers[c] = _LinePeer(c, label, reply, DateTime.now());
     LogService.instance.add('XPRS/tcp: $c is on $label (line peer)');
+    XprsKnock.instance.onPeer(c);
   }
 
   void unregister(String label) {
@@ -148,6 +150,9 @@ class XprsTcp {
           (p['q'] ?? '').split(',').map((w) => w.trim()).contains('mail')) {
         XprsHistoryServer.instance.markAnswered(xprsIdentifier(p));
       }
+
+      // For a station on another socket, or the answer of one: it goes on.
+      XprsKnock.instance.arrived(p, label);
 
       final bytes = Uint8List.fromList(utf8.encode(wire));
       if (local) {

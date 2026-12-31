@@ -58,6 +58,7 @@ import 'xprs_body.dart';
 import 'xprs_id.dart';
 import 'xprs_monitor.dart';
 import 'xprs_same_station.dart';
+import 'xprs_knock.dart';
 import 'xprs_mailbox.dart';
 import 'xprs_archiver_push.dart';
 import 'xprs_packet.dart';
@@ -152,6 +153,12 @@ class _LineBearer extends XprsBearer {
     }
     if (XprsLineLane.instance.sendTo(dest, wire) ||
         XprsLinePeers.instance.sendTo(dest, wire)) {
+      return XprsSendResult.sent;
+    }
+    // The answer to an ask an archive passed down its socket goes back up it
+    // (XprsKnock): a phone on battery has no other way to a stranger.
+    final by = XprsKnock.instance.backBy(p);
+    if (by != null && XprsLineLane.instance.sendTo(by, wire)) {
       return XprsSendResult.sent;
     }
     return XprsSendResult.refused;
@@ -1187,7 +1194,8 @@ class XprsPublisher {
     // caller's preference for a radio does not override it.
     final want = dest.isNotEmpty &&
             (XprsLineLane.instance.connectedTo(dest) ||
-                XprsLinePeers.instance.isConnected(dest))
+                XprsLinePeers.instance.isConnected(dest) ||
+                XprsKnock.instance.backBy(p0) != null)
         ? 'line'
         : prefer;
     var done = false;
@@ -1986,6 +1994,14 @@ class XprsPublisher {
     return p.fits ? p.encode() : null;
   }
 
+  /// The signed key binding of [call], this person or this device; null when it
+  /// is neither.
+  String? bindingWireOf(String call) => DeviceIdentity.instance.isDevice(call)
+      ? deviceIdentityWire()
+      : XprsSelf.instance.isMine(call)
+          ? ownIdentityWire()
+          : null;
+
   /// [identityWire] for the active profile's own wire callsign, or null
   /// (no profile, no npub, no key).
   String? ownIdentityWire() {
@@ -1999,23 +2015,35 @@ class XprsPublisher {
   /// The signed `t:mailbox hold:` declaration (13.12) naming [holdCsv], as
   /// one wire or as many as the list needs; none with no callsign, an empty
   /// list or no signing key.
+  ///
+  /// This device's X3 says the same of itself, signed with its own key: whoever
+  /// wants something of the device leaves the ask with those archives
+  /// (XprsKnock). Its own name is not in its list.
   List<String> mailboxWires(String holdCsv) {
     final call =
         (ProfileService.instance.activeProfile?.wireCallsign ?? '').trim();
     final hold = holdCsv
         .split(',')
         .map((c) => c.trim().toUpperCase())
-        .where((c) => c.isNotEmpty);
+        .where((c) => c.isNotEmpty)
+        .toList();
     final d = xprsProfileScalar();
     if (call.isEmpty || hold.isEmpty || d == null) return const [];
-    final me = call.toUpperCase(), ts = xprsNowTs(), since = xprsMailboxSince();
+    final ts = xprsNowTs(), since = xprsMailboxSince();
+    List<String> of(String me, List<String> hold, BigInt key) => [
+          for (final l in XprsMailbox.pieces(hold, self: me, since: since))
+            xprsSign(
+                XprsPacket.of({
+                  't': 'mailbox', 'f': me, 'ts': ts, ...xprsArchiveFields(l.join(',')), 'since': since,
+                }),
+                key).encode()
+        ];
+    final me = call.toUpperCase(), dev = DeviceIdentity.instance;
+    final key = dev.ready && !dev.isDevice(me) ? dev.scalar : null;
     return [
-      for (final l in XprsMailbox.pieces(hold, self: me, since: since))
-        xprsSign(
-            XprsPacket.of({
-              't': 'mailbox', 'f': me, 'ts': ts, ...xprsArchiveFields(l.join(',')), 'since': since,
-            }),
-            d).encode()
+      ...of(me, hold, d),
+      if (key != null)
+        ...of(dev.callsign, [for (final h in hold) if (!dev.isDevice(h)) h], key),
     ];
   }
 
@@ -2437,19 +2465,25 @@ class XprsPublisher {
   /// directory, a key): signed on the crypto worker first. The answer to one ask
   /// brings the next, in the same turn of the thread that draws, and the two
   /// signatures held it for up to 187 ms (TANK2, 2026-12-28).
-  Future<Map<String, String>> publishAsk(String wireIn) async {
-    var wire = wireIn;
+  Future<Map<String, String>> publishAsk(String wireIn) {
+    final w = signedAsk(wireIn);
+    // Nothing to sign: it leaves in this turn, as [publishWire] does.
+    return w is String ? publishWire(w) : w.then(publishWire);
+  }
+
+  /// [wireIn] signed on the crypto worker as this device or this person, for an
+  /// ask that goes several ways and has to be the same packet on each. At once
+  /// when there is nothing to sign it with.
+  FutureOr<String> signedAsk(String wireIn) {
     final p = XprsPacket.parse(wireIn);
-    if (p != null && !p.has('sig') && xprsSignsByDefault(p)) {
-      final from = (p['f'] ?? '').toUpperCase();
-      final d = XprsSelf.instance.isMine(from)
-          ? xprsProfileScalar()
-          : DeviceIdentity.instance.ready && DeviceIdentity.instance.isDevice(from)
-              ? DeviceIdentity.instance.scalar
-              : null;
-      if (d != null) wire = (await xprsSignAway(p, d)).encode();
-    }
-    return publishWire(wire);
+    if (p == null || p.has('sig') || !xprsSignsByDefault(p)) return wireIn;
+    final from = (p['f'] ?? '').toUpperCase();
+    final d = XprsSelf.instance.isMine(from)
+        ? xprsProfileScalar()
+        : DeviceIdentity.instance.ready && DeviceIdentity.instance.isDevice(from)
+            ? DeviceIdentity.instance.scalar
+            : null;
+    return d == null ? wireIn : xprsSignAway(p, d).then((q) => q.encode());
   }
 
   Future<Map<String, String>> publishWire(String wireIn,

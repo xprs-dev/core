@@ -784,6 +784,10 @@ class XprsMailbox {
   /// delivered twice within a second.
   bool _sweeping = false;
 
+  /// Asked for while one ran: that one had read its rows already, and a message
+  /// that came in meanwhile waited for the next minute (up to 76 s, 2026-12-31).
+  bool _sweepAgain = false;
+
   /// Does this device carry other people's mail over the internet now
   /// (PowerState.worksForOthers)?
   bool Function() worksForOthers = () => PowerState.instance.worksForOthers;
@@ -796,15 +800,25 @@ class XprsMailbox {
   bool Function(String call)? mine;
 
   Future<int> sweepHeld({int max = 8}) async {
-    if (_sweeping) return 0;
+    if (_sweeping) {
+      _sweepAgain = true;
+      return 0;
+    }
     _sweeping = true;
+    var n = 0;
     try {
       // The minute's other half: copies waiting for a chosen archiver that
       // was out of reach. Nothing is looked at when nothing waits.
       if (_waitingCount > 0) await flushWaiting();
-      return await _sweepHeld(max: max);
+      do {
+        _sweepAgain = false;
+        n += await _sweepHeld(max: max);
+        // Once more for what was asked meanwhile. Not on and on: the rest of a
+        // long list is the next minute's, as before.
+      } while (_sweepAgain && n < max);
+      return n;
     } finally {
-      _sweeping = false;
+      _sweeping = _sweepAgain = false;
     }
   }
 
@@ -942,7 +956,7 @@ class XprsMailbox {
     _waiting.clear();
     _again.clear();
     _waitingCount = 0;
-    _sweeping = false;
+    _sweeping = _sweepAgain = false;
     canHand = null;
     nearbyArchivers = null;
     metered = null;

@@ -26,6 +26,7 @@ import 'package:crypto/crypto.dart' as crypto;
 
 import 'package:xprs_core/src/platform/ble_rns_radio.dart';
 import '../files/capacity_governor.dart';
+import '../files/giving.dart';
 import 'package:hex/hex.dart';
 
 import '../mesh/mesh_service.dart';
@@ -1351,6 +1352,38 @@ class RnsService {
     if (dh == null || !_up) return false;
     requestPathIfUnknown(dest, waiting: true);
     return _awaitPathFor(dh, within);
+  }
+
+  /// The way to the files of [callsign] asked for again, whatever way is held:
+  /// it came up a moment ago (XprsKnock) and its old connection is gone, which
+  /// nobody on the way says. True when an answer newer than this call is here.
+  Future<bool> filesPathAnew(String callsign, Duration within) async {
+    final t = _transport;
+    if (t == null || !_up) return false;
+    final c = _bareUpper(callsign);
+    final ids = {
+      if (identityForCallsign(c) case final i?) i.hexHash,
+      ...XprsPeople.instance.reachCall(c, XprsIdType.reticulum),
+    }.take(3);
+    final since = DateTime.now().millisecondsSinceEpoch;
+    final got = Completer<bool>();
+    final all = <Future<void>>[];
+    for (final h in ids) {
+      final hex = destOfIdentityHash(h, _app, _aspectsFiles);
+      final dest = hex == null ? null : _hexToBytes(hex);
+      if (dest == null) continue;
+      t.pathFailed(dest, reason: '$c came up again');
+      all.add(t.awaitPath(dest, within, until: (e) => e.updatedMs >= since).then((ok) {
+        if (ok && !got.isCompleted) got.complete(true);
+      }));
+    }
+    unawaited(Future.wait(all).whenComplete(() {
+      if (!got.isCompleted) got.complete(false);
+    }));
+    final ok = await got.future;
+    LogService.instance.add('RNS: $c: ${ok ? 'a new way' : 'no new way'} after '
+        '${DateTime.now().millisecondsSinceEpoch - since} ms');
+    return ok;
   }
 
   /// Whether a file can be read from [callsign] over Reticulum now or after
@@ -4652,6 +4685,7 @@ class RnsService {
                 // store (works for disk-folder files too — they're never in the archive).
                 onServed: (h, requesterId) {
                   final hex = _hex(h);
+                  XprsGiving.instance.left(hex);
                   final now = DateTime.now().millisecondsSinceEpoch;
                   final src = fileServeSource;
                   if (src is MediaFileSource) {
@@ -5302,6 +5336,7 @@ class RnsService {
         // Who was told "I have it" comes to fetch it, whatever the battery.
         XprsFileServer.instance.onAccepted =
             () => _files?.expectCallers(const Duration(minutes: 5));
+        XprsGiving.instance.onComing = (d) => _files?.expectCallers(d);
 
         // Auto-configure the serving budget + advertised capacity from the device
         // situation (charger + Wi-Fi => unlimited; cellular => off/sparing; etc.).
@@ -5316,6 +5351,8 @@ class RnsService {
               // their data back to them is the whole reason we kept it. Everyone
               // else shares one budget, and on cellular that budget is zero.
               q.trustOf = _requesterTrust;
+              q.decided = (sha, bytes) =>
+                  XprsGiving.instance.mayLeave(HEX.encode(sha), bytes);
               q.onPurpose = (sha) =>
                   sharedOnPurpose?.call(HEX.encode(sha)) ?? false;
               q.strangerDailyBudgetBytes = p.capacity == kCapCellular

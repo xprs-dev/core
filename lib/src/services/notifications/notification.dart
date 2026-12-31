@@ -36,6 +36,8 @@ class XprsNotification {
         view: view,
         from: from,
         picture: picture,
+        actions: actions,
+        onAct: onAct,
       );
 
   /// The same notification naming its sender as people know them: the host
@@ -53,6 +55,8 @@ class XprsNotification {
         view: view,
         from: from,
         picture: picture,
+        actions: actions,
+        onAct: onAct,
       );
 
   final NotificationLevel level;
@@ -92,6 +96,11 @@ class XprsNotification {
   /// [from]'s picture as image bytes, filled in by the host.
   final Uint8List? picture;
 
+  /// Answers it can be given without opening anything: a word for [onAct] and
+  /// what its button says.
+  final Map<String, String> actions;
+  final void Function(String act)? onAct;
+
   final DateTime timestamp;
 
   XprsNotification({
@@ -105,5 +114,7 @@ class XprsNotification {
     this.view,
     this.from,
     this.picture,
+    this.actions = const {},
+    this.onAct,
   }) : timestamp = DateTime.now();
 }

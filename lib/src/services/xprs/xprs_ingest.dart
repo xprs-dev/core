@@ -46,6 +46,7 @@ import 'xprs_groups.dart';
 import 'xprs_gossip.dart';
 import 'xprs_monitor.dart';
 import 'xprs_id.dart';
+import 'xprs_knock.dart';
 import 'xprs_outbox.dart';
 import 'xprs_owned_stations.dart';
 import 'xprs_own_devices.dart';
@@ -1350,6 +1351,7 @@ class XprsIngest {
     final fromC = _base(p['f'] ?? '');
     dispatchHeard(p); // before the echo check, as on the radio lane
     if (fromC.isEmpty) return;
+    XprsKnock.instance.arrived(p, from); // an ask for a station on our socket
     if (self.isNotEmpty && fromC == self) {
       _ownAct(p, from);
       // Our echo, or another device of ours depositing (XprsOwnDevices).

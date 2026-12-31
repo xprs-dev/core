@@ -3644,6 +3644,13 @@ class MeshService {
     final pub = XprsPublisher.instance;
     final identity = pub.ownIdentityWire();
     if (identity != null) c.send(identity);
+    // The device too: what is asked of its X3 comes down this socket.
+    final dev = DeviceIdentity.instance;
+    final own = dev.ready && !dev.isDevice(self) && dev.scalar != null;
+    if (own) {
+      final w = pub.deviceIdentityWire();
+      if (w != null) c.send(w);
+    }
     await turn();
     final hold = XprsCatchup.instance.mailboxHoldCsv();
     pub.mailboxWires(hold).forEach(c.send);
@@ -3654,6 +3661,14 @@ class MeshService {
     final d = xprsProfileScalar();
     if (d != null) ask = await xprsSignAway(ask, d);
     c.send(ask.encode());
+    if (own) {
+      final x = await xprsSignAway(
+          XprsPacket.of({
+            't': 'request', 'f': dev.callsign, 'd': c.callsign, 'ts': xprsNowTs(), 'q': 'mail', 'only': dev.callsign,
+          }),
+          dev.scalar!);
+      c.send(x.encode());
+    }
     unawaited(XprsCatchup.instance.tick(self));
     await turn();
     // What was composed with nowhere to put it goes now.

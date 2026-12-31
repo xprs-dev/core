@@ -36,6 +36,8 @@ import '../folders/folder_event.dart' show pieceSizeForFile;
 import '../log_service.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_folder.dart' show xprsFileRefOf;
+import '../xprs/xprs_knock.dart';
+import '../xprs/xprs_monitor.dart';
 import 'collection_door_io.dart' show CollectionDoor;
 import 'collection_names.dart';
 import 'collection_state_io.dart';
@@ -48,6 +50,10 @@ import 'torrent_tracker.dart';
 /// waiting: in the queue. finding: nobody who has it is reached yet.
 /// loading, checking, done, paused; failed: the disk refused it.
 enum TorrentState { waiting, finding, loading, checking, done, paused, failed }
+
+/// Why nobody gives a download yet, when a holder is known: it is asked to come
+/// up; its owner is asked; its owner said no; it does not answer.
+enum TorrentWait { waking, asking, refused, away }
 
 typedef TorrentAlso = ({String x6, String name, String path, String file});
 
@@ -121,6 +127,28 @@ class TorrentDownload {
   /// gives it to nobody.
   bool door;
   String? error;
+
+  /// While it is [TorrentState.finding]: what its holders said to a request
+  /// ([TorrentDownloads.knock]), by callsign.
+  final Map<String, TorrentWait> _waits = {};
+
+  /// The best of them; null when nobody who has it is known.
+  ({TorrentWait why, String who})? get waits {
+    for (final w in TorrentWait.values) {
+      for (final e in _waits.entries) {
+        if (e.value == w) return (why: w, who: e.key);
+      }
+    }
+    return null;
+  }
+
+  /// What another program of this person says of it ([told]).
+  void waitsFor(String? why, String who) {
+    _waits.clear();
+    for (final w in TorrentWait.values) {
+      if (w.name == why) _waits[who] = w;
+    }
+  }
 
   /// Bytes a second over the last few seconds, and who gives them.
   int get speed => DateTime.now().millisecondsSinceEpoch - _speedAt < 6000 ? _speed : 0;
@@ -208,6 +236,9 @@ class TorrentDownload {
           'from': sources.where((s) => s.connected).length,
         if (sources.any((s) => s.connected && s.direct))
           'direct': sources.where((s) => s.connected && s.direct).length,
+        if (state == TorrentState.finding)
+          if (waits case final w?)
+            ...{'wait': w.why.name, 'who': w.who, 'words': torrentWaitWords(w.why, w.who)},
       };
 
   /// For a screen or a remote reader.
@@ -215,6 +246,9 @@ class TorrentDownload {
         ...toJson(),
         'speed': speed,
         if (error != null) 'error': error,
+        if (state == TorrentState.finding)
+          if (waits case final w?)
+            ...{'wait': w.why.name, 'who': w.who, 'words': torrentWaitWords(w.why, w.who)},
         'sources': [
           for (final s in sources)
             {
@@ -238,6 +272,9 @@ class _Run {
 
   bool stopped = false;
   PieceSwarm? swarm;
+
+  /// Holders being asked to come up now, each once at a time.
+  final Set<String> knocking = {};
   final Set<int> pieces = {};
   Completer<void> wake = Completer<void>();
   void poke() {
@@ -418,6 +455,112 @@ class TorrentDownloads implements AsyncRangedFileSource {
   /// [length] bytes at [offset] of a private torrent's file, at the door of
   /// whoever shares it. Null: it did not answer; no bytes: it said no.
   Future<({int status, Uint8List? bytes})?> Function(TorrentDownload d, int offset, int length)? atDoor;
+
+  /// Who shares private torrent [x6] with this person, and the callsign they
+  /// are let in by.
+  ({String holder, String self})? Function(String x6)? doorOf;
+
+  /// Asks a holder that gave nothing by itself for a file: a phone asleep comes
+  /// up for it (XprsKnock). Null: nobody is asked.
+  Future<KnockAnswer> Function(String holder,
+      {required String self,
+      required String ref,
+      String namedBy,
+      void Function(KnockAnswer)? later})? knock = XprsKnock.instance.ask;
+
+  /// How long a holder has to give by itself before it is asked, how often it
+  /// is asked about one torrent, and how long it has to appear after a yes.
+  static Duration knockAfter = const Duration(seconds: 4);
+  static Duration knockEvery = const Duration(minutes: 5);
+  static Duration upWithin = const Duration(seconds: 40);
+
+  /// What a holder said about a torrent, and when: a question is about the
+  /// torrent, not about each of its files.
+  final Map<String, ({KnockAnswer? said, int at, Completer<KnockAnswer> done})> _said = {};
+
+  /// Waits for a way to [holder] that is newer than its yes.
+  Future<bool> Function(String holder, Duration within) whenThere =
+      (c, d) => RnsService.instance.filesPathAnew(c, d);
+
+  /// [holder] is asked for [d] when it gives nothing by itself. True: it said
+  /// yes, and is there.
+  Future<bool> _wake(TorrentDownload d, _Run run, String holder, String by,
+      {String? as, bool now = false}) async {
+    final ask = knock;
+    if (ask == null || d.hosted || !run.knocking.add(holder)) return false;
+    void waits(TorrentWait? w) {
+      if (d._waits[holder] == w) return;
+      w == null ? d._waits.remove(holder) : d._waits[holder] = w;
+      if (!run.stopped) _say(d);
+    }
+
+    try {
+      final had = d.have;
+      if (!now) {
+        await run.or(Future<void>.delayed(knockAfter));
+        if (run.stopped || d.have > had || d.state == TorrentState.loading) return false;
+      }
+      final key = '$holder|${d.x6}';
+      final at = DateTime.now().millisecondsSinceEpoch;
+      final before = _said[key];
+      final again = before == null || at - before.at > knockEvery.inMilliseconds;
+      Completer<KnockAnswer> done = again ? Completer<KnockAnswer>() : before.done;
+      if (again) {
+        void said(KnockAnswer a) {
+          _said[key] = (said: a, at: DateTime.now().millisecondsSinceEpoch, done: done);
+          if (!done.isCompleted) done.complete(a);
+        }
+
+        _said[key] = (said: null, at: at, done: done);
+        if (_said.length > 512) _said.remove(_said.keys.first);
+        waits(TorrentWait.waking);
+        unawaited(ask(holder,
+            self: as ?? self(),
+            ref: xprsFileRefOf(d.shaHex, d.ext),
+            namedBy: by,
+            later: (a) {
+              // The owner answered, or an answer came late: every file of the
+              // torrent that waits looks again.
+              _said[key] = (said: a, at: DateTime.now().millisecondsSinceEpoch, done: Completer()..complete(a));
+              for (final x in _all) {
+                if (x.x6 != d.x6 || !_runs.containsKey(x.shaHex)) continue;
+                _saidOf(x, holder, a);
+                _runs[x.shaHex]?.poke();
+              }
+            }).then(said, onError: (Object e) {
+          LogService.instance.add('torrents: ${_tag(d)}: $holder not asked: $e');
+          said(KnockAnswer.silent);
+        }));
+      } else if (!done.isCompleted) {
+        waits(TorrentWait.waking);
+      }
+      final fresh = !done.isCompleted;
+      final a = await run.or<KnockAnswer>(done.future);
+      if (a == null || run.stopped) return false;
+      _saidOf(d, holder, a);
+      _say(d);
+      if (a != KnockAnswer.gives) return false;
+      waits(TorrentWait.waking);
+      final there = await run.or(whenThere(holder, upWithin)) ?? false;
+      if (!there) waits(TorrentWait.away);
+      // The round it was asked in may be over: the next one begins now.
+      if (there && fresh) scheduleMicrotask(run.poke);
+      return there;
+    } finally {
+      run.knocking.remove(holder);
+    }
+  }
+
+  static void _saidOf(TorrentDownload d, String holder, KnockAnswer a) {
+    final w = switch (a) {
+      KnockAnswer.gives => TorrentWait.waking,
+      KnockAnswer.asking => TorrentWait.asking,
+      KnockAnswer.refuses => TorrentWait.refused,
+      KnockAnswer.busy || KnockAnswer.silent => TorrentWait.away,
+      KnockAnswer.hasNot => null,
+    };
+    w == null ? d._waits.remove(holder) : d._waits[holder] = w;
+  }
 
   /// May files of torrent [x6] be given to others? Not of one followed
   /// privately (XPRS.md 16.2). Null: always.
@@ -1094,14 +1237,24 @@ class TorrentDownloads implements AsyncRangedFileSource {
     void named(String call, String by) {
       if (run.stopped || call == me || !seen.add(call)) return;
       tries.add(() async {
-        final id = await tracker.reach(call, by);
+        var id = await tracker.reach(call, by);
+        void there() {
+          final i = id;
+          if (i == null || run.stopped) return;
+          d.callOf[i.hexHash] = call;
+          to(SwarmSource(i, tier: tracker.tierOf(call)));
+        }
+
+        there();
+        // It gives by itself, or it is asked to come up and give.
+        if (await _wake(d, run, call, by, now: id == null)) {
+          id ??= await tracker.reach(call, by);
+          return there();
+        }
         if (id == null) {
           LogService.instance
               .add('torrents: ${_tag(d)}: $call has it, not reached');
-          return;
         }
-        d.callOf[id.hexHash] = call;
-        if (!run.stopped) to(SwarmSource(id, tier: tracker.tierOf(call)));
       }()
           .catchError((Object e) {
         LogService.instance.add('torrents: ${_tag(d)}: $call: $e');
@@ -1123,7 +1276,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
     PieceSwarm? swarm;
     final first = Completer<void>();
     void to(SwarmSource s) {
-      found.add(s);
+      found.add(s); // named again: it is there now
       swarm?.add([s]);
       if (!first.isCompleted) first.complete();
     }
@@ -1248,6 +1401,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
       if (won.isCompleted) return;
       for (final s in [...from.all]..sort((a, b) => a.tier.compareTo(b.tier))) {
         if (going >= askedBeside) break;
+        if (from.again.remove(s.identity.hexHash)) tried.remove(s.identity.hexHash);
         if (!tried.add(s.identity.hexHash)) continue;
         going++;
         unawaited(() async {
@@ -1292,10 +1446,19 @@ class TorrentDownloads implements AsyncRangedFileSource {
     final rate = _Rate(at);
     final sink = f.openWrite(mode: FileMode.append);
     try {
+      var woken = false;
       for (var silent = 0; at < d.size;) {
         final r = await run.or(ask(d, at, min(CollectionDoor.rangeMax, d.size - at)));
         if (run.stopped) return false;
         final b = r?.bytes;
+        // Not now: its owner is asked, or does not give it the way they are
+        // connected.
+        if (r == null || r.status == 429) {
+          final o = doorOf?.call(d.x6);
+          if (o != null && !woken && (woken = true) &&
+              await _wake(d, run, o.holder, '', as: o.self, now: true)) continue;
+          if (run.stopped || r != null) return false;
+        }
         if (r != null && b == null) throw StateError('it is not shared with you any more');
         if (b == null || b.isEmpty) {
           // Asked again on a fresh link; three in a row and it is looked for later.
@@ -1552,6 +1715,23 @@ class TorrentDownloads implements AsyncRangedFileSource {
       ]);
 }
 
+/// What a person reads while [who] has the file and does not give it yet.
+String torrentWaitWords(TorrentWait why, String who) => switch (why) {
+      TorrentWait.waking => 'waking the device',
+      TorrentWait.asking => 'waiting for the owner to allow it',
+      TorrentWait.refused => 'refused by the owner',
+      TorrentWait.away => 'not reachable${_lastHeard(who)}',
+    };
+
+String _lastHeard(String who) {
+  final at = XprsMonitor.instance.stations[who]?.lastMs;
+  if (at == null) return '';
+  final t = DateTime.fromMillisecondsSinceEpoch(at), now = DateTime.now();
+  String two(int n) => '$n'.padLeft(2, '0');
+  final day = t.year == now.year && t.month == now.month && t.day == now.day;
+  return ', last heard ${day ? '' : '${t.year}-${two(t.month)}-${two(t.day)} '}${two(t.hour)}:${two(t.minute)}';
+}
+
 /// What a person reads when the disk refuses a file.
 String torrentDiskFault(Object e) {
   if (e is StateError) return e.message;
@@ -1591,8 +1771,15 @@ class _Sources {
   /// Told of each new one, and of the end.
   void Function()? onNew;
 
+  /// Named a second time after it gave nothing: it came up since.
+  final Set<String> again = {};
+
   void add(SwarmSource s) {
-    all.add(s);
+    if (all.any((o) => o.identity.hexHash == s.identity.hexHash)) {
+      again.add(s.identity.hexHash);
+    } else {
+      all.add(s);
+    }
     onNew?.call();
   }
 

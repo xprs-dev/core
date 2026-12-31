@@ -163,6 +163,8 @@ class PowerState {
     // observer calls setForeground); the core has no widgets binding.
     tier.addListener(_pushToNative);
     _profileMode = PreferencesService.instanceSync?.powerProfile ?? 'auto';
+    // What the owner set does not wait for a battery that may not answer.
+    if (_profileMode != 'auto') _recomputeProfile();
     try {
       await _readBattery();
       // Charging state is event-driven; the level has no stream, and two

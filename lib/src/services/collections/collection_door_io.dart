@@ -25,6 +25,7 @@ import '../log_service.dart';
 import '../reticulum/rns_service.dart';
 import '../station/station_api.dart' show identityKeyOf;
 import '../xprs/xprs_publisher.dart';
+import '../xprs/xprs_knock.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_sig.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs, xprsParseTs;
@@ -154,25 +155,51 @@ class CollectionDoor {
     });
     final wire = xprsSign(p, d).encode();
     final rns = RnsService.instance;
-    final link = rns.stationRequests(holder);
-    if (link == null) {
-      LogService.instance.add('collections: door of $holder: its station is not known here');
-      return null;
-    }
-    if (!link.isOpen && !await link.open(timeout: const Duration(seconds: 20))) {
-      LogService.instance.add('collections: door of $holder: no link');
+    for (var again = false;; again = true) {
+      final link = rns.stationRequests(holder);
+      if (link == null) {
+        LogService.instance.add('collections: door of $holder: its station is not known here');
+        return null;
+      }
+      final old = link.isOpen;
+      if (old || await link.open(timeout: const Duration(seconds: 20))) {
+        // A link from before may lead to a phone that sleeps since: a list is not
+        // waited for as long there.
+        final r = await link.request(path, [wire, offset, length, XprsPublisher.instance.ownIdentityWire() ?? ''],
+            timeout: Duration(seconds: old && length == 0 ? 25 : 60));
+        if (r != null) return r is Map ? r : null;
+        LogService.instance.add('collections: door of $holder: no answer to ${fields['cmd']}');
+      } else {
+        LogService.instance.add('collections: door of $holder: no link');
+      }
+      // The link is left, and the next ask opens a fresh one (a link the far end
+      // lost stays "active" and answers nothing, for good).
       rns.dropStationRequests(holder);
-      return null;
+      // A phone asleep: asked to come up, and the door is tried once more.
+      if (again || !await _wake(holder, me, fields)) return null;
     }
-    final r = await link.request(path, [wire, offset, length, XprsPublisher.instance.ownIdentityWire() ?? ''],
-        timeout: const Duration(seconds: 60));
-    // No answer: the link is left, and the next ask opens a fresh one (a
-    // link the far end lost stays "active" and answers nothing, for good).
-    if (r == null) {
-      LogService.instance.add('collections: door of $holder: no answer to ${fields['cmd']}');
-      rns.dropStationRequests(holder);
-    }
-    return r is Map ? r : null;
+  }
+
+  /// How often one holder is asked to come up for its doors.
+  static Duration wakeEvery = const Duration(minutes: 2);
+  static final Map<String, ({int at, Future<bool> up})> _woken = {};
+
+  /// One question for everybody here who waits at a door of [holder].
+  static Future<bool> _wake(String holder, String me, Map<String, String?> fields) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = _woken[holder];
+    if (last != null && now - last.at < wakeEvery.inMilliseconds) return last.up;
+    if (_woken.length > 256) _woken.remove(_woken.keys.first);
+    final up = XprsKnock.instance
+        .ask(holder, self: me, ref: fields['file'] ?? '', x6: fields['only'] ?? '')
+        .then<bool>((a) async {
+      if (a != KnockAnswer.gives) return false;
+      // It is up. Without a new way in time the link asks for one itself.
+      await RnsService.instance.filesPathAnew(holder, const Duration(seconds: 10));
+      return true;
+    }).catchError((Object _) => false);
+    _woken[holder] = (at: now, up: up);
+    return up;
   }
 
   /// What changed in [x6] at [holder] since [since] (a `ts:`), as packets:

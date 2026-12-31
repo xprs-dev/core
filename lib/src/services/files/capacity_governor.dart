@@ -20,6 +20,7 @@ import 'dart:io';
 import '../log_service.dart';
 import '../power_state.dart';
 import '../preferences_service.dart';
+import 'giving.dart';
 import 'package:reticulum/reticulum.dart';
 import 'package:xprs_core/src/util/observable.dart';
 
@@ -79,14 +80,26 @@ class CapacityGovernor {
     // at 100% on a charger (`connectedNotCharging`, `full`) and a battery-less
     // desktop (`unknown`) both qualify. PowerState applies exactly that rule,
     // for everybody.
-    final charging = PowerState.instance.isPowered;
+    final charging = XprsGiving.instance.powered();
     final prefs = PreferencesService.instanceSync;
-    final profile = policyFor(
+    // What the owner set for this way of being connected (XprsGiving). "Ask me"
+    // gives nothing by itself; whom they said yes to passes the quota.
+    final gives = XprsGiving.instance
+            .ruleOf(XprsGiving.whenOf(net, charging)) ==
+        GiveRule.always;
+    var profile = policyFor(
       net,
       charging,
-      serveOnCellular: prefs?.fileServeOnCellular ?? false,
+      serveOnCellular: gives,
       quotaMb: prefs?.fileServeQuotaMb ?? 1024,
     );
+    if (!gives && profile.servingAllowed) {
+      profile = CapacityProfile(
+          capacity: profile.capacity,
+          servingAllowed: false,
+          unlimited: false,
+          dailyBudgetBytes: profile.dailyBudgetBytes);
+    }
     final changed = lastProfile == null ||
         lastNet != net ||
         lastCharging != charging ||

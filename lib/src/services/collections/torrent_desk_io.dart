@@ -516,9 +516,12 @@ class TorrentSum {
       case TorrentState.checking:
         checking++;
       case TorrentState.waiting || TorrentState.finding:
-        break;
+        if (d.waits case final w? when wait == null || w.why.index < wait!.why.index) wait = w;
     }
   }
+
+  /// What the holders of those nobody gives said, the best of it.
+  ({TorrentWait why, String who})? wait;
 
   /// [n] files that are here with another torrent.
   void more(int n) {
@@ -546,5 +549,8 @@ class TorrentSum {
         if (speed > 0) 'speed': speed,
         if (from.isNotEmpty) 'from': from.length,
         if (error.isNotEmpty) 'error': error,
+        if (loading == 0)
+          if (wait case final w?)
+            ...{'wait': w.why.name, 'who': w.who, 'words': torrentWaitWords(w.why, w.who)},
       };
 }

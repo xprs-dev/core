@@ -48,6 +48,7 @@ import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_fetch.dart';
 import '../xprs/xprs_publisher.dart';
 import '../xprs/xprs_sig.dart';
+import '../xprs/xprs_same_station.dart' show xprsLocalLaneOfStation;
 import '../xprs/xprs_send.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs, xprsParseTs;
 import '../media/media_fetch.dart';
@@ -57,6 +58,7 @@ import 'collection.dart';
 import 'package:crypto/crypto.dart' show Digest, sha256;
 
 import '../files/capacity_governor.dart';
+import '../files/giving.dart';
 import 'torrent_downloads_io.dart';
 import 'torrent_search_io.dart';
 import 'torrent_play_io.dart' show playTypeOf;
@@ -434,8 +436,12 @@ class XprsCollectionShelf {
     }
     final follows = XprsCollectionFollows.instance;
     XprsFileServer.instance.addResolver(_heldByRef);
-    XprsServedCollection.byRef = _byRef;
+    XprsServedCollection.byRef = (sha) {
+      final r = _byRef(sha);
+      return r == null ? null : (path: r.path, disk: r.disk, size: r.size, mtime: r.mtime);
+    };
     RnsService.instance.sharedOnPurpose = (sha) => _byRef(sha) != null;
+    XprsGiving.instance.about = _about;
     XprsServedCollection.isPrivate = isPrivate;
     XprsServedCollection.working = (p) => _jobs.containsKey(File(p).absolute.path);
     follows
@@ -455,6 +461,7 @@ class XprsCollectionShelf {
       ..knownHolders = _knownHolders
       ..gives = ((x6) => !_isAlone(x6))
       ..atDoor = _privateRange
+      ..doorOf = _doorOf
       ..onHolding = _onHolding;
     _startKeepFor();
     StationHost.torrentHeld = held;
@@ -465,6 +472,11 @@ class XprsCollectionShelf {
     // A browser reads a private collection through the station API with the
     // callsign its session proves, by the same rule as the door.
     XprsHistoryServer.instance.memberCollectionHistory = _memberHistory;
+    XprsHistoryServer.instance.memberOf = (x6, who) {
+      final path = _ownPathOf(x6);
+      final s = path == null || !_priv(path) || _scopeOf(path, who) == null ? null : _seen[path];
+      return s == null ? null : (name: s.name, bytes: s.bytes ?? 0);
+    };
     XprsFileServer.instance.memberFile = _memberFile;
     XprsIngest.heardListeners.add(_onHeard);
     XprsIngest.resultListeners.add(_keepAnswered);
@@ -580,6 +592,7 @@ class XprsCollectionShelf {
     XprsFileServer.instance.memberFile = null;
     XprsHistoryServer.instance.memberCollectionHistory = null;
     XprsServedCollection.byRef = null;
+    XprsGiving.instance.about = null;
     RnsService.instance.sharedOnPurpose = null;
     await XprsServedCollection.stopAllForTest();
     try {
@@ -1258,9 +1271,19 @@ class XprsCollectionShelf {
         ext: dot > 0 ? name.substring(dot + 1).toLowerCase() : '');
   }
 
+  /// The torrent the file with this hash is given with: one made here, or one
+  /// it was downloaded for.
+  ({String what, String name, int bytes})? _about(String shaHex) {
+    final d = downloads.byHash(shaHex);
+    if (d != null) return (what: d.x6, name: d.name, bytes: 0);
+    final r = _byRefIn(shaHex, (_, __) => true);
+    final s = r == null ? null : _seen[r.zx];
+    return s == null || s.id.isEmpty ? null : (what: s.id, name: s.name, bytes: s.bytes ?? 0);
+  }
+
   /// Where the file with hash [shaHex] of an own collection is on this
   /// device (and its size and time when it was read), or null.
-  ({String path, String disk, int size, int mtime})? _byRef(String shaHex) =>
+  ({String zx, String path, String disk, int size, int mtime})? _byRef(String shaHex) =>
       // A private collection's files are for its door alone.
       _byRefIn(shaHex, (zx, _) => !_priv(zx));
 
@@ -1853,6 +1876,14 @@ class XprsCollectionShelf {
         hosted: hosted,
         door: door,
         now: now);
+  }
+
+  /// Who shares private torrent [x6] with this person, and as whom they ask.
+  ({String holder, String self})? _doorOf(String x6) {
+    final f = XprsCollectionFollows.instance.follows
+        .where((f) => f.id == x6 && f.private && f.holder.isNotEmpty)
+        .firstOrNull;
+    return f == null ? null : (holder: f.holder, self: self());
   }
 
   /// A range of a file of a private torrent this person was let into, from
@@ -3211,6 +3242,18 @@ class XprsCollectionShelf {
         final sha = xprsFileSha(ask['file'] ?? '');
         if (sha == null) return CollectionDoor.no(400);
         await XprsServedCollection.whenStarted();
+        // A member far away is given it as the owner set it for now (XprsGiving).
+        final its = _byRefIn(sha, (zx, path) {
+          final under = _members.containsKey(zx) ? _scopeOf(zx, from) : null;
+          return under != null && collectionPathUnder(path, under);
+        });
+        if (its != null &&
+            xprsLocalLaneOfStation(from) == null &&
+            XprsGiving.instance.wants(from, sha,
+                    name: its.path.split('/').last, bytes: its.size) !=
+                true) {
+          return CollectionDoor.no(429);
+        }
         for (final c in XprsServedCollection.served) {
           final under = c.private ? _scopeOf(c.path, from) : null;
           if (under == null) continue;
@@ -3218,10 +3261,7 @@ class XprsCollectionShelf {
           if (r != null) return (status: 206, lines: const <String>[], bytes: r.$1, size: r.$2);
         }
         // Listed by reference: where the file is on this device.
-        final at = _byRefIn(sha, (zx, path) {
-          final under = _members.containsKey(zx) ? _scopeOf(zx, from) : null;
-          return under != null && collectionPathUnder(path, under);
-        });
+        final at = its;
         if (at == null) return CollectionDoor.no(404);
         final n = offset >= at.size ? 0 : min(length, at.size - offset);
         final b = n == 0
@@ -3235,7 +3275,7 @@ class XprsCollectionShelf {
 
   /// Where the file with hash [shaHex] is on this device, in a collection
   /// [ok] lets through, or null.
-  ({String path, String disk, int size, int mtime})? _byRefIn(
+  ({String zx, String path, String disk, int size, int mtime})? _byRefIn(
       String shaHex, bool Function(String zx, String path) ok) {
     if (shaHex.length != 64) return null;
     try {
@@ -3245,6 +3285,7 @@ class XprsCollectionShelf {
       for (final r in rows) {
         if (!_own.contains(r['zx']) || !ok(r['zx'] as String, r['path'] as String)) continue;
         return (
+          zx: r['zx'] as String,
           path: r['path'] as String,
           disk: r['disk'] as String,
           size: r['size'] as int,

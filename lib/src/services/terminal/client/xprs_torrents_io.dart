@@ -70,9 +70,11 @@ class XprsTorrents {
 
   final XprsCollectionShelf _shelf = XprsCollectionShelf.instance;
 
-  Future<bool> _find(TorrentWords w) {
+  /// [news]: how long the holders have to say what is new in one whose list is
+  /// here already.
+  Future<bool> _find(TorrentWords w, {Duration? news}) {
     _to.busy('Looking for ${w.x6}');
-    return desk.look(w.x6, key: w.key, until: now.whenEnough);
+    return desk.look(w.x6, key: w.key, until: now.whenEnough, news: news);
   }
 
   /// The program with the window, which may have the torrent: then it is asked.
@@ -186,7 +188,9 @@ class XprsTorrents {
 
   Future<int> _get(TorrentWords w, String folder) async {
     final there = _twin.theirs(w.x6);
-    final fresh = there || await _find(w);
+    // Its files are asked for in a moment, and that wakes a phone asleep
+    // (XprsKnock); waiting for the phone here first would be for nothing.
+    final fresh = there || await _find(w, news: const Duration(seconds: 5));
     final at = there ? await _placeThere(w) : await _place(w);
     // Said to the archives with the first bytes that come.
     if (w.keep && !there) station.share(w.x6, true);
@@ -222,9 +226,13 @@ class XprsTorrents {
       for (final f in files) {
         if (f.state == TorrentState.done && told.add(f.shaHex)) _to.say(f.file);
       }
+      // Nobody gives now: what the holders said, the best of it.
+      final waits = [for (final f in files) if (!rests(f)) ?moving(f).waits]
+        ..sort((a, b) => a.why.index - b.why.index);
+      final looks = waits.isEmpty ? 'finding sources' : torrentWaitWords(waits.first.why, waits.first.who);
       final left = speed > 0 && from > 0 ? Duration(seconds: (all - have) ~/ speed) : null;
       _to.busy('${all == 0 ? 100 : have * 100 ~/ all}%  ${keeperSize(have)} of ${keeperSize(all)}'
-          '${from == 0 ? '  finding sources' : '  ${keeperSize(speed)}/s  from $from${direct == 0 ? '' : ' ($direct direct)'}'}'
+          '${from == 0 ? (have >= all ? '' : '  $looks') : '  ${keeperSize(speed)}/s  from $from${direct == 0 ? '' : ' ($direct direct)'}'}'
           '${left == null ? '' : '  ${left.inHours > 0 ? '${left.inHours} h ' : ''}${left.inMinutes % 60} min ${left.inSeconds % 60} s left'}');
     }
 

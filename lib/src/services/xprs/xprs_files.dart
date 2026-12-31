@@ -44,8 +44,11 @@ import 'xprs_airtime.dart';
 import 'xprs_monitor.dart';
 import 'xprs_inline_file.dart';
 import 'xprs_inline_sender.dart';
+import 'xprs_knock.dart';
+import '../files/giving.dart';
 import 'xprs_packet.dart';
 import 'xprs_publisher.dart';
+import 'xprs_same_station.dart';
 import 'xprs_vocab.dart';
 import '../../platform/fs.dart';
 
@@ -221,7 +224,14 @@ class XprsFileServer {
   final Map<String, _Served> _inFlight = {};
   static const int _inFlightMax = 32;
 
+  /// An ask that took longer than this on its way is no question to anybody.
+  static const Duration lateAfter = Duration(minutes: 3);
+
   /// Handle one `cmd:file`. Returns the code aired, for the caller's logs.
+  ///
+  /// [far]: the asker is not in reach of a radio or the LAN of this device, so
+  /// the bytes go over the internet, and whether they do is the owner's to say
+  /// (XprsGiving).
   ///
   /// The caller has already done the work every command shares: it is for us,
   /// it is not a duplicate, its signature is not forged, and the requester is
@@ -233,13 +243,17 @@ class XprsFileServer {
     required String cmdId,
     required void Function(int code, {String? m}) air,
     bool sigVerified = false,
+    bool far = false,
   }) {
     final shaHex = xprsFileSha(p['file']);
     if (shaHex == null) {
       air(400, m: 'file: must be a digest');
       return 400;
     }
-    final held = _lookUp(shaHex);
+    // A member asks for a file of a private torrent from far away: it wakes this
+    // device, and the bytes go through the door of the torrent (CollectionDoor).
+    final held = _lookUp(shaHex) ??
+        (far && sigVerified ? memberFile?.call(shaHex, from) : null);
     if (held == null) {
       notHeld++;
       // An archiver is the index, not the holder (12.9.2): a miss names
@@ -295,6 +309,48 @@ class XprsFileServer {
       final code = n == 0 ? 200 : 202;
       air(code);
       return code;
+    }
+
+    if (far) {
+      // Over the internet the asker opens a Reticulum link to us: nothing is
+      // staged for Bluetooth, and a phone on battery comes up for it.
+      void yes() {
+        served++;
+        LogService.instance
+            .add('XPRS: cmd:file ${held.name} (${held.size}B) -> $from (202)');
+        // On battery it is held awake and on a hub for as long as it takes
+        // ([XprsGiving.coming], which said yes).
+        onAccepted?.call();
+        air(202);
+      }
+
+      void no() {
+        refused++;
+        air(403, m: 'the owner does not give it now');
+      }
+
+      // What the network kept for this device while it was away comes in when it
+      // is back: the download may be over since. (An archive that passes an ask
+      // on names itself, and keeps none that is not worth asking about.)
+      final ts = xprsParseTs(p['ts']);
+      final late = (p['via'] ?? '').isEmpty &&
+          ts != null &&
+          DateTime.now().millisecondsSinceEpoch - ts > lateAfter.inMilliseconds;
+      final gives = XprsGiving.instance.wants(from, held.shaHex,
+          name: held.name,
+          bytes: held.size,
+          late: late,
+          later: (ok) => ok ? yes() : no());
+      if (gives == false && late) {
+        air(408);
+        return 408;
+      }
+      if (gives == null) {
+        air(429, m: XprsKnock.askingWords);
+        return 429;
+      }
+      gives ? yes() : no();
+      return gives ? 202 : 403;
     }
 
     // `off:` resumes (section 25.2). We do not act on it here: the spool keeps
@@ -808,7 +864,18 @@ class XprsFileFetch {
     _pending[id] = _Ask(h, sha, redirected: redirected);
     LogService.instance.add('XPRS: asking $h for ${sha.substring(0, 8)}'
         '${redirected ? ' (named by another holder)' : ''}');
-    unawaited(XprsPublisher.instance.publishAsk(wire));
+    // Signed once: the same packet goes to the holder and to its archives, which
+    // wake it when it sleeps (XprsKnock). Only for somebody who waits: what a
+    // station fetches by itself wakes nobody's phone.
+    void send(String signed) {
+      final sent = XprsPublisher.instance.publishWire(signed);
+      if (!far(h) || !CoreHost.anyoneLooking()) return;
+      unawaited(sent.then((_) => XprsKnock.instance.leave(h, signed,
+          stop: () => !_pending.containsKey(id) || _accepted.contains(sha))));
+    }
+
+    final signed = XprsPublisher.instance.signedAsk(wire);
+    signed is String ? send(signed) : unawaited(signed.then(send));
 
     // Race the internet middle. The XPRS bracket stays authoritative for
     // control, but the bytes take whichever lane delivers a verified copy
@@ -859,6 +926,9 @@ class XprsFileFetch {
     }));
     return true;
   }
+
+  /// Is [holder] out of reach of the radios and the LAN of this device?
+  bool Function(String holder) far = (h) => xprsLocalLaneOfStation(h) == null;
 
   /// How long the other holders have to say they hold a file before the
   /// last resort ([fetch]'s `lastResort`) is asked too.
@@ -1024,6 +1094,8 @@ class XprsFileFetch {
       case 429:
       case 400:
       case 500:
+        // Its owner is asked: a yes or a no comes with the same `r:`.
+        if (XprsKnock.answerOf(p) == KnockAnswer.asking) return;
         _pending.remove(p['r']);
         LogService.instance.add(
             'XPRS: ${ask.station} refused ${ask.sha.substring(0, 8)} ($code)'

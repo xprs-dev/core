@@ -141,6 +141,19 @@ class PreferencesService {
       _prefs.getBool('files.serveOnCellular') ?? false;
   set fileServeOnCellular(bool v) => _prefs.setBool('files.serveOnCellular', v);
 
+  // Does this device give what it shares, by how it is powered and connected
+  // (XprsGiving: `always`, `never`, `ask`; '' when its owner never said)? Who had
+  // allowed serving on mobile data before this was asked has allowed it still.
+  String fileGive(String when) =>
+      _prefs.getString('files.give.$when') ??
+      (when.endsWith('Cellular') && fileServeOnCellular ? 'always' : '');
+  void setFileGive(String when, String rule) =>
+      _prefs.setString('files.give.$when', rule);
+
+  /// Who was let have what, and who was not (XprsGiving).
+  String get fileGiveAnswers => _prefs.getString('files.give.answers') ?? '';
+  set fileGiveAnswers(String v) => _prefs.setString('files.give.answers', v);
+
   // Store-and-forward hosting: act as a NOSTR relay + Blossom host for other
   // nodes (notes and files), governed by a tier+quota system. Master switch on
   // by default; capacity-gated so a phone only hosts when charging on Wi-Fi/

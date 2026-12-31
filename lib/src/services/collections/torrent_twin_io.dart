@@ -352,6 +352,7 @@ class TorrentTwin {
         for (final s in (j['sources'] as List? ?? const []))
           if (s is Map && s['connected'] == true) (who: '${s['who']}', direct: s['direct'] == true)
       ];
+    d.waitsFor(j['wait'] as String?, '${j['who'] ?? ''}');
     _views[sha] = j;
     _claimed.remove(sha);
     if (state == TorrentState.done) {
