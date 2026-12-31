@@ -18,11 +18,13 @@
  * bearers call [offer], and [kBearers] refuses anything else. A packet that
  * came over a hub cannot be in here to be leaked by a caller who forgot.
  */
+import '../bridges/xprs_router.dart';
 import '../../profile/device_identity.dart';
 import 'dart:convert';
 
 import '../receive/core_state.dart';
 import 'xprs_id.dart';
+import 'xprs_origin.dart';
 import 'xprs_packet.dart';
 import 'xprs_presence.dart';
 import 'xprs_group_act.dart' show xprsGroupNickShown;
@@ -1044,7 +1046,7 @@ class XprsMonitor {
       final net = kind['network'];
       if (net != null) {
         final nick = kind['nick'];
-        tags.insert(1, net == 'meshtastic' ? 'via Meshtastic' : 'via MeshCore');
+        tags.insert(1, 'via ${xprsNetworkName('$net')}');
         if (nick != null) sub.write(' - "$nick" on ${tags[1].substring(4)}');
       }
       return {
@@ -1107,13 +1109,6 @@ class XprsMonitor {
     ]);
   }
 
-  /// Networks this device reaches over its own account (bridges/telegram):
-  /// what the bridge knows of one of their addresses, for [stationJson]
-  /// (`call`, `kind`, `name`, and `carried`: whether the bridge brings this
-  /// conversation's messages here at all). Set by the bridge when it starts.
-  static final Map<String, Map<String, dynamic>? Function(String call)>
-      foreignStation = {};
-
   /// One station, everything the monitor holds about it, as a flat object
   /// for `hal_xprs_station`: a wapp setting one station up reads its own
   /// facts back rather than walking every station's row for one line. Null
@@ -1137,9 +1132,14 @@ class XprsMonitor {
       {int? nowMs, bool forOwner = false}) {
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final c = callsign.trim().toUpperCase();
-    final net = xprsNetworkOf(c);
-    final bridge = net == null ? null : foreignStation[net];
-    if (bridge != null) return bridge(c);
+    // Somebody on a network a person here has an account on: it knows more (their
+    // name, whether the conversation is brought here at all).
+    Map<String, dynamic>? heard() => _heardJson(c, now, forOwner: forOwner);
+    final account = XprsRouter.instance.accountOf(c);
+    return account == null ? heard() : account.station(c, heard);
+  }
+
+  Map<String, dynamic>? _heardJson(String c, int now, {required bool forOwner}) {
     final s = _stations[c];
     if (s == null) {
       final r = _recent[c];

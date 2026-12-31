@@ -29,6 +29,7 @@ import 'dart:typed_data';
 
 import 'package:reticulum/reticulum.dart';
 
+import '../bridges/xprs_account.dart';
 import '../log_service.dart';
 import '../people/xprs_people.dart';
 import 'xprs_file_lift.dart';
@@ -70,7 +71,7 @@ Uint8List? _unhex(String h) {
   return out;
 }
 
-class XprsLxmfBridge {
+class XprsLxmfBridge extends XprsAccount {
   XprsLxmfBridge({this.heardCap = 4096, this.idCap = 4096});
 
   static final XprsLxmfBridge instance = XprsLxmfBridge();
@@ -102,6 +103,19 @@ class XprsLxmfBridge {
 
   /// The tick: XprsOutbox.noteReceipt(id, state: 'ack', peer:).
   void Function(String id, String peer) delivered = (_, _) {};
+
+  @override
+  String get network => 'lxmf';
+
+  /// LXMF encrypts end to end.
+  @override
+  bool get seals => true;
+
+  @override
+  bool send(XprsPacket p, String id, {required String text, String replyTo = ''}) {
+    unawaited(sendPacket(p['d'] ?? '', p, id));
+    return true;
+  }
 
   int translatedIn = 0, sentOut = 0, deliveredOut = 0, noAddress = 0;
   int reactionsIn = 0, unmatched = 0, notCarried = 0, leftWithNode = 0;

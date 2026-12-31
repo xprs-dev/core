@@ -13,7 +13,7 @@ import '../xprs/xprs_origin.dart';
 import '../xprs/xprs_presence.dart' show xprsNetworkOf;
 import 'xprs_router.dart';
 
-class XprsAsNetwork implements XprsNetwork {
+class XprsAsNetwork extends XprsNetwork {
   XprsAsNetwork({String Function()? station, this.deliver}) : station = station ?? (() => DeviceIdentity.instance.callsign);
   final String Function() station;
 
@@ -21,7 +21,7 @@ class XprsAsNetwork implements XprsNetwork {
   final void Function(String wire, String network)? deliver;
 
   @override
-  XprsNetworkRules get rules => const XprsNetworkRules(kXprsNetwork, provesWriter: true);
+  XprsNetworkRules get rules => xprsNetworkRules(kXprsNetwork);
 
   @override
   String refuses(XprsWho who, String as, String to) => station().isEmpty ? 'This station has no name yet' : '';
@@ -41,6 +41,7 @@ class XprsAsNetwork implements XprsNetwork {
           if (w.hz > 0) 'freq': xprsFreq(w.hz),
           // Said only where the name does not say it (3.2).
           if (xprsNetworkOf(c.as) != w.network) 'znet': w.network,
+          if (w.simulated) 'zsim': '1',
         });
     if (!p.fits) return false;
     final out = deliver;

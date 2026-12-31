@@ -24,6 +24,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import '../../platform/fs.dart';
+import '../../profile/device_identity.dart';
 import '../../profile/iwi_profile.dart';
 import '../../profile/profile_service.dart';
 import '../../profile/storage_paths.dart';
@@ -35,6 +36,8 @@ import 'bridge_identities.dart';
 import 'email/xprs_email_bridge.dart';
 import 'terminal/xprs_terminal.dart';
 import 'telegram/xprs_telegram.dart';
+import 'xprs_network_nodes.dart';
+import 'xprs_router.dart';
 
 /// What the profile in use says, as far as bridges care.
 typedef BridgeProfile = ({
@@ -106,6 +109,31 @@ class XprsBridges {
   static const String _kMt = 'id.meshtastic';
   static const String _kMc = 'id.meshcore';
   static String _kName(String network) => 'name.$network';
+  static String _kCarry(String network) => 'carry.$network';
+
+  /// The meshes that boards speak, whose owner decides whether this station
+  /// carries words of others into them.
+  static const List<String> meshes = [BridgeNetwork.meshtastic, BridgeNetwork.meshcore];
+  final Set<String> _carry = {};
+
+  /// Are words of other networks carried into [network] by this station?
+  bool carries(String network) => _ensure() && _carry.contains(network);
+
+  bool setCarries(String network, bool on) {
+    if (!meshes.contains(network) || !_ensure()) return false;
+    on ? _carry.add(network) : _carry.remove(network);
+    _put(_kCarry(network), on ? '1' : null);
+    _bump();
+    return true;
+  }
+
+  /// The meshes take part in the router; [air] sends a wire of this station.
+  void joinRouter(void Function(String wire) air) {
+    for (final n in meshes) {
+      XprsRouter.instance.join(XprsNodesNetwork(xprsNetworkRules(n),
+          station: () => DeviceIdentity.instance.callsign, on: () => carries(n), air: air));
+    }
+  }
 
   void _bump() => revision.value++;
 
@@ -158,6 +186,7 @@ class XprsBridges {
     _mt = null;
     _mc = null;
     _names.clear();
+    _carry.clear();
     _bump();
   }
 
@@ -192,6 +221,8 @@ class XprsBridges {
           _mc = MeshcoreIdentity.fromStored(_json(v));
         } else if (k.startsWith('name.')) {
           _names[k.substring(5)] = v;
+        } else if (k.startsWith('carry.')) {
+          _carry.add(k.substring(6));
         }
       }
       _db = db;
@@ -477,6 +508,7 @@ class XprsBridges {
         if (mtNames != null) 'long_name': mtNames.long,
         if (mtNames != null) 'short_name': mtNames.short,
         'custom_name': customName(BridgeNetwork.meshtastic),
+        'carry': carries(BridgeNetwork.meshtastic),
         'others': others(BridgeNetwork.meshtastic),
       },
       'meshcore': {
@@ -487,6 +519,7 @@ class XprsBridges {
         },
         'name': meshcoreName(),
         'custom_name': customName(BridgeNetwork.meshcore),
+        'carry': carries(BridgeNetwork.meshcore),
         'others': others(BridgeNetwork.meshcore),
       },
       'lxmf': {
@@ -532,6 +565,10 @@ class XprsBridges {
         return setCustomName(network, b['name']?.toString())
             ? null
             : 'not a network, or the profile is locked';
+      case 'bridges.carry':
+        return setCarries(network, b['on'] == true)
+            ? null
+            : 'not a network this station carries into, or the profile is locked';
       case 'bridges.add':
         return addOtherNode(network, '${b['kind'] ?? ''}', '${b['value'] ?? ''}',
             scope: b['scope']?.toString());

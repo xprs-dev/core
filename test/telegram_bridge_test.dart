@@ -7,6 +7,8 @@ import 'dart:typed_data';
 
 import 'package:mtproto/mtproto.dart';
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/bridges/xprs_router.dart';
+import 'package:xprs_core/src/services/bridges/xprs_account.dart';
 import 'package:xprs_core/src/services/events/wapp_event_broker.dart';
 import 'package:xprs_core/src/services/receive/wapp_delivery.dart';
 import 'package:xprs_core/src/services/receive/packet_gateway.dart';
@@ -56,6 +58,30 @@ void listening() {
   WappEventBroker.instance.registerEngine('chat-test');
   WappEventBroker.instance.subscribe('chat-test', rxTopicFor('message'));
   addTearDown(() => WappEventBroker.instance.unregisterEngine('chat-test'));
+}
+
+/// An account on another network, as the core asks of it.
+class _Account extends XprsAccount {
+  _Account([this.asked]);
+  final List<String>? asked;
+
+  @override
+  String get network => 'telegram';
+  @override
+  bool send(XprsPacket p, String id, {required String text, String replyTo = ''}) => true;
+  @override
+  bool? history(String call) {
+    asked?.add(call);
+    return true;
+  }
+
+  @override
+  String? folderOf(String call) => telegramGroupOf(call);
+  @override
+  List<Map<String, Object>> find(String query, int limit) => [
+        if ('tg:bob smith'.contains(query.toLowerCase()))
+          {'call': 'TG555666777', 'nick': 'TG:Bob Smith', 'kind': 'user', 'ts': 0},
+      ];
 }
 
 void main() {
@@ -203,11 +229,8 @@ void main() {
   });
 
   test('the finder hears chats of another network', () {
-    XprsNames.foreign['telegram'] = (q, n) => [
-          if ('tg:bob smith'.contains(q.toLowerCase()))
-            {'call': 'TG555666777', 'nick': 'TG:Bob Smith', 'kind': 'user', 'ts': 0},
-        ];
-    addTearDown(() => XprsNames.foreign.remove('telegram'));
+    XprsRouter.instance.joinAccount(_Account());
+    addTearDown(() => XprsRouter.instance.leaveAccount('telegram'));
     final rows = XprsNames.find(query: 'tg:bo');
     expect(rows.first['call'], 'TG555666777');
     expect(rows.first['nick'], 'TG:Bob Smith');
@@ -275,16 +298,16 @@ void main() {
     expect(telegramGroupOf('TG1234567890H5'), 'TG1234567890H');
     expect(telegramGroupOf('TG1234567890H'), isNull);
     expect(xprsNetworkOf('TG1234567890H5'), 'telegram');
-    XprsNames.folderOf['telegram'] = telegramGroupOf;
-    addTearDown(() => XprsNames.folderOf.remove('telegram'));
+    XprsRouter.instance.joinAccount(_Account());
+    addTearDown(() => XprsRouter.instance.leaveAccount('telegram'));
     expect(XprsNames.parentOf('TG1234567890H5'), 'TG1234567890H');
     expect(XprsNames.parentOf('TG1234567890H'), '');
   });
 
   test('a message in a topic reaches the wapp with the folder it is in', () {
     listening();
-    XprsNames.folderOf['telegram'] = telegramGroupOf;
-    addTearDown(() => XprsNames.folderOf.remove('telegram'));
+    XprsRouter.instance.joinAccount(_Account());
+    addTearDown(() => XprsRouter.instance.leaveAccount('telegram'));
     final got = <Map<String, dynamic>>[];
     WappDelivery.onPublish = (t, r) => got.add(r);
     addTearDown(() => WappDelivery.onPublish = null);
@@ -298,11 +321,11 @@ void main() {
       'history when asked again', () {
     listening();
     XprsArchive.instance.selfCallsign = 'X1V7L6';
-    XprsNames.folderOf['telegram'] = telegramGroupOf;
+    XprsRouter.instance.joinAccount(_Account());
     XprsIngest.onDeliver = (p, b) =>
         MeshCourier.instance.deliverXprs(MeshFrame.fromXprs(p), via: b);
     addTearDown(() {
-      XprsNames.folderOf.remove('telegram');
+      XprsRouter.instance.leaveAccount('telegram');
       XprsIngest.onDeliver = null;
       WappDelivery.onPublish = null;
     });
@@ -558,11 +581,8 @@ void main() {
 
   test("a foreign conversation's history is asked of its bridge", () {
     final asked = <String>[];
-    XprsFetch.foreignHistory['telegram'] = (c) {
-      asked.add(c);
-      return true;
-    };
-    addTearDown(() => XprsFetch.foreignHistory.remove('telegram'));
+    XprsRouter.instance.joinAccount(_Account(asked));
+    addTearDown(() => XprsRouter.instance.leaveAccount('telegram'));
     expect(XprsFetch.instance.requestStation('tg1234567890h'), isTrue);
     expect(asked, ['TG1234567890H']);
   });

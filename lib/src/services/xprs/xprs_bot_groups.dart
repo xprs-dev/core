@@ -19,6 +19,9 @@
  *   {"op":"find","group":"X5..","mid":"<chat>-<n>" or "id":".."}
  *                              -> {"group":"X5..","id":".."} (the group or a folder)
  *   {"op":"mine"}                                      -> {"groups":["X5.."]}
+ *   {"op":"person","idtype":"..","data":"..","call":"X1.."}
+ *                                    account [data] told this bot, on its own
+ *                                    network, that it is [call]
  *
  * `stating` is how a bot keeps one group per identity everywhere: it asks
  * which group already states a value (the oldest founding wins, 10.1) and
@@ -32,6 +35,7 @@ import 'package:reticulum/reticulum.dart' show XprsCrypto;
 
 import '../bridges/telegram/telegram_topic_icon.dart';
 import '../media/media_fetch.dart';
+import '../people/xprs_people.dart';
 import '../media/media_preview.dart';
 import 'xprs_archive.dart';
 import 'xprs_bots.dart';
@@ -175,6 +179,8 @@ Map<String, dynamic> _op(XprsGroupSigner as, Map j, String bot) {
         'ok': true,
         'group': XprsGroups.instance.statingGroup(s('idtype'), s('data')) ?? '',
       };
+    case 'person':
+      return _person(s('idtype'), s('data'), s('call'), as);
     case 'mine':
       final key = HEX.encode(XprsCrypto.publicKeyXOnly(as.scalar));
       return {
@@ -257,4 +263,21 @@ String _imageKind(Uint8List b) {
   if (at(0, [0x89, 0x50, 0x4E, 0x47])) return 'png';
   if (at(0, [0xFF, 0xD8, 0xFF])) return 'jpg';
   return '';
+}
+
+/// One half of the link between a person and their account elsewhere (XPRS.md
+/// 6.3.3): the account named them, to the bot that stands on its network. The
+/// other half is the person's own statement, and nothing counts before both.
+/// Only a bot that runs a group there is believed.
+Map<String, dynamic> _person(String idtype, String data, String call, XprsGroupSigner as) {
+  final key = HEX.encode(XprsCrypto.publicKeyXOnly(as.scalar));
+  final people = XprsPeople.instance;
+  final there = XprsGroups.instance.known.any((g) =>
+      XprsGroups.instance.chainOf(g)?.admin.keyHex.toLowerCase() == key &&
+      people.valuesOf(g, idtype).isNotEmpty);
+  if (!there) return {'ok': false, 'error': 'this bot runs no group of that network'};
+  final npub = people.leaseHolder(XprsIdType.normalise(XprsIdType.callsign, call));
+  if (npub == null) return {'ok': false, 'error': 'nobody known by that callsign'};
+  people.named(idtype, data, npub);
+  return {'ok': true, 'linked': people.ownerOf(idtype, data) == npub};
 }

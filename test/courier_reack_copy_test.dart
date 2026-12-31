@@ -2,10 +2,11 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
+import 'package:xprs_core/src/services/bridges/xprs_router.dart';
+import 'package:xprs_core/src/services/bridges/telegram/xprs_telegram.dart';
 import 'package:xprs_core/src/services/mesh/mesh_courier.dart';
 import 'package:xprs_core/src/services/mesh/mesh_frame.dart';
 import 'package:xprs_core/src/services/xprs/xprs_mailbox.dart';
-import 'package:xprs_core/src/services/xprs/xprs_send.dart';
 
 /// XPRS.md 9.3: a recipient "does answer each copy, with the same receipt",
 /// at most once per message per 20 seconds. A copy of a message already
@@ -66,11 +67,8 @@ void main() {
 
   test('a chat reached through an account gets no receipt to sign', () {
     final c = MeshCourier.instance;
-    final had = XprsSend.foreignSend['telegram'];
-    XprsSend.foreignSend['telegram'] = (to, text, replyTo, id) => true;
-    addTearDown(() => had == null
-        ? XprsSend.foreignSend.remove('telegram')
-        : XprsSend.foreignSend['telegram'] = had);
+    XprsRouter.instance.joinAccount(XprsTelegram());
+    addTearDown(() => XprsRouter.instance.leaveAccount('telegram'));
     final f = frame('t:message f:TG555666777 d:X1ME ts:2026-12-15_07:01:00 '
         'm:hello');
     c.debugNoteDelivered(f.id);

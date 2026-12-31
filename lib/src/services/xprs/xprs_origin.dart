@@ -22,6 +22,7 @@
  *
  * Pure.
  */
+import '../bridges/xprs_networks.dart' show xprsNetworkRules;
 import 'xprs_packet.dart';
 import 'xprs_presence.dart' show xprsNetworkOf;
 import 'xprs_vocab.dart' show kXprsBearers, xprsNowTs;
@@ -49,7 +50,7 @@ class XprsOrigin {
   /// APRS anybody can say any callsign, and so on a channel nobody guards: a
   /// network this build does not know is taken for one of those.
   bool get vouches =>
-      const {'telegram', 'email', 'lxmf', 'meshtastic', 'meshcore'}.contains(network);
+      network.isNotEmpty && xprsNetworkRules(network).provesWriter;
 
   static final RegExp _word = RegExp(r'^[a-z0-9-]{1,16}$');
   static final RegExp _freq = RegExp(r'^\d{1,5}(\.\d{1,6})?(kHz|MHz|GHz)$');
@@ -104,7 +105,7 @@ XprsPacket xprsCarriedMessage(
       'f': from,
       if (to.isNotEmpty) 'd': to,
       'ts': xprsNowTs(atMs - atMs % 60000),
-      'scope': scope,
+      if (scope.isNotEmpty) 'scope': scope,
       ...origin,
       'zmid': id,
       'm': words,
@@ -124,14 +125,4 @@ String xprsFreq(int hz) {
 
 /// What people call the network [id]. One nobody here knows is shown as it is
 /// written, in capitals: a new gateway needs no change here to be readable.
-String xprsNetworkName(String id) =>
-    const {
-      '': '',
-      'aprs': 'APRS',
-      'meshtastic': 'Meshtastic',
-      'meshcore': 'MeshCore',
-      'telegram': 'Telegram',
-      'lxmf': 'LXMF',
-      'email': 'E-mail',
-    }[id] ??
-    id.toUpperCase();
+String xprsNetworkName(String id) => id.isEmpty ? '' : xprsNetworkRules(id).name;

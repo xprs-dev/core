@@ -43,6 +43,7 @@
  * because the chat wapp and the ESP32 dongle still speak it and custody sees
  * every advert on the air. That half goes away when they are ported.
  */
+import '../bridges/xprs_router.dart';
 import '../xprs/xprs_self.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -63,9 +64,8 @@ import '../xprs/xprs_vocab.dart';
 import '../xprs/xprs_ingest.dart';
 import '../xprs/xprs_body.dart';
 import '../xprs/xprs_fetch.dart';
-import '../xprs/xprs_send.dart' show XprsSend;
 import '../xprs/xprs_own_devices.dart';
-import '../xprs/xprs_presence.dart' show xprsDestOf, xprsNetworkOf, xprsIsEmailDest, xprsIsEmailNotice;
+import '../xprs/xprs_presence.dart' show xprsDestOf, xprsIsEmailDest, xprsIsEmailNotice;
 import '../bridges/email/xprs_email_bridge.dart';
 import '../xprs/xprs_group_read.dart';
 import '../xprs/xprs_key_handover.dart';
@@ -1293,12 +1293,11 @@ class MeshCourier {
   }
 
   /// A message from a chat this device reaches through an account (a
-  /// bridge: [XprsSend.foreignSend]). That account marks it read in its own
+  /// bridge: [XprsAccount]). That account marks it read in its own
   /// words; an XPRS receipt to it would be signed on the isolate that draws
   /// and then dropped by the publisher, once per message.
   static bool _answeredByItsAccount(XprsPacket p) {
-    final net = xprsNetworkOf(p['f'] ?? '');
-    return net != null && XprsSend.foreignSend.containsKey(net);
+    return XprsRouter.instance.accountOf(p['f'] ?? '') != null;
   }
 
   void _acknowledge(XprsPacket p, String via,

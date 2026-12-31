@@ -14,7 +14,7 @@ import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/xprs/xprs_send.dart';
 import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsNowTs;
 
-class _Ham implements XprsNetwork {
+class _Ham extends XprsNetwork {
   @override
   XprsNetworkRules get rules => const XprsNetworkRules('aprs', licensed: true);
   @override

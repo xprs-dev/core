@@ -33,12 +33,11 @@ import 'xprs_self.dart';
 import 'dart:typed_data';
 
 import 'package:reticulum/reticulum.dart';
+import '../bridges/xprs_router.dart';
 import '../log_service.dart';
 import 'xprs_archive.dart';
 import 'xprs_id.dart';
 import 'xprs_packet.dart';
-import 'xprs_presence.dart' show xprsNetworkOf;
-import 'xprs_send.dart' show XprsSend;
 import 'xprs_vocab.dart';
 import 'xprs_sig.dart';
 
@@ -161,12 +160,11 @@ class XprsReceipt {
       XprsReceiptCounters.readUnknown++;
       return null;
     }
-    // Words from a chat reached over the person's own account (Telegram) owe
+    // Words from a chat reached over the person's own account there owe
     // no XPRS receipt: it would be signed on the isolate that draws and then
     // held at the door, since nothing addressed to such a chat goes on the
     // air (the courier's rule for the delivery receipt, _answeredByItsAccount).
-    final net = xprsNetworkOf(p['f'] ?? '');
-    if (net != null && XprsSend.foreignSend.containsKey(net)) return null;
+    if (XprsRouter.instance.accountOf(p['f'] ?? '') != null) return null;
     return compose(p, selfCallsign: selfCallsign, state: 'read');
   }
 

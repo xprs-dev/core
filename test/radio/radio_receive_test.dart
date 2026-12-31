@@ -585,7 +585,7 @@ void main() {
           index: XprsIndex(people: people, askClaims: (_, _) async => false, askKeys: (_) async => false))
         ..join(XprsAsNetwork(station: () => 'X3N5K5', deliver: (_, _) {}));
       final s = RadioService.instance;
-      final wasVerified = s.verified, wasOperator = s.operatorCall, air = _Air();
+      final wasOperator = s.operatorCall, air = _Air();
       s
         ..deliver = ((_, _, _) {})
         ..debugCapture = air
@@ -594,7 +594,6 @@ void main() {
       final call = s.debugAdd('air2', simulated: true);
       addTearDown(() {
         s
-          ..verified = wasVerified
           ..operatorCall = wasOperator
           ..debugCapture = null
           ..debugRemove('air2');
@@ -604,7 +603,7 @@ void main() {
       var n = 0;
       Future<int> says({bool signed = true}) async {
         final before = air.sent.length;
-        s
+        XprsRouter.instance
           ..verified = ((_) async => signed)
           ..overheard(XprsPacket.of({
             't': 'message', 'f': x1, 'ts': xprsNowTs(), 'scope': 'regional',
@@ -645,7 +644,7 @@ void main() {
       // The person here, speaking as their X1 with a licence on the profile.
       expect(await (() async {
         final before = air.sent.length;
-        s.overheard(XprsPacket.of({'t': 'message', 'f': 'CT7ME', 'ts': xprsNowTs(), 'scope': 'regional', 'm': '@CT2XYZ-9 mine'}), own: true);
+        XprsRouter.instance.overheard(XprsPacket.of({'t': 'message', 'f': 'CT7ME', 'ts': xprsNowTs(), 'scope': 'regional', 'm': '@CT2XYZ-9 mine'}), own: true);
         await Future<void>.delayed(const Duration(milliseconds: 20));
         return air.sent.length - before;
       })(), 0, reason: 'under the issued callsign the publisher has sent it already');

@@ -14,6 +14,7 @@
  */
 import '../bridges/email/xprs_email_bridge.dart';
 import '../people/xprs_person_copies.dart';
+import '../xprs/xprs_lxmf_bridge.dart';
 import '../xprs/xprs_presence.dart' show XprsKind, xprsIsEmailDest, xprsIsEmailNotice, xprsKindOf;
 import '../../profile/iwi_profile.dart';
 import '../../profile/device_identity.dart';
@@ -63,6 +64,7 @@ import '../xprs/xprs_inline_sender.dart';
 import '../media/media_fetch.dart';
 import '../media/media_preview.dart';
 import '../media/media_ref_index.dart';
+import '../bridges/xprs_bridges.dart';
 import '../bridges/xprs_network_xprs.dart';
 import '../bridges/xprs_router.dart';
 import '../radio/radio_service.dart';
@@ -806,8 +808,13 @@ class MeshService {
         XprsMailbox.instance.alsoOurs = XprsBots.instance.runs;
         // The radios on USB (XPRS.md 11.7.1): each an X4 this machine speaks
         // for, and a gateway for what is said on its frequency.
-        XprsRouter.instance.join(XprsAsNetwork());
-        XprsSend.onBroadcast = (p) => RadioService.instance.overheard(p, own: true);
+        final router = XprsRouter.instance
+          ..join(XprsAsNetwork())
+          ..joinAccount(XprsLxmfBridge.instance)
+          ..sayInRoom = XprsBots.instance.answer;
+        XprsBots.instance.onCarried = (p, bot) => router.overheard(p, gateway: bot);
+        XprsBridges.instance.joinRouter((w) => unawaited(XprsPublisher.instance.publishWire(w)));
+        XprsSend.onBroadcast = (p) => router.overheard(p, own: true);
         RadioService.instance
           ..air = ((w) async {
             await XprsPublisher.instance.publishWire(w);
@@ -987,7 +994,7 @@ class MeshService {
         XprsIngest.onHeardAny = (p) {
           XprsCatchup.instance.noteHeard(p);
           XprsFetch.instance.noteHeard(p);
-          RadioService.instance.overheard(p);
+          XprsRouter.instance.overheard(p);
         };
         // A message addressed to us, heard on ANY bearer, goes to the courier
         // for verification, unsealing and delivery to the inbox. Before this
@@ -998,6 +1005,8 @@ class MeshService {
         // handed on, not on this isolate (performance.md 8.34).
         WappDelivery.verifyOffThread = true;
         XprsIngest.onDeliver = (p, bearer) {
+          // Said to this station and meant for whom it spoke for: the router's.
+          if (XprsRouter.instance.isAnswer(p)) return;
           // This IS the funnel's delivery hook (XprsIngest.onDeliver): the
           // packet has already come through the door to get here.
           // arch-ignore: one-receive-door this is the funnel's own delivery hook

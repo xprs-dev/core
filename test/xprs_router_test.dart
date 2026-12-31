@@ -8,7 +8,7 @@ import 'package:xprs_core/src/services/people/xprs_people.dart';
 import 'package:xprs_core/src/services/xprs/xprs_origin.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 
-class _Net implements XprsNetwork {
+class _Net extends XprsNetwork {
   _Net(this.rules);
   @override
   final XprsNetworkRules rules;

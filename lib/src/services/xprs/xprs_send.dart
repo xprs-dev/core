@@ -31,6 +31,7 @@
  * different rules, so a request to seal that cannot be met is REFUSED and said
  * out loud. It is never quietly downgraded.
  */
+import '../bridges/xprs_account.dart';
 import '../bridges/xprs_router.dart';
 import 'xprs_origin.dart';
 import 'dart:async';
@@ -52,7 +53,6 @@ import 'xprs_id.dart';
 import 'xprs_key_wait.dart';
 import 'xprs_outbox.dart';
 import 'xprs_ingest.dart';
-import 'xprs_lxmf_bridge.dart';
 import 'xprs_packet.dart';
 import 'xprs_group_index.dart';
 import 'xprs_group_read.dart';
@@ -279,13 +279,13 @@ class XprsSend {
     // stands for the words; the packet that leaves is built from the mail.
     if (xprsIsEmailDest(dest)) {
       final email = XprsEmailBridge.instance;
-      final out = foreignSend['email'];
+      final out = XprsRouter.instance.accountOf(dest);
       final whole = head.with_('relay', email.gateway).with_('m', text);
       final id = xprsIdentifier(whole);
       if (!email.maySendTo(dest) ||
           out == null ||
           original.isNotEmpty ||
-          !out(dest, text, replyTo.trim(), id)) {
+          !out.send(whole, id, text: text, replyTo: replyTo.trim())) {
         refused++;
         LogService.instance.add('XPRS send to an e-mail address refused: '
             '${!email.enabled || !email.send ? 'sending is off' : !email.maySend ? 'no gateway key' : 'the gateway does not send out'}');
@@ -396,47 +396,28 @@ class XprsSend {
       );
     }
 
-    // A chat of the person's own Telegram account (bridges/telegram): the
-    // words leave over that account's connection and never go on the air.
-    // Our copy is filed as ours like any other.
-    final network = xprsNetworkOf(dest);
-    final carry = network == null ? null : foreignSend[network];
-    if (carry != null && original.isEmpty) {
-      final fb = xprsBuildWithFile(
+    // Somebody on a network the person here has an account on: the words leave
+    // over that account and never go on the air. Our copy is filed as ours like
+    // any other. A correction has no form there and stays here.
+    final account = XprsRouter.instance.accountOf(dest);
+    if (account != null) {
+      final ab = xprsBuildWithFile(
           head: head, lift: lift, text: body, private: false);
-      if (!fb.ok) {
+      if (!ab.ok) {
         refused++;
-        return XprsSendOutcome(form: '', id: '', parts: 0, refusal: fb.refusal);
+        return XprsSendOutcome(form: '', id: '', parts: 0, refusal: ab.refusal);
       }
-      final whole = fb.rejoined ?? fb.packets.first;
+      final whole = ab.rejoined ?? ab.packets.first;
       final id = xprsIdentifier(whole);
-      if (!carry(dest, text, parent, id)) {
+      if (original.isEmpty && !account.send(whole, id, text: body, replyTo: parent)) {
         refused++;
         return XprsSendOutcome.malformed;
       }
-      XprsIngest.own(whole.encode(), bearer: network!);
+      XprsIngest.own(whole.encode(), bearer: account.network);
       XprsOutbox.instance.noteSent(id, dest);
       sent++;
-      return XprsSendOutcome(form: 'm', id: id, parts: 1);
-    }
-
-    // A person on LXMF (app/docs/lxmf.md 4): the words leave as an LXMF
-    // message to their full address, which LXMF encrypts end to end, and
-    // never go on the air. Our copy is filed as ours like any other.
-    if (XprsLxmfBridge.isLx(dest)) {
-      final lb = xprsBuildWithFile(
-          head: head, lift: lift, text: body, private: false);
-      if (!lb.ok) {
-        refused++;
-        return XprsSendOutcome(form: '', id: '', parts: 0, refusal: lb.refusal);
-      }
-      final whole = lb.rejoined ?? lb.packets.first;
-      final id = xprsIdentifier(whole);
-      XprsIngest.own(whole.encode(), bearer: 'lxmf');
-      XprsOutbox.instance.noteSent(id, dest);
-      unawaited(XprsLxmfBridge.instance.sendPacket(dest, whole, id));
-      sent++;
-      return XprsSendOutcome(form: 'x', id: id, parts: 1, foreign: true);
+      return XprsSendOutcome(
+          form: account.seals ? 'x' : 'm', id: id, parts: 1, foreign: account.seals);
     }
 
     final built = xprsBuildWithFile(
@@ -536,7 +517,7 @@ class XprsSend {
     }
     if (_saidAs(built) case final said?) return said;
     final wid = xprsIdentifier(built.packets.first);
-    if (XprsLxmfBridge.isLx(dest)) return _toLxmf(dest, built, wid);
+    if (XprsRouter.instance.accountOf(dest) case final a?) return _toAccount(a, built, wid);
     unawaited(airDirect(built.packets, dest: dest, id: wid));
     sent++;
     return XprsSendOutcome(form: 'm', id: wid, parts: 1);
@@ -718,21 +699,6 @@ class XprsSend {
   /// a copy per room kind, and the room kind that had none (an open group)
   /// aired its likes as the words `+like:<id>`, shown as a message by every
   /// other reader.
-  /// Networks whose chats this device writes to over its own account
-  /// (bridges/telegram), by the name [xprsNetworkOf] gives: hand over
-  /// [text] for [to] (with the §5 [id] it has, and the [replyTo] it
-  /// answers); false when it cannot go. Set by the bridge when it starts.
-  static final Map<String,
-          bool Function(String to, String text, String replyTo, String id)>
-      foreignSend = {};
-
-  /// Told of each like this person gives or takes back ([undo]) on message
-  /// [parent] of [to], so a bridge shows it on the other network in their
-  /// own name (bridges/telegram). True when [to] is a chat of that network
-  /// alone: the like is then kept here and never aired.
-  static final Map<String,
-      bool Function(String to, String parent, bool undo)> foreignReact = {};
-
   XprsSendOutcome post({
     String to = '',
     String scope = '',
@@ -793,16 +759,16 @@ class XprsSend {
       }
       final extra = {undo ? 'remove' : 'add': what, 'r': parent};
       if (what == 'like' && _as == null) {
-        final net = xprsNetworkOf(dest);
-        final there = net == null ? null : foreignReact[net];
-        if (there != null) {
+        final account = XprsRouter.instance.accountOf(dest);
+        final there = account?.react(dest, parent, undo);
+        if (account != null && there != null) {
           final self = _selfFor(dest);
-          if (self.isEmpty || !there(dest, parent, undo)) {
+          if (self.isEmpty || !there) {
             refused++;
             return XprsSendOutcome.malformed;
           }
           final p = xprsPlainHead('reaction', self, dest, reach, _now(), extra);
-          XprsIngest.own(p.encode(), bearer: net!);
+          XprsIngest.own(p.encode(), bearer: account.network);
           sent++;
           return XprsSendOutcome(
               form: 'm', id: xprsIdentifier(p), parts: 1);
@@ -810,14 +776,14 @@ class XprsSend {
       }
       final out = _plain('reaction', dest, reach, extra, '');
       if (out.ok && what == 'like' && _as == null && group) {
-        for (final f in foreignReact.values) {
-          f(dest, parent, undo);
+        for (final a in XprsRouter.instance.accounts) {
+          a.react(dest, parent, undo);
         }
       }
       // A repost passes the original on unchanged (7.5.1): its own wire,
       // f:, ts: and sig: untouched, re-aired like a history replay. Only a
       // packet that fits as it is; parts are not re-cut under another sig.
-      if (out.ok && what == 'repost' && !undo && !XprsLxmfBridge.isLx(dest)) {
+      if (out.ok && what == 'repost' && !undo && XprsRouter.instance.accountOf(dest) == null) {
         final w = repostWireOf(parent);
         final p = w == null ? null : XprsPacket.parse(w);
         if (w != null && p != null && p.fits) unawaited(XprsPublisher.instance.publishWire(w));
@@ -913,12 +879,12 @@ class XprsSend {
   /// with no [dest], to everybody in reach under [reach]; [extra] its fields
   /// after `ts:` and [text] its words. Signed, split and aired by the
   /// publisher, which refuses a closed group's post from a non-member.
-  /// A packet of ours to a person on LXMF (app/docs/lxmf.md 4): filed as
-  /// ours, handed to the bridge, never aired.
-  XprsSendOutcome _toLxmf(String dest, XprsBodyResult built, String id) {
+  /// A packet of ours to somebody reached over an account: filed as ours, handed
+  /// to the account, never aired.
+  XprsSendOutcome _toAccount(XprsAccount a, XprsBodyResult built, String id) {
     final whole = built.rejoined ?? built.packets.first;
-    XprsIngest.own(whole.encode(), bearer: 'lxmf');
-    unawaited(XprsLxmfBridge.instance.sendPacket(dest, whole, id));
+    XprsIngest.own(whole.encode(), bearer: a.network);
+    a.send(whole, id, text: whole['m'] ?? '', replyTo: whole['r'] ?? '');
     sent++;
     return XprsSendOutcome(form: 'm', id: id, parts: 1, foreign: true);
   }
@@ -959,7 +925,7 @@ class XprsSend {
     }
     if (_saidAs(built) case final said?) return said;
     final id = xprsIdentifier(built.rejoined ?? built.packets.first);
-    if (XprsLxmfBridge.isLx(dest)) return _toLxmf(dest, built, id);
+    if (XprsRouter.instance.accountOf(dest) case final a?) return _toAccount(a, built, id);
     for (final part in built.packets) {
       unawaited(XprsPublisher.instance.publishWire(part.encode()));
     }

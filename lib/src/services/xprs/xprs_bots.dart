@@ -39,6 +39,7 @@ import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart'
     show NostrCrypto, NostrKeyGenerator;
 
+import '../bridges/xprs_router.dart';
 import '../../profile/device_identity.dart';
 import '../../profile/profile_service.dart';
 import '../events/wapp_event_broker.dart';
@@ -52,6 +53,7 @@ import 'xprs_bot_archive.dart';
 import 'xprs_body.dart';
 import 'xprs_id.dart';
 import 'xprs_mailbox.dart' show XprsMailbox;
+import 'xprs_origin.dart';
 import 'xprs_packet.dart';
 import 'xprs_parts.dart';
 import 'xprs_presence.dart' show xprsNetworkOf;
@@ -833,6 +835,43 @@ class XprsBots {
     // Ours to keep and serve, as everything this station says (12).
     XprsArchive.instance.admit(p, bearer: 'local', own: true);
     airAsIs?.call(p.encode());
+    onCarried?.call(p, gw);
+  }
+
+  /// Told of each message a bot here brought in from another network, in whose
+  /// name it knows who wrote it.
+  void Function(XprsPacket p, String bot)? onCarried;
+
+  /// The answer of somebody of a third network, said in group [room] by [bot],
+  /// which carried in what it answers (XprsRouter): unsigned, with its network
+  /// named, as any gateway writes it. The bot answers for it in the group. False
+  /// when the bot may not post there.
+  bool answer(XprsCrossing c, String room, String bot) {
+    final to = _norm(room), gw = _norm(bot), w = c.words;
+    if (!runs(gw)) return false;
+    var p = xprsCarriedMessage(
+        from: c.as,
+        to: to,
+        words: XprsLxmfBridge.wordsOf(w.text),
+        id: w.id,
+        atMs: nowMs(),
+        station: gw,
+        scope: '',
+        origin: {
+          if (w.link.isNotEmpty) 'link': w.link,
+          if (w.hz > 0) 'freq': xprsFreq(w.hz),
+          if (xprsNetworkOf(c.as) != w.network) 'znet': w.network,
+          if (w.simulated) 'zsim': '1',
+        });
+    if (c.answers.isNotEmpty) p = p.with_('r', c.answers);
+    if (!p.fits || !WappDelivery.groupAuthorMayPost(to, c.as, tsMs: xprsParseTs(p['ts']), gateway: gw, network: w.network)) {
+      return false;
+    }
+    XprsArchive.instance.admit(p, bearer: 'local', own: true);
+    WappDelivery.instance.deliverPacket(p, bearer: 'local', forUs: false);
+    // What was only simulated stays on this station.
+    if (!w.simulated) airAsIs?.call(p.encode());
+    return true;
   }
 
   // ── Cards for links carried before there were any ──────────────────────

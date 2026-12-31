@@ -32,6 +32,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../bridges/xprs_networks.dart';
 import '../events/wapp_event_broker.dart';
 import '../log_service.dart';
 import '../xprs/xprs_key_handover.dart';
@@ -364,7 +365,7 @@ class WappDelivery {
   /// (`sos`/`warning`/`info`) never come through this test — it only ever sees
   /// `t:message`.
   static bool groupAuthorMayPost(String dest, String author,
-      {int? tsMs, String gateway = '', bool ownSession = false}) {
+      {int? tsMs, String gateway = '', bool ownSession = false, String network = ''}) {
     final g = dest.trim().toUpperCase();
     if (!g.startsWith('X5')) return true;
     final a = author.trim().toUpperCase();
@@ -384,6 +385,12 @@ class WappDelivery {
         return false;
       }
       return groupAuthorMayPost(g, gw, tsMs: tsMs);
+    }
+    // Somebody of a network that is not the group's ([network], as the packet
+    // says it) answers a member who wrote to them: the gateway that carried the
+    // question brings the answer, and answers for it in the group.
+    if (network.isNotEmpty) {
+      return gateway.trim().isNotEmpty && groupAuthorMayPost(g, gateway, tsMs: tsMs);
     }
     final haveKey = XprsGroups.instance.keyResolver?.call(g) != null;
     if (!XprsGroups.instance.mayPostNow(g, a, haveKey: haveKey) &&
@@ -450,7 +457,8 @@ class WappDelivery {
             p['d'] ?? '', NostrCrypto.bareCallsign(p['f'] ?? ''),
             tsMs: xprsParseTs(p['ts']),
             gateway: (p['via'] ?? '').split(',').first,
-            ownSession: bearer == 'telegram' && !p.has('sig'))) {
+            ownSession: xprsNetworkRules(bearer).offAir && !p.has('sig'),
+            network: XprsOrigin.of(p).network)) {
       if (p.type == 'message' && mayAcceptFor(p['d'] ?? '')) {
         request = true;
       } else {

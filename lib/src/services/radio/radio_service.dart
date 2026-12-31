@@ -46,12 +46,10 @@ import '../bridges/xprs_router.dart';
 import '../people/xprs_index.dart' show XprsWho;
 import '../xprs/xprs_archive.dart';
 import '../xprs/xprs_callsign.dart' show xprsIsCallsignShaped, xprsIsSelfGenerated;
-import '../xprs/xprs_id.dart' show xprsIdentifier;
 import '../xprs/xprs_origin.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_presence.dart' show xprsAddressKind;
 import '../xprs/xprs_self.dart';
-import '../xprs/xprs_sig.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs, xprsParseTs;
 import 'fm_receiver.dart' show radioTurns;
 import 'radio_capture.dart';
@@ -212,13 +210,30 @@ class _Radio {
 
 /// A language of the radios here, for the router: words of others, said on the
 /// air by any radio whose owner allows it and that heard whom they are for.
-class _OnRadios implements XprsNetwork {
+class _OnRadios extends XprsNetwork {
   _OnRadios(this.service, this.def);
   final RadioService service;
   final RadioLanguageDef def;
 
   @override
   XprsNetworkRules get rules => def.rules!;
+
+  /// Others only where the owner shares a radio.
+  @override
+  bool open({required bool own}) =>
+      service._radios.isNotEmpty && _ready().any((r) => own || r.use.index > RadioUse.owner.index);
+
+  @override
+  ({String to, String text})? addressed(String words, {String replyTo = ''}) {
+    for (final r in _ready()) {
+      final a = r.languages[def.id]!.addressed(words, replyTo: replyTo);
+      if (a != null && r.speaks(def.id, r.towards(a.to))) return a;
+    }
+    return null;
+  }
+
+  @override
+  bool get simulated => _ready().every((r) => r.simulated);
 
   Iterable<_Radio> _ready() => service._radios.values
       .where((r) => service._mayAnswer(r));
@@ -540,7 +555,8 @@ class RadioService {
       // For somebody who spoke there through this station: back to where they are.
       if (h.took == RadioTook.said && h.to.isNotEmpty && d.rules != null) {
         XprsRouter.instance.answer(XprsWords(
-            network: d.rules!.id, account: h.from, to: h.to, text: h.text, id: h.id, atMs: now, link: _Radio.linkOf(hz), hz: hz));
+            network: d.rules!.id, account: h.from, to: h.to, text: h.text, id: h.id, atMs: now,
+            simulated: r.simulated, link: _Radio.linkOf(hz), hz: hz));
       }
       return;
     }
@@ -589,58 +605,6 @@ class RadioService {
       RadioUse.licensed => true,
       RadioUse.chosen => r.allowed.contains(who.call) || r.allowed.contains(as),
     };
-  }
-
-  /// Is [p] of who it says it is? The core's check, on the crypto worker.
-  Future<bool> Function(XprsPacket p) verified = (p) async {
-    final key = XprsArchive.instance.keyResolver?.call(NostrCrypto.bareCallsign(p['f'] ?? ''));
-    if (key == null) return false;
-    await xprsWarmVerdict(p, key);
-    return xprsVerify(p, key) == XprsSigState.verified;
-  };
-
-  /// A packet somebody else said on XPRS came through the door: words in the
-  /// Regional room, signed, that answer or name somebody a radio here heard are
-  /// said to them in their own language, where the owner shares the radio.
-  /// Cheap for everything else: this runs per packet.
-  ///
-  /// [own]: the person here said it. Under an issued callsign it goes out by the
-  /// bearer of the publisher already; under their `X1` only this way, with the
-  /// callsign they hold.
-  void overheard(XprsPacket p, {bool own = false}) {
-    if (p.type != 'message' || _radios.isEmpty || p.has('d') || p.has('n')) return;
-    if (own ? !xprsIsSelfGenerated(p['f'] ?? '') : !p.has('sig')) return;
-    if ((p['scope'] ?? '') != 'regional') return;
-    if (!_radios.values.any((r) => (own || r.use.index > RadioUse.owner.index) && _mayAnswer(r))) return;
-    final from = (p['f'] ?? '').trim().toUpperCase();
-    if (from.isEmpty || XprsSelf.instance.isMine(from) != own) return;
-    for (final d in kRadioLanguages) {
-      if (d.rules == null) continue;
-      for (final r in _radios.values) {
-        final a = _mayAnswer(r) ? r.languages[d.id]!.addressed(p['m'] ?? '', replyTo: p['r'] ?? '') : null;
-        if (a == null || !r.speaks(d.id, r.towards(a.to))) continue;
-        unawaited(_carry(p, from, d.rules!.id, a, own));
-        break;
-      }
-    }
-  }
-
-  Future<void> _carry(XprsPacket p, String from, String into, ({String to, String text}) a, bool own) async {
-    try {
-      await XprsRouter.instance.cross(
-          XprsWords(
-              network: kXprsNetwork,
-              account: from,
-              to: a.to,
-              text: a.text,
-              id: xprsIdentifier(p),
-              atMs: xprsParseTs(p['ts']) ?? 0,
-              proven: own || await verified(p),
-              sealed: p.has('x')),
-          into: into);
-    } catch (e) {
-      LogService.instance.add('radio: not carried: $e');
-    }
   }
 
   /// Can something go out on [link] now? What the bearer of that name asks.

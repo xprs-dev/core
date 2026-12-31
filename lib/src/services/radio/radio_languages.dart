@@ -29,7 +29,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import '../bridges/xprs_router.dart' show XprsNetworkRules;
+import '../bridges/xprs_networks.dart';
 import '../xprs/xprs_packet.dart';
 import 'aprs_gateway.dart';
 import 'ax25.dart';
@@ -201,8 +201,7 @@ final List<RadioLanguageDef> kRadioLanguages = [
         'bulletins': ('Announcements in the chat', 'Notices, often repeated'),
         'positions': ('Positions on the map', 'Also weather and sensors'),
       },
-      // Five messages of 67 characters; a shared channel, so little of it.
-      rules: const XprsNetworkRules('aprs', licensed: true, longest: 335, hourly: 60, hourlyEach: 20)),
+      rules: xprsNetworkRules('aprs')),
 ];
 
 /// XPRS in an AX.25 frame: the information field already is a packet

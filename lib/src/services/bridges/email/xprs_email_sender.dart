@@ -48,11 +48,29 @@ import '../../receive/core_state.dart';
 import '../../web_chat_api.dart' show WebChatApi;
 import '../../xprs/xprs_publisher.dart';
 import '../../xprs/xprs_self.dart';
-import '../../xprs/xprs_send.dart';
 import '../../xprs/xprs_sig.dart' show xprsProfileScalar;
+import '../xprs_account.dart';
+import '../xprs_router.dart';
 import 'xprs_email_bridge.dart';
 import 'xprs_email_out.dart';
 import 'xprs_email_reader.dart';
+
+/// E-mail as the person's account on it: a letter goes to the gateway of their
+/// address.
+class _Letters extends XprsAccount {
+  _Letters(this._out);
+  final bool Function(String to, String text, String replyTo, String id) _out;
+
+  @override
+  String get network => 'email';
+
+  @override
+  bool get seals => true;
+
+  @override
+  bool send(XprsPacket p, String id, {required String text, String replyTo = ''}) =>
+      p.type == 'message' && _out(p['d'] ?? '', text, replyTo, id);
+}
 
 class XprsEmailSender {
   XprsEmailSender._();
@@ -74,7 +92,7 @@ class XprsEmailSender {
   void start() {
     if (_started) return;
     _started = true;
-    XprsSend.foreignSend['email'] = _send;
+    XprsRouter.instance.joinAccount(_Letters(_send));
     unawaited(_restart());
   }
 

@@ -20,6 +20,7 @@ library;
 import 'xprs_group_act.dart' show xprsGroupName;
 import 'xprs_group_deposit.dart';
 import 'xprs_hub_ask.dart';
+import '../bridges/xprs_networks.dart';
 import '../people/xprs_people.dart';
 import '../../profile/iwi_profile.dart';
 import 'xprs_archivers_known.dart';
@@ -2491,10 +2492,9 @@ class XprsPublisher {
       LogService.instance.add('XPRS: publishWire rejected (parse)');
       return const {};
     }
-    // A chat of the person's own Telegram account is reached over that
-    // account (bridges/telegram), never over the air: a receipt, a read mark
-    // or a reaction for one stops here.
-    if (xprsNetworkOf(p['d'] ?? '') == 'telegram') {
+    // A chat reached over an account (XprsAccount) never goes on the air: a
+    // receipt, a read mark or a reaction for one stops here.
+    if (xprsNetworkRules(xprsNetworkOf(p['d'] ?? '') ?? kXprsNetwork).offAir) {
       foreignHeld++;
       return const {};
     }

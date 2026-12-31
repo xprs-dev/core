@@ -17,6 +17,7 @@ library;
 
 import 'package:reticulum/reticulum.dart';
 
+import '../bridges/xprs_router.dart';
 import '../people/xprs_people.dart';
 import '../reticulum/rns_service.dart';
 import 'xprs_archive.dart';
@@ -50,22 +51,11 @@ class XprsNames {
     };
   }
 
-  /// Finders of other networks' chats, by network: rows shaped like ours
-  /// for [query], at most [limit]. Set by a bridge when it starts.
-  static final Map<String,
-          List<Map<String, Object>> Function(String query, int limit)>
-      foreign = {};
-
-  /// Which conversation another network's address is a folder of (a
-  /// Telegram group's topic: its group), by network; null for none. Set by a
-  /// bridge when it starts.
-  static final Map<String, String? Function(String call)> folderOf = {};
-
-  /// The conversation [call] is a folder of, asked of every network's hook;
-  /// '' for none.
+  /// The conversation [call] is a folder of (a topic: its group), asked of the
+  /// accounts here; '' for none.
   static String parentOf(String call) {
-    for (final f in folderOf.values) {
-      final up = f(call);
+    for (final a in XprsRouter.instance.accounts) {
+      final up = a.folderOf(call);
       if (up != null && up.isNotEmpty) return up;
     }
     return '';
@@ -118,8 +108,8 @@ class XprsNames {
     }
     // Chats of an account on another network this device holds
     // (bridges/telegram), when the query names them.
-    for (final f in foreign.values) {
-      for (final r in f(query, n)) {
+    for (final a in XprsRouter.instance.accounts) {
+      for (final r in a.find(query, n)) {
         if (out0.length >= n) break;
         if (kind.isNotEmpty && r['kind'] != kind) continue;
         out0.add(r);

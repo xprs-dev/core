@@ -64,8 +64,12 @@ the kept answer. `known` / `knownCall` answer at once, without asking.
 
 ### Words from one network into another — `XprsRouter`
 
-`services/bridges/xprs_router.dart`. A network joins with `XprsNetworkRules` and
-`say`; `cross(words, into: id)` returns '' or the reason in words; `answer` takes a
+`services/bridges/xprs_router.dart`. What a network is like is a line of
+`kXprsNetworks` (`xprs_networks.dart`); it joins as an `XprsNetwork` with
+`addressed` (whom words are for) and `say`. `overheard` looks at every packet for
+words that name somebody elsewhere. `XprsNodesNetwork` is a mesh that boards
+speak, `XprsAccount` a person's own account (send, react, history, find);
+`cross(words, into: id)` returns '' or the reason in words; `answer` takes a
 reply back to where its addressee wrote from. Licence, owner, length, hourly
 budget, age, proof and repeats are decided there, for every network alike.
 `xprsCarriedMessage` (`xprs_origin.dart`) writes the packet of a gateway.
@@ -2334,7 +2338,7 @@ an address off the people whose name the device there no longer announces.
   (`hal_bot_group` op `find`, `XprsArchive.carriedAs`). Karma's
   `bridge_reacted`, `bridge_like` and `hers_settle` (bots/karma/bridge.h)
   are the worked example: one like per person, never counted twice.
-- `XprsSend.foreignReact[<network>]`: a bridge with the person's own account
+- `XprsAccount.react`: a bridge with the person's own account
   there hears of their likes and reacts in their name
   (`XprsTelegram._react`, `TgAccount.react` in mtproto-dart).
 - `XprsArchive.correctionsIn(group)`: the newest correction of each message,

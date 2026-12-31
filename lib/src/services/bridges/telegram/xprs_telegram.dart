@@ -14,16 +14,16 @@
  *    telegram_ids.dart), unsigned, on bearer `telegram`, so Chat shows it
  *    like any other conversation. Broadcast channels are left out; a group
  *    nobody chose stays out of Chat, and one switched off is dropped from it
- *    (Chat asks `hal_xprs_station`, answered by [XprsMonitor.foreignStation]);
+ *    (Chat asks `hal_xprs_station`, answered by [station]);
  *  - brings a conversation's recent messages when Chat opens it (the history
- *    cue, [XprsFetch.foreignHistory]), marked as history so nothing rings;
+ *    cue, [history]), marked as history so nothing rings;
  *  - names the topic of each message in a group split into topics, and
  *    keeps a reply in its topic;
  *  - carries what the person writes to such an address to Telegram instead
- *    of the air ([XprsSend.foreignSend]); nothing addressed to Telegram is
+ *    of the air ([send]); nothing addressed to Telegram is
  *    ever aired ([XprsPublisher] drops it);
  *  - names each chat as Telegram does, with its picture, for Chat and the people
- *    finder ([XprsProfiles.local], [XprsNames.foreign]).
+ *    finder ([XprsProfiles.local], [find]).
  *
  * Told, not asked: Telegram pushes updates over the open connection, and a
  * page redraws on [revision].
@@ -69,19 +69,19 @@ import '../../xprs/xprs_group_act.dart' show xprsGroupName;
 import '../../xprs/xprs_groups.dart';
 import '../../xprs/xprs_archive.dart';
 import '../../xprs/xprs_publisher.dart';
-import '../../xprs/xprs_fetch.dart';
 import '../../xprs/xprs_file_lift.dart';
 import '../../xprs/xprs_files.dart';
 import '../../xprs/xprs_id.dart';
 import '../../xprs/xprs_lxmf_bridge.dart';
 import '../../xprs/xprs_monitor.dart';
-import '../../xprs/xprs_names.dart';
 import '../../xprs/xprs_outbox.dart';
 import '../../xprs/xprs_packet.dart';
 import '../../xprs/xprs_profiles.dart';
 import '../../xprs/xprs_self.dart';
 import '../../xprs/xprs_send.dart';
 import '../../xprs/xprs_vocab.dart' show xprsNowTs;
+import '../xprs_account.dart';
+import '../xprs_router.dart';
 import 'telegram_archive.dart';
 import 'telegram_ids.dart';
 import 'telegram_link.dart';
@@ -94,7 +94,7 @@ import 'telegram_worker.dart';
 /// when an internet uplink comes up or a Telegram room is opened.
 enum TelegramStatus { off, connecting, qr, code, password, online, offline, error }
 
-class XprsTelegram {
+class XprsTelegram extends XprsAccount {
   XprsTelegram();
   static final XprsTelegram instance = XprsTelegram();
 
@@ -435,12 +435,7 @@ class XprsTelegram {
   void start() {
     if (_started) return;
     _started = true;
-    XprsSend.foreignSend['telegram'] = _send;
-    XprsSend.foreignReact['telegram'] = _react;
-    XprsNames.foreign['telegram'] = find;
-    XprsNames.folderOf['telegram'] = telegramGroupOf;
-    XprsFetch.foreignHistory['telegram'] = _wantHistory;
-    XprsMonitor.foreignStation['telegram'] = stationOf;
+    XprsRouter.instance.joinAccount(this);
     // The account this device is logged in to is the person's: stated
     // under their key (XPRS.md 6.3.3), so others fold it into them.
     XprsPublisher.ownIdentities[XprsIdType.telegram] = () {
@@ -952,7 +947,27 @@ class XprsTelegram {
     return null;
   }
 
-  /// [XprsMonitor]'s hook: what this account knows of [call], and whether
+  @override
+  String get network => 'telegram';
+
+  @override
+  String? folderOf(String call) => telegramGroupOf(call);
+
+  @override
+  bool? history(String call) => _wantHistory(call);
+
+  @override
+  bool? react(String to, String parent, bool undo) => _react(to, parent, undo);
+
+  @override
+  bool send(XprsPacket p, String id, {required String text, String replyTo = ''}) =>
+      p.type == 'message' && _send(p['d'] ?? '', text, replyTo, id);
+
+  @override
+  Map<String, dynamic>? station(String call, Map<String, dynamic>? Function() heard) =>
+      stationOf(call);
+
+  /// [XprsMonitor] asks: what this account knows of [call], and whether
   /// its messages come here at all.
   Map<String, dynamic>? stationOf(String call) {
     final key = telegramPeerOf(call);
@@ -985,7 +1000,7 @@ class XprsTelegram {
     };
   }
 
-  /// [XprsFetch]'s hook: Chat opened [call]. Synchronous and cache-only:
+  /// Chat opened [call]. Synchronous and cache-only:
   /// what the archive keeps goes to Chat at once, with no account and no
   /// network; Telegram is asked for what is newer afterwards, only when it
   /// is switched on and connected. Opening a group is choosing it.
@@ -1888,7 +1903,7 @@ class XprsTelegram {
 
   // ── messages out ───────────────────────────────────────────────────────
 
-  /// [XprsSend]'s hook: words to a Telegram address, which have the §5
+  /// Words to a Telegram address, which have the §5
   /// identifier [id]. False when they cannot go (not linked, unknown chat).
   bool _send(String to, String text, String replyTo, String id) {
     final l = _link;
@@ -1930,7 +1945,7 @@ class XprsTelegram {
     return true;
   }
 
-  /// [XprsSend]'s hook: this person liked (or took back: [undo]) message
+  /// This person liked (or took back: [undo]) message
   /// [parent] of [to], a chat of theirs here or the XPRS group of one. The
   /// account reacts to the same message on Telegram, so the like there is
   /// theirs and not a gateway's. False when it cannot.
@@ -2036,7 +2051,7 @@ class XprsTelegram {
     return () => unawaited(sub.cancel());
   }
 
-  /// Tests: Chat opened [call] ([XprsFetch.foreignHistory]).
+  /// Tests: Chat opened [call] ([history]).
   bool debugOpen(String call) => _wantHistory(call);
 
   /// Tests: everything closed, the archive's rows written, as at exit.
@@ -2067,8 +2082,8 @@ class XprsTelegram {
 
   // ── the finder ─────────────────────────────────────────────────────────
 
-  /// [XprsNames]'s hook: chats whose name (also written `TG:<name>`) or
-  /// address holds [query].
+  /// Chats whose name (also written `TG:<name>`) or address holds [query].
+  @override
   List<Map<String, Object>> find(String query, int limit) {
     var q = query.trim().toLowerCase();
     if (q.isEmpty || _byCall.isEmpty) return const [];
