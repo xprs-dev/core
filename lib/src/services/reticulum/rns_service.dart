@@ -352,8 +352,15 @@ class RnsService {
   /// Would a copy for [destHex] be sent now, or only wait there?
   bool lxmfAnswers(String destHex) {
     final d = destHex.trim().toLowerCase();
-    return lxmfAway.mayTry(d) || lxmfPathIsLocal(d);
+    return lxmfAway.mayTry(d) || _isBeside(_bytesFromHex(d));
   }
+
+  /// In reach of our own radio or on our own network, nobody in between. A
+  /// path over Bluetooth or the LAN alone does not say so: a neighbour passes
+  /// on what it heard of from a hub, and an archive that is switched off was
+  /// "nearby" for as long as anybody remembered it.
+  bool _isBeside(Uint8List? dest) =>
+      dest != null && _pathIsLocal(dest) && (_transport?.pathFor(dest)?.hops ?? 99) <= 1;
 
   void _lxmfHere(String destHex) {
     final d = destHex.toLowerCase();
@@ -8842,7 +8849,7 @@ class RnsService {
       // Nobody answers there: all that waits for it waits for one attempt. In
       // memory only, a hundred rows of it are not worth a hundred writes.
       final away = destHex.toLowerCase();
-      if (!lxmfAway.mayTry(away) && !_pathIsLocal(dh)) {
+      if (!lxmfAway.mayTry(away) && !_isBeside(dh)) {
         final next = lxmfAway.nextAt(away);
         e['at'] = next > now ? next : now + 2000;
         continue;
@@ -8894,8 +8901,11 @@ class RnsService {
       case LxmfDelivery.confirmed:
         lxmfAway.unsaid(dest);
         _lxmfHere(dest);
+      // Sent as one packet. Beside us that is all there is to know; passed on
+      // by a neighbour it counts as not answered until the proof is here, which
+      // ends the pause and sends the rest.
       case LxmfDelivery.sentUnconfirmed:
-        lxmfAway.unsaid(dest);
+        _isBeside(_bytesFromHex(dest)) ? lxmfAway.unsaid(dest) : lxmfAway.failed(dest, attempt);
       case LxmfDelivery.failed:
         lxmfAway.failed(dest, attempt);
     }
@@ -8983,7 +8993,7 @@ class RnsService {
     final away = destHex.trim().toLowerCase();
     final waits = !lxmfAway.mayTry(away,
             urgent: arm && (title != 'xprs' || _wireType(content) == 'message')) &&
-        !_pathIsLocal(dh);
+        !_isBeside(dh);
     if (!waits && t != null && !t.hasPath(dh)) {
       t.requestPath(dh);
       // 3s, not more: on a LAN the (now answered — see onPathRequest) path
@@ -9005,7 +9015,9 @@ class RnsService {
     if (waits) {
       r.hold(msg);
       // An ask or a sighting is old by the time somebody is back.
-      if (!const {'command', 'observation'}.contains(title == 'xprs' ? _wireType(content) : '')) {
+      final soon = lxmfAway.nextAt(away) - DateTime.now().millisecondsSinceEpoch < 60000;
+      if (soon ||
+          !const {'command', 'observation'}.contains(title == 'xprs' ? _wireType(content) : '')) {
         _queueLxmfRetry(destHex, msg.packed, title, content, fields);
       }
       if (arm) {
