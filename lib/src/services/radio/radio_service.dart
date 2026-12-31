@@ -172,6 +172,10 @@ class _Radio {
   String error = '';
   double offset = 0;
   int frames = 0, sinceMs = 0, saidMs = 0;
+
+  /// Tries again after a failure, each time later.
+  Timer? again;
+  int failures = 0;
   final Map<String, int> took = {};
   final List<Map<String, Object>> traffic = [];
   int serial = 0;
@@ -313,6 +317,7 @@ class RadioService {
     _plugged?.cancel();
     _settle?.cancel();
     for (final r in _radios.values) {
+      r.again?.cancel();
       r.capture?.stop();
     }
   }
@@ -423,6 +428,7 @@ class RadioService {
   void _run(_Radio r) {
     final d = r.simulate ? r.device?.simulation : r.device;
     if (d == null || r.capture != null) return;
+    r.again?.cancel();
     r.error = '';
     for (final t in r.tuned) {
       t
@@ -452,6 +458,7 @@ class RadioService {
         }
       case RadioEventKind.level:
         if (!identical(r.capture, from)) return;
+        r.failures = 0;
         r.channel(e.hz)
           ?..level = e.level
           ..floor = e.floor
@@ -463,6 +470,13 @@ class RadioService {
       case RadioEventKind.error:
         if (!identical(r.capture, from)) return;
         r.error = e.why;
+        // A radio on a roof has nobody to press Start: another program lets go of
+        // it, a cable settles. One that is pulled out comes back by itself (scan).
+        r.again?.cancel();
+        r.again = Timer(Duration(seconds: 30 << r.failures.clamp(0, 5)), () {
+          if (r.on && r.error.isNotEmpty && r.device != null) _run(r);
+        });
+        r.failures++;
         LogService.instance.add('radio: ${r.callsign}: ${e.why}');
         _changed();
       case RadioEventKind.ended:
@@ -745,6 +759,7 @@ class RadioService {
     if (r == null) return 'no such radio';
     if (j['forget'] == true) {
       if (r.device != null) return 'It is plugged in';
+      r.again?.cancel();
       _radios.remove(r.id);
       unawaited(CoreHost.secureStore.write(_secret(r.id), '').catchError((_) {}));
       unawaited(_save());

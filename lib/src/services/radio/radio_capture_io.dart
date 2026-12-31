@@ -26,7 +26,7 @@ import 'radio_types.dart';
 import 'simulated_air_io.dart';
 
 const int _oRdwrNonblock = 0x0002 | 0x0800;
-const int _eagain = 11, _eacces = 13, _ebusy = 16;
+const int _eacces = 13, _ebusy = 16, _enodev = 19;
 const int _pollin = 1;
 
 int _io(int dir, int nr, int size) => dir << 30 | size << 16 | 0x56 << 8 | nr;
@@ -394,22 +394,39 @@ Future<void> _device(String path, List<(int, List<String>)> on, int gain, SendPo
     pfd.ref
       ..fd = fd
       ..events = _pollin;
-    var silent = 0;
-    // The first read starts the radio.
+    var silent = 0, failed = 0;
+    // The first read starts the radio. Why a read gave nothing is not believed
+    // the first time: the runtime makes calls of its own between ours, and the
+    // reason left behind may be that of another (a radio still plugged in
+    // was called unplugged once in ten minutes, on the Pi, 31 December). Asked
+    // whether there is something to read, a radio that is gone says so at once,
+    // every time.
     while (!stopped()) {
       final n = c.read(fd, buf, 65536);
       if (n > 0) {
-        silent = 0;
+        silent = failed = 0;
         if (l.take(buf.asTypedList(n)) && !tune(5, 1, l.centre)) {
           out.send(['error', 'does not reach this frequency']);
           return;
         }
-      } else if (n == 0 || c.errno != _eagain) {
-        out.send(['error', c.errno == _ebusy ? 'in use by another program' : 'the radio was unplugged']);
-        return;
-      } else if (c.poll(pfd, 1, 500) == 0 && ++silent > 10) {
-        out.send(['error', 'the radio sends nothing']);
-        return;
+      } else {
+        final why = c.errno;
+        if (c.poll(pfd, 1, 500) == 0) {
+          if (++silent > 10) {
+            out.send(['error', 'the radio sends nothing']);
+            return;
+          }
+        } else if (++failed > 50) {
+          out.send([
+            'error',
+            switch (why) {
+              _ebusy => 'in use by another program',
+              _enodev => 'the radio was unplugged',
+              _ => 'reading failed ($why)',
+            }
+          ]);
+          return;
+        }
       }
       // Let a stop in: a turn of this isolate, not a wait.
       await Future<void>.delayed(Duration.zero);
