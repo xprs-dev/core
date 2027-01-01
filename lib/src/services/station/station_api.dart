@@ -17,6 +17,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart';
 
 import '../xprs/xprs_id.dart';
@@ -217,6 +218,24 @@ const String stationProofOther = 'the identity is not';
   ]);
   if (xprsVerify(id, pub) != XprsSigState.verified) return no('the identity is not signed by its key');
   return (key: pub, fault: '');
+}
+
+/// Both signatures of [proof] worked out on the crypto thread, so that
+/// [stationProofFault] finds them: checked where it is called they held the
+/// thread that draws for about 80 ms (TANK2, app performance.md 8.69).
+Future<void> stationProofWarm(Object? proof) async {
+  if (proof is! Map) return;
+  final id = XprsPacket.parse('${proof['identity'] ?? ''}');
+  final sess = XprsPacket.parse('${proof['session'] ?? ''}');
+  final npub = id?['k'];
+  if (id == null || sess == null || npub == null) return;
+  final Uint8List pub;
+  try {
+    pub = Uint8List.fromList(HEX.decode(NostrCrypto.decodeNpub(npub)));
+  } catch (_) {
+    return; // not a key: stationProofFault says so
+  }
+  await Future.wait([xprsWarmVerdict(id, pub), xprsWarmVerdict(sess, pub)]);
 }
 
 /// Why a station's proof was refused, or null when it holds: its callsign

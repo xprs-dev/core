@@ -1269,6 +1269,7 @@ class MeshStore {
 
   List<void Function()> _sweepSteps(ZxSqlDb db) => [
         () => _sweepOld(db),
+        () => _sweepLive(db),
         () => _sweepMany(db),
         () => _sweepIds(db),
         () => _sweepBytes(db),
@@ -1277,6 +1278,10 @@ class MeshStore {
   void _sweepOld(ZxSqlDb db) {
     final now = _now();
     db.execute('DELETE FROM mesh_store WHERE ts < ?', [now - retentionS]);
+  }
+
+  void _sweepLive(ZxSqlDb db) {
+    final now = _now();
     db.execute(
         'DELETE FROM mesh_store WHERE state = 0 AND COALESCE(live, 0) = 1 '
         'AND ts < ?',

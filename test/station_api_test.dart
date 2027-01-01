@@ -361,13 +361,15 @@ void main() {
     expect(silent, 1, reason: 'a lost link: the visit is left and opened again');
   });
 
-  test('a proof holds only for the station, this link and this nonce', () {
+  test('a proof holds only for the station, this link and this nonce', () async {
     final station = 'X3${NostrCrypto.deriveCallsign(HEX.encode(XprsCrypto.publicKeyXOnly(_station)))}';
     final id = _signed('t:identity f:$station ts:${ts()} k:${_npubOf(_station)}', _station);
     Map<String, String> proof(String link, String nonce, [BigInt? by]) => {
           'identity': id,
           'session': _signed('t:session f:$station ts:${ts()} m:$link.$nonce', by ?? _station),
         };
+    await stationProofWarm(proof('ab12', 'nonce123'));
+    await stationProofWarm('no proof');
     expect(stationProofFault(proof('ab12', 'nonce123'), station, 'nonce123', 'ab12'), isNull);
     expect(stationProofFault(proof('ab12', 'nonce123'), station, 'nonce123', 'ffff'), isNotNull,
         reason: 'another link: a gateway replaying a proof it was given');
