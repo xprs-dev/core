@@ -585,7 +585,7 @@ class XprsPeople {
     }
   }
 
-  static const int _sliceRows = 40;
+  static const int _sliceRows = 16;
   bool _slicing = false;
 
   /// Commits the queued writes in their order, [_sliceRows] a transaction and

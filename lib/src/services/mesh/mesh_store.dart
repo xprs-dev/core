@@ -1231,25 +1231,70 @@ class MeshStore {
     final at = _cost.elapsedMicroseconds;
     _forget(false);
     commitNow();
-    db.transaction(() => _sweep(db));
+    db.transaction(() {
+      for (final step in _sweepSteps(db)) {
+        step();
+      }
+    });
     _costLap('sweep', at);
-    // Here, between commits, and not inside one (see [init]).
+    _compactNow(db);
+  }
+
+  // Here, between commits, and not inside one (see [init]).
+  void _compactNow(ZxSqlDb db) {
     final c = _cost.elapsedMicroseconds;
     if (db.maybeCompact(factor: 2, minGrowth: 4 << 20)) _costLap('compact', c);
   }
 
-  void _sweep(ZxSqlDb db) {
+  /// [sweep], a step in each turn of the event loop: in one it held the thread
+  /// that draws for 178 ms (TANK2, app performance.md 8.69). Each step stands
+  /// by itself, so one that is left out is done by the next sweep.
+  Future<void> sweepSliced() async {
+    final db = _db;
+    if (db == null) return;
+    _forget(false);
+    commitNow();
+    for (final step in _sweepSteps(db)) {
+      await Future<void>.delayed(Duration.zero);
+      if (!identical(db, _db)) return; // closed, or another profile
+      commitNow();
+      final at = _cost.elapsedMicroseconds;
+      db.transaction(step);
+      _costLap('sweep', at);
+    }
+    await Future<void>.delayed(Duration.zero);
+    if (identical(db, _db)) _compactNow(db);
+  }
+
+  List<void Function()> _sweepSteps(ZxSqlDb db) => [
+        () => _sweepOld(db),
+        () => _sweepMany(db),
+        () => _sweepIds(db),
+        () => _sweepBytes(db),
+      ];
+
+  void _sweepOld(ZxSqlDb db) {
     final now = _now();
     db.execute('DELETE FROM mesh_store WHERE ts < ?', [now - retentionS]);
     db.execute(
         'DELETE FROM mesh_store WHERE state = 0 AND COALESCE(live, 0) = 1 '
         'AND ts < ?',
         [now - liveFor.inSeconds]);
+  }
+
+  void _sweepMany(ZxSqlDb db) {
+    final n = db.select('SELECT COUNT(*) n FROM mesh_store WHERE state = 0')
+        .first['n'] as int;
+    if (n <= pendingRowsMax) return;
     db.execute(
         'DELETE FROM mesh_store WHERE state = 0 AND am NOT IN ('
         'SELECT am FROM mesh_store WHERE state = 0 '
         'ORDER BY urg DESC, ts DESC LIMIT ?)',
         [pendingRowsMax]);
+  }
+
+  void _sweepIds(ZxSqlDb db) {
+    final now = _now();
     // Aged out of the table and of the set in memory alike: the set used to
     // be read again whole (every id, tens of thousands on a busy carrier)
     // whenever one went.
@@ -1265,6 +1310,9 @@ class MeshStore {
       _bloom = null;
     }
     db.execute('DELETE FROM bulk_handover WHERE ts < ?', [now - retentionS]);
+  }
+
+  void _sweepBytes(ZxSqlDb db) {
     var total = (db.select('SELECT COALESCE(SUM(size),0) s FROM mesh_store')
         .first['s'] as int);
     if (total <= quotaBytes) return;
