@@ -1667,6 +1667,18 @@ or LXMF is drawn. The stations the monitor heard are drawn by the same rule
 (a replay of old words and a node a gateway aired on the LAN are in the
 monitor and are not XPRS devices of the day). A `localOnly` snapshot stays
 without them.
+The graph draws the way to each, not a line from here to everybody
+(2027-01-01). A station heard first-hand on a local bearer carries
+`meta.links` (one bearer per line a screen draws, `XprsStation.bearersFirstHand`
+without Reticulum); one heard only through another station has that station as
+`relayer` (`XprsStation.lastVia`); a node of another network has every gateway
+that brought it in as `meta.relayers`, the newest first as `relayer`
+(`XprsArchive.broughtBy`: table `brought`, a row per author and gateway, the
+first of the `via:` of a translated packet, kept at flush, filled once for an
+older store by `_fillBrought`; plus the monitor for what was heard since the
+start). A carrier that was not drawn is drawn for what hangs from it. Where no
+way is known the node says `meta.path: unknown` and gets no edge. Test seam:
+`RnsService.graphBroughtBy`.
 History older than a day is the archives' (a search asks them), never a count
 here. A new network needs one line in `xprs_networks.dart` and nothing here.
 Test seams: `onlineCalls`, `archiveSince`, `personOf`, `nowMs`, `me`;

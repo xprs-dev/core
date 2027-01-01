@@ -108,4 +108,44 @@ void main() {
     final day = a.activeSince(t.millisecondsSinceEpoch - 86400000);
     expect([for (final r in day) r.call], ['X1TALK']);
   });
+
+  test('which gateway brought a node in: both when two hear it, and once for an old store', () {
+    final path = '${dir.path}/a.zx';
+    a.init(path);
+    final t = DateTime.now().toUtc();
+    String at(int minutes) => _ts(t.subtract(Duration(minutes: minutes)));
+    void hear(String wire) => a.admit(XprsPacket.parse(wire)!, bearer: 'lan');
+    // One node, heard by two gateways; a copy passed on by others on the way.
+    hear('t:message f:MT0C39F654 ts:${at(50)} scope:regional zmid:1 '
+        'm:one via:X3GATE,X3HOME,X1SOME');
+    hear('t:message f:MT0C39F654 ts:${at(20)} scope:regional zmid:2 '
+        'm:two via:X3OTHER-2');
+    hear('t:message f:MT11111111 ts:${at(30)} scope:regional zmid:3 '
+        'm:three via:X3GATE');
+    hear('t:message f:CT2XYZ ts:${at(10)} scope:regional link:vhf znet:aprs '
+        'zmid:4 m:four via:X3GATE');
+    // Somebody of XPRS that a station passed on is not brought in.
+    hear('t:message f:X1TALK ts:${at(5)} scope:regional m:five via:X3GATE');
+    a.flush();
+    final since = t.millisecondsSinceEpoch - 86400000;
+    Map<String, List<String>> got() => a.broughtBy(since);
+    expect(got()['MT0C39F654'], ['X3OTHER', 'X3GATE'],
+        reason: 'the gateway of the newest packet first, its device number off');
+    expect(got()['MT11111111'], ['X3GATE']);
+    expect(got()['CT2XYZ'], ['X3GATE']);
+    expect(got().containsKey('X1TALK'), false);
+    expect(a.broughtBy(t.millisecondsSinceEpoch - 15 * 60000).keys, ['CT2XYZ'],
+        reason: 'a gateway that has not heard a node since is not named');
+    a.close();
+    // As the store was before the table had rows.
+    final db = openStoreDb(path, autoCompact: false);
+    db.execute('DELETE FROM brought');
+    db.execute('DELETE FROM fixes');
+    db.dispose();
+    a.init(path);
+    a.flush(); // the housekeeping of a start
+    expect(got()['MT0C39F654'], ['X3OTHER', 'X3GATE']);
+    expect(got()['CT2XYZ'], ['X3GATE']);
+    expect(got().containsKey('X1TALK'), false);
+  });
 }

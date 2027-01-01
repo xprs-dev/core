@@ -3904,6 +3904,29 @@ class RnsService {
   /// air (XprsMonitor) into the same picture, as `kind:"xprs"` nodes edged to
   /// self — the Mesh wapp's view of the whole street. Off by default so the
   /// `localOnly` consumers (the Chat wapp's nearby list) are unchanged.
+  /// Which gateways brought each node of another network in today
+  /// (XprsArchive.broughtBy), read at most twice a minute: the graph asks
+  /// every two seconds while it is open.
+  Map<String, List<String>> _broughtToday(int nowMs) {
+    if (nowMs - _broughtAt > 30000 ||
+        nowMs < _broughtAt ||
+        !identical(_broughtFrom, graphBroughtBy)) {
+      _broughtAt = nowMs;
+      _broughtFrom = graphBroughtBy;
+      _brought = graphBroughtBy(nowMs - 86400000);
+    }
+    return _brought;
+  }
+
+  Object? _broughtFrom;
+
+  Map<String, List<String>> _brought = const {};
+  int _broughtAt = 0;
+
+  /// The archive's answer to "who brought whom in", replaced by a test.
+  static Map<String, List<String>> Function(int sinceMs) graphBroughtBy =
+      (since) => XprsArchive.instance.broughtBy(since);
+
   Map<String, dynamic> graphSnapshot({
     String? service,
     bool xprsOnly = false,
@@ -4176,6 +4199,37 @@ class RnsService {
           (((node['meta'] as Map?)?['callsign'] as String?) ?? '')
               .toUpperCase(),
       }..remove('');
+      // THE WAY TO EACH, not a line from here to everybody (2027-01-01). A
+      // station heard first-hand on a local bearer is a neighbour, with a
+      // line per bearer. One heard only through another station hangs from
+      // that station. A node of a radio network hangs from every gateway
+      // that brought it in. One whose way is not known says so.
+      final mine = <String>{
+        for (final c in XprsActivity.me()) _bareUpper(c),
+      }..remove('');
+      bool isMine(String c) =>
+          mine.contains(c) || DeviceIdentity.instance.isDevice(c);
+      final monByCall = <String, XprsStation>{
+        for (final st in mon.stations.values) _bareUpper(st.callsign): st,
+      };
+      // Bare callsign of the station each node hangs from, resolved to a
+      // node below: the station may be drawn after whoever hangs from it.
+      final hangs = <Map<String, dynamic>, List<String>>{};
+      ({List<String> links, String through}) wayTo(XprsStation? st) {
+        if (st == null) return (links: const <String>[], through: '');
+        final links = [
+          for (final b in st.bearersFirstHand(
+              nowMs, XprsMonitor.staleAfter.inMilliseconds))
+            if (b != 'rns') b,
+        ];
+        if (links.isNotEmpty) return (links: links, through: '');
+        final v = _bareUpper(st.lastVia);
+        return (
+          links: const <String>[],
+          through: v.isEmpty || isMine(v) ? '' : v,
+        );
+      }
+
       for (final s in mon.stations.values) {
         if (service != null &&
             service.isNotEmpty &&
@@ -4216,7 +4270,8 @@ class RnsService {
         if (q.isNotEmpty && !call.toLowerCase().contains(q)) continue;
         final id = 'xprs:$call';
         final verdict = deviceByCall[call];
-        nodes.add({
+        final way = wayTo(s);
+        final node = <String, dynamic>{
           'id': id,
           'label': call,
           'kind': 'xprs',
@@ -4228,13 +4283,17 @@ class RnsService {
                   : '',
           'services': s.services,
           'xprs': true,
-          'hops': 1,
+          'hops': way.through.isEmpty ? 1 : s.lastHops + 1,
           // The bearer doubles as the via tag, so the scene colours the orb
           // by the network it was actually heard on (ble/lan/lora).
-          'via': s.bearer,
+          'via': way.links.isNotEmpty ? way.links.first : s.bearer,
           'relayer': '',
           'meta': {
             'callsign': call,
+            // The local bearers it is heard on first-hand: a line each.
+            if (way.links.isNotEmpty) 'links': way.links,
+            // Heard neither first-hand nor through a named station.
+            if (way.links.isEmpty && way.through.isEmpty) 'path': 'unknown',
             'pubkey': npubForCallsign(call) ?? '',
             // The one word the panel reads as a role, and the whole
             // difference between a station worth asking for history and a
@@ -4290,20 +4349,42 @@ class RnsService {
             if (s.uptime != null) 'uptime': s.uptime,
             if (s.lifetime != null) 'lifetime': s.lifetime,
           },
-        });
-        edges.add({'from': identityHex ?? 'self', 'to': id, 'kind': 'xprs'});
+        };
+        nodes.add(node);
+        if (way.through.isNotEmpty) hangs[node] = [way.through];
       }
       // Whoever a gateway brought in from a network on the air (Meshtastic,
       // MeshCore, APRS: XprsNetworkRules.inReach), as the day holds them.
       // They are reached by radio through a gateway, so they stand with the
       // radio lanes. A network behind an account (Telegram) is not drawn.
       if (act != null && (service == null || service.isEmpty) && role == null) {
+        final brought = _broughtToday(nowMs);
         for (final r in act.day) {
           if (r.isXprs || !r.inReach) continue;
           final call = r.call.toUpperCase();
           if (q.isNotEmpty && !call.toLowerCase().contains(q)) continue;
           final id = 'net:${r.net}:$call';
-          nodes.add({
+          // Every gateway that brought it in today, the one of the newest
+          // packet heard first. Our own radio is a gateway too: then the
+          // node is heard here.
+          final gateways = <String>[];
+          var heardHere = false;
+          void gateway(String g) {
+            final b = _bareUpper(g);
+            if (b.isEmpty) return;
+            if (isMine(b)) {
+              heardHere = true;
+            } else if (!gateways.contains(b)) {
+              gateways.add(b);
+            }
+          }
+
+          final live = monByCall[_bareUpper(call)]?.lastViaPath;
+          if (live != null && live.isNotEmpty) gateway(live.first);
+          for (final g in brought[call] ?? const <String>[]) {
+            gateway(g);
+          }
+          final node = <String, dynamic>{
             'id': id,
             'label': call,
             'kind': 'xprs',
@@ -4324,10 +4405,91 @@ class RnsService {
               'firstSeen': r.tsMs,
               'lastSeen': r.tsMs,
               'reachable': r.online,
+              if (gateways.isNotEmpty) 'gateways': gateways,
+              if (gateways.isEmpty && !heardHere) 'path': 'unknown',
             },
-          });
-          edges.add({'from': identityHex ?? 'self', 'to': id, 'kind': 'xprs'});
+          };
+          nodes.add(node);
+          if (gateways.isNotEmpty && !heardHere) hangs[node] = gateways;
         }
+      }
+
+      // Resolve who each hangs from to a node. A station that carried
+      // somebody and is not drawn yet is drawn for that: it is the way.
+      if (hangs.isNotEmpty) {
+        final idOfCall = <String, String>{};
+        for (final n in nodes) {
+          if (n['kind'] == 'self') continue;
+          final c = _bareUpper(
+              (((n['meta'] as Map?)?['callsign'] as String?) ?? ''));
+          if (c.isNotEmpty) idOfCall.putIfAbsent(c, () => n['id'] as String);
+        }
+        final pending = hangs.entries.toList();
+        // A carrier drawn for the purpose may itself hang from a third:
+        // bounded, a path is at most nine stations long (XPRS.md 13).
+        for (var i = 0; i < pending.length && i < 20000; i++) {
+          final node = pending[i].key;
+          final ids = <String>[];
+          for (final c in pending[i].value) {
+            var id = idOfCall[c];
+            if (id == null) {
+              final st = monByCall[c];
+              final way = wayTo(st);
+              id = 'xprs:$c';
+              idOfCall[c] = id;
+              final carrier = <String, dynamic>{
+                'id': id,
+                'label': c,
+                'kind': 'xprs',
+                'class': deviceByCall[c]?.kindWord ?? 'station',
+                'mobility': '',
+                'services': st?.services ?? const <String>[],
+                'xprs': true,
+                'hops': 1,
+                'via': way.links.isNotEmpty ? way.links.first : (st?.bearer ?? 'rns'),
+                'relayer': '',
+                'meta': {
+                  'callsign': c,
+                  'pubkey': npubForCallsign(c) ?? '',
+                  'role': '',
+                  'caps': const <String>[],
+                  'capacity': 0,
+                  'firstSeen': st?.firstMs ?? 0,
+                  'lastSeen': st?.lastMs ?? 0,
+                  'reachable': deviceByCall[c]?.reachable ?? false,
+                  if (way.links.isNotEmpty) 'links': way.links,
+                  if (way.links.isEmpty && way.through.isEmpty)
+                    'path': 'unknown',
+                },
+              };
+              nodes.add(carrier);
+              if (way.through.isNotEmpty && way.through != c) {
+                pending.add(MapEntry(carrier, [way.through]));
+              }
+            }
+            if (id != node['id'] && !ids.contains(id)) ids.add(id);
+          }
+          if (ids.isEmpty) continue;
+          node['relayer'] = ids.first;
+          (node['meta'] as Map)['relayers'] = ids;
+          for (final id in ids) {
+            edges.add({'from': id, 'to': node['id'], 'kind': 'relay'});
+          }
+        }
+      }
+      // A line from here only to who is heard here, one per bearer.
+      final here = identityHex ?? 'self';
+      for (final n in nodes) {
+        final k = n['kind'];
+        if (k != 'xprs' || (n['relayer'] as String).isNotEmpty) continue;
+        final meta = n['meta'] as Map;
+        if (meta['path'] == 'unknown') continue;
+        edges.add({
+          'from': here,
+          'to': n['id'],
+          'kind': 'xprs',
+          if (meta['links'] != null) 'bearers': meta['links'],
+        });
       }
     }
 
