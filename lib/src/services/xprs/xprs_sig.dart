@@ -19,6 +19,7 @@ import 'dart:typed_data';
 
 import 'package:hex/hex.dart';
 
+import '../../platform/off_thread.dart';
 import '../../profile/profile_service.dart';
 import 'package:reticulum/reticulum.dart';
 import 'xprs_id.dart';
@@ -176,6 +177,21 @@ Uint8List? xprsProfilePubXonly() {
   _ownNsec = nsec;
   return _ownPub = XprsCrypto.publicKeyXOnly(d);
 }
+
+/// Have [xprsProfilePubXonly] worked out on another thread, before the start
+/// needs it on the one that draws.
+Future<void> xprsPrimeProfilePub() async {
+  final nsec = ProfileService.instance.activeProfile?.nsec ?? '';
+  if (nsec.isEmpty || nsec == _ownNsec) return;
+  final d = xprsProfileScalar();
+  if (d == null) return;
+  final pub = await offThread(_pubOf, d);
+  if (ProfileService.instance.activeProfile?.nsec != nsec) return;
+  _ownNsec = nsec;
+  _ownPub = pub;
+}
+
+Uint8List _pubOf(BigInt d) => XprsCrypto.publicKeyXOnly(d);
 
 /// The key that HOLDS the issued callsign in a packet's `f:`, when a caller's
 /// resolver gave another or none. Set by the owner of the people record.

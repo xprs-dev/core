@@ -14,7 +14,10 @@ import 'package:xprs_core/src/services/receive/wapp_delivery.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/services/mesh/mesh_store.dart';
+import 'package:xprs_core/src/services/xprs/xprs_own_devices.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
+import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsParseTs;
 
 void main() {
   final key = BigInt.from(123456789);
@@ -106,6 +109,60 @@ void main() {
       await a.flushNow();
       expect(events().first, 'after');
     });
+
+    test('a room since a date, from what was read ahead: as the archive says it', () async {
+      for (var i = 0; i < 12; i++) {
+        put('t:message f:X1AAAA ts:${ts(i * 10)} scope:regional m:r$i');
+        put('t:message f:X1AAAA ts:${ts(i * 10 + 1)} scope:local m:l$i');
+        put('t:message f:X1AAAA ts:${ts(i * 10 + 2)} m:g$i');
+      }
+      await a.flushNow();
+      for (var i = 0; i < 200 && !a.roomListReady; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(a.roomListReady, isTrue);
+      List<String> room(String r, {int? since, int limit = 60}) => [
+            for (final x in a.query(types: const ['message'], to: const [''],
+                room: r, sinceMs: since, limit: limit))
+              '${x['wire']}'.split(' m:').last
+          ];
+      final since = xprsParseTs(ts(55))!;
+      // Read from the file, nothing kept yet.
+      final direct = {
+        for (final r in const ['local', 'regional', 'global'])
+          r: (room(r, since: since), room(r, since: since, limit: 3))
+      };
+      expect(direct['regional']!.$1, ['r11', 'r10', 'r9', 'r8', 'r7', 'r6']);
+      // All of a room, and a kept answer shorter than the room.
+      for (final kept in const [200, 8, 5]) {
+        for (final r in const ['local', 'regional', 'global']) {
+          await a.warmNewest(const ['message'], room: r, limit: kept);
+          expect(room(r, since: since), direct[r]!.$1, reason: '$r of $kept');
+          expect(room(r, since: since, limit: 3), direct[r]!.$2);
+        }
+      }
+      final hits = a.roomHits;
+      put('t:message f:X1AAAA ts:${ts(200)} scope:regional m:new');
+      put('t:message f:X1AAAA ts:${ts(201)} scope:local m:elsewhere');
+      await a.flushNow();
+      expect(room('regional', since: since, limit: 3), ['new', 'r11', 'r10']);
+      expect(a.roomHits, hits + 1);
+    });
+
+    test('a status answer never reads who shares this archive itself', () async {
+      a
+        ..selfCallsign = 'X3MEEE'
+        ..keyResolver = (_) => XprsCrypto.publicKeyXOnly(key);
+      addTearDown(() => a.keyResolver = null);
+      a.recordMailboxDecl(xprsSign(
+          XprsPacket.parse('t:mailbox f:X1AAAA ts:${ts(1)} archive:X3MEEE,X3OTHR')!, key));
+      await a.flushNow();
+      // The next start: nothing was read yet.
+      a.debugForgetCoHeld();
+      expect(a.partners(), isEmpty);
+      await a.coHeldReady();
+      expect(a.partners(), ['X3OTHR']);
+    });
   });
 
   test('what arrives while the mesh is wired is handed on after, in order', () async {
@@ -180,5 +237,63 @@ void main() {
       expect(heard, ['X1AAAA identity']);
       expect(xprsVerify(bad, pub), XprsSigState.forged);
     });
+  });
+
+  test('words from another device of mine are kept once their key was checked', () async {
+    final d = XprsOwnDevices.instance..resetForTest();
+    final was = (d.ownKey, d.held, d.keep, d.checkAway);
+    addTearDown(() {
+      d
+        ..ownKey = was.$1
+        ..held = was.$2
+        ..keep = was.$3
+        ..checkAway = was.$4
+        ..resetForTest();
+    });
+    final kept = <String>[];
+    d
+      ..ownKey = (() => XprsCrypto.publicKeyXOnly(key))
+      ..held = ((_) => false)
+      ..keep = ((p, _) => kept.add(p['m']!))
+      ..checkAway = xprsWarmVerdict;
+    final p = xprsSign(
+        XprsPacket.parse('t:status f:X1AAAA ts:2027-01-01_12:00:00 m:elsewhere')!, key);
+    d
+      ..heard(p, bearer: 'lan')
+      ..heard(p, bearer: 'ble');
+    expect(kept, isEmpty);
+    for (var i = 0; i < 200 && kept.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    d.heard(p, bearer: 'rns');
+    expect(kept, ['elsewhere']);
+    final forged = XprsPacket.parse(p.encode().replaceFirst('m:elsewhere', 'm:else'))!;
+    d.heard(forged, bearer: 'lan');
+    for (var i = 0; i < 200 && d.notSigned == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect((kept.length, d.notSigned), (1, 1));
+  });
+
+  test('what the custody store holds, counted on its own thread', () async {
+    final dir = Directory.systemTemp.createTempSync('xprs-counts');
+    final store = MeshStore.instance..init('${dir.path}/mesh.zx');
+    addTearDown(() {
+      store.close();
+      dir.deleteSync(recursive: true);
+    });
+    expect(await store.whenWorkerUp(), isTrue);
+    for (var i = 0; i < 3; i++) {
+      store.offer(
+          target: 'X1DEST', sender: 'X1AAAA',
+          wire: Uint8List.fromList(utf8.encode('t:message f:X1AAAA d:X1DEST m:$i')),
+          am: 'aaaa0$i');
+    }
+    store.commitNow();
+    final c = await store.countsLater(), here = store.counts();
+    expect((c.inTransit, c.archived, c.bytes, c.receivedAms),
+        (here.inTransit, here.archived, here.bytes, here.receivedAms));
+    expect(c.inTransit, 3);
+    expect(store.countsSeen().inTransit, 3);
   });
 }

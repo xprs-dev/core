@@ -402,6 +402,27 @@ class XprsFetch {
 
   Future<void> _askNext(_Fetch f, int now, {String? continueAt}) async {
     if (now < f.notBeforeMs) return; // its own timer goes on with it
+    // What is held already, before an archive is picked: read on the thread
+    // of the archive, and whoever moves this fetch along meanwhile finds it
+    // busy.
+    if (f.sinceMs == null &&
+        !_small(f.kind) &&
+        newestHeldMs == null &&
+        XprsArchive.instance.readsOffThread) {
+      if (f.reading) return;
+      f.reading = true;
+      try {
+        f.sinceMs = await XprsArchive.instance
+            .newestPtsLater(f.call, types: [f.kind == _kFile ? 'file' : 'message']);
+      } catch (_) {
+        // Not readable: asked from the usual date.
+      } finally {
+        f.reading = false;
+      }
+      f.sinceMs ??= now -
+          (f.kind == _kFile ? identityWindow : firstWindow).inMilliseconds;
+      if (f.done.isCompleted) return;
+    }
     String? archiver;
     int? untilMs;
     if (continueAt != null) {
@@ -724,6 +745,9 @@ class _Fetch {
   String? askId;
   int askedAtMs = 0;
   int? sinceMs;
+
+  /// [sinceMs] is being read.
+  bool reading = false;
   int? untilMs;
   int? oldestMs;
   int pages = 0;

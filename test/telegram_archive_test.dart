@@ -91,6 +91,16 @@ void main() {
         path: 'Other/2026-12-16-copy.mp4', source: parts(film, chunk: 100000));
     expect(copy, t);
     expect(a.tokenOfTelegram('document.2'), t);
+
+    // Opened again: known at once, and what is not here is answered no.
+    await a.close();
+    a = await TelegramArchive.open('${dir.path}/Telegram.zx',
+        secret: 'ab' * 32, signKey: key);
+    expect(a.sizeOf(sha), film.length);
+    expect(a.metaOf(sha)!.ext, 'mp4');
+    final other = sha.split('').reversed.join();
+    expect((a.sizeOf(other), a.metaOf(other), a.readRange(other, 0, 10)),
+        (null, null, null));
   });
 
   test('a file that does not come whole is not kept', () async {

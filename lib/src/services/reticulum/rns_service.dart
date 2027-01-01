@@ -8742,7 +8742,7 @@ class RnsService {
       bytes = await dhtResolveFetch(sha, timeout: timeout, size: size);
     }
     if (bytes == null || bytes.isEmpty) return null;
-    _archiveAndReseed(sha, bytes, ext);
+    await _archiveAndReseed(sha, bytes, ext);
     return bytes;
   }
 
@@ -8805,11 +8805,12 @@ class RnsService {
 
   /// Store verified content-addressed [bytes] in the serve archive and advertise
   /// ourselves as a provider so peers can fetch them from us (re-seed).
-  void _archiveAndReseed(Uint8List sha, Uint8List bytes, String ext) {
+  Future<void> _archiveAndReseed(
+      Uint8List sha, Uint8List bytes, String ext) async {
     final src = fileServeSource;
     if (src is MediaFileSource) {
       try {
-        src.archive.putBytes(bytes, ext);
+        await src.archive.putBytesAsync(bytes, ext);
       } catch (e) {
         // A missing/non-media extension (e.g. an empty ext) must NOT discard a
         // file we already fetched successfully — the caller still gets the
@@ -14555,7 +14556,7 @@ class RnsService {
 
     // Keep + re-seed, exactly like a whole-file fetch: a device that downloaded
     // it is a holder now, and the swarm should know.
-    _archiveAndReseed(shaB, bytes, _extOf(name));
+    await _archiveAndReseed(shaB, bytes, _extOf(name));
     LogService.instance.add(
       'folders: $name came from the SWARM (${hashes.length} pieces, '
       '${providers.length} provider(s) known)',

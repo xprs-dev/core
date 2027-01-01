@@ -42,6 +42,8 @@ class XprsArchiveTriplicate implements XprsTriplicateStore {
   Set<String> sharedWith(String holder) => _a.sharedWith(holder);
 
   @override
+  Future<void> ready() => _a.coHeldReady();
+  @override
   List<String> partners() => _a.partners();
 
   @override

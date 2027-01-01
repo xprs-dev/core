@@ -50,6 +50,9 @@ class _Archive implements XprsTriplicateStore {
   }
 
   @override
+  Future<void> ready() async {}
+
+  @override
   Set<String> sharedWith(String holder) => {
         for (final e in w.declared.entries)
           if (e.value.contains(name) && e.value.contains(holder)) e.key

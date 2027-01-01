@@ -551,7 +551,7 @@ class RadioService {
       } catch (_) {}
     }
     if (nsec.isEmpty) return; // made anew when it is plugged in
-    _wear(r, nsec);
+    _wear(r, nsec, await offThread(NostrKeyGenerator.derivePublicKey, nsec));
   }
 
   Future<void> _identify(_Radio r) async {
@@ -560,8 +560,8 @@ class RadioService {
     await _save();
   }
 
-  void _wear(_Radio r, String nsec) {
-    final npub = NostrKeyGenerator.derivePublicKey(nsec) ?? '';
+  void _wear(_Radio r, String nsec, [String? public]) {
+    final npub = public ?? NostrKeyGenerator.derivePublicKey(nsec) ?? '';
     if (npub.isEmpty) return;
     final x3 = NostrKeyGenerator.deriveStationCallsign(npub).trim().toUpperCase();
     final hex = HEX.decode(NostrCrypto.decodeNsec(nsec));

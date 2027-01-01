@@ -3230,6 +3230,11 @@ class XprsArchive {
 
   Future<void>? _coHeldWarming;
 
+  /// [coHeld] is there: for whoever can wait for the first reading.
+  Future<void> coHeldReady() async {
+    if (_coHeld == null && readsOffThread) await warmCoHeld();
+  }
+
   /// Read [coHeld] in slices of 8 ms with a turn for everybody else between
   /// them: before the first packet needs it, and each time it is due again.
   Future<void> warmCoHeld() => _coHeldWarming ??= () async {
@@ -3361,7 +3366,15 @@ class XprsArchive {
   /// The other holders of the people this station holds for, those shared
   /// with the most people first (12.9.9): the archives this one keeps in
   /// step with.
+  ///
+  /// Whoever cannot wait gets nobody before the first reading, which the start
+  /// does on the archive's thread: read here it held the thread that draws for
+  /// 560 ms, for a status answer (TANK2, app performance.md 8.69).
   List<String> partners({int? nowMs, int max = 32}) {
+    if (_coHeld == null && readsOffThread) {
+      unawaited(warmCoHeld());
+      return const [];
+    }
     final e = coHeld(nowMs: nowMs).entries.toList()
       ..sort((a, b) => b.value.length != a.value.length
           ? b.value.length.compareTo(a.value.length)
@@ -3840,6 +3853,7 @@ class XprsArchive {
       fromEmail: q.fromEmail,
       toEmail: q.toEmail,
       about: q.about,
+      room: q.room,
       corrections: q.corrections,
       limit: q.limit);
 
@@ -3855,6 +3869,7 @@ class XprsArchive {
         'typeIndex': _typeIndex,
         'callTypeIndex': _callTypeIndex,
         'heardBy': _heardBy,
+        'roomList': _roomList,
         // Whose rows are our own: the thread has no profile to ask.
         'names': q.ownOnly ? _ownNames().toList() : const <String>[],
       });
@@ -3879,15 +3894,23 @@ class XprsArchive {
   /// Have the newest [limit] of [types], to anybody, in memory before somebody
   /// who cannot wait asks for them (a wapp's page): read by the reading thread,
   /// kept as [_query] keeps its own. What is filed or deleted while it is read
-  /// counts.
-  Future<void> warmNewest(List<String> types, {int limit = _roomRowsMax}) async {
-    if (!readsOffThread || !_typeIndex || types.isEmpty || limit > _roomRowsMax) return;
-    final key = _standingKey(types, null, '', limit);
+  /// counts. With [room], the newest of that chat room instead.
+  Future<void> warmNewest(List<String> types,
+      {int limit = _roomRowsMax, String room = ''}) async {
+    if (!readsOffThread || types.isEmpty || limit > _roomRowsMax) return;
+    if (room.isEmpty ? !_typeIndex : !_roomList) return;
+    final to = room.isEmpty ? null : const [''];
+    final key = _standingKey(types, to, room, limit);
     if (_rooms.containsKey(key) || _warming.containsKey(key)) return;
-    final held = _warming[key] = _RoomRows('', types.toSet(), null, const []);
+    final held = _warming[key] =
+        _RoomRows(room, types.toSet(), to?.toSet(), const [], limit);
     final gen = _gen;
     try {
-      final rows = await askLater(XprsArchiveAsk(types: types, limit: limit));
+      final rows = await askLater(XprsArchiveAsk(
+          types: types,
+          to: to,
+          room: room.isEmpty ? null : room,
+          limit: limit));
       // Closed, or one of them deleted meanwhile: the next ask reads.
       if (gen != _gen || !identical(_warming[key], held) || _rooms.containsKey(key)) return;
       held.rows = [
@@ -3994,7 +4017,6 @@ class XprsArchive {
         // The reading thread is not told what was filed since.
         !_isReader &&
         corrections &&
-        sinceMs == null &&
         untilMs == null &&
         !ownOnly &&
         only == null &&
@@ -4015,8 +4037,15 @@ class XprsArchive {
         // standing question, and twelve of those would be megabytes of
         // packets held for nobody (performance.md 8.7).
         lim <= _roomRowsMax) {
-      roomKey = _standingKey(types, to, room ?? '', lim);
-      final held = _rooms[roomKey];
+      // What is newer than a date is the head of a kept answer that reaches
+      // back to it, whatever its length: a room opened again asks from its
+      // newest line on.
+      if (sinceMs == null) {
+        roomKey = _standingKey(types, to, room ?? '', lim);
+      }
+      final held = sinceMs == null
+          ? _rooms[roomKey]
+          : _reachingTo(types, to, room ?? '', lim, sinceMs);
       if (held != null) {
         roomHits++;
         if (held.fresh.isNotEmpty) {
@@ -4033,9 +4062,14 @@ class XprsArchive {
           }
           held.rows = byId.values.toList()
             ..sort((a, b) => b.$1.compareTo(a.$1));
-          if (held.rows.length > lim) held.rows.length = lim;
+          if (held.rows.length > held.limit) held.rows.length = held.limit;
         }
-        return [for (final r in held.rows) Map.of(r.$2)];
+        return [
+          for (final r in held.rows
+              .takeWhile((r) => sinceMs == null || r.$1 >= sinceMs)
+              .take(lim))
+            Map.of(r.$2)
+        ];
       }
     }
     final where = StringBuffer('1=1');
@@ -4402,7 +4436,8 @@ class XprsArchive {
           room ?? '',
           types!.toSet(),
           to == null ? null : {for (final d in to) d.trim().isEmpty ? '' : _base(d)},
-          [for (final r in rows) (r['pts'] as int, _rowOf(r))]);
+          [for (final r in rows) (r['pts'] as int, _rowOf(r))],
+          lim);
     }
     return [for (final r in rows) _rowOf(r)];
   }
@@ -4506,7 +4541,8 @@ class XprsArchive {
     } finally {
       row.dispose();
     }
-    if (gone.isNotEmpty) {
+    // The reading thread writes nothing: the next ask here tells the writer.
+    if (gone.isNotEmpty && !_isReader) {
       if (offThreadWrites) {
         _op(['roomGone', gone]);
       } else {
@@ -4872,10 +4908,33 @@ class XprsArchive {
     return '$room|${([...types]..sort()).join(',')}|${to == null ? '*' : tos.join(',')}|$lim';
   }
 
+  /// A kept answer to the same question of at least [lim] rows that holds
+  /// everything since [sinceMs].
+  _RoomRows? _reachingTo(
+      List<String> types, List<String>? to, String room, int lim, int sinceMs) {
+    final key = _standingKey(types, to, room, 0);
+    final name = key.substring(0, key.length - 1);
+    for (final e in _rooms.entries) {
+      final h = e.value;
+      if (h.limit < lim || !e.key.startsWith(name)) continue;
+      // More than that has come since: what is held may no longer reach back.
+      if (h.rows.length + h.fresh.length < h.limit ||
+          (h.rows.length > h.fresh.length &&
+              h.rows[h.rows.length - 1 - h.fresh.length].$1 < sinceMs)) {
+        return h;
+      }
+    }
+    return null;
+  }
+
   void _roomsNote(String type, String room, String id, String toc) {
     _filedNote(id);
     for (final h in _warming.values) {
-      if (h.types.contains(type) && h.holds(toc)) h.fresh.add(id);
+      if ((h.room.isEmpty || h.room == room) &&
+          h.types.contains(type) &&
+          h.holds(toc)) {
+        h.fresh.add(id);
+      }
     }
     for (final e in _rooms.entries.toList()) {
       final h = e.value;
@@ -4919,6 +4978,15 @@ class XprsArchive {
     return rows.isEmpty ? null : rows.first['pts'] as int;
   }
 
+  /// [newestPts] read on the archive's thread: a question sent can wait for it
+  /// (137 ms on the thread that draws, TANK2, app performance.md 8.69).
+  Future<int?> newestPtsLater(String fromc, {required List<String> types}) async {
+    if (!readsOffThread) return newestPts(fromc, types: types);
+    final rows = await askLater(
+        XprsArchiveAsk(from: fromc, types: types, limit: 1, corrections: false));
+    return rows.isEmpty ? null : (rows.first['ts'] as int) * 1000;
+  }
+
   /// The newest `pts` held of packet type [type], whoever sent it: the
   /// `since:` of a followed type's catch-up (what is new since the last
   /// thing kept, heard directly or replayed alike).
@@ -4950,7 +5018,10 @@ class XprsArchive {
 /// What one room ask found, and the identifiers filed since
 /// ([XprsArchive._rooms]).
 class _RoomRows {
-  _RoomRows(this.room, this.types, this.to, this.rows);
+  _RoomRows(this.room, this.types, this.to, this.rows, this.limit);
+
+  /// How many rows were asked for: fewer held means there are no more.
+  final int limit;
   final String room;
   final Set<String> types;
 
@@ -4988,6 +5059,7 @@ class _ArchiveReader implements StoreWorkerTarget {
       .._typeIndex = q['typeIndex'] as bool
       .._callTypeIndex = q['callTypeIndex'] as bool
       .._heardBy = q['heardBy'] as bool
+      .._roomList = q['roomList'] as bool
       .._readerNames = {...(q['names'] as List).cast<String>()};
     final sw = Stopwatch()..start();
     final rows = a.ask(XprsArchiveAsk.fromMap(q));
@@ -5013,12 +5085,13 @@ class XprsArchiveAsk {
     this.fromEmail = false,
     this.toEmail = false,
     this.about,
+    this.room,
     this.corrections = true,
     this.limit = 200,
   });
 
   final int? sinceMs, untilMs;
-  final String? only, from, mailFor;
+  final String? only, from, mailFor, room;
   final List<String>? types, to;
   final Set<String>? about;
   final bool ownOnly, fromEmail, toEmail, corrections;
@@ -5036,6 +5109,7 @@ class XprsArchiveAsk {
         'fromEmail': fromEmail,
         'toEmail': toEmail,
         'about': about?.toList(),
+        'room': room,
         'corrections': corrections,
         'limit': limit,
       };
@@ -5052,6 +5126,7 @@ class XprsArchiveAsk {
         fromEmail: q['fromEmail'] as bool,
         toEmail: q['toEmail'] as bool,
         about: (q['about'] as List?)?.cast<String>().toSet(),
+        room: q['room'] as String?,
         corrections: q['corrections'] as bool,
         limit: q['limit'] as int,
       );

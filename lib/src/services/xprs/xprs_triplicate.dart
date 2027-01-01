@@ -41,6 +41,9 @@ abstract interface class XprsTriplicateStore {
   /// station and [holder].
   Set<String> sharedWith(String holder);
 
+  /// What [sharedWith] and [partners] answer from has been read.
+  Future<void> ready() async {}
+
   /// The other archives of the people this station keeps, the ones shared with
   /// most first.
   List<String> partners();
@@ -139,6 +142,7 @@ class XprsTriplicate {
   /// The answer to [who], an archive that proved its key; null refuses.
   Future<Map<String, Object?>?> answer(
       String who, Map<String, String> query, Map<String, dynamic>? body) async {
+    await store.ready();
     final shared = store.sharedWith(_b(who));
     if (shared.isEmpty) return null;
     answered++;
@@ -327,6 +331,7 @@ class XprsTriplicate {
     if (_busy) return;
     final now = nowMs();
     if (_waiting.keys.any((a) => (_away[a]?.next ?? 0) <= now)) await flush();
+    await store.ready();
     for (final a in store.partners()) {
       if ((_away[a]?.next ?? 0) > now) continue;
       final at = _comparedAt[a];
