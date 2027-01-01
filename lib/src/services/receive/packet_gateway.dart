@@ -41,6 +41,7 @@
  * when it does, because a rule nobody checks is a rule that lasts one sprint.
  */
 import '../people/xprs_people.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -140,6 +141,58 @@ class PacketGateway {
   /// funnel (see [echoes]). MeshService hands it to the digipeater.
   static void Function(XprsPacket p, String bearer, String wire)? onRepeat;
 
+  /// Packets that arrive while the mesh is being wired ([hold]), in order.
+  static List<void Function()>? _waiting;
+  static bool _handing = false;
+  static Timer? _holdEnds;
+  static const int _waitingMax = 2000;
+
+  /// Keep what arrives until [release]: the mesh opens its stores one in each
+  /// turn of the thread that draws, and a packet between two of them would meet
+  /// an archive that is not there. A start that fails lets go by itself.
+  static void hold() {
+    _waiting ??= [];
+    _holdEnds?.cancel();
+    _holdEnds = Timer(const Duration(seconds: 30), () => unawaited(release()));
+  }
+
+  /// Hand on what waited, each in a turn of its own and in its order; what
+  /// arrives meanwhile goes behind it.
+  static Future<void> release() async {
+    _holdEnds?.cancel();
+    _holdEnds = null;
+    final q = _waiting;
+    if (q == null || _handing) return;
+    _handing = true;
+    try {
+      // From the front without moving the rest: [q] grows while this runs.
+      for (var i = 0; i < q.length; i++) {
+        _through = true;
+        try {
+          q[i]();
+        } catch (e) {
+          LogService.instance.add('Gateway: a packet that waited threw: $e');
+        } finally {
+          _through = false;
+        }
+        await Future<void>.delayed(Duration.zero);
+      }
+    } finally {
+      _waiting = null;
+      _handing = false;
+    }
+  }
+
+  /// The packet being taken in is one that waited.
+  static bool _through = false;
+
+  static bool _keep(void Function() again) {
+    final q = _waiting;
+    if (q == null || _through || q.length >= _waitingMax) return false;
+    q.add(again);
+    return true;
+  }
+
   /// Set by tests to observe every arrival without standing up a radio.
   /// One slot, like the funnel's own hooks.
   static void Function(String bearer, RxLane lane, RxVerdict verdict)? onFrame;
@@ -161,6 +214,10 @@ class PacketGateway {
   static void Function(XprsPacket p, String bearer, String wire)? onHeardForGateway;
 
   static void debugReset() {
+    _holdEnds?.cancel();
+    _holdEnds = null;
+    _waiting = null;
+    _handing = _through = false;
     blobs = sessions = xprsFrames = compactFrames = parcels = ignored = 0;
     translatedTwice = 0;
     echoes = 0;
@@ -253,6 +310,18 @@ class PacketGateway {
     final packetSized = bytes.length <= XprsPacket.maxReadBytes;
     final text = packetSized ? utf8.decode(bytes, allowMalformed: true) : '';
     final p = packetSized ? XprsPacket.parse(text) : null;
+    if (p != null &&
+        _keep(() => receive(bytes,
+            bearer: bearer,
+            lane: lane,
+            peer: peer,
+            rssi: rssi,
+            serverSide: serverSide,
+            viaApi: viaApi,
+            localLink: localLink,
+            freq: freq))) {
+      return RxVerdict.xprs;
+    }
     // The LAN only: the storm was measured there, and Bluetooth's advert
     // rotation and custody hand-overs depend on hearing a frame again.
     if (p != null && peer.isNotEmpty && bearer == 'lan') {
@@ -364,6 +433,7 @@ class PacketGateway {
   void receiveInternet(String from, Uint8List payload,
       {String bearer = 'rns'}) {
     if (payload.isEmpty) return;
+    if (_keep(() => receiveInternet(from, payload, bearer: bearer))) return;
     final cost = RxCost.instance;
     var at = cost.now;
     final p = XprsPacket.parse(utf8.decode(payload, allowMalformed: true));

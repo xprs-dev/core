@@ -57,6 +57,10 @@ class StationVisits {
         final p = XprsPacket.parse(w);
         return p == null ? null : xprsSign(p, d).encode();
       },
+      signAway: (w) async {
+        final p = XprsPacket.parse(w);
+        return p == null ? null : (await xprsSignAway(p, d)).encode();
+      },
     );
   }
 

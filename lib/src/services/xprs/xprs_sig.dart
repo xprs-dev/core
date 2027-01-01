@@ -55,8 +55,44 @@ Uint8List xprsSignedDigest(XprsPacket p) =>
 ///
 /// `sig:` is written after the message and before any `via:` (section 4:
 /// a packet ends `m:`, `sig:`, `via:`) — [XprsPacket.encode] does that.
-XprsPacket xprsSign(XprsPacket p, BigInt d) =>
-    p.with_('sig', XprsCrypto.b85encode(XprsCrypto.sign(xprsSignedDigest(p), d)));
+XprsPacket xprsSign(XprsPacket p, BigInt d) {
+  final later = _composing;
+  if (later != null) {
+    final q = p.with_('sig', _sigRoom);
+    later[q.encode()] = (p, d);
+    return q;
+  }
+  return p.with_('sig', XprsCrypto.b85encode(XprsCrypto.sign(xprsSignedDigest(p), d)));
+}
+
+/// Packets [xprsComposeAway] is composing: as written, with [_sigRoom] where the
+/// signature goes, and what to sign. Set only within one synchronous call.
+Map<String, (XprsPacket, BigInt)>? _composing;
+
+/// As long as every signature is (48 bytes in base 85).
+final String _sigRoom = '0' * 60;
+
+/// What [compose] writes and signs with [xprsSign], the signatures made on the
+/// crypto worker. The composers fit a packet to its size with the signature in
+/// it, sometimes in several tries, so they run as they are, with the room of a
+/// signature held free, and only what they return is signed. For what the device
+/// says by itself: five of these in the turn it starts in held the thread that
+/// draws for 110 ms (TANK2, 2027-01-01).
+Future<List<String>> xprsComposeAway(Iterable<String?> Function() compose) async {
+  final held = <String, (XprsPacket, BigInt)>{};
+  final List<String> wires;
+  final before = _composing;
+  _composing = held;
+  try {
+    wires = [for (final w in compose()) ?w];
+  } finally {
+    _composing = before;
+  }
+  return [
+    for (final w in wires)
+      if (held[w] case (final p, final d)) (await xprsSignAway(p, d)).encode() else w
+  ];
+}
 
 /// [xprsSign] on the crypto worker: a signature is tens of ms of pure Dart on a
 /// phone, on the thread that draws. For what the device says by itself and nobody

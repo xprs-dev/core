@@ -1829,7 +1829,7 @@ class XprsPublisher {
         .join(',');
     if (call.isEmpty || hold.isEmpty) return const {};
 
-    final wires = mailboxWires(hold);
+    final wires = await xprsComposeAway(() => mailboxWires(hold));
     if (wires.isEmpty) {
       if (xprsProfileScalar() == null) {
         LogService.instance.add(
@@ -1928,7 +1928,9 @@ class XprsPublisher {
         .toUpperCase();
     if (!dev.ready) return const {};
     final report = <String, String>{};
-    final wire = dev.callsign == active ? null : deviceIdentityWire();
+    final wire = dev.callsign == active
+        ? null
+        : (await xprsComposeAway(() => [deviceIdentityWire()])).firstOrNull;
     if (wire != null) {
       final air = await _fanOut([wire], slot: 'identity:device');
       XprsIngest.own(wire, bearer: air.carriedBy ?? 'none');
@@ -1941,10 +1943,18 @@ class XprsPublisher {
     final h = RnsService.instance.identityHex ?? '';
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final due = h != _retStated || nowMs - _retStatedAt > 24 * 3600 * 1000;
-    final ret = due ? deviceReticulumWire() : null;
-    if (ret != null) {
+    // Noted before it is signed: a second airing meanwhile does not say it too.
+    final was = _retStated, wasAt = _retStatedAt;
+    if (due) {
       _retStated = h;
       _retStatedAt = nowMs;
+    }
+    final ret = due ? (await xprsComposeAway(() => [deviceReticulumWire()])).firstOrNull : null;
+    if (due && ret == null) {
+      _retStated = was;
+      _retStatedAt = wasAt;
+    }
+    if (ret != null) {
       final air = await _fanOut([ret], slot: 'identity:reticulum');
       XprsIngest.own(ret, bearer: air.carriedBy ?? 'none');
       report.addAll(air.report);
@@ -2005,14 +2015,10 @@ class XprsPublisher {
   int _identityDepositMs = 0;
 
   Future<void> depositIdentity() async {
-    final wire = ownIdentityWire();
-    final dev = deviceIdentityWire();
-    final ret = deviceReticulumWire();
-    final wires = [
-      if (wire != null) wire,
-      if (dev != null && dev != wire) dev,
-      if (ret != null) ret,
-    ];
+    final wires = (await xprsComposeAway(
+            () => [ownIdentityWire(), deviceIdentityWire(), deviceReticulumWire()]))
+        .toSet()
+        .toList();
     if (wires.isNotEmpty) depositArchivers(wires, what: 'identity');
   }
 
@@ -2097,7 +2103,7 @@ class XprsPublisher {
     final ts = '${now.year}-${two(now.month)}-${two(now.day)}_'
         '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
 
-    final wire = identityWire(call, npub, ts: ts);
+    final wire = (await xprsComposeAway(() => [identityWire(call, npub, ts: ts)])).firstOrNull;
     if (wire == null) {
       if (xprsProfileScalar() == null) {
         LogService.instance.add(
@@ -2399,13 +2405,16 @@ class XprsPublisher {
           ? s0
           : StatedIdentities(s0.type, s0.values, scope: 'global');
       final before = _statedLast[s.type];
-      final wire = composeIdentityStatement(
-          call: profile.wireCallsign,
-          idtype: s.type,
-          values: s.values,
-          ts: ts,
-          signingKey: key,
-          scope: s.scope);
+      final wire = (await xprsComposeAway(() => [
+            composeIdentityStatement(
+                call: profile.wireCallsign,
+                idtype: s.type,
+                values: s.values,
+                ts: ts,
+                signingKey: key,
+                scope: s.scope)
+          ]))
+          .firstOrNull;
       if (wire == null) continue;
       await publishWire(wire, slot: 'identity:${s.type}');
       aired++;
@@ -2441,17 +2450,17 @@ class XprsPublisher {
     String two(int n) => n.toString().padLeft(2, '0');
     final ts = '${now.year}-${two(now.month)}-${two(now.day)}_'
         '${two(now.hour)}:${two(now.minute)}:${two(now.second)}';
-    final wires = composeDecoration(
-      call: profile.wireCallsign,
-      nick: profile.nickname,
-      fileToken: profile.avatar.startsWith('file:') ? profile.avatar : '',
-      about: profile.description,
-      ts: ts,
-      signingKey: xprsProfileScalar(),
-      url: _publicUrl,
-      place: _place,
-      placeAcc: _placeAcc,
-    );
+    final wires = await xprsComposeAway(() => composeDecoration(
+          call: profile.wireCallsign,
+          nick: profile.nickname,
+          fileToken: profile.avatar.startsWith('file:') ? profile.avatar : '',
+          about: profile.description,
+          ts: ts,
+          signingKey: xprsProfileScalar(),
+          url: _publicUrl,
+          place: _place,
+          placeAcc: _placeAcc,
+        ));
     if (wires.isEmpty) return const {};
     final air = await _fanOut(wires, slot: 'decoration');
     for (final w in wires) {
