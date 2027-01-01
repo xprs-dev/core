@@ -811,6 +811,8 @@ class XprsArchive {
     _warming.clear();
     _held.clear();
     _served.clear();
+    _standing = null;
+    _declaredAt.clear();
   }
 
   /// The person, with any device suffix removed: `X1ABCD-1` -> `X1ABCD`
@@ -2394,11 +2396,29 @@ class XprsArchive {
     if (x.isEmpty || y.isEmpty) return false;
     // Two lookups on idx_pk_from (fromc, ...): an OR of the two pairs made
     // the planner scan the spool.
-    bool sent(String f, String t) => db.select(
-        "SELECT 1 FROM packets WHERE fromc = ? AND toc = ? AND type = 'message' "
-        'LIMIT 1',
+    // What we sent is looked up by whom it went to: over our own messages it
+    // read all of them for somebody we never wrote to, 384 ms for one card of
+    // the launcher (TANK2, app performance.md 8.69).
+    bool sent(String f, String t, [String index = '']) => db.select(
+        'SELECT 1 FROM packets ${index}WHERE fromc = ? AND toc = ? '
+        "AND type = 'message' LIMIT 1",
         [f, t]).isNotEmpty;
-    return sent(x, y) || sent(y, x);
+    return sent(x, y, _callTypeIndex ? 'INDEXED BY idx_pk_tt ' : '') ||
+        sent(y, x);
+  }
+
+  /// [hasExchanged], read by the reading thread: for whoever can wait, as a
+  /// picture fetched ahead can.
+  Future<bool> hasExchangedLater(String a, String b) async {
+    if (!readsOffThread) return hasExchanged(a, b);
+    final gen = _gen;
+    final w = await _readerWorker();
+    if (gen != _gen) return false; // closed meanwhile
+    final got = await w?.call('exchanged', [a, b, _callTypeIndex]);
+    if (gen != _gen) return false;
+    if (got is bool) return got;
+    if (w != null && !w.alive) _reader = null;
+    return hasExchanged(a, b);
   }
 
   /// Whether a verified copy of [from]'s message at [ts] is held. One author
@@ -2966,6 +2986,7 @@ class XprsArchive {
       final k = keyResolver?.call(fromc);
       if (k != null) _opKeys[fromc] = k;
       _op(['decl', p.encode(), nowMs ?? DateTime.now().millisecondsSinceEpoch]);
+      _declaredAt[fromc] = DateTime.now().millisecondsSinceEpoch;
       if ((p['remove'] ?? '') == 'mailbox') return (p['r'] ?? '').trim().isNotEmpty;
       final named = _holdPos(p) >= 0;
       if (named) _wasNamed(fromc);
@@ -3059,6 +3080,17 @@ class XprsArchive {
     if (!XprsArchiverAccess.instance.admits(baseCallsign)) return false;
     if (_served.contains(_base(baseCallsign))) return true;
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final standing = _standing;
+    if (standing != null && !_declaredAt.containsKey(_base(baseCallsign))) {
+      // Every declaration somebody ever made was read for each packet of
+      // theirs: 250 ms for the first one after a start (TANK2, app
+      // performance.md 8.69). Who stands is read by the reading thread, again
+      // when it is due; whoever declared something since is looked up below.
+      if (now - _coHeldAtMs >= _coHeldFor.inMilliseconds) {
+        unawaited(warmCoHeld());
+      }
+      return standing.contains(_base(baseCallsign));
+    }
     // pos>=0: only declarations that NAME US are an admission ticket --
     // the table now also holds everyone else's declarations for routing
     // (holdersFor above), and those must not open the door.
@@ -3252,6 +3284,12 @@ class XprsArchive {
           // phone, whatever the slices after it (TANK2, 2027-01-01).
           final read = readsOffThread ? await _holdersLater(now) : null;
           if (gen != _gen) return; // closed meanwhile
+          // '' says that the list was cut: then nobody is refused by it.
+          _standing = read == null || read.remove('') != null ? null : {...read.keys};
+          // The writer files within [_writeBehind]: what is younger than that
+          // may not have been there to read.
+          _declaredAt.removeWhere(
+              (_, at) => at < now - _writeBehind.inMilliseconds * 3);
           final access = XprsArchiverAccess.instance;
           final sw = Stopwatch()..start();
           for (final person in read?.keys ?? _declarers(now)) {
@@ -3314,21 +3352,36 @@ class XprsArchive {
   Set<String> _named(int now) {
     final db = _db;
     final seen = <String>{};
+    _namedCut = false;
     if (db == null) return seen;
     // Newest active declaration per person, as holdersFor reads it: by its
     // index, all the packets of a long list, the ones not naming us too.
-    for (final r in db.select(
+    final rows = db.select(
         'SELECT fromc FROM mailbox_decl WHERE pos>=0 '
         'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
         'ORDER BY fromc, (until IS NULL) ASC, ts DESC LIMIT 4000',
-        [now, now])) {
+        [now, now]);
+    for (final r in rows) {
       seen.add(r['fromc'] as String);
     }
+    _namedCut = rows.length >= 4000;
     return seen;
   }
 
+  /// [_named] left some out.
+  bool _namedCut = false;
+
   Map<String, Set<String>>? _coHeld;
   int _coHeldAtMs = 0;
+
+  /// Everybody whose declaration stands and names this station, as the reading
+  /// thread last read it ([warmCoHeld]); null before that, and where nothing
+  /// is read on a thread.
+  Set<String>? _standing;
+
+  /// Who declared or took back something since then, and when: what the writer
+  /// made of it (the signature is checked there) is looked up.
+  final Map<String, int> _declaredAt = {};
   static const Duration _coHeldFor = Duration(minutes: 5);
 
   /// Whether the newest declaration of [call] names this station among its
@@ -5052,7 +5105,15 @@ class _ArchiveReader implements StoreWorkerTarget {
     final a = XprsArchive.instance;
     if (op == 'holders') {
       final now = arg as int;
-      return {for (final p in a._named(now)) p: a.holdersFor(p, nowMs: now)};
+      return {
+        for (final p in a._named(now)) p: a.holdersFor(p, nowMs: now),
+        if (a._namedCut) '': const <String>[],
+      };
+    }
+    if (op == 'exchanged') {
+      final q = arg as List;
+      a._callTypeIndex = q[2] as bool;
+      return a.hasExchanged(q[0] as String, q[1] as String);
     }
     final q = arg as Map;
     a

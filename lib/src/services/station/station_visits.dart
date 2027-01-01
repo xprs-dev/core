@@ -14,6 +14,7 @@ import 'dart:typed_data';
 import '../log_service.dart';
 import '../mesh/mesh_service.dart';
 import '../../profile/profile_service.dart';
+import '../receive/wapp_delivery.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_presence.dart' show XprsKind, xprsKindOf;
@@ -182,6 +183,7 @@ class StationVisits {
     final nonce = _nonce();
     final proof = await link.request('/xprs/prove', nonce,
         timeout: const Duration(seconds: 20));
+    if (WappDelivery.verifyOffThread) await stationProofWarm(proof);
     final fault = proof == null
         ? 'unreached'
         : stationProofFault(proof, c, nonce, _hex(link.linkId));

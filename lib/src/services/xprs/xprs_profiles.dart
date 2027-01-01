@@ -503,7 +503,11 @@ class XprsProfiles {
     final c = _base(call);
     final ref = pictureFor(c);
     if (ref == null || _holds(ref.sha256)) return;
-    if (!_known(c)) {
+    _whenKnown(c, (known) {
+      if (known) {
+        _ask(c, ref);
+        return;
+      }
       final now = nowMs();
       _strangerAsks.removeWhere(
           (t) => now - t > _strangerWindow.inMilliseconds);
@@ -514,27 +518,50 @@ class XprsProfiles {
       if (!_ask(c, ref)) return;
       _strangerAsks.add(now);
       strangerAsks++;
-      return;
-    }
-    _ask(c, ref);
+    });
   }
 
-  void _prefetch(String call, MediaRef ref) {
-    if (_known(call)) _ask(call, ref);
-  }
+  void _prefetch(String call, MediaRef ref) => _whenKnown(call, (known) {
+        if (known) _ask(call, ref);
+      });
 
-  bool _known(String call) =>
-      (isKnown ?? _defaultKnown)(call);
+  /// Whom we exchanged messages with, as the archive last said. A yes stays; a
+  /// no is asked again after [_strangerWindow]. Null while it is being read.
+  final Map<String, ({bool known, int atMs})?> _exchanged = {};
 
-  static bool _defaultKnown(String call) {
+  /// [then] with whether [call] is known here. Whether we ever wrote to each
+  /// other is read by the reading thread of the archive, so [then] may come
+  /// later: this is asked while a screen is being built (384 ms for one card
+  /// of the launcher, app performance.md 8.69). While it is being read nobody
+  /// else asks; the next picture drawn does.
+  void _whenKnown(String call, void Function(bool known) then) {
+    final asked = isKnown;
+    if (asked != null) return then(asked(call));
     // A group whose record we keep is ours: we belong to it or were asked to.
-    if (XprsGroups.instance.known.contains(call)) return true;
+    if (XprsGroups.instance.known.contains(call)) return then(true);
     final a = XprsArchive.instance;
     if (a.followed.contains(call) || a.followedStations.contains(call)) {
-      return true;
+      return then(true);
     }
     final self = a.selfCallsign;
-    return self.isNotEmpty && a.hasExchanged(self, call);
+    if (self.isEmpty) return then(false);
+    if (!a.readsOffThread) return then(a.hasExchanged(self, call));
+    final e = _exchanged[call];
+    if (e == null && _exchanged.containsKey(call)) return;
+    if (e != null &&
+        (e.known || nowMs() - e.atMs < _strangerWindow.inMilliseconds)) {
+      return then(e.known);
+    }
+    if (_exchanged.length >= _maxStations) {
+      _exchanged.removeWhere((_, v) => v != null);
+    }
+    _exchanged[call] = null;
+    unawaited(a.hasExchangedLater(self, call).then((known) {
+      _exchanged[call] = (known: known, atMs: nowMs());
+      then(known);
+    }, onError: (Object _) {
+      _exchanged.remove(call);
+    }));
   }
 
   static const int _groupHolders = 3;

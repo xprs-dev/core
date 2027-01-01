@@ -149,6 +149,47 @@ void main() {
       expect(a.roomHits, hits + 1);
     });
 
+    test('whose mail is taken: as the declarations say it, before and after it is kept',
+        () async {
+      a
+        ..selfCallsign = 'X3MEEE'
+        ..keyResolver = (_) => XprsCrypto.publicKeyXOnly(key);
+      addTearDown(() => a.keyResolver = null);
+      void say(String wire) =>
+          a.recordMailboxDecl(xprsSign(XprsPacket.parse(wire)!, key));
+      say('t:mailbox f:X1AAAA ts:${ts(1)} archive:X3MEEE,X3OTHR');
+      say('t:mailbox f:X1CCCC ts:${ts(1)} archive:X3OTHR');
+      await a.flushNow();
+      List<bool> who() =>
+          [for (final c in ['X1AAAA', 'X1CCCC', 'X1NEWW']) a.hasActiveDecl(c)];
+      expect(who(), [true, false, false]);
+      await a.warmCoHeld();
+      expect(who(), [true, false, false]);
+      // Declared after it was read: looked up, and only once it is checked.
+      a.recordMailboxDecl(
+          XprsPacket.parse('t:mailbox f:X1NEWW ts:${ts(2)} archive:X3MEEE sig:bad')!);
+      await a.flushNow();
+      expect(who(), [true, false, false], reason: 'forged');
+      say('t:mailbox f:X1NEWW ts:${ts(3)} archive:X3MEEE');
+      await a.flushNow();
+      expect(who(), [true, false, true]);
+      await a.warmCoHeld();
+      expect(who(), [true, false, true]);
+    });
+
+    test('whether two ever wrote to each other, read on the thread', () async {
+      for (var i = 0; i < 20; i++) {
+        put('t:message f:X1MEEE d:X1AAAA ts:${ts(i)} m:to$i');
+      }
+      put('t:message f:X1BBBB d:X1MEEE ts:${ts(30)} m:from');
+      put('t:message f:X1CCCC ts:${ts(31)} m:room');
+      await a.flushNow();
+      for (final (c, yes) in [('X1AAAA', true), ('X1BBBB', true), ('X1CCCC', false)]) {
+        expect(a.hasExchanged('X1MEEE', c), yes, reason: c);
+        expect(await a.hasExchangedLater('X1MEEE', c), yes, reason: c);
+      }
+    });
+
     test('a status answer never reads who shares this archive itself', () async {
       a
         ..selfCallsign = 'X3MEEE'

@@ -591,6 +591,8 @@ class MeshService {
         _roomsRead = Future.wait([
           for (final room in const ['local', 'regional', 'global'])
             XprsArchive.instance.warmNewest(const ['message'], room: room, limit: 200),
+          // And who named this archive: every packet off the internet asks.
+          XprsArchive.instance.warmCoHeld(),
         ]);
         await xprsPrimeProfilePub();
         // A key binding lives in memory and a `t:identity` is re-announced only
