@@ -304,6 +304,58 @@ void main() {
     expect(entered, isEmpty);
   }, skip: !hasSsh);
 
+  test('a program that sends command after command on one connection is '
+      'sent away', () async {
+    await t.configure(ssh: await freePort());
+    // One connection kept open, and each command a session of its own on it:
+    // what was seen at the live door on 2027-01-01.
+    final sock = '${dir.path}/m';
+    final keep = await Process.start('timeout',
+        ['30', 'ssh', '-M', '-S', sock, '-N', ...args('root')],
+        environment: env('x'));
+    addTearDown(keep.kill);
+    for (var i = 0; i < 100 && !File(sock).existsSync(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    Future<ProcessResult> over(String cmd) => Process.run(
+        'timeout', ['20', 'ssh', '-S', sock, ...args('root'), cmd],
+        environment: env('x'));
+    var gone = false;
+    unawaited(keep.exitCode.then((_) => gone = true));
+    final first = await over('uname -a');
+    expect('${first.stdout}', contains('open a terminal'));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(gone, isFalse, reason: 'one command is a slip, not an attack');
+    // The next one ends the connection, not only the session. (The client
+    // then connects anew by itself, which is another connection.)
+    await over('cat /etc/passwd');
+    expect(await keep.exitCode.timeout(const Duration(seconds: 10)), 255);
+    expect(entered, isEmpty);
+  }, skip: !hasSsh);
+
+  test('keys an agent offers first do not use up the tries for the key that '
+      'counts', () async {
+    await t.configure(ssh: await freePort());
+    final ids = <String>[];
+    for (var i = 0; i < 12; i++) {
+      final f = '${dir.path}/id$i';
+      final r = await Process.run(
+          'ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', f]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      ids.addAll(['-i', f]);
+    }
+    final r = await Process.run(
+        'timeout',
+        [
+          '30', 'ssh', ...ids, '-o', 'IdentitiesOnly=yes', //
+          '-o', 'PreferredAuthentications=publickey,password',
+          ...args(me.callsign.toLowerCase()), 'whoami'
+        ],
+        environment: env(me.nsec));
+    expect(r.exitCode, 0, reason: '${r.stderr}');
+    expect('${r.stdout}'.trim().toUpperCase(), me.callsign);
+  }, skip: !hasSsh);
+
   test('on a phone: only its owner and who they list, and nobody new',
       () async {
     final port = await freePort();

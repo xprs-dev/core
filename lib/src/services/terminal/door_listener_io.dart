@@ -38,10 +38,11 @@ class DoorListener {
   }
 
   void _accept(Socket s) {
-    try {
-      s.setOption(SocketOption.tcpNoDelay, true);
-    } catch (_) {}
-    final c = seats.take(s.remoteAddress.address, peerOf(s.remoteAddress),
+    // Counted by household: one IPv4 address, the /64 of an IPv6 one. This
+    // machine itself is many people in one place (tests, its own programs).
+    final peer = peerOf(s.remoteAddress);
+    final c = seats.take(peer, peer,
+        shared: s.remoteAddress.isLoopback || peer.startsWith('127.'),
         send: s.add,
         // What was written last still goes out; a client that never reads it
         // is dropped.
@@ -51,9 +52,13 @@ class DoorListener {
             .catchError((Object _) {})
             .whenComplete(s.destroy));
     if (c == null) {
+      // Nothing is said and nothing computed for who is not let in.
       s.destroy();
       return;
     }
+    try {
+      s.setOption(SocketOption.tcpNoDelay, true);
+    } catch (_) {}
     // A write to a client that vanished fails here, not in the zone.
     s.done.then((_) {}, onError: (Object _) => c.lost());
     s.listen(c.feed,

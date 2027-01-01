@@ -44,6 +44,7 @@ class TerminalRns {
     if (ch == null) return closed;
     final c = s.take(place, place,
         most: maxSessions,
+        shared: true,
         send: (b) => ch.write(stream, b),
         hangUp: () => ch
             .settled(const Duration(seconds: 5))

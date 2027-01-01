@@ -216,6 +216,20 @@ void main() {
     expect((await c.done.timeout(const Duration(seconds: 20))).exitStatus, 3);
   });
 
+  test('new keys asked for again and again end the connection', () async {
+    final c = await connect('X1TEST', passwords: ['12345678'], rekeyBytes: 300);
+    reading(c);
+    await c.shellOpen;
+    var ended = false;
+    unawaited(c.done.then((_) => ended = true));
+    for (var i = 0; i < 60 && !ended; i++) {
+      c.write(utf8.encode('word $i ' * 40));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+    }
+    final end = await c.done.timeout(const Duration(seconds: 20));
+    expect(end.why, contains('too many key exchanges'));
+  });
+
   group('what the program shows itself:', () {
     test('the station asks for it, and what it writes meanwhile comes after', () async {
       var shows = 0;

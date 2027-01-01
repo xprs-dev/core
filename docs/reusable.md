@@ -2506,10 +2506,20 @@ the one rule for a packet's chat room, read through the codec.
 
 ## A terminal over any line (2026-12-27)
 
-- **`DoorSeats`** (`services/terminal/door_connection.dart`): seats, login
-  deadline and idle end for one door, whatever carries it. A new way in calls
-  `take(place, peer, send:, hangUp:)`, feeds the connection and says `lost`.
+- **`DoorSeats`** (`services/terminal/door_connection.dart`): seats, a
+  deadline for each step of coming in (`DoorStage`) and the idle end for one
+  door, whatever carries it. A new way in calls
+  `take(place, peer, send:, hangUp:)`, feeds the connection and says `lost`;
+  `shared: true` for a place many people come from as one. It also limits how
+  many may come (per place a minute, from everywhere a second) and sends the
+  oldest connection that is not inside away when one more comes.
   Users: `DoorListener` (TCP), `TerminalRns` (Reticulum).
+- **`DoorPenalties`** (same file, pure, the clock is given): how long a place
+  that misbehaved is not let in. `note(place, DoorOffence, now)` adds seconds,
+  `refusedFor(place, now)` says how long it is still refused; doubles for who
+  comes back, 10 minutes at most, forgotten after an hour, bounded. Use it for
+  any other door that strangers reach (a web form, an API), do not write a
+  second one. A connection reports through the `blame` it is made with.
 - **`SshLine`** (`station/ssh/ssh_client_io.dart`): what carries an
   `SshClient`. `SshClientIo.dial` is the socket, `XprsRnsLine.open` a
   Reticulum link found by a hub and a callsign.

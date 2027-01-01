@@ -187,6 +187,8 @@ class TerminalDoor {
     // Without a terminal nobody would read the key, so none is made.
     if (maker == null || s.command != null || s.term.isEmpty) {
       say('To use XPRS open a terminal here. Commands cannot be sent directly.\n');
+      // A program that looks around: its place is held back when it goes on.
+      s.blame(DoorOffence.program);
       return s.close(1);
     }
     final look = _look(s);
@@ -214,6 +216,9 @@ class TerminalDoor {
               return s.close(1);
             }
             me = await maker.make();
+            // The key is shown once: from here nothing ends the connection
+            // but the person, or half an hour without a key pressed.
+            s.seated();
             return say(look.identity(
                 me!.callsign, me!.nsec, command(me!.callsign.toLowerCase())));
           }

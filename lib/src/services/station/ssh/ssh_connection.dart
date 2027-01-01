@@ -143,6 +143,13 @@ class SshSession implements TextSession {
   @override
   void writeText(String s) => write(utf8.encode(s));
 
+  /// The door found that this is a program, or somebody trying their luck.
+  void blame(DoorOffence what) => _c.blame?.call(what);
+
+  /// Somebody who was let in with nothing to prove holds an identity now:
+  /// they keep their seat as if they had logged in ([DoorStage.inside]).
+  void seated() => _c._seated = true;
+
   /// End this session with [exitStatus].
   @override
   void close([int exitStatus = 0]) {
@@ -200,7 +207,8 @@ class _Channel {
   final int remoteMax;
   int localWindow;
   int consumed = 0;
-  String term = 'xterm';
+  // Empty until the client asks for a terminal: a program, not a person.
+  String term = '';
   int cols = 80, rows = 24;
   SshSession? session;
   Set<String> own = const {};
@@ -225,6 +233,22 @@ class SshConnection implements DoorConnection {
   /// Login tries on one connection, as OpenSSH bounds them.
   static const int maxAuthTries = 10;
 
+  /// Keys offered to a door that takes none (an agent offers all it has
+  /// before the client asks for the password): not tries, up to this many.
+  static const int maxKeyOffers = 20;
+
+  /// What somebody who is not inside yet may send in all: a login is a few
+  /// kilobytes.
+  static const int maxBefore = 64 * 1024;
+
+  /// Session channels opened over the life of one connection.
+  static const int maxChannelsEver = 64;
+
+  /// New keys the client may ask for in a minute, once it is inside; before
+  /// that the first exchange is the only one. Each costs the station a key
+  /// exchange.
+  static const int maxRekeysAMinute = 10;
+
   static const _kexAlgs = ['curve25519-sha256', 'curve25519-sha256@libssh.org'];
   static const _ciphers = ['aes256-gcm@openssh.com', 'aes128-gcm@openssh.com'];
   static const _macs = ['hmac-sha2-256', 'hmac-sha2-512'];
@@ -237,8 +261,12 @@ class SshConnection implements DoorConnection {
   final void Function() hangUp;
   final String peer;
 
+  /// Told what this client did wrong ([DoorSeats] holds its place back).
+  final void Function(DoorOffence what)? blame;
+
   SshConnection({
     this.peer = '',
+    this.blame,
     required this.hostKey,
     required this.hostPublic,
     required this.door,
@@ -267,11 +295,25 @@ class SshConnection implements DoorConnection {
   final Map<int, _Channel> _channels = {};
   bool _closed = false;
   Future<void> _work = Future.value();
-  int _tries = 0;
+  int _tries = 0, _keyOffers = 0, _before = 0, _channelsEver = 0;
+  bool _seated = false, _answering = false, _mayExchange = false;
+  final List<int> _rekeys = [];
 
-  /// True once the key exchange and the login are done.
   @override
-  bool get loggedIn => _authed;
+  DoorStage get stage => _firstKex
+      ? DoorStage.handshake
+      : !_authed
+          ? DoorStage.login
+          : _loggedInBy != 'guest' || _seated
+              ? DoorStage.inside
+              // Let in with nothing to prove: somebody at the welcome once a
+              // terminal is open, until then no further than a login.
+              : _channels.values.any((c) => c.session != null)
+                  ? DoorStage.newcomer
+                  : DoorStage.login;
+
+  @override
+  bool get answering => _answering;
 
   @override
   int lastTypedMs = DateTime.now().millisecondsSinceEpoch;
@@ -310,6 +352,9 @@ class SshConnection implements DoorConnection {
     if (_in.length + _buf.length + bytes.length >
         (_authed ? maxWaiting : maxWaitingBefore)) {
       return _disconnect(2, 'too much at once');
+    }
+    if (stage != DoorStage.inside && (_before += bytes.length) > maxBefore) {
+      return _disconnect(2, 'too much before the login');
     }
     _in.add(bytes);
     _work = _work.then((_) => _drain()).catchError((Object e) {
@@ -378,6 +423,8 @@ class SshConnection implements DoorConnection {
 
   void _disconnect(int reason, String why) {
     if (_closed) return;
+    // 2 and 3: the protocol was broken, or the key exchange.
+    if (reason == 2 || reason == 3) blame?.call(DoorOffence.fault);
     final w = SshWriter()
       ..byte(SshMsg.disconnect)
       ..uint32(reason)
@@ -436,6 +483,8 @@ class SshConnection implements DoorConnection {
   }
 
   Future<void> _onKexinit(Uint8List p) async {
+    // One exchange for each time it is asked for.
+    if (_mayExchange) return _disconnect(2, 'key exchange asked twice');
     _clientKexinit = Uint8List.fromList(p);
     final r = SshReader(p, 17);
     final kex = r.names();
@@ -449,6 +498,16 @@ class SshConnection implements DoorConnection {
     r.names();
     r.names();
     final guess = r.boolean();
+    if (!_firstKex) {
+      // New keys, asked by the client: only by somebody inside, and not in a
+      // loop.
+      final now = DateTime.now().millisecondsSinceEpoch;
+      _rekeys.removeWhere((t) => now - t > 60000);
+      if (stage != DoorStage.inside || _rekeys.length >= maxRekeysAMinute) {
+        return _disconnect(2, 'too many key exchanges');
+      }
+      _rekeys.add(now);
+    }
     if (!_kexing) _sendKexinit(); // a rekey the client started
     if (_firstKex) {
       _strict = kex.contains('kex-strict-c-v00@openssh.com');
@@ -465,6 +524,7 @@ class SshConnection implements DoorConnection {
     }
     _cipher = c1;
     _keyLen = _cipher.startsWith('aes128') ? 16 : 32;
+    _mayExchange = true;
     // A guessed first packet that guessed wrong is skipped (RFC 4253 7).
     _skipGuess = guess && (kex.first != k || hostAlgs.first != h);
   }
@@ -472,6 +532,8 @@ class SshConnection implements DoorConnection {
   Future<void> _onEcdhInit(Uint8List p) async {
     final r = SshReader(p, 1);
     final qc = r.string();
+    if (!_mayExchange) return _disconnect(2, 'key exchange not asked for');
+    _mayExchange = false;
     if (qc.length != 32) return _disconnect(3, 'bad key share');
     final x = X25519();
     final eph = await x.newKeyPair();
@@ -636,8 +698,12 @@ class SshConnection implements DoorConnection {
 
   // ---- login ----
 
-  void _failure() {
-    if (++_tries > maxAuthTries) return _disconnect(14, 'too many tries');
+  void _failure({bool wrong = false}) {
+    if (++_tries > maxAuthTries) {
+      blame?.call(DoorOffence.tries);
+      return _disconnect(14, 'too many tries');
+    }
+    if (wrong) blame?.call(DoorOffence.wrong);
     final m = [
       if (door.keyAllowed != null) 'publickey',
       if (door.password != null) 'password',
@@ -680,6 +746,11 @@ class SshConnection implements DoorConnection {
     }
     // The first thing a client tries is `none`, so it asks a guest nothing.
     if (door.guest?.call(user) ?? false) return _success(user, 'guest');
+    if (method == 'publickey' && door.keyAllowed == null) {
+      // Nothing was tried: the client goes on to the password.
+      if (++_keyOffers <= maxKeyOffers) _tries--;
+      return _failure();
+    }
     if (method == 'publickey' && door.keyAllowed != null) {
       final signed = r.boolean();
       final alg = r.text();
@@ -708,14 +779,20 @@ class SshConnection implements DoorConnection {
             ..string(blob))
           .bytes();
       if (await _verify(alg, blob, sig, data)) return _success(user, 'key');
-      return _failure();
+      return _failure(wrong: true);
     }
     if (method == 'password' && door.password != null) {
       // TRUE asks to change the password, which is done from the app.
       if (r.boolean()) return _failure();
-      final v = await door.password!(user, r.text(), peer, (t) {
-        if (!_closed) _say(t);
-      });
+      final SshPasswordVerdict v;
+      _answering = true;
+      try {
+        v = await door.password!(user, r.text(), peer, (t) {
+          if (!_closed) _say(t);
+        });
+      } finally {
+        _answering = false;
+      }
       if (v.ok) {
         // Gone while it was being checked: what it opened is closed.
         if (_closed) {
@@ -727,7 +804,7 @@ class SshConnection implements DoorConnection {
       }
       if (_closed) return;
       if (v.message.isNotEmpty) _say(v.message);
-      return _failure();
+      return _failure(wrong: true);
     }
     return _failure();
   }
@@ -781,6 +858,15 @@ class SshConnection implements DoorConnection {
     final sender = r.uint32();
     final window = r.uint32();
     final max = r.uint32();
+    if (++_channelsEver > maxChannelsEver) {
+      return _disconnect(2, 'too many sessions');
+    }
+    // Somebody let in with nothing to prove has one session, once: a client
+    // leaves when it ends, a program that tries the next thing is sent away.
+    if (_loggedInBy == 'guest' && !_seated && _channelsEver > 1) {
+      blame?.call(DoorOffence.program);
+      return _disconnect(11, 'one session only');
+    }
     if (type != 'session' || _channels.length >= 8) {
       _sendPacket((SshWriter()
             ..byte(SshMsg.channelOpenFailure)
