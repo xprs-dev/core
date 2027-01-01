@@ -7,6 +7,7 @@ import 'package:xprs_core/src/services/station/ssh/ssh_connection.dart';
 import 'package:xprs_core/src/services/station/ssh/ssh_packets.dart';
 import 'package:xprs_core/src/services/station/ssh/ssh_wire.dart';
 import 'package:xprs_core/src/services/terminal/door_connection.dart';
+import 'package:xprs_core/src/services/terminal/door_listener_io.dart';
 
 /// A client as the seats see it: how far it came is set by the test.
 class _Client implements DoorConnection {
@@ -45,6 +46,15 @@ class _Client implements DoorConnection {
 }
 
 void main() {
+  test('no piece given to the network is a packet of full size', () {
+    for (final n in [0, 1, 1200, 1201, 2788, 9000]) {
+      final b = Uint8List.fromList([for (var i = 0; i < n; i++) i & 255]);
+      final p = DoorListener.pieces(b).toList();
+      expect(p.every((x) => x.isNotEmpty && x.length <= 1200), isTrue);
+      expect([for (final x in p) ...x], b);
+    }
+  });
+
   // The clock of the seats: moved by the tests that count, real for the
   // tests that wait for a deadline.
   int? clock;

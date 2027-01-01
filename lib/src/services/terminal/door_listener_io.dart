@@ -4,6 +4,7 @@
  */
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'door_connection.dart';
 
@@ -21,6 +22,20 @@ class DoorListener {
     // An IPv4 client on a socket for both: ::ffff:a.b.c.d.
     final v4 = b.take(10).every((x) => x == 0) && b[10] == 255 && b[11] == 255;
     return v4 ? b.sublist(12).join('.') : b.take(8).join(':');
+  }
+
+  /// What is given to the network in one piece. Some ways lose packets of full
+  /// size (1500 bytes) and nobody says so: the login, all small packets, worked
+  /// and the first screen never came (2027-01-01, a device that takes 1480).
+  /// With no delay set, each piece is a packet of its own.
+  static const int pieceMax = 1200;
+
+  /// [b] in pieces of at most [pieceMax] bytes, without copying.
+  static Iterable<Uint8List> pieces(Uint8List b) sync* {
+    for (var i = 0; i < b.length; i += pieceMax) {
+      final end = i + pieceMax;
+      yield Uint8List.sublistView(b, i, end < b.length ? end : b.length);
+    }
   }
 
   Future<void> listen(int port, {InternetAddress? address}) async {
@@ -43,7 +58,7 @@ class DoorListener {
     final peer = peerOf(s.remoteAddress);
     final c = seats.take(peer, peer,
         shared: s.remoteAddress.isLoopback || peer.startsWith('127.'),
-        send: s.add,
+        send: (b) => pieces(b).forEach(s.add),
         // What was written last still goes out; a client that never reads it
         // is dropped.
         hangUp: () => s
