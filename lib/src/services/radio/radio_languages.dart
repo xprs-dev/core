@@ -160,9 +160,12 @@ abstract class RadioLanguage {
 }
 
 class RadioFrequency {
-  const RadioFrequency(this.hz, this.name, {this.sky = false});
+  const RadioFrequency(this.hz, this.name, {this.sky = false, this.zones});
   final int hz;
   final String name;
+
+  /// The hours from UTC where it is the usual one; null where it is never that.
+  final (int, int)? zones;
 
   /// Usually a satellite: what somebody who chooses it starts with.
   final bool sky;
@@ -206,10 +209,10 @@ final List<RadioLanguageDef> kRadioLanguages = [
       'The network of radio amateurs',
       'ax25',
       const [
-        RadioFrequency(144800000, 'APRS in Europe and Africa'),
-        RadioFrequency(144390000, 'APRS in North America'),
-        RadioFrequency(145175000, 'APRS in Australia'),
-        RadioFrequency(144640000, 'APRS in Japan'),
+        RadioFrequency(144800000, 'APRS in Europe and Africa', zones: (-2, 7)),
+        RadioFrequency(144390000, 'APRS in North America', zones: (-11, -3)),
+        RadioFrequency(145175000, 'APRS in Australia', zones: (10, 12)),
+        RadioFrequency(144640000, 'APRS in Japan', zones: (9, 9)),
         RadioFrequency(145825000, 'APRS over the space station', sky: true),
         RadioFrequency(432500000, 'APRS in Europe, 70 cm'),
       ],
@@ -234,6 +237,14 @@ final List<RadioLanguageDef> kRadioLanguages = [
       },
       asked: true),
 ];
+
+/// Where [language] is usually heard, for somebody whose clock is [hours] from UTC;
+/// null for a language that is at home nowhere.
+RadioFrequency? radioUsual(RadioLanguageDef language, int hours) =>
+    language.frequencies
+        .where((f) => f.zones != null && hours >= f.zones!.$1 && hours <= f.zones!.$2)
+        .firstOrNull ??
+    language.frequencies.firstOrNull;
 
 /// What a radio listens for on [hz] before its owner says otherwise: on a preset
 /// what is known to be there, elsewhere everything that is not only [asked] for.

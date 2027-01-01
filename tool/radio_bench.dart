@@ -7,6 +7,8 @@
 //     a message to a pager, on the simulated air
 //   /tmp/radio_bench listen 144.800,145.825 600
 //     the radio plugged in here, for ten minutes: what it hears, and whether it lasts
+//   DRIVE='/dev/bus/usb/003/029|1d50|6089|' /tmp/radio_bench listen 144.800 20
+//     the same with our own driver, as on a phone
 //   /tmp/radio_bench tape FILE 960000 unsigned [OUT]
 //     what a recording of a radio holds (v4l2-ctl --stream-to), tuned a quarter of its
 //     rate below the channel; OUT gets the sound of what was strong, 16 bit, 48000
@@ -30,7 +32,10 @@ Ax25Frame _frame(String from, String info, [List<String> path = const ['WIDE1-1'
     Ax25Frame(from, 'APRS', path, Uint8List.fromList(utf8.encode(info)));
 
 Future<void> _listen(List<int> hz, int seconds) async {
-  final radio = listRadios('/nonexistent').firstWhere((d) => !d.simulated);
+  final own = Platform.environment['DRIVE'];
+  final radio = own != null
+      ? RadioDevice(id: 'own', path: 'usb:$own', name: 'driven by us', permitted: true)
+      : listRadios('/nonexistent').firstWhere((d) => !d.simulated);
   final done = Completer<void>();
   final levels = <int, int>{}, floor = <int, double>{};
   final since = Stopwatch()..start();

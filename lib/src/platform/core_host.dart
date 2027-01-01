@@ -22,6 +22,7 @@ import 'battery.dart';
 import 'ble_rns_radio.dart';
 import 'key_value_store.dart';
 import 'secure_store.dart';
+import 'usb_radio.dart';
 import 'usb_serial.dart';
 
 /// Keeping the process up, and the heartbeat that drives work while it is.
@@ -190,4 +191,8 @@ class CoreHost {
   /// USB serial through the platform (Android). Null where the core opens
   /// serial ports itself (Linux) or there are none.
   static UsbSerialHost? usbSerial;
+
+  /// Radios on USB through the platform (Android). Null where the system has a
+  /// driver for them (Linux) or there are none.
+  static UsbRadioHost? usbRadio;
 }

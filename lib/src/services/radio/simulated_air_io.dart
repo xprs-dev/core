@@ -30,16 +30,18 @@ String simulatedAirAt(String base) => '$base/station/air';
 
 /// The folder of the air on this machine, or null. [base] is where XPRS keeps
 /// its files.
-String? simulatedAir(String base) {
+String? simulatedAir(String base) =>
+    simulatedAirs(base).where((d) => Directory(d).existsSync()).firstOrNull;
+
+/// Where it may be. A folder that appears in one of these places is a simulated
+/// radio being plugged in.
+List<String> simulatedAirs(String base) {
   final phone = RegExp(r'^/data/(?:user/\d+|data)/([\w.]+)/').firstMatch(base);
-  for (final d in [
-    Platform.environment['XPRS_RADIO_AIR'] ?? '',
+  return [
+    ?Platform.environment['XPRS_RADIO_AIR'],
     simulatedAirAt(base),
     if (phone != null) '/storage/emulated/0/Android/data/${phone.group(1)}/files/radio-air',
-  ]) {
-    if (d.isNotEmpty && Directory(d).existsSync()) return d;
-  }
-  return null;
+  ];
 }
 
 class SimulatedAir {

@@ -40,6 +40,7 @@ import '../../profile/device_identity.dart';
 import '../../profile/profile_service.dart';
 import '../../profile/storage_paths.dart';
 import '../log_service.dart';
+import '../notifications/notification.dart';
 import '../receive/core_state.dart';
 import '../receive/packet_gateway.dart';
 import '../bridges/xprs_router.dart';
@@ -144,6 +145,46 @@ class _Radio {
   final List<_Tuned> tuned = [_Tuned(kAprsHz)];
   static const int tunedMax = 4;
   int get hz => tuned.first.hz;
+
+  /// Listen for [language], or no longer: on the frequency it is usually heard here
+  /// ([radioUsual]), unless one of those it has is for it already. Why not, or ''.
+  String listenFor(String language, bool on) {
+    final d = kRadioLanguages.where((d) => d.id == language).firstOrNull;
+    if (d == null) return 'This protocol is not known here';
+    bool idle(_Tuned t) => kRadioLanguages.every((d) => t.off.contains(d.id));
+    if (!on) {
+      for (final t in tuned) {
+        t.off.add(d.id);
+      }
+      // A frequency where nothing is listened for any more only costs time.
+      final keep = tuned.where((t) => !idle(t)).toList();
+      if (keep.isNotEmpty) {
+        tuned
+          ..clear()
+          ..addAll(keep);
+      }
+      return '';
+    }
+    final there = tuned.where((t) => !t.off.contains(d.id));
+    if (there.isNotEmpty) return '';
+    final at = tuned.where((t) => d.frequencies.any((f) => f.hz == t.hz)).firstOrNull ??
+        (d.frequencies.isEmpty
+            ? tuned.where((t) => kRadioLanguages.any((o) => o.carrier == d.carrier && !t.off.contains(o.id))).firstOrNull ??
+                tuned.first
+            : null);
+    if (at != null) {
+      at.off.remove(d.id);
+      return '';
+    }
+    if (tuned.length == 1 && idle(tuned.first)) tuned.clear();
+    if (tuned.length >= tunedMax) return 'A radio listens on $tunedMax frequencies at most. Remove one first';
+    final usual = radioUsual(d, DateTime.now().timeZoneOffset.inMinutes ~/ 60)!;
+    tuned.add(_Tuned(usual.hz)
+      ..off.addAll([for (final o in kRadioLanguages) o.id])
+      ..off.remove(d.id));
+    return '';
+  }
+
   _Tuned? channel(int hz) => tuned.where((t) => t.hz == hz).firstOrNull;
 
   /// The frequency of the frame being read.
@@ -216,12 +257,21 @@ class _Radio {
   double offset = 0;
   int frames = 0, sinceMs = 0, saidMs = 0;
 
+  /// The platform is being asked to hand it over.
+  bool opening = false;
+
+  /// What was heard in each language: how often, and when last.
+  final Map<String, (int, int)> heardIn = {};
+
   /// Tries again after a failure, each time later.
   Timer? again;
   int failures = 0;
   final Map<String, int> took = {};
   final List<Map<String, Object>> traffic = [];
   int serial = 0;
+
+  /// The device the platform opened for it, to be given back.
+  String handed = '';
 
   bool get listening => capture != null && error.isEmpty;
 
@@ -316,7 +366,8 @@ class RadioService {
   static final RadioService instance = RadioService._();
 
   static const String _file = 'station/radios.json';
-  static const int trafficMax = 60;
+  /// Lines kept, of each protocol.
+  static const int trafficMax = 40;
   static const Duration announceEvery = Duration(hours: 1);
 
   /// Air a wire of a radio (the publisher signs it by its `f:`).
@@ -359,12 +410,16 @@ class RadioService {
     } catch (e) {
       LogService.instance.add('radio: settings not read: $e');
     }
-    _plugged = radioChanges().listen((_) {
+    void moved() {
       // The rights on a new device are set a moment after it appears.
       _settle?.cancel();
       _settle = Timer(const Duration(seconds: 1), () => unawaited(scan()));
-    }, onError: (_) {});
+    }
+
+    _plugged = radioChanges(xprsBaseDir()).listen((_) => moved(), onError: (_) {});
+    CoreHost.usbRadio?.onChanged = moved;
     await scan();
+    _looked = true;
   }
 
   /// Each language that is another network takes part in the router.
@@ -383,9 +438,44 @@ class RadioService {
     }
   }
 
+  /// It was looked once: what shows up now was plugged in meanwhile.
+  bool _looked = false;
+
+  static const String _host = 'host:';
+
+  /// What the platform has to hand over, as a radio like any other. Its serial
+  /// number is told only after the person allowed it, so it is known by its kind.
+  Future<List<RadioDevice>> _offered(String air) async {
+    final host = CoreHost.usbRadio;
+    if (host == null) return const [];
+    final out = <RadioDevice>[];
+    try {
+      for (final d in await host.list(kUsbRadioNames.keys.toList())) {
+        final v = d.vendor.toRadixString(16).padLeft(4, '0'), p = d.product.toRadixString(16).padLeft(4, '0');
+        final same = out.where((o) => o.id.startsWith('$v:$p')).length;
+        out.add(RadioDevice(
+            id: same == 0 ? '$v:$p' : '$v:$p#${same + 1}',
+            path: '$_host${d.name}|$v|$p|${d.label.replaceAll('|', ' ')}',
+            name: kUsbRadioNames[d.vendor << 16 | d.product]!,
+            permitted: true,
+            air: air));
+      }
+    } catch (e) {
+      LogService.instance.add('radio: USB not read: $e');
+    }
+    return out;
+  }
+
   /// Look what is plugged in; start what its owner left on.
   Future<void> scan() async {
-    final now = await offThread(listRadios, xprsBaseDir());
+    final offered = await _offered(radioAirAt(xprsBaseDir()));
+    final now = [
+      ...offered,
+      // A stand-in only where there is no radio.
+      for (final d in await offThread(listRadios, xprsBaseDir()))
+        if (offered.isEmpty || d.id != 'simulated') d,
+    ];
+    final had = {for (final r in _radios.values) if (r.device != null) r.id};
     for (final r in _radios.values) {
       r.device = null;
     }
@@ -398,8 +488,20 @@ class RadioService {
       }
       if (r.callsign.isEmpty) await _identify(r);
       if (r.on && r.capture == null) _run(r);
+      if (_looked && !r.on && !had.contains(d.id)) _plugIn(r);
     }
     _changed();
+  }
+
+  /// Somebody plugged in a radio that is not listening: what to do next is a tap away.
+  void _plugIn(_Radio r) {
+    CoreHost.notify(XprsNotification(
+      level: NotificationLevel.info,
+      title: 'Radio connected',
+      body: '${r.nick.isNotEmpty ? r.nick : r.model}. Open Devices to listen with it.',
+      source: 'core:radio',
+      tag: 'radio-${r.id}-${DateTime.now().millisecondsSinceEpoch ~/ 10000}',
+    ));
   }
 
   // ── who a radio is ──────────────────────────────────────────────────
@@ -493,7 +595,53 @@ class RadioService {
 
   void _run(_Radio r) {
     final d = r.simulate ? r.device?.simulation : r.device;
-    if (d == null || r.capture != null) return;
+    if (d == null || r.capture != null || r.opening) return;
+    if (d.path.startsWith(_host)) {
+      unawaited(_handOver(r, d));
+      return;
+    }
+    _listen(r, d);
+  }
+
+  /// The platform asks the person, opens the radio and gives us its file.
+  Future<void> _handOver(_Radio r, RadioDevice d) async {
+    final host = CoreHost.usbRadio!, parts = d.path.substring(_host.length).split('|');
+    r
+      ..again?.cancel()
+      ..opening = true
+      ..error = '';
+    _changed();
+    var fd = -1, why = '';
+    try {
+      if (!await host.allow(parts.first)) {
+        why = 'not allowed';
+      } else if ((fd = await host.open(parts.first)) < 0) {
+        why = 'cannot open';
+      }
+    } catch (e) {
+      why = '$e';
+    }
+    r.opening = false;
+    // Pulled out, switched off or told to simulate while Android was asking.
+    if (!r.on || r.simulate || r.device?.path != d.path) {
+      if (fd >= 0) await host.close(parts.first);
+      _changed();
+      if (r.on) _run(r);
+      return;
+    }
+    if (why.isNotEmpty) {
+      r.error = why;
+      // Asked once: a person who said no is not asked again until they press Start.
+      if (why == 'not allowed') r.on = false;
+      _changed();
+      return;
+    }
+    r.handed = parts.first;
+    _listen(r, RadioDevice(
+        id: d.id, path: 'usb:$fd|${parts.skip(1).join('|')}', name: d.name, permitted: true, air: d.air));
+  }
+
+  void _listen(_Radio r, RadioDevice d) {
     r.again?.cancel();
     r.error = '';
     for (final t in r.tuned) {
@@ -512,6 +660,7 @@ class RadioService {
       ..sinceMs = DateTime.now().millisecondsSinceEpoch;
     LogService.instance.add('radio: ${r.callsign} (${d.name}) listens on '
         '${[for (final t in r.tuned) xprsFreq(t.hz)].join(', ')}${d.simulated ? ', simulated' : ''}');
+    unawaited(CoreHost.keepAlive.hold('radio'));
     _changed();
     _announce(r);
   }
@@ -587,10 +736,15 @@ class RadioService {
             ..capture = null
             ..plan = null;
         }
-        if (r.on && r.error.isEmpty && r.device != null) {
-          _run(r);
-        }
-        _changed();
+        if (!_radios.values.any((x) => x.capture != null)) unawaited(CoreHost.keepAlive.release('radio'));
+        final handed = r.handed;
+        r.handed = '';
+        unawaited((handed.isEmpty ? Future<void>.value() : CoreHost.usbRadio!.close(handed))
+            .catchError((_) {})
+            .whenComplete(() {
+          if (r.on && r.error.isEmpty && r.device != null) _run(r);
+          _changed();
+        }));
     }
   }
 
@@ -613,7 +767,10 @@ class RadioService {
       final h = language.read(bytes, now);
       if (h == null) continue;
       final off = t.off.contains(d.id);
-      if (!off) r.noteHeard(h.from, hz);
+      if (!off) {
+        r.noteHeard(h.from, hz);
+        r.heardIn[d.id] = ((r.heardIn[d.id]?.$1 ?? 0) + 1, now ~/ 1000);
+      }
       final took = off ? RadioTook.off : h.took;
       r.took[took.name] = (r.took[took.name] ?? 0) + 1;
       // For where to listen, a message counts once, whoever says it again.
@@ -779,7 +936,9 @@ class RadioService {
   /// A line of the traffic, what came in and what went out.
   void _note(_Radio r, Map<String, Object> line) {
     r.traffic.insert(0, {'n': ++r.serial, if (r.simulated) 'simulated': true, ...line});
-    if (r.traffic.length > trafficMax) r.traffic.removeLast();
+    if (r.traffic.where((l) => l['kind'] == line['kind']).length > trafficMax) {
+      r.traffic.removeAt(r.traffic.lastIndexWhere((l) => l['kind'] == line['kind']));
+    }
     _changed();
   }
 
@@ -849,6 +1008,11 @@ class RadioService {
     }
     String tuning() => jsonEncode([r!.simulate, r.gain, for (final t in r.tuned) [t.hz, t.carriers, t.sky]]);
     final was = tuning();
+    // A protocol, wherever it is: the radio finds the frequency for it.
+    if (j['freq'] == null && j['listen'] is bool) {
+      final why = r.listenFor('${j['protocol'] ?? ''}', j['listen'] as bool);
+      if (why.isNotEmpty) return why;
+    }
     for (final what in ['add', 'remove', 'first', 'freq']) {
       if (j[what] == null) continue;
       final (hz, why) = _hz('${j[what]}');
@@ -996,6 +1160,12 @@ class RadioService {
     ];
   }
 
+  /// The newest of each protocol, so that a busy one does not hide a quiet one.
+  static List<Map<String, Object>> _shown(_Radio r) {
+    final n = <Object?, int>{};
+    return r.traffic.where((l) => (n[l['kind']] = (n[l['kind']] ?? 0) + 1) <= 12).take(36).toList();
+  }
+
   Map<String, Object> stateJson() => {
         'supported': radiosSupported,
         'radios': [
@@ -1012,6 +1182,20 @@ class RadioService {
                 'error': r.error,
                 'freq': _mhz(r.hz),
                 'gain': r.gain,
+                'opening': r.opening,
+                'protocols': [
+                  for (final d in kRadioLanguages)
+                    {
+                      'id': d.id,
+                      'name': d.name,
+                      'about': d.about,
+                      'on': r.tuned.any((t) => !t.off.contains(d.id)),
+                      'freqs': [for (final t in r.tuned) if (!t.off.contains(d.id)) _mhz(t.hz)].join(', '),
+                      'usual': _mhz(radioUsual(d, DateTime.now().timeZoneOffset.inMinutes ~/ 60)?.hz ?? r.hz),
+                      'heard': r.heardIn[d.id]?.$1 ?? 0,
+                      'last': r.heardIn[d.id]?.$2 ?? 0,
+                    },
+                ],
                 'switches': [
                   for (final d in kRadioLanguages)
                     if (r.tuned.any((t) => !t.off.contains(d.id)))
@@ -1040,7 +1224,7 @@ class RadioService {
                 // A stand-in has no antenna to go back to.
                 'antenna': !(r.device?.simulated ?? r.id == 'simulated'),
                 'tuned': _tunedJson(r),
-                'traffic': r.traffic.take(30).toList(),
+                'traffic': _shown(r),
               },
         ],
         // Where each language is usually heard, for a person choosing.
@@ -1055,6 +1239,7 @@ class RadioService {
   /// Nothing is kept from then on: a test never writes where a person's settings are.
   bool _keeps = true;
   RadioCapture? debugCapture;
+  void debugKeepNothing() => _keeps = false;
   void debugRemove(String id) => _radios.remove(id);
   String debugAdd(String id, {bool simulated = false}) {
     _keeps = false;
