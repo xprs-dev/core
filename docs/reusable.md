@@ -1654,6 +1654,11 @@ network and the kind of a callsign, null for a group, a torrent or no callsign.
 A Reticulum announce alone makes nobody active; a node whose person is active
 on XPRS counts as that person. Every "how many" number reads it: the launcher
 card, the notification and the Mesh wapp (`hal_station_read {"get":"active"}`).
+The graph reads it too (`RnsService.graphSnapshot`, 2027-01-01): of the XPRS
+devices it draws only those in `day`, and it adds one node for each person of
+`day` a gateway brought in from a network in reach (id `net:<network>:<call>`,
+`via` radio, the name of the network as the role); nobody of Telegram, e-mail
+or LXMF is drawn. A `localOnly` snapshot stays without them.
 History older than a day is the archives' (a search asks them), never a count
 here. A new network needs one line in `xprs_networks.dart` and nothing here.
 Test seams: `onlineCalls`, `archiveSince`, `personOf`, `nowMs`, `me`;
