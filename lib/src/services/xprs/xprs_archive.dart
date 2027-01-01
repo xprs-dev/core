@@ -598,6 +598,19 @@ class XprsArchive {
           pts   INTEGER NOT NULL,
           sim   INTEGER NOT NULL
         )''');
+      // Which station brought an author of another network in: the first
+      // of the `via:` of a packet a gateway translated is that gateway
+      // (XPRS.md 9.11.5). A row per author and gateway with the newest time,
+      // so a node two gateways hear has two: what the graph hangs a node of a
+      // radio network from ([broughtBy]).
+      db.execute('''
+        CREATE TABLE IF NOT EXISTS brought(
+          fromc TEXT NOT NULL,
+          byc   TEXT NOT NULL,
+          pts   INTEGER NOT NULL,
+          PRIMARY KEY (fromc, byc)
+        )''');
+      db.execute('CREATE INDEX IF NOT EXISTS idx_brought_pts ON brought(pts)');
       // Who has a name here: one row per callsign with a VERIFIED t:identity,
       // its newest nick and when it last announced itself. What Search asks
       // (names); kept at flush beside the identities themselves, so finding a
@@ -1002,6 +1015,7 @@ class XprsArchive {
     final newest = <String, int>{};
     final said = <String, int>{};
     final carried = <String, ({String net, int pts, bool sim})>{};
+    final brought = <(String, String), int>{};
     try {
       db.execute('BEGIN');
       lap('begin'); // the wait for the writer lock, when somebody holds it
@@ -1175,10 +1189,20 @@ class XprsArchive {
             // Brought in by a gateway under a callsign that does not name
             // its network: remembered, so that a count can tell an APRS
             // station from an XPRS one.
-            if (xprsNetworkOf(fromc) == null) {
+            final named = xprsNetworkOf(fromc);
+            var foreign = named != null && named != 'email';
+            if (named == null) {
               final o = XprsOrigin.of(p);
               if (o.isForeign && (carried[fromc]?.pts ?? -1) < t) {
                 carried[fromc] = (net: o.network, pts: t, sim: o.simulated);
+              }
+              foreign = o.isForeign;
+            }
+            // The gateway that brought them in, for the graph.
+            if (foreign) {
+              final by = _gatewayOf(p);
+              if (by != null && (brought[(fromc, by)] ?? -1) < t) {
+                brought[(fromc, by)] = t;
               }
             }
           }
@@ -1249,6 +1273,11 @@ class XprsArchive {
           'ON CONFLICT(fromc) DO UPDATE SET net = excluded.net, '
           'pts = excluded.pts, sim = excluded.sim WHERE excluded.pts >= pts',
           [c, o.net, o.pts, o.sim ? 1 : 0]));
+      if (brought.isNotEmpty) {
+        brought.forEach((k, t) => db.execute(_broughtSet, [k.$1, k.$2, t]));
+        // A gateway that stopped hearing a node is no way to it: a week.
+        db.execute('DELETE FROM brought WHERE pts < ?', [now - 7 * 86400000]);
+      }
       lap('tidy');
       _saveCounts(db);
       db.execute('COMMIT');
@@ -2487,6 +2516,78 @@ class XprsArchive {
     }
   }
 
+  static const String _broughtSet =
+      'INSERT INTO brought(fromc, byc, pts) VALUES(?, ?, ?) '
+      'ON CONFLICT(fromc, byc) DO UPDATE SET pts = MAX(pts, excluded.pts)';
+  static const String _broughtFix = 'brought-2027-01-01';
+
+  /// The station that brought the author of [p] in from another network:
+  /// the first of its `via:`, which is the gateway that translated it.
+  static String? _gatewayOf(XprsPacket p) {
+    final v = xprsVia(p);
+    if (v.isEmpty) return null;
+    final g = v.first.trim().toUpperCase().split('-').first;
+    return g.isEmpty ? null : g;
+  }
+
+  /// `brought` for a store written before the table existed: the gateways
+  /// of whoever of another network said something in the last day. Once, by
+  /// name: a range of `said` and at most twenty packets of each author by
+  /// their index, never the spool.
+  void _fillBrought(ZxSqlDb db) {
+    try {
+      if (storeExists(db, 'SELECT 1 FROM fixes WHERE k = ?', [_broughtFix])) {
+        return;
+      }
+      final since = DateTime.now().millisecondsSinceEpoch - 86400000;
+      db.transaction(() {
+        for (final r in db.select(
+            'SELECT fromc FROM said WHERE pts >= ? ORDER BY pts DESC LIMIT 5000',
+            [since])) {
+          final c = r['fromc'] as String;
+          if (_ownPrefix.hasMatch(c) || c.contains('@')) continue;
+          for (final w in db.select(
+              'SELECT wire, pts FROM packets WHERE fromc = ? AND pts >= ? '
+              'ORDER BY pts DESC LIMIT 20',
+              [c, since])) {
+            final p = XprsPacket.parse(w['wire'] as String);
+            if (p == null) continue;
+            if (xprsNetworkOf(c) == null && !XprsOrigin.of(p).isForeign) {
+              continue;
+            }
+            final by = _gatewayOf(p);
+            if (by == null) continue;
+            db.execute(_broughtSet, [c, by, (w['pts'] as num).toInt()]);
+          }
+        }
+        db.execute('INSERT INTO fixes(k) VALUES(?) ON CONFLICT(k) DO NOTHING',
+            [_broughtFix]);
+      });
+    } catch (e) {
+      LogService.instance.add('XPRS archive: brought fill failed: $e');
+    }
+  }
+
+  /// Which stations brought each author of another network in since
+  /// [sinceMs], newest gateway first: a node two gateways hear names both.
+  /// A range on `brought`, at most [limit] rows.
+  Map<String, List<String>> broughtBy(int sinceMs, {int limit = 5000}) {
+    final db = _db;
+    if (db == null) return const {};
+    final out = <String, List<String>>{};
+    try {
+      for (final r in db.select(
+          'SELECT fromc, byc FROM brought WHERE pts >= ? '
+          'ORDER BY pts DESC LIMIT ?',
+          [sinceMs, limit])) {
+        (out[r['fromc'] as String] ??= <String>[]).add(r['byc'] as String);
+      }
+    } catch (_) {
+      // A store from before the table: the next start makes it.
+    }
+    return out;
+  }
+
   static const String _viaFix = 'nul-2026-12-20';
 
   int _repairVia(ZxSqlDb db) {
@@ -2605,6 +2706,7 @@ class XprsArchive {
       }
       _repairVia(db);
       _fillSaid(db);
+      _fillBrought(db);
       // What [_delete] took, here and since the last start, is no longer
       // heard by anybody. Seconds on a large spool (9 s for 360,000 lines on
       // a Pi): once a start, apart from the prune's own transaction.
