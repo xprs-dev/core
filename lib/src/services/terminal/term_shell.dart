@@ -281,6 +281,11 @@ class TermShell {
     return out.join('\n${' ' * used}');
   }
 
+  /// Takes a page a wapp drew for a screen with pictures and buttons (the value
+  /// of a `$type:"scene"` field), from whoever is there with such a screen.
+  /// Null: a terminal, where a wapp writes lines.
+  void Function(Map<String, dynamic> scene)? scene;
+
   List<String> cwd = [];
   List<String> _previous = [];
   late final TermLine line;

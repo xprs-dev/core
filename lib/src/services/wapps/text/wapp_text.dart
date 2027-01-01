@@ -17,6 +17,10 @@
  *   action           green in `ls`, run by its name
  *   prompt           asked on the line, `[y/N]` when it is a yes or no
  *   notify           a line
+ *   scene            where the person has a screen with pictures and buttons
+ *                    (`TermShell.scene`) and the wapp draws pages for one
+ *                    (`"scenes": true` beside `"folders"`): it is told so with every
+ *                    command and answers with `cli.scene`; going in is `cli.open`
  *
  * It knows the words of the screen language, no wapp by name and no command
  * of one: what `like` does, and which message is meant, the wapp says. What a wapp
@@ -163,6 +167,9 @@ class WappText {
   /// Its folders are pages it draws itself (`"pages": true`): gone into, and at
   /// each `ls` there, it is asked with `cli.open`.
   bool get _pages => _tree?.getBool('pages') == true;
+
+  /// It draws pages for a screen with buttons, and the person has one.
+  bool get _scenes => sh.scene != null && _tree?.getBool('scenes') == true;
   List<String> _at0 = const [];
 
   Future<void> _draws({int most = 0}) async {
@@ -396,6 +403,8 @@ class WappText {
         if (c != null && !c.isCompleted) c.complete();
       case 'cli.next':
         _next = m;
+      case 'cli.scene':
+        if (m['value'] case final Map v) sh.scene?.call(v.cast<String, dynamic>());
       case 'cli.at':
         placeName = _short(_safeWords(f('text')).replaceAll('/', '-').trim(), 24);
       case 'cli.cd':
@@ -705,6 +714,9 @@ class WappText {
       _at0 = path;
       return _work(_draws);
     }
+    if (_scenes && path != null && path.isEmpty) {
+      await _cli('cli.open', _tree!.name!, '', quiet: true);
+    }
     final r = path == null ? null : _roomAt(path);
     if (r?.id == _open) return;
     if (_open.isNotEmpty && _rooms != null) {
@@ -854,6 +866,7 @@ class WappText {
         'command': what, 'cli': name, 'args': args, 'room': _open,
         // An answer to what the wapp asked for, not a command typed anew.
         if (next) 'next': '1',
+        if (_scenes) 'scenes': '1',
         // How large the terminal is and whether it has colors, for a wapp
         // that draws (`cli.print` with `ink`).
         'cols': '${sh.width}', 'rows': '${sh.height}', 'colors': sh.color ? '256' : '0',

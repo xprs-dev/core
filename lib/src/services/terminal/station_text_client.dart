@@ -8,6 +8,9 @@
  * shell wrote comes down. The private key stays here; the station gets the
  * lock made from it, which opens what the wapp keeps for this person there.
  *
+ * With [onScene] it is a screen of pictures and buttons: a wapp that draws pages
+ * for one is shown those, and a tap is typed ([type]) like anything else.
+ *
  * Nothing waits on a clock. One call at a time carries what was typed; while
  * the screen is open another call is held by the station until it has news
  * (at most StationText.longest). With no way to the station the state is
@@ -38,10 +41,11 @@ class StationTextClient {
     Stream<void> Function()? uplinkUps,
     Object? Function(Map<String, dynamic> post)? say,
     this.onSaid,
+    this.onScene,
     int Function()? nowMs,
   })  : _visit = visit ?? StationVisits.instance.to,
         _leave = leave ?? StationVisits.instance.leave,
-        _station = station ?? mainStation,
+        _station = station ?? (() => stationOf(wapp)),
         _lock = lock ?? ownLock,
         _uplinkUps = uplinkUps ?? (() => RnsService.instance.uplinkUps),
         _post = say ?? sayAsMe,
@@ -55,6 +59,14 @@ class StationTextClient {
 
   /// `connecting`, `open`, `offline`, `refused` or `ended`, and why.
   final void Function(String state, String why) onState;
+
+  /// A page the wapp drew (the value of a scene field).
+  final void Function(Map<String, dynamic> scene)? onScene;
+
+  /// What to type to be at the page shown last again, when the station gave up
+  /// this screen meanwhile (a phone that slept): the page says it (`again`).
+  String _again = '';
+  bool _lost = false;
 
   final Future<StationVisit?> Function(String station) _visit;
   final void Function(String station) _leave;
@@ -125,6 +137,46 @@ class StationTextClient {
   static String mainStation() {
     final set = PreferencesService.instanceSync?.xprsMainStation ?? '';
     return set.isEmpty ? xprsPrimaryCallsign : set;
+  }
+
+  /// The station [wapp] is played on: the one chosen for it, else the main one.
+  static String stationOf(String wapp) {
+    final set = PreferencesService.instanceSync?.xprsWappStation(wapp) ?? '';
+    return set.isEmpty ? mainStation() : set;
+  }
+
+  /// The callsign of a station, as somebody types one.
+  static bool isStation(String call) =>
+      RegExp(r'^X3[A-Z0-9]{4,8}$').hasMatch(call.trim().toUpperCase());
+
+  /// The stations the person added for [wapp], beside the main one.
+  static List<String> stationsAdded(String wapp) =>
+      PreferencesService.instanceSync?.xprsWappStations(wapp) ?? const [];
+
+  /// From now on [wapp] is played on [call]; empty is the main station. One
+  /// not in the list yet is added to it. False when it is no callsign of a
+  /// station. What is open moves with StationScreen.playOn.
+  static bool choose(String wapp, String call) {
+    final prefs = PreferencesService.instanceSync;
+    final c = call.trim().toUpperCase();
+    if (prefs == null || (c.isNotEmpty && !isStation(c))) return false;
+    final main = c.isEmpty || c == mainStation();
+    if (!main) {
+      final had = prefs.xprsWappStations(wapp);
+      if (!had.contains(c)) prefs.setXprsWappStations(wapp, [...had, c]);
+    }
+    prefs.setXprsWappStation(wapp, main ? '' : c);
+    return true;
+  }
+
+  /// [call] is taken off the list; the main station takes its place when it
+  /// was the one played on. What is kept there stays there.
+  static void forget(String wapp, String call) {
+    final prefs = PreferencesService.instanceSync;
+    if (prefs == null) return;
+    prefs.setXprsWappStations(
+        wapp, [for (final s in prefs.xprsWappStations(wapp)) if (s != call) s]);
+    if (prefs.xprsWappStation(wapp) == call) prefs.setXprsWappStation(wapp, '');
   }
 
   /// The lock of what this person's wapps keep on a station, as hex; empty
@@ -229,7 +281,7 @@ class StationTextClient {
 
   /// One call. False when it did not get through or was refused.
   Future<bool> _call(String typed, int waitMs, {bool again = true}) async {
-    final v = _v, token = _session;
+    final v = _v, token = _session, sent = _id;
     if (v == null || token == null) return false;
     final r = await v.call(
         'POST',
@@ -238,10 +290,11 @@ class StationTextClient {
         Uint8List.fromList(utf8.encode(jsonEncode({
           'session': token,
           'wapp': wapp,
-          if (_id.isNotEmpty) 'id': _id,
+          if (sent.isNotEmpty) 'id': sent,
           'lock': _lock(),
           'cols': _cols,
           'rows': _rows,
+          if (onScene != null) 'scenes': true,
           if (typed.isNotEmpty) 'in': typed,
           if (waitMs > 0) 'wait': waitMs,
         }))));
@@ -261,16 +314,44 @@ class StationTextClient {
       _say('refused', '${r.json['error'] ?? 'refused (${r.status})'}');
       return false;
     }
-    _id = '${r.json['id'] ?? ''}';
+    // Two calls are under way at a time. When the session was lost, each got a
+    // new one: the first answer counts, and the other is of no use to anybody.
+    if (onScene != null && _id.isNotEmpty && sent.isNotEmpty && sent != _id) return true;
+    final id = '${r.json['id'] ?? ''}';
+    if (sent.isNotEmpty && id != sent) {
+      if (_again.isNotEmpty) _lost = true;
+      // The call that waited was told the end first, and this one went on.
+      if (state == 'ended') {
+        _say('open');
+        scheduleMicrotask(_listen);
+      }
+    }
+    _id = id;
     final out = '${r.json['out'] ?? ''}';
     if (out.isNotEmpty) onOut(out);
+    if (r.json['scene'] case final Map m) {
+      final scene = m.cast<String, dynamic>();
+      if (_lost) {
+        // What was tapped was for the page that is gone: back there first.
+        _lost = false;
+        _typed = '$_again\r';
+        _again = '';
+        if (state == 'open') unawaited(_pump());
+      } else {
+        _again = scene['again'] is String ? scene['again'] as String : '';
+        onScene?.call(scene);
+      }
+    }
     if (r.json['post'] case final List posts) {
       for (final p in posts.take(4)) {
         if (p is Map) _mayHaveSaid(p.cast<String, dynamic>());
       }
     }
-    _empty = out.isEmpty ? _empty + 1 : 0;
+    _empty = out.isEmpty && r.json['scene'] == null ? _empty + 1 : 0;
     if (r.json['ended'] == true) {
+      // Nothing was typed: the station ended it, not the person. The next
+      // session goes back to the page.
+      if (typed.isEmpty && !_sending && _again.isNotEmpty) _lost = true;
       _id = '';
       _say('ended');
       return false;

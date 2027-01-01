@@ -2586,6 +2586,14 @@ proven by signature, and one route.
   `onState` (`connecting`, `open`, `offline`, `refused`, `ended`). Tries
   again on `RnsService.uplinkUps` or a key, never on a clock. The main
   station is `PreferencesService.xprsMainStation`, else `kXprsPrimaryCallsign`.
+  One wapp may be played elsewhere: `StationTextClient.stationOf(wapp)`, set with
+  `choose(wapp, call)`, and `forget(wapp, call)` takes one off the list.
+- Pages instead of text (2027-01-01): with `scenes: true` in the call
+  (`StationTextClient(onScene:)`) a wapp that draws pages has its newest one in
+  the answer, as `scene`. `TermShell.scene` takes it, `WappText` tells the wapp
+  (`cli.scene`, apps/wapps.md 6.1). A tap is a typed line. What was tapped on a
+  page whose session is gone is dropped, and the client types what the page
+  named in `again` to be back there.
 - `services/terminal/term_screen.dart` `TermScreen`: a pure model of what a
   terminal shows (rows, colours, cursor, scroll back) for a screen that
   draws the text itself. `write(text)`, `runsOf(row)`, `text`.

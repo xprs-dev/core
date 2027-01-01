@@ -10,6 +10,10 @@
  * shell, the wapp and its words are the ones of the SSH door, unchanged
  * (TermShell, XprsHome with `only`, WappText).
  *
+ * Somebody with a screen of pictures and buttons asks with `scenes: true`: a
+ * wapp that draws pages for one (WappText) has its newest page in the answer,
+ * as `scene`, and what a tap says is typed like anything else.
+ *
  * Their key is not here: nothing is said or signed as them. What the wapp
  * keeps for them is opened with the lock their device makes from the key
  * (person_kv_lock.dart), so it is the same character whichever way they come.
@@ -77,8 +81,8 @@ class StationText {
   int get sessions => _open.length;
 
   /// One call of [call], who proved their key to the station API.
-  /// `{wapp, id?, lock?, cols?, rows?, in?, wait?}` answered with the status
-  /// and `{ok, id, out, ended}`.
+  /// `{wapp, id?, lock?, cols?, rows?, scenes?, in?, wait?}` answered with the
+  /// status and `{ok, id, out, ended, scene?}`.
   Future<(int, Map<String, dynamic>)> ask(String call, Map<String, dynamic> q) async {
     final who = TerminalKeys.norm(call);
     final wapp = '${q['wapp'] ?? ''}'.trim().toLowerCase();
@@ -88,10 +92,13 @@ class StationText {
     if (!allow(who)) return (403, _no('the terminal of this station is not open to you'));
     int n(String k, int or) => q[k] is num ? (q[k] as num).toInt() : or;
     final cols = n('cols', 80).clamp(20, 250), rows = n('rows', 24).clamp(5, 120);
-    var s = _open['${q['id'] ?? ''}'];
+    final id = '${q['id'] ?? ''}';
+    var s = _open[id];
     if (s != null && (s.who != who || s.wapp != wapp)) s = null;
+    // A tap was for a page that is gone with its session: not for the new one.
+    final late = s == null && id.isNotEmpty && q['scenes'] == true;
     if (s == null) {
-      final made = await _start(who, wapp, '${q['lock'] ?? ''}', cols, rows);
+      final made = await _start(who, wapp, '${q['lock'] ?? ''}', cols, rows, q['scenes'] == true);
       if (made == null) return (404, _no('this station does not run $wapp as text'));
       s = made;
     } else if (s.cols != cols || s.rows != rows) {
@@ -101,12 +108,21 @@ class StationText {
     }
     s.touch(this);
     final typed = '${q['in'] ?? ''}';
-    if (typed.isNotEmpty && !s.ended) {
+    if (typed.isNotEmpty && !late && !s.ended) {
       // Whoever was waiting for news answers now: on a link that takes one
       // call at a time, the keys must not wait behind it.
       s.wake();
+      final had = s.scenes;
       s._input.add(Uint8List.fromList(utf8.encode(typed.length > 4096 ? typed.substring(0, 4096) : typed)));
-      await _whole(s, first);
+      if (s._drawn && typed.endsWith('\r')) {
+        // The page is the answer, not the line that is written back first.
+        final by = DateTime.now().add(first);
+        for (var left = first; s.scenes == had && !s.ended && left > Duration.zero; left = by.difference(DateTime.now())) {
+          await s.news().timeout(left, onTimeout: () {});
+        }
+      } else {
+        await _whole(s, first);
+      }
     } else {
       final wait = Duration(milliseconds: n('wait', 0).clamp(0, longest.inMilliseconds));
       await _whole(s, wait);
@@ -115,11 +131,13 @@ class StationText {
     final ended = s.ended;
     if (ended) _drop(s);
     final posts = s.takePosts();
+    final scene = s.takeScene();
     return (200, {
       'ok': true,
       'id': s.id,
       'out': out,
       'ended': ended,
+      'scene': ?scene,
       if (posts.isNotEmpty) 'post': posts,
     });
   }
@@ -129,7 +147,7 @@ class StationText {
   /// Waits for the shell to write (at most [forFirst]), then for it to be
   /// quiet: an answer holds a whole screen, not its first line.
   Future<void> _whole(_Text s, Duration forFirst) async {
-    if (s.waiting == 0 && !s.ended && forFirst > Duration.zero) {
+    if (s.waiting == 0 && s._scene == null && !s.ended && forFirst > Duration.zero) {
       await s.news().timeout(forFirst, onTimeout: () {});
     }
     final by = DateTime.now().add(_wholeBy);
@@ -140,7 +158,8 @@ class StationText {
     }
   }
 
-  Future<_Text?> _start(String who, String wapp, String lock, int cols, int rows) async {
+  Future<_Text?> _start(
+      String who, String wapp, String lock, int cols, int rows, bool scenes) async {
     final pub = keyOf(who);
     if (pub == null) return null;
     Uint8List? kvLock;
@@ -178,7 +197,8 @@ class StationText {
     )
       ..width = cols
       ..height = rows
-      ..color = true;
+      ..color = true
+      ..scene = scenes ? s.show : null;
     s._resized.stream.listen((_) => sh
       ..width = s.cols
       ..height = s.rows);
@@ -255,6 +275,22 @@ class _Text implements TextSession {
     final p = List.of(_posts);
     _posts.clear();
     return p;
+  }
+
+  /// The newest page of the wapp: one that was not fetched is out of date.
+  Map<String, dynamic>? _scene;
+  int scenes = 0;
+  bool get _drawn => scenes > 0;
+  void show(Map<String, dynamic> scene) {
+    _scene = scene;
+    scenes++;
+    wake();
+  }
+
+  Map<String, dynamic>? takeScene() {
+    final v = _scene;
+    _scene = null;
+    return v;
   }
 
   String take() {

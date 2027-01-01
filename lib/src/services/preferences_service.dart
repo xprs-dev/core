@@ -677,6 +677,21 @@ class PreferencesService {
   set xprsMainStation(String v) =>
       _prefs.setString('xprs.mainStation', v.trim().toUpperCase());
 
+  /// Where one wapp is played ([wapp]: its folder at a station), when the
+  /// person chose another station for it. Empty: the main station.
+  String xprsWappStation(String wapp) =>
+      (_prefs.getString('xprs.wappStation.$wapp') ?? '').trim().toUpperCase();
+  void setXprsWappStation(String wapp, String v) =>
+      _prefs.setString('xprs.wappStation.$wapp', v.trim().toUpperCase());
+
+  /// The stations the person added to choose from for that wapp.
+  List<String> xprsWappStations(String wapp) => [
+        for (final s in (_prefs.getString('xprs.wappStations.$wapp') ?? '').split(','))
+          if (s.isNotEmpty) s
+      ];
+  void setXprsWappStations(String wapp, List<String> v) =>
+      _prefs.setString('xprs.wappStations.$wapp', v.join(','));
+
   /// Our own `dial:`: where THIS station answers a TCP connection under the
   /// one-port rule, announced on the observation beacons while it is a
   /// public archiver. Empty = not reachable that way (a phone, a box behind

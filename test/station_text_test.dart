@@ -10,6 +10,7 @@ import 'package:xprs_core/src/services/terminal/station_text.dart';
 import 'package:xprs_core/src/services/terminal/station_text_client.dart';
 import 'package:xprs_core/src/services/terminal/term_screen.dart';
 import 'package:xprs_core/src/services/wapps/geoui/geoui_ast.dart';
+import 'package:xprs_core/src/services/wapps/geoui/geoui_parser.dart';
 import 'package:xprs_core/src/services/wapps/text/text_wapp.dart';
 
 /// A wapp with nothing in it: the shell around it is what is tested.
@@ -34,6 +35,50 @@ class _Empty implements TextWapp {
       {void Function(Map<String, dynamic> msg)? onMessage}) async {}
   @override
   void close() => closed = true;
+}
+
+/// A wapp that draws a page for whoever has a screen with buttons.
+class _Pages extends _Empty {
+  final ran = <String>[];
+  bool told = false;
+  static GeoUiBlock _c(Map<String, Object?> m) => GeoUiParser(jsonEncode([m])).parse().blocks.single;
+  @override
+  List<GeoUiBlock> get commands => [
+        _c({r'$': 'command', 'name': 'games', 'folders': true, 'scenes': true}),
+        _c({r'$': 'command', 'name': 'play'}),
+        _c({r'$': 'command', 'name': 'choose'}),
+      ];
+  @override
+  Future<void> send(Map<String, dynamic> command,
+      {void Function(Map<String, dynamic> msg)? onMessage}) async {
+    final out = onMessage ?? this.onMessage!;
+    final scenes = command['scenes'] == '1';
+    told |= scenes;
+    void page(String key, String again) =>
+        out({'type': 'cli.scene', 'value': {'key': key, 'again': again}});
+    if (command['command'] == 'cli.open' && scenes) page('home', '');
+    if (command['command'] != 'cli.run') return;
+    ran.add('${command['cli']}:${command['args']}');
+    if (scenes) page(ran.last, 'play dragon');
+    out({'type': 'cli.next', 'keys': '', 'cli': 'choose', 'label': '> ', 'bye': ''});
+  }
+}
+
+/// The way to [st] with nothing between.
+class _Visit implements StationVisit {
+  _Visit(this.st);
+  final StationText st;
+  @override
+  Future<String?> session() async => 'token';
+  @override
+  Future<StationReply?> call(String method, String path,
+      [Map<String, String> query = const {}, Uint8List? body, Map<String, String> headers = const {}]) async {
+    final (code, json) = await st.ask('X1ABCD', (jsonDecode(utf8.decode(body!)) as Map).cast<String, dynamic>());
+    return StationReply(code, json: (jsonDecode(jsonEncode(json)) as Map).cast<String, dynamic>());
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
 void main() {
@@ -190,6 +235,102 @@ void main() {
     alone.onNotice = notices.add;
     expect(alone.post({'to': 'X1OTHER', 'text': 'x'}).ok, isFalse);
     expect(notices, hasLength(1));
+  });
+
+  group('pages for a screen with buttons', () {
+    StationText drawn(List<_Pages> made) => StationText(
+          wapps: (who) => [
+            TextWappOffer('games', 'text games', () async {
+              final w = _Pages();
+              made.add(w);
+              return w;
+            }, commands: const {'play': 'begins a game'}),
+          ],
+          allow: (_) => true,
+          host: () => 'X3TEST',
+          keyOf: (_) => pub,
+        );
+
+    test('the page of the wapp is in the answer, and a tap is a line', () async {
+      final made = <_Pages>[], st = drawn(made);
+      final (_, a) = await st.ask('X1ABCD', {'wapp': 'games', 'scenes': true});
+      expect((a['scene'] as Map)['key'], 'home');
+      final (_, b) = await st.ask('X1ABCD', {'wapp': 'games', 'id': a['id'], 'scenes': true, 'in': 'play dragon\r'});
+      expect((b['scene'] as Map)['key'], 'play:dragon');
+      final (_, c) = await st.ask('X1ABCD', {'wapp': 'games', 'id': a['id'], 'scenes': true, 'in': '12\r'});
+      expect((c['scene'] as Map)['key'], 'choose:12');
+      // Handed over once.
+      final (_, d) = await st.ask('X1ABCD', {'wapp': 'games', 'id': a['id'], 'scenes': true});
+      expect(d.containsKey('scene'), isFalse);
+      // What was tapped on a page that is gone with its session is not for the new one.
+      st.closeAll();
+      final (_, e) = await st.ask('X1ABCD', {'wapp': 'games', 'id': a['id'], 'scenes': true, 'in': '3\r'});
+      expect((e['scene'] as Map)['key'], 'home');
+      expect(made.last.ran, isEmpty);
+      st.closeAll();
+    });
+
+    test('a terminal gets no page, and the wapp is not told of one', () async {
+      final made = <_Pages>[], st = drawn(made);
+      final (_, a) = await st.ask('X1ABCD', {'wapp': 'games'});
+      final (_, b) = await st.ask('X1ABCD', {'wapp': 'games', 'id': a['id'], 'in': 'play dragon\r'});
+      expect(a.containsKey('scene') || b.containsKey('scene'), isFalse);
+      expect(made.single.ran, ['play:dragon']);
+      expect(made.single.told, isFalse);
+      st.closeAll();
+    });
+
+    test('a lost session is come back to where the person was', () async {
+      final made = <_Pages>[], st = drawn(made);
+      final pages = <String>[], states = <String>[];
+      final c = StationTextClient('games',
+          onOut: (_) {},
+          onState: (s, _) => states.add(s),
+          onScene: (s) => pages.add('${s['key']}'),
+          visit: (_) async => _Visit(st),
+          leave: (_) {},
+          station: () => 'X3TEST',
+          lock: () => '',
+          uplinkUps: () => const Stream.empty());
+      Future<void> till(String page) async {
+        for (var i = 0; i < 100 && pages.lastOrNull != page; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(pages.lastOrNull, page);
+      }
+
+      c.open(80, 24);
+      await till('home');
+      c.type('play dragon\r');
+      await till('play:dragon');
+      st.closeAll();
+      final before = made.length;
+      pages.clear();
+      c.type('7\r');
+      await till('play:dragon');
+      // Never the list of games in between, and the tap went to nobody.
+      expect(pages, ['play:dragon']);
+      c.type('2\r');
+      await till('choose:2');
+      // Two calls were under way, so the station may have begun two sessions:
+      // one of them is used, and the other never hears anything.
+      expect([for (final w in made.skip(before)) ...w.ran], ['play:dragon', 'choose:2']);
+
+      // The station ends it while nobody does anything: the next tap is back
+      // at the page, not at the list of games.
+      st.closeAll();
+      for (var i = 0; i < 100 && states.last != 'ended'; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(states.last, 'ended');
+      pages.clear();
+      c.type('\r');
+      await till('play:dragon');
+      expect(pages, ['play:dragon']);
+      expect(states.last, 'open');
+      c.close();
+      st.closeAll();
+    });
   });
 
   test('the lock is the one the station makes from the key', () {
