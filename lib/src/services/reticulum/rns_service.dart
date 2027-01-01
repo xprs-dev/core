@@ -4183,6 +4183,12 @@ class RnsService {
           continue;
         }
         final call = s.callsign.toUpperCase();
+        // Only who counts, as for the announced devices above. The monitor
+        // keeps an entry for every author a packet of whom came by, a
+        // replay and a node a gateway brought in among them: a Meshtastic
+        // node was drawn here as an XPRS station, beside its own dot below,
+        // and the graph said 45 people where the list said 29 (2027-01-01).
+        if (act != null && !activeCalls.contains(_bareUpper(call))) continue;
         // The lane where the role filter is REAL: `serve:archive` (24) reaches
         // us here as a word on the air, and 12.9.4's qualities -- deep or long
         // awake, and addressable -- say whether it is one to lean on. The
