@@ -482,6 +482,7 @@ class XprsMonitor {
 
     final st = _stations.putIfAbsent(from, () => XprsStation(from, bearer, now));
     _recent.remove(from); // heard again: back in earshot
+    if (p.type != 'identity') _noteSaid(from, now);
     st.bearer = bearer;
     st.bearers[bearer] = now;
     st.viaApi = viaApi;
@@ -888,6 +889,7 @@ class XprsMonitor {
       _bump();
       return;
     }
+    if (saying != null && saying.type != 'identity') _noteSaid(c, now);
     _noteBack(c, _stations[c]?.lastDirectMs ?? 0, now);
     _remote.remove(c); // re-insert: the map keeps insertion order, oldest first
     _remote[c] = now;
@@ -898,6 +900,26 @@ class XprsMonitor {
   }
 
   Map<String, int> get remote => Map.unmodifiable(_remote);
+
+  /// When each callsign was last heard saying something, on any lane: a
+  /// packet of its own that is not a `t:identity`. An install announces its
+  /// identity every thirty minutes by itself, so that packet alone is a
+  /// program running somewhere and not somebody present (xprs_activity.dart).
+  final Map<String, int> _said = {};
+
+  void _noteSaid(String callsign, int now) {
+    final c = callsign.trim().toUpperCase().split('-').first;
+    if (c.isEmpty) return;
+    _said.remove(c); // re-insert: oldest first
+    _said[c] = now;
+    while (_said.length > 512) {
+      _said.remove(_said.keys.first);
+    }
+  }
+
+  /// When [callsign] was last heard saying something (0: never), see [_said].
+  int saidMs(String callsign) =>
+      _said[callsign.trim().toUpperCase().split('-').first] ?? 0;
 
   /// A station is back: heard from itself, on any lane, after [awayAfter] of
   /// silence or for the first time. What a holder of its mail waits for.

@@ -1651,7 +1651,11 @@ air, `XprsNetworkRules.inReach`; Telegram, e-mail and LXMF are listed and not
 added), `byNet`, `byKind` (`user`, `station`, `bot`, `device`), `online`, and
 `totals()` for a screen. `XprsActivity.who(call)` is the one rule for the
 network and the kind of a callsign, null for a group, a torrent or no callsign.
-A Reticulum announce alone makes nobody active; a node whose person is active
+A Reticulum announce alone makes nobody active, and neither does an identity
+announcement (`t:identity`, sent by every install every thirty minutes): the
+archive keeps the newest packet per author that is not one (table `said`,
+filled once for an older store by `_fillSaid`), and `XprsMonitor.saidMs(call)`
+says when a callsign was last heard saying anything else. A node whose person is active
 on XPRS counts as that person. Every "how many" number reads it: the launcher
 card, the notification and the Mesh wapp (`hal_station_read {"get":"active"}`).
 The graph reads it too (`RnsService.graphSnapshot`, 2027-01-01): of the XPRS

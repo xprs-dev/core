@@ -573,8 +573,19 @@ class XprsArchive {
           fromc TEXT PRIMARY KEY,
           pts   INTEGER NOT NULL
         )''');
-      // Who said anything since a time ([activeSince]): a range on pts.
       db.execute('CREATE INDEX IF NOT EXISTS idx_newest_pts ON newest(pts)');
+      // Who said anything since a time ([activeSince]): the newest packet
+      // per author that is not a `t:identity`, a range on pts. An install
+      // announces its identity every thirty minutes by itself (XPRS.md 18.1),
+      // so that packet says a program runs somewhere, not that anybody did
+      // anything: with it counted, a phone called 146 callsigns active in a
+      // day that had sent nothing else (2027-01-01).
+      db.execute('''
+        CREATE TABLE IF NOT EXISTS said(
+          fromc TEXT PRIMARY KEY,
+          pts   INTEGER NOT NULL
+        )''');
+      db.execute('CREATE INDEX IF NOT EXISTS idx_said_pts ON said(pts)');
       // The authors a gateway brought in from another network, where the
       // callsign does not say so itself (an APRS station: XPRS.md 9.11.5),
       // with the network and the time of the newest packet carried: what
@@ -989,6 +1000,7 @@ class XprsArchive {
     }
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final newest = <String, int>{};
+    final said = <String, int>{};
     final carried = <String, ({String net, int pts, bool sim})>{};
     try {
       db.execute('BEGIN');
@@ -1157,6 +1169,9 @@ class XprsArchive {
           if (fromc.isNotEmpty) {
             final t = xprsParseTs(p['ts']) ?? e.nowMs;
             if ((newest[fromc] ?? -1) < t) newest[fromc] = t;
+            if (p.type != 'identity' && (said[fromc] ?? -1) < t) {
+              said[fromc] = t;
+            }
             // Brought in by a gateway under a callsign that does not name
             // its network: remembered, so that a count can tell an APRS
             // station from an XPRS one.
@@ -1223,6 +1238,10 @@ class XprsArchive {
       }
       newest.forEach((c, t) => db.execute(
           'INSERT INTO newest(fromc, pts) VALUES(?, ?) '
+          'ON CONFLICT(fromc) DO UPDATE SET pts = MAX(pts, excluded.pts)',
+          [c, t]));
+      said.forEach((c, t) => db.execute(
+          'INSERT INTO said(fromc, pts) VALUES(?, ?) '
           'ON CONFLICT(fromc) DO UPDATE SET pts = MAX(pts, excluded.pts)',
           [c, t]));
       carried.forEach((c, o) => db.execute(
@@ -2433,6 +2452,41 @@ class XprsArchive {
   /// sits after a NUL (the wire ends there), and a `via:` cut short (` vi`)
   /// before the next relay's is trailer too.
   static const int viaRepairBatch = 5000;
+  static const String _saidFix = 'said-2027-01-01';
+
+  /// `said` for a store that was written before the table existed: for each
+  /// author whose newest packet is of the last two days, the newest packet
+  /// held of them that is not an identity. Once, by name: a range of
+  /// `newest` and one read of the author's index for each, never the spool.
+  void _fillSaid(ZxSqlDb db) {
+    try {
+      if (storeExists(db, 'SELECT 1 FROM fixes WHERE k = ?', [_saidFix])) {
+        return;
+      }
+      final since = DateTime.now().millisecondsSinceEpoch - 2 * 86400000;
+      db.transaction(() {
+        for (final r in db.select(
+            'SELECT fromc FROM newest WHERE pts >= ? ORDER BY pts DESC LIMIT 5000',
+            [since])) {
+          final c = r['fromc'] as String;
+          final p = db.select(
+              'SELECT pts FROM packets WHERE fromc = ? AND pts >= ? '
+              "AND type <> 'identity' ORDER BY pts DESC LIMIT 1",
+              [c, since]);
+          if (p.isEmpty) continue;
+          db.execute(
+              'INSERT INTO said(fromc, pts) VALUES(?, ?) '
+              'ON CONFLICT(fromc) DO UPDATE SET pts = MAX(pts, excluded.pts)',
+              [c, (p.first['pts'] as num).toInt()]);
+        }
+        db.execute('INSERT INTO fixes(k) VALUES(?) ON CONFLICT(k) DO NOTHING',
+            [_saidFix]);
+      });
+    } catch (e) {
+      LogService.instance.add('XPRS archive: said fill failed: $e');
+    }
+  }
+
   static const String _viaFix = 'nul-2026-12-20';
 
   int _repairVia(ZxSqlDb db) {
@@ -2550,6 +2604,7 @@ class XprsArchive {
         LogService.instance.add('XPRS archive: age prune failed: $e');
       }
       _repairVia(db);
+      _fillSaid(db);
       // What [_delete] took, here and since the last start, is no longer
       // heard by anybody. Seconds on a large spool (9 s for 360,000 lines on
       // a Pi): once a start, apart from the prune's own transaction.
@@ -2778,6 +2833,7 @@ class XprsArchive {
       final n = _delete(db, 'DELETE FROM packets WHERE toc = ?', [g]) +
           _delete(db, 'DELETE FROM packets WHERE fromc = ?', [g]);
       db.execute('DELETE FROM newest WHERE fromc = ?', [g]);
+      db.execute('DELETE FROM said WHERE fromc = ?', [g]);
       _saveCounts(db);
       return n;
     });
@@ -3325,7 +3381,8 @@ class XprsArchive {
   /// The authors who said anything at or after [sinceMs], each with the
   /// time of the newest thing they said, newest first, at most [limit]: the
   /// one answer to "who was active" (xprs_activity.dart). A range read on
-  /// `newest`, never a scan of the spool. An author whose newest time is
+  /// `said`, never a scan of the spool. An identity announcement is not
+  /// something said: an install sends one every thirty minutes by itself. An author whose newest time is
   /// later than [nowMs] plus a few minutes of clock skew is left out: dated
   /// tomorrow, by a wrong clock or on purpose, it would otherwise count as
   /// active for good, since that column only ever moves up.
@@ -3341,7 +3398,7 @@ class XprsArchive {
     final until = (nowMs ?? DateTime.now().millisecondsSinceEpoch) + _futureSkewMs;
     final out = <({String call, int tsMs, String net})>[];
     for (final r in db.select(
-        'SELECT fromc, pts FROM newest WHERE pts >= ? AND pts <= ? '
+        'SELECT fromc, pts FROM said WHERE pts >= ? AND pts <= ? '
         'ORDER BY pts DESC LIMIT ?',
         [sinceMs, until, limit])) {
       final call = r['fromc'] as String;
