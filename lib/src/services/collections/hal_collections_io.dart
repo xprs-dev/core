@@ -9,6 +9,7 @@ import 'dart:async';
 
 import 'package:reticulum/reticulum.dart' show PieceOrder;
 
+import '../log_service.dart';
 import '../preferences_service.dart';
 import 'collection_follow_io.dart';
 import 'collection_ref.dart';
@@ -175,7 +176,7 @@ import 'xprs_keep_for.dart';
       unawaited(shelf.keep(s('id'), s('holder').toUpperCase()));
       return queued;
     case 'unfollow':
-      unawaited(shelf.unfollow(key()));
+      unawaited(_leave(shelf, s, () => shelf.unfollow(key())));
       return queued;
     case 'ask':
       unawaited(follows.askNow(key()));
@@ -208,7 +209,7 @@ import 'xprs_keep_for.dart';
     case 'sharing':
       return _sharing(s);
     case 'forget':
-      unawaited(shelf.forget(s('id')));
+      unawaited(_leave(shelf, s, () => shelf.forget(s('id'))));
       return queued;
     case 'cancel':
       shelf.cancel(s('id'));
@@ -334,6 +335,19 @@ import 'xprs_keep_for.dart';
       return queued;
   }
   return (code: -1, value: null);
+}
+
+/// Removes a torrent: what its ZX archives hold is extracted first, or deleted with
+/// them (`files:delete`). What fails is said by the work itself, and nothing is removed.
+Future<void> _leave(XprsCollectionShelf shelf, String Function(String k) s, Future<void> Function() go) async {
+  try {
+    // A followed folder of a torrent goes alone.
+    if (s('prefix').isEmpty) await shelf.leaveArchives(s('id'), delete: s('files') == 'delete');
+  } catch (e) {
+    LogService.instance.add('collections: ${s('id')} not removed: $e');
+    return;
+  }
+  await go();
 }
 
 ({int code, Object? value}) _sharing(String Function(String k) s) {

@@ -164,7 +164,7 @@ class StationVisits {
       // forgotten and asked for again. It used to be tried a second time, for
       // hours, through a hub that carries no links (2026-12-29).
       rns.stationPathFailed(c);
-      rns.dropStationRequests(c);
+      rns.dropStationRequests(c, failed: true);
       link = rns.stationRequests(c);
       up = link != null && await link.open(timeout: const Duration(seconds: 20));
     }

@@ -70,6 +70,7 @@ import 'package:reticulum/reticulum.dart';
 import '../log_service.dart';
 import '../power_state.dart';
 import 'lxmf_away.dart';
+import 'station_ways.dart';
 import 'rns_iface_kind.dart';
 import '../media_disk_cache.dart';
 import '../../util/compat.dart' show kIsWeb;
@@ -6963,7 +6964,7 @@ class RnsService {
     if (have != null) return have;
     // A person's phone may answer too (it says so only when asked: there is
     // no word for it on the air), so whoever asks decides whom to try.
-    final id = _apiIdentity(c) ?? _identityOfCall(c);
+    final id = _toVisit(c).firstOrNull;
     if (!_up || _transport == null || id == null) return null;
     return _apiClients[c] = RnsRequestClient(
       peer: id,
@@ -6989,9 +6990,49 @@ class RnsService {
     if (t.hasPath(dest)) t.pathFailed(dest, reason: 'no link');
   }
 
-  /// Close the link to [call]'s API and forget it.
-  void dropStationRequests(String call) =>
-      _apiClients.remove(_bareUpper(call))?.close();
+  final StationWays _ways = StationWays();
+
+  /// Every device [c] is known by, the one to ask first in front.
+  List<RnsIdentity> _toVisit(String c) {
+    final ids = <String, RnsIdentity>{};
+    if (_apiIdentity(c) case final id?) ids[id.hexHash] = id;
+    for (final h in XprsPeople.instance.reachCall(c, XprsIdType.reticulum).take(8)) {
+      if (_notStation.contains('$c|$h')) continue;
+      if (_identityByHash(h) case final id?) ids[id.hexHash] ??= id;
+    }
+    if (ids.length < 2) return ids.values.toList();
+    return [for (final h in _ways.order(c, ids.keys, (h) => _hasWay(ids[h]!))) ids[h]!];
+  }
+
+  bool _hasWay(RnsIdentity id) => _transport?.hasPath(RnsDestination.hash(id, _app, _aspectsWapp)) ?? false;
+
+  /// Close the link to [call]'s API and forget it. [failed]: this device of theirs
+  /// gave no link, and the others are asked before it; true when one is left to try.
+  bool dropStationRequests(String call, {bool failed = false}) {
+    final c = _bareUpper(call);
+    final l = _apiClients.remove(c);
+    l?.close();
+    if (l == null || !failed) return false;
+    _ways.failed(c, l.peer.hexHash);
+    // One known by its address alone becomes one to ask when its way is known.
+    for (final h in XprsPeople.instance.reachCall(c, XprsIdType.reticulum).take(8)) {
+      final dest = _notStation.contains('$c|$h') ? null : destOfIdentityHash(h, _app, _aspectsWapp);
+      if (dest != null) requestPathIfUnknown(dest);
+    }
+    final next = _toVisit(c).firstOrNull;
+    return next != null && !_ways.hasFailed(c, next.hexHash);
+  }
+
+  /// The device of [call] that answered does not have what was asked for: true when
+  /// another one of theirs can be reached, and is asked from now on.
+  bool askAnotherOf(String call) {
+    final c = _bareUpper(call), at = _apiClients[c]?.peer.hexHash;
+    if (at == null ||
+        !_toVisit(c).any((id) => id.hexHash != at && _hasWay(id) && !_ways.hasFailed(c, id.hexHash))) {
+      return false;
+    }
+    return dropStationRequests(c, failed: true);
+  }
 
   /// The device at [id] proved it is not station [call] (its visit proof
   /// named another callsign): the link to it is closed and the address

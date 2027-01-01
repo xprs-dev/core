@@ -149,7 +149,9 @@ extension XprsTorrentKeep on XprsCollectionShelf {
 
   /// The files of torrent [x6] out of their archives, each where it belongs; then
   /// the archives go.
-  Future<void> _unpack(String x6) async {
+  /// Answers what went wrong, '' when all of them are out. [leaving]: the torrent is
+  /// removed next, its files are not counted as its downloads again.
+  Future<String> _unpack(String x6, {bool leaving = false}) async {
     final job = _packs[x6] = CollectionJob(id: x6, kind: 'unpack', name: _nameOf(x6))
       ..state = 'running'
       ..phase = 'unpacking';
@@ -171,7 +173,10 @@ extension XprsTorrentKeep on XprsCollectionShelf {
         if (at == null) continue; // an earlier content: it goes with the archives
         if (own != null && await CollectionBookPool.instance.use(zx, (b) => TorrentFold.addedBy(b, at)) == '') {
           final to = diskOf(zx, at);
-          if (to != null && !await File(to).exists()) out.add((h.sha, to, h.size, null));
+          if (to == null || await _isFile(to, h.sha, h.size)) continue;
+          // Another content lies there (an earlier version was brought back): the one of
+          // the torrent goes beside it.
+          out.add((h.sha, await File(to).exists() ? await _besideOf(to) : to, h.size, null));
           continue;
         }
         final e = (await CollectionBookPool.instance.use(_localPath(x6), (b) => b.describe(at)))?.file;
@@ -188,10 +193,10 @@ extension XprsTorrentKeep on XprsCollectionShelf {
       for (final (sha, to, size, e) in out) {
         if (job.cancelled || !_started) {
           job.state = 'cancelled';
-          return;
+          return 'cancelled';
         }
         if (!await File(to).exists() && !await _vault.saveTo(sha, to)) throw StateError('extraction failed: $to');
-        if (e != null) await _download(x6, e);
+        if (e != null && !leaving) await _download(x6, e);
         job
           ..done += 1
           ..bytesDone += size;
@@ -202,11 +207,13 @@ extension XprsTorrentKeep on XprsCollectionShelf {
       _hereAnyway[x6]?.removeWhere((h) => _vault.where(h)?.x6 == x6);
       await _vault.forget(x6, files: true);
       job.state = 'done';
+      return '';
     } catch (e) {
       job
         ..state = 'failed'
         ..error = e is StateError ? e.message : '$e';
       LogService.instance.add('collections: $x6 not unpacked: $e');
+      return job.error ?? 'extraction failed';
     } finally {
       _packs.remove(x6);
       await CoreHost.keepAlive.release('collections-pack');
@@ -217,21 +224,43 @@ extension XprsTorrentKeep on XprsCollectionShelf {
     }
   }
 
+  static Future<bool> _isFile(String path, String sha, int size) async {
+    final f = File(path);
+    if (!await f.exists() || await f.length() != size) return false;
+    return '${await sha256.bind(f.openRead()).first}' == sha.toLowerCase();
+  }
+
+  /// A name beside [path] nothing has: `name (2).ext`.
+  static Future<String> _besideOf(String path) async {
+    final slash = path.lastIndexOf('/'), dot = path.lastIndexOf('.');
+    final cut = dot > slash + 1 ? dot : path.length;
+    for (var n = 2;; n++) {
+      final p = '${path.substring(0, cut)} ($n)${path.substring(cut)}';
+      if (!await File(p).exists()) return p;
+    }
+  }
+
   /// How torrent [id] is kept here: `{zx, archives: [{file, files, bytes, size}],
-  /// twice}`; `twice`: bytes that lie in its folder and in an archive, free once
+  /// twice, only, only_bytes}`; `only`: files of it that lie nowhere but in an
+  /// archive, `twice`: bytes that lie in its folder and in an archive, free once
   /// the person deletes the originals.
   Future<Map<String, Object?>> keptHow(String id) async {
     final x6 = id.toUpperCase(), own = _ownPathOf(x6);
-    var twice = 0;
-    if (own != null && inZx(x6)) {
-      final zx = File(own).absolute.path;
+    var twice = 0, only = 0, onlyBytes = 0;
+    if (inZx(x6)) {
+      final zx = own == null ? '' : File(own).absolute.path;
       for (var after = '', n = 0; n < 40; n++) {
         final page = _vault.page(x6, after: after);
         if (page.isEmpty) break;
         after = page.last.sha;
         for (final f in page) {
-          final d = _byRefIn(f.sha, (z, _) => z == zx);
-          if (d != null && await File(d.disk).exists()) twice += f.size;
+          final d = own == null ? null : _byRefIn(f.sha, (z, _) => z == zx);
+          if (d != null && await File(d.disk).exists()) {
+            twice += f.size;
+          } else if (await CollectionBookPool.instance.use(_localPath(x6), (b) => b.pathOfSha(XprsCollectionShelf._hexBytes(f.sha))) != null) {
+            only++;
+            onlyBytes += f.size;
+          }
         }
       }
     }
@@ -245,6 +274,7 @@ extension XprsTorrentKeep on XprsCollectionShelf {
           }
       ],
       if (twice > 0) 'twice': twice,
+      if (only > 0) ...{'only': only, 'only_bytes': onlyBytes},
     };
   }
 
@@ -389,6 +419,22 @@ extension XprsTorrentKeep on XprsCollectionShelf {
 
   /// Torrent [x6] is not wanted here any more: its archives stay as files, unless
   /// their person says that the files go too ([TorrentVault.forget]).
+  /// Before torrent [id] is removed here: what its ZX archives hold is written to its
+  /// folder ([delete] false), or goes with them. In an archive a file is called by its
+  /// hash, so archives of a torrent that is gone are of no use to anybody. Throws when
+  /// a file could not be written: then nothing is removed.
+  Future<void> leaveArchives(String id, {required bool delete}) async {
+    final x6 = id.toUpperCase();
+    if (!inZx(x6)) return;
+    if (_packs.containsKey(x6)) throw StateError('another operation is in progress for this torrent');
+    if (delete) {
+      await _vault.forget(x6, files: true);
+      return;
+    }
+    final why = await _unpack(x6, leaving: true);
+    if (why.isNotEmpty) throw StateError(why);
+  }
+
   Future<void> _letGoOfFiles(String x6) async {
     _packs[x6]?.cancelled = true;
     if (_inZx.remove(x6)) _saveInZx();
