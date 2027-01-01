@@ -179,7 +179,8 @@ class CollectionDoor {
         return no;
       }
       final old = link.isOpen;
-      if (old || await link.open(timeout: const Duration(seconds: 20))) {
+      final up = old || await link.open(timeout: const Duration(seconds: 20));
+      if (up) {
         // A link from before may lead to a phone that sleeps since: a list is not
         // waited for as long there.
         final r = await link.request(path, [wire, offset, length, XprsPublisher.instance.ownIdentityWire() ?? '', ...give],
@@ -205,7 +206,10 @@ class CollectionDoor {
         continue;
       }
       // No link at all: another device of theirs is asked.
-      if (rns.dropStationRequests(holder, failed: !old) && others < 3) {
+      // And the way that brought nothing is forgotten and asked for again: it was kept
+      // while the phone stood on the same desk (2027-01-02).
+      if (!up) rns.stationPathFailed(holder);
+      if (rns.dropStationRequests(holder, failed: !up) && others < 3) {
         others++;
         continue;
       }
