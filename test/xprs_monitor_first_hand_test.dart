@@ -53,6 +53,40 @@ void main() {
     expect(firstHand('X1FAR2', t0 + 1000), isEmpty);
   });
 
+  test('a replay says when its author spoke, not that they speak now', () {
+    // The census (XprsActivity) calls somebody heard now when they said
+    // something in the last minutes. A catch-up after a start replays days
+    // of a room at once: stamped on arrival, every author in it was heard
+    // now, and a phone with 67 active in the day showed 136 (2027-01-01).
+    hear('t:message f:X1OLD1 ts:${ts(t0 - 3 * 86400000)} m:old', 'lan', t0,
+        peer: '192.168.1.10');
+    expect(mon.saidMs('X1OLD1'), t0 - 3 * 86400000);
+    // Said just now, first-hand: now.
+    hear('t:message f:X1NEW1 ts:${ts(t0 - 2000)} m:new', 'lan', t0,
+        peer: '192.168.1.40');
+    expect(mon.saidMs('X1NEW1'), t0 - 2000);
+    // An older replay after a newer packet takes nothing back.
+    hear('t:message f:X1NEW1 ts:${ts(t0 - 86400000)} m:older', 'lan', t0 + 1000,
+        peer: '192.168.1.10');
+    expect(mon.saidMs('X1NEW1'), t0 - 2000);
+    // A clock ahead of ours is now, not later; no clock at all is arrival.
+    hear('t:message f:X1FUT1 ts:${ts(t0 + 3600000)} m:x', 'lan', t0,
+        peer: '192.168.1.41');
+    expect(mon.saidMs('X1FUT1'), t0);
+    hear('t:message f:X3NOCLK m:x', 'ble', t0);
+    expect(mon.saidMs('X3NOCLK'), t0);
+    // Over Reticulum the same: an archive's answer is old words.
+    mon.noteRemote('X1OLD2',
+        nowMs: t0,
+        saying: XprsPacket.parse(
+            't:message f:X1OLD2 d:X1SELF ts:${ts(t0 - 7200000)} m:old')!);
+    expect(mon.saidMs('X1OLD2'), t0 - 7200000);
+    // And its identity announcement is still nothing said.
+    hear('t:identity f:X1IDEN ts:${ts(t0)} k:npub1x', 'lan', t0,
+        peer: '192.168.1.42');
+    expect(mon.saidMs('X1IDEN'), 0);
+  });
+
   test('a phone airing its person, its device and a bot stays theirs', () {
     const phone = '192.168.1.30';
     for (final c in ['X1MINE', 'X3MINE', 'X2MINE']) {

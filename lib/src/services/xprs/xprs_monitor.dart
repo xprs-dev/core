@@ -482,7 +482,7 @@ class XprsMonitor {
 
     final st = _stations.putIfAbsent(from, () => XprsStation(from, bearer, now));
     _recent.remove(from); // heard again: back in earshot
-    if (p.type != 'identity') _noteSaid(from, now);
+    if (p.type != 'identity') _noteSaid(from, now, xprsParseTs(p['ts']));
     st.bearer = bearer;
     st.bearers[bearer] = now;
     st.viaApi = viaApi;
@@ -889,7 +889,9 @@ class XprsMonitor {
       _bump();
       return;
     }
-    if (saying != null && saying.type != 'identity') _noteSaid(c, now);
+    if (saying != null && saying.type != 'identity') {
+      _noteSaid(c, now, xprsParseTs(saying['ts']));
+    }
     _noteBack(c, _stations[c]?.lastDirectMs ?? 0, now);
     _remote.remove(c); // re-insert: the map keeps insertion order, oldest first
     _remote[c] = now;
@@ -905,13 +907,21 @@ class XprsMonitor {
   /// packet of its own that is not a `t:identity`. An install announces its
   /// identity every thirty minutes by itself, so that packet alone is a
   /// program running somewhere and not somebody present (xprs_activity.dart).
+  ///
+  /// Kept as the time the packet was COMPOSED (its `ts:`), never later than
+  /// now, and the newest wins. A packet an archive replays or a station
+  /// hands on arrives now and was said then: stamped on arrival, a catch-up
+  /// after a start made everybody in it "heard now", and a phone that had
+  /// 67 active in the day showed 136 for ten minutes (2027-01-01). A packet
+  /// with no `ts:` (a station with no clock, 10.7) is stamped on arrival.
   final Map<String, int> _said = {};
 
-  void _noteSaid(String callsign, int now) {
+  void _noteSaid(String callsign, int now, int? composed) {
     final c = callsign.trim().toUpperCase().split('-').first;
     if (c.isEmpty) return;
-    _said.remove(c); // re-insert: oldest first
-    _said[c] = now;
+    final at = composed == null || composed > now ? now : composed;
+    final was = _said.remove(c); // re-insert: oldest first
+    _said[c] = was != null && was > at ? was : at;
     while (_said.length > 512) {
       _said.remove(_said.keys.first);
     }
@@ -1030,6 +1040,7 @@ class XprsMonitor {
     _byBase = null;
     _recent.clear();
     _remote.clear();
+    _said.clear();
     lanOwners.clear();
     lanRelays.clear();
     _bump();
