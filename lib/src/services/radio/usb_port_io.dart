@@ -12,6 +12,8 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+import 'radio_types.dart';
+
 final class _Control extends Struct {
   @Uint8()
   external int type;
@@ -197,16 +199,16 @@ class UsbPort {
       ..revents = 0;
     if (_poll(_pfd, 1, ms) == 0) return false;
     if (_ioctl(fd, _reapNow, _done.cast()) < 0) {
-      if (_pfd.ref.revents & 0x18 != 0) throw const UsbFailed('the radio was unplugged');
+      if (_pfd.ref.revents & 0x18 != 0) throw const UsbFailed(kRadioUnplugged);
       return false;
     }
     final u = _done.value, status = u.ref.status;
-    if (status == -19 || status == -108 || status == -71) throw const UsbFailed('the radio was unplugged');
+    if (status == -19 || status == -108 || status == -71) throw const UsbFailed(kRadioUnplugged);
     if (u.ref.actual > 0) take(u.ref.buffer.asTypedList(u.ref.actual));
     u.ref
       ..status = 0
       ..actual = 0;
-    if (_ioctl(fd, _submit, u.cast()) < 0) throw const UsbFailed('the radio was unplugged');
+    if (_ioctl(fd, _submit, u.cast()) < 0) throw const UsbFailed(kRadioUnplugged);
     return true;
   }
 

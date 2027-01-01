@@ -727,6 +727,8 @@ class RadioService {
       case RadioEventKind.error:
         if (!identical(r.capture, from)) return;
         r.error = e.why;
+        // What is gone is taken off the list at once, whatever the system says later.
+        if (e.why == kRadioUnplugged) unawaited(scan());
         // A radio on a roof has nobody to press Start: another program lets go of
         // it, a cable settles. One that is pulled out comes back by itself (scan).
         r.again?.cancel();

@@ -80,7 +80,7 @@ Stream<void> radioChanges(String base) {
   void look(String folder, bool Function(String path) radio) {
     if (!Directory(folder).existsSync()) return;
     Directory(folder)
-        .watch(events: FileSystemEvent.create | FileSystemEvent.delete)
+        .watch(events: FileSystemEvent.create | FileSystemEvent.delete | FileSystemEvent.move)
         .where((e) => radio(e.path))
         .listen((_) => out.add(null), onError: (_) {});
   }
@@ -395,7 +395,8 @@ Future<void> _work((SendPort, String, List<RadioTuning>, int) a) async {
     }
     await _device(path, on, gain, out, () => stop, (l) => at = l);
   } catch (e) {
-    out.send(['error', '$e']);
+    final gone = !path.startsWith('/dev/') && !path.startsWith('usb:') && !Directory(path).existsSync();
+    out.send(['error', gone ? kRadioUnplugged : '$e']);
   } finally {
     ctl.close();
   }
@@ -538,7 +539,7 @@ Future<void> _device(String path, List<RadioTuning> on, int gain, SendPort out,
             'error',
             switch (why) {
               _ebusy => 'in use by another program',
-              _enodev => 'the radio was unplugged',
+              _enodev => kRadioUnplugged,
               _ => 'reading failed ($why)',
             }
           ]);
