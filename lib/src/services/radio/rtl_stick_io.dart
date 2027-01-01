@@ -82,7 +82,7 @@ class RtlStick extends UsbRadio {
     _i2c(true);
     for (final (at, big) in const [(0x34, false), (0x74, true)]) {
       try {
-        if (_tunerRead(at, 1).first != 0x96) continue; // 0x69, its bits turned round
+        if (_tunerRead(at, 1).first != 0x69) continue; // as it comes, its bits not turned round
         _at = at;
         _big = big;
         break;
@@ -139,7 +139,8 @@ class RtlStick extends UsbRadio {
     _i2c(true);
     _set(0x05, 0x10, 0x10);
     _set(0x07, 0x00, 0x10);
-    _set(0x0c, 0x08, 0x9f);
+    // 26 dB behind them: with 16 the noise of the air drowns in that of the chip.
+    _set(0x0c, 0x0b, 0x9f);
     _set(0x05, full + half, 0x0f);
     _set(0x07, full, 0x0f);
     _i2c(false);

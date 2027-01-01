@@ -43,7 +43,7 @@ class _Port implements UsbPort {
     if (index == 0x600) {
       if (value != tuner) throw const UsbFailed('nobody');
       expect(_asked, 0, reason: 'it always begins at its first register');
-      out[0] = 0x96;
+      out[0] = 0x69; // as a real R820T answers
       out[2] = 0x02; // the frequency holds
       out[4] = (fine & 1) << 3 | (fine & 2) << 1;
     }
