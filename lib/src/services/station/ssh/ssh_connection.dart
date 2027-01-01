@@ -84,6 +84,14 @@ class SshDoor {
   /// over: told once for each login, whether or not a session was opened.
   final void Function(String user, String by, Object? opened)? ended;
 
+  /// Is what was typed at the password question a private key? On a connection
+  /// that is [SshConnection.held] nothing else is given to [password].
+  final bool Function(String typed)? isKey;
+
+  /// What somebody reads on such a connection, before the question: how long
+  /// it lasts, and what they can do. [newcomer]: they have no key yet.
+  final String Function(Duration held, bool newcomer)? heldWords;
+
   /// Said before login, once (SSH_MSG_USERAUTH_BANNER). Empty: nothing.
   final String banner;
 
@@ -93,6 +101,8 @@ class SshDoor {
     required this.session,
     this.password,
     this.ended,
+    this.isKey,
+    this.heldWords,
     this.banner = '',
   });
 }
@@ -233,6 +243,9 @@ class SshConnection implements DoorConnection {
   /// Login tries on one connection, as OpenSSH bounds them.
   static const int maxAuthTries = 10;
 
+  /// The same while [held]: what a client asks first, and three answers.
+  static const int maxHeldTries = 4;
+
   /// Keys offered to a door that takes none (an agent offers all it has
   /// before the client asks for the password): not tries, up to this many.
   static const int maxKeyOffers = 20;
@@ -264,9 +277,15 @@ class SshConnection implements DoorConnection {
   /// Told what this client did wrong ([DoorSeats] holds its place back).
   final void Function(DoorOffence what)? blame;
 
+  /// The place of this client is held back for so long ([DoorPenalties]):
+  /// somebody with their private key logs in as always, and nobody else.
+  final Duration held;
+  bool get _keyOnly => held > Duration.zero;
+
   SshConnection({
     this.peer = '',
     this.blame,
+    this.held = Duration.zero,
     required this.hostKey,
     required this.hostPublic,
     required this.door,
@@ -296,11 +315,13 @@ class SshConnection implements DoorConnection {
   bool _closed = false;
   Future<void> _work = Future.value();
   int _tries = 0, _keyOffers = 0, _before = 0, _channelsEver = 0;
+  int _commands = 0;
+  bool _heldSaid = false, _shown = false;
   bool _seated = false, _answering = false, _mayExchange = false;
   final List<int> _rekeys = [];
 
   @override
-  DoorStage get stage => _firstKex
+  DoorStage get stage => !_shown
       ? DoorStage.handshake
       : !_authed
           ? DoorStage.login
@@ -484,7 +505,9 @@ class SshConnection implements DoorConnection {
 
   Future<void> _onKexinit(Uint8List p) async {
     // One exchange for each time it is asked for.
-    if (_mayExchange) return _disconnect(2, 'key exchange asked twice');
+    if (_mayExchange || (_firstKex && _shown)) {
+      return _disconnect(2, 'key exchange asked twice');
+    }
     _clientKexinit = Uint8List.fromList(p);
     final r = SshReader(p, 17);
     final kex = r.names();
@@ -570,6 +593,11 @@ class SshConnection implements DoorConnection {
       ..string(qs)
       ..string(sigBlob);
     _sendPacket(reply.bytes(), urgent: true);
+    // Our part of the handshake is done. The client answers when the person
+    // has said that this is the station they meant ("Are you sure you want to
+    // continue connecting?"): that is the time of the login, not a program
+    // that says nothing (2027-01-01: people were cut off reading it).
+    _shown = true;
 
     Uint8List derive(String letter, int n) =>
         SshPackets.derive(letter, n, kMp, hash, _sessionId!);
@@ -699,7 +727,7 @@ class SshConnection implements DoorConnection {
   // ---- login ----
 
   void _failure({bool wrong = false}) {
-    if (++_tries > maxAuthTries) {
+    if (++_tries > (_keyOnly ? maxHeldTries : maxAuthTries)) {
       blame?.call(DoorOffence.tries);
       return _disconnect(14, 'too many tries');
     }
@@ -745,7 +773,17 @@ class SshConnection implements DoorConnection {
       _say(door.banner);
     }
     // The first thing a client tries is `none`, so it asks a guest nothing.
-    if (door.guest?.call(user) ?? false) return _success(user, 'guest');
+    final guest = door.guest?.call(user) ?? false;
+    if (_keyOnly && !_heldSaid) {
+      _heldSaid = true;
+      final w = door.heldWords?.call(held, guest) ?? '';
+      if (w.isNotEmpty) _say(w);
+    }
+    if (guest) {
+      return _keyOnly
+          ? _disconnect(11, 'try again later')
+          : _success(user, 'guest');
+    }
     if (method == 'publickey' && door.keyAllowed == null) {
       // Nothing was tried: the client goes on to the password.
       if (++_keyOffers <= maxKeyOffers) _tries--;
@@ -784,10 +822,14 @@ class SshConnection implements DoorConnection {
     if (method == 'password' && door.password != null) {
       // TRUE asks to change the password, which is done from the app.
       if (r.boolean()) return _failure();
+      final typed = r.text();
+      // Not even looked at, so guessing from there costs nobody anything: not
+      // the station, and not the person whose callsign is tried.
+      if (_keyOnly && !(door.isKey?.call(typed) ?? false)) return _failure();
       final SshPasswordVerdict v;
       _answering = true;
       try {
-        v = await door.password!(user, r.text(), peer, (t) {
+        v = await door.password!(user, typed, peer, (t) {
           if (!_closed) _say(t);
         });
       } finally {
@@ -861,13 +903,13 @@ class SshConnection implements DoorConnection {
     if (++_channelsEver > maxChannelsEver) {
       return _disconnect(2, 'too many sessions');
     }
-    // Somebody let in with nothing to prove has one session, once: a client
-    // leaves when it ends, a program that tries the next thing is sent away.
-    if (_loggedInBy == 'guest' && !_seated && _channelsEver > 1) {
-      blame?.call(DoorOffence.program);
-      return _disconnect(11, 'one session only');
-    }
-    if (type != 'session' || _channels.length >= 8) {
+    // Somebody let in with nothing to prove has one session at a time. Some
+    // clients ask for a second one beside the terminal (for files): that one
+    // is refused, and the person at the welcome stays.
+    final second = _loggedInBy == 'guest' &&
+        !_seated &&
+        _channels.values.any((c) => !(c.session?.closed ?? false));
+    if (type != 'session' || second || _channels.length >= 8) {
       _sendPacket((SshWriter()
             ..byte(SshMsg.channelOpenFailure)
             ..uint32(sender)
@@ -922,6 +964,15 @@ class SshConnection implements DoorConnection {
       case 'exec':
         if (ch.session == null) {
           final cmd = type == 'exec' ? r.text() : null;
+          // One command from somebody without an account is a slip, or a
+          // client that looks where it is. The next one is a program.
+          if (_loggedInBy == 'guest' &&
+              !_seated &&
+              (cmd != null || ch.term.isEmpty) &&
+              ++_commands > 1) {
+            blame?.call(DoorOffence.program);
+            return _disconnect(11, 'open a terminal');
+          }
           final s = SshSession._(this, ch, _user, _loggedInBy, cmd, ch.term,
               ch.cols, ch.rows);
           ch.session = s;

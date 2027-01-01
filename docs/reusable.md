@@ -2517,7 +2517,10 @@ the one rule for a packet's chat room, read through the codec.
 - **`DoorPenalties`** (same file, pure, the clock is given): how long a place
   that misbehaved is not let in. `note(place, DoorOffence, now)` adds seconds,
   `refusedFor(place, now)` says how long it is still refused; doubles for who
-  comes back, 10 minutes at most, forgotten after an hour, bounded. Use it for
+  comes back, 10 minutes at most, forgotten after an hour, bounded. `DoorSeats`
+  leaves such a place a narrow way for a private key (`held` of the connection
+  it makes): whoever holds somebody back leaves a way for who can prove
+  themselves cheaply. Use it for
   any other door that strangers reach (a web form, an API), do not write a
   second one. A connection reports through the `blame` it is made with.
 - **`SshLine`** (`station/ssh/ssh_client_io.dart`): what carries an

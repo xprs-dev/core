@@ -6,11 +6,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/station/ssh/ssh_client.dart';
 import 'package:xprs_core/src/services/station/ssh/ssh_client_io.dart';
 import 'package:xprs_core/src/services/station/ssh/ssh_connection.dart';
 import 'package:xprs_core/src/services/station/ssh/ssh_server_io.dart';
+import 'package:xprs_core/src/services/terminal/door_connection.dart';
 
 /// Our client against our server, on loopback.
 void main() {
@@ -106,6 +108,42 @@ void main() {
 
     return (text: text, until: until);
   }
+
+  test('somebody who takes their time to accept the key of the station is not '
+      'cut off', () async {
+    final key = await Ed25519().newKeyPair();
+    final pub = Uint8List.fromList((await key.extractPublicKey()).bytes);
+    final seats = DoorSeats(
+        (send, hangUp, peer, blame, held) => SshConnection(
+            hostKey: key,
+            hostPublic: pub,
+            door: SshDoor(
+                password: (_, p, __, ___) async => SshPasswordVerdict(p == 'x'),
+                session: (s) => s.writeText('in')),
+            send: send,
+            hangUp: hangUp,
+            peer: peer,
+            blame: blame),
+        handshake: const Duration(milliseconds: 200));
+    late final SshClient c;
+    final seat = seats.take('9.9.9.9', '9.9.9.9',
+        send: (b) => c.feed(b), hangUp: () => c.lost())!;
+    c = SshClient(
+        user: 'x1abcd',
+        send: seat.feed,
+        hangUp: seat.lost,
+        ask: SshClientAsk(
+            hostKey: (_, __) => Future.delayed(
+                const Duration(milliseconds: 900), () => true),
+            password: (_, __) async => 'x',
+            say: (_) {}));
+    seat.start();
+    c.start();
+    await c.shellOpen.timeout(const Duration(seconds: 20));
+    expect(seat.stage, DoorStage.inside);
+    expect(seats.counts, isEmpty);
+    c.leave();
+  });
 
   test('a password logs in, the shell echoes, the exit status comes back',
       () async {

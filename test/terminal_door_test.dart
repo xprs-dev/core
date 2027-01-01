@@ -14,6 +14,8 @@ import 'package:xprs_core/src/services/bridges/terminal/xprs_terminal.dart';
 import 'package:xprs_core/src/services/people/xprs_new_identity.dart';
 import 'package:xprs_core/src/services/station/ssh/ssh_client.dart';
 import 'package:xprs_core/src/services/station/ssh/ssh_client_io.dart';
+import 'package:xprs_core/src/services/station/ssh/ssh_server_io.dart';
+import 'package:xprs_core/src/services/terminal/door_connection.dart';
 import 'package:xprs_core/src/services/terminal/terminal_door.dart';
 import 'package:xprs_core/src/services/terminal/terminal_doors_io.dart';
 import 'package:xprs_core/src/services/terminal/terminal_keys.dart';
@@ -332,6 +334,129 @@ void main() {
     expect(await keep.exitCode.timeout(const Duration(seconds: 10)), 255);
     expect(entered, isEmpty);
   }, skip: !hasSsh);
+
+  test('a newcomer whose client asks for a second session beside the terminal '
+      'stays, and gets a key', () async {
+    await t.configure(ssh: await freePort());
+    final sock = '${dir.path}/m';
+    final screen = StringBuffer();
+    final welcome = Completer<void>(), key = Completer<void>();
+    final p = await Process.start('timeout',
+        ['40', 'ssh', '-tt', '-M', '-S', sock, ...args('root')],
+        environment: env('x'));
+    addTearDown(p.kill);
+    p.stdout.transform(latin1.decoder).listen((x) {
+      screen.write(x);
+      if (!welcome.isCompleted && '$screen'.contains('to continue')) {
+        welcome.complete();
+      }
+      if (!key.isCompleted && '$screen'.contains('nsec1')) key.complete();
+    });
+    await welcome.future.timeout(const Duration(seconds: 20));
+    // As a client that lists files beside the terminal does.
+    final beside = await Process.run(
+        'timeout',
+        ['20', 'ssh', '-S', sock, '-o', 'ControlMaster=no', ...args('root'), 'ls'],
+        environment: env('x'));
+    expect('${beside.stderr}', contains('refused'));
+    p.stdin.write('\r');
+    await key.future.timeout(const Duration(seconds: 20));
+  }, skip: !hasSsh);
+
+  group('a place that is held back', () {
+    late SshServer server;
+    late DoorSeats seats;
+    late int asked;
+
+    setUp(() async {
+      asked = 0;
+      final door = TerminalDoor(
+          keys: keys,
+          passwords: TerminalPasswords()..logN = 6,
+          host: () => 'X3N5K5',
+          allow: (_) => true,
+          command: (c) => 'ssh $c@xprs.chat',
+          newcomers: () => XprsNewIdentity(
+              check: (_, __) async => XprsCallsignVerdict.free,
+              enter: (w) async => entered.add(w)),
+          findPassword: (_, {bool wait = false}) async {
+            asked++;
+            return 0;
+          });
+      server = await SshServer.withKeyFile(door.ssh(), '${dir.path}/hk');
+      seats = server.seats;
+      // A minute and a half: read as "2 min" however long the test takes.
+      for (var i = 0; i < 6; i++) {
+        seats.penalties.note('9.9.9.9', DoorOffence.fault,
+            DateTime.now().millisecondsSinceEpoch);
+      }
+    });
+
+    /// Somebody there, who types [typed] one after the other.
+    Future<({String said, String loggedInBy, String why, int questions})> come(
+        String user, List<String> typed) async {
+      final said = StringBuffer();
+      var questions = 0;
+      late final SshClient c;
+      final seat = seats.take('9.9.9.9', '9.9.9.9',
+          send: (b) => c.feed(b),
+          // What was written last still goes out, as through the listener.
+          hangUp: () => Timer(const Duration(milliseconds: 200), c.lost))!;
+      c = SshClient(
+          user: user,
+          send: seat.feed,
+          hangUp: seat.lost,
+          ask: SshClientAsk(
+              hostKey: (_, __) async => true,
+              password: (_, __) async =>
+                  questions < typed.length ? typed[questions++] : null,
+              say: said.write));
+      seat.start();
+      c.start();
+      var why = '';
+      try {
+        await c.shellOpen.timeout(const Duration(seconds: 20));
+      } on TimeoutException {
+        rethrow;
+      } catch (_) {
+        // No shell: the reason is told when the connection is over.
+        why = (await c.done.timeout(const Duration(seconds: 20))).why;
+      }
+      final by = c.loggedInBy;
+      c.leave();
+      return (said: '$said', loggedInBy: by, why: why, questions: questions);
+    }
+
+    test('lets in who has the key', () async {
+      final r = await come(me.callsign.toLowerCase(), [me.nsec]);
+      expect(r.loggedInBy, 'password');
+      expect(r.said, contains('only your private key'));
+    });
+
+    test('lets in who types a password first and then the key', () async {
+      final r = await come(
+          me.callsign.toLowerCase(), ['Some-pass-77!', me.nsec]);
+      expect(r.loggedInBy, 'password');
+      expect(r.questions, 2);
+    });
+
+    test('looks at no password, whatever is typed', () async {
+      final r = await come(me.callsign.toLowerCase(),
+          [for (var i = 0; i < 9; i++) 'Some-pass-7$i!']);
+      expect(r.loggedInBy, isEmpty);
+      expect(r.questions, lessThanOrEqualTo(4));
+      expect(asked, 0);
+    });
+
+    test('makes no identity, and says when and how to go on', () async {
+      final r = await come('root', const []);
+      expect(r.loggedInBy, isEmpty);
+      expect(r.said, contains('New accounts can be made here again in 2 min'));
+      expect(r.said, contains('ssh CALLSIGN@xprs.chat'));
+      expect(r.why, contains('try again later'));
+      expect(entered, isEmpty);
+    });
+  });
 
   test('keys an agent offers first do not use up the tries for the key that '
       'counts', () async {

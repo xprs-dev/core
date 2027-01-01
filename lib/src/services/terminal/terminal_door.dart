@@ -115,8 +115,15 @@ class TerminalDoor {
 
   SshDoor ssh() => SshDoor(
         guest: (user) => newcomers() != null && !keys.isCallsign(user),
+        isKey: _isKey,
+        heldWords: (held, newcomer) {
+          final wait = TerminalPasswords.waitWords(held);
+          return newcomer
+              ? 'Too many failed connections came from your network. New accounts can be made here again in $wait.\r\nWith a key you can log in now: ${command('CALLSIGN')}'
+              : 'Too many failed connections came from your network. For $wait only your private key (nsec1...) is accepted here. Passwords work again after that.';
+        },
         password: (user, password, peer, say) async {
-          final isKey = password.trim().toLowerCase().startsWith('nsec1');
+          final isKey = _isKey(password);
           var key = password;
           var wait = Duration.zero;
           if (!isKey) {
@@ -180,6 +187,9 @@ class TerminalDoor {
           }
         },
       );
+
+  static bool _isKey(String typed) =>
+      typed.trim().toLowerCase().startsWith('nsec1');
 
   Future<void> _newcomer(SshSession s) async {
     void say(String t) => s.writeText(t.replaceAll('\n', '\r\n'));

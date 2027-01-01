@@ -12,7 +12,8 @@ import 'package:xprs_core/src/services/terminal/door_connection.dart';
 class _Client implements DoorConnection {
   final void Function() hangUp;
   final void Function(DoorOffence) blame;
-  _Client(this.hangUp, this.blame, this.stage);
+  final Duration held;
+  _Client(this.hangUp, this.blame, this.stage, this.held);
 
   @override
   DoorStage stage;
@@ -22,6 +23,7 @@ class _Client implements DoorConnection {
   int lastTypedMs = DateTime.now().millisecondsSinceEpoch;
   String? away;
   bool gone = false;
+  final Completer<void> ended = Completer();
 
   @override
   void start() {}
@@ -31,6 +33,7 @@ class _Client implements DoorConnection {
   void lost() {
     if (gone) return;
     gone = true;
+    ended.complete();
     hangUp();
   }
 
@@ -52,15 +55,17 @@ void main() {
           {Duration handshake = DoorSeats.handshakeDeadline,
           Duration login = DoorSeats.loginDeadline,
           Duration newcomer = DoorSeats.newcomerDeadline,
+          Duration heldLogin = DoorSeats.keyLogin,
           Duration idle = const Duration(minutes: 30)}) =>
-      DoorSeats((send, hangUp, peer, blame) {
-        final c = _Client(hangUp, blame, born);
+      DoorSeats((send, hangUp, peer, blame, held) {
+        final c = _Client(hangUp, blame, born, held);
         made.add(c);
         return c;
       },
           handshake: handshake,
           login: login,
           newcomer: newcomer,
+          heldLogin: heldLogin,
           idle: idle,
           nowMs: () => clock ?? DateTime.now().millisecondsSinceEpoch);
 
@@ -150,16 +155,86 @@ void main() {
   });
 
   group('who gets a seat', () {
-    test('a place that misbehaved is not let in, the others are', () {
+    test('a place that misbehaved is held back, the others are not', () {
       clock = 1000000;
       final s = seats();
       final a = come(s, '1.1.1.1')!;
       a.blame(DoorOffence.tries);
+      // One connection, for a private key only, and no second beside it.
+      final key = come(s, '1.1.1.1', stage: DoorStage.handshake)!;
+      expect(key.held, const Duration(seconds: 15));
       expect(come(s, '1.1.1.1'), isNull);
       expect(s.counts['held back'], 1);
-      expect(come(s, '2.2.2.2'), isNotNull);
+      expect(come(s, '2.2.2.2')!.held, Duration.zero);
       clock = clock! + 15001;
+      expect(come(s, '1.1.1.1')!.held, Duration.zero);
+    });
+
+    test('the narrow way: one at a time, one in two seconds, and who logged '
+        'in leaves it free for the next person', () {
+      clock = 1000000;
+      final s = seats();
+      come(s, '1.1.1.1')!
+        ..blame(DoorOffence.tries)
+        ..lost();
+      final a = come(s, '1.1.1.1', stage: DoorStage.handshake)!;
+      clock = clock! + 2000;
+      expect(come(s, '1.1.1.1'), isNull, reason: 'the first still tries');
+      a.stage = DoorStage.inside;
+      final b = come(s, '1.1.1.1', stage: DoorStage.login)!;
+      expect(b.held, isNot(Duration.zero));
+      b.lost();
+      expect(come(s, '1.1.1.1'), isNull, reason: 'two seconds have not passed');
+      clock = clock! + 2000;
       expect(come(s, '1.1.1.1'), isNotNull);
+      expect(a.gone, isFalse);
+    });
+
+    test('trying on the narrow way does not hold the place back for longer',
+        () {
+      clock = 1000000;
+      final s = seats();
+      come(s, '1.1.1.1')!
+        ..blame(DoorOffence.tries)
+        ..lost();
+      for (var i = 0; i < 7; i++) {
+        come(s, '1.1.1.1', stage: DoorStage.login)!
+          ..blame(DoorOffence.fault)
+          ..lost();
+        clock = clock! + 2000;
+      }
+      expect(s.penalties.refusedFor('1.1.1.1', clock!),
+          const Duration(seconds: 1));
+    });
+
+    test('many places held back take nothing from the others', () {
+      clock = 1000000;
+      final s = seats();
+      for (var i = 0; i < 100; i++) {
+        s.penalties.note('p$i', DoorOffence.fault, clock!);
+      }
+      var tried = 0;
+      for (var i = 0; i < 100; i++) {
+        final c = come(s, 'p$i', stage: DoorStage.handshake);
+        if (c == null) continue;
+        tried++;
+        c.lost();
+      }
+      expect(tried, DoorSeats.keyBurst);
+      for (var i = 0; i < DoorSeats.burst; i++) {
+        expect(come(s, 'q$i'), isNotNull);
+      }
+    });
+
+    test('nobody of another place leaves for one that is held back', () {
+      clock = 1000000;
+      final s = seats();
+      for (var i = 0; i < DoorSeats.maxWaiting; i++) {
+        come(s, '20.0.0.$i', stage: DoorStage.handshake);
+      }
+      s.penalties.note('1.1.1.1', DoorOffence.fault, clock!);
+      expect(come(s, '1.1.1.1', stage: DoorStage.handshake), isNull);
+      expect(made.any((c) => c.gone), isFalse);
     });
 
     test('a place many people share is held back for nothing', () {
@@ -188,10 +263,9 @@ void main() {
       expect(s.counts['too many from one place'], 3);
       // Three times over: fifteen seconds owed, so the minute is not enough.
       clock = clock! + 14000;
-      expect(come(s, '1.1.1.1'), isNull);
-      expect(s.counts['held back'], 1);
+      expect(come(s, '1.1.1.1')!.held, isNot(Duration.zero));
       clock = clock! + 60000;
-      expect(come(s, '1.1.1.1'), isNotNull);
+      expect(come(s, '1.1.1.1')!.held, Duration.zero);
     });
 
     test('from everywhere: forty at once, then ten a second', () {
@@ -322,7 +396,7 @@ void main() {
       expect(a.away, 'No login was started.');
       expect(b.away, 'No login was started.');
       expect(s.taken, 0);
-      expect(come(s, '1.1.1.1'), isNull); // 20 s owed
+      expect(come(s, '1.1.1.1')!.held, isNot(Duration.zero)); // 20 s owed
       expect(s.counts['took too long'], 2);
     });
 
@@ -344,6 +418,19 @@ void main() {
       expect(slow.away, 'Login took too long.');
       expect(checked.gone, isFalse);
       checked.lost();
+    });
+
+    test('the narrow way is quick, and running out there is no offence',
+        () async {
+      final s = seats(heldLogin: const Duration(milliseconds: 80));
+      final now = DateTime.now().millisecondsSinceEpoch;
+      s.penalties.note('1.1.1.1', DoorOffence.fault, now);
+      final c = come(s, '1.1.1.1', stage: DoorStage.login)!;
+      await c.ended.future.timeout(DoorSeats.keyHandshake * 1.5);
+      expect(c.away, 'Login took too long.');
+      // 15 s from then, as before it tried.
+      expect(s.penalties.refusedFor('1.1.1.1', now),
+          const Duration(seconds: 15));
     });
 
     test('somebody new has time to read the welcome, and once the key is '
@@ -415,13 +502,16 @@ void main() {
       c.feed(Uint8List.fromList('SSH-2.0-test\r\n'.codeUnits));
     });
 
-    test('it is at the handshake until the keys are exchanged', () async {
+    test('it is at the handshake until the station has shown its key: the '
+        'person may take their time to accept it', () async {
       expect(c.stage, DoorStage.handshake);
       plain(kexinit());
+      await settle();
+      expect(c.stage, DoorStage.handshake);
       plain(share());
       await settle();
       expect(hung, isFalse);
-      expect(c.stage, DoorStage.handshake);
+      expect(c.stage, DoorStage.login);
       plain(Uint8List.fromList([SshMsg.newkeys]));
       await settle();
       expect(c.stage, DoorStage.login);
@@ -430,6 +520,16 @@ void main() {
 
     test('a key exchange asked twice ends it', () async {
       plain(kexinit());
+      plain(kexinit());
+      await settle();
+      expect(hung, isTrue);
+      expect(blamed, [DoorOffence.fault]);
+    });
+
+    test('nor again before the first one is finished', () async {
+      plain(kexinit());
+      plain(share());
+      await settle();
       plain(kexinit());
       await settle();
       expect(hung, isTrue);

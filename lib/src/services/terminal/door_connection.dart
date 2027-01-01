@@ -15,7 +15,8 @@ enum DoorStage {
   /// Nothing proved, not even that it speaks the protocol.
   handshake,
 
-  /// The keys are exchanged; who it is was not said yet.
+  /// The station showed its key; the person looks at it, and then says who
+  /// they are.
   login,
 
   /// Let in with nothing to prove, and reading the welcome: no identity yet.
@@ -65,14 +66,20 @@ abstract interface class DoorConnection {
 
 /// [peer] is one household or machine for counting: an IPv4 address, the /64
 /// of an IPv6 one, or `reticulum` for everybody who comes that way. [blame]
-/// tells the door what the connection did wrong.
-typedef DoorMake = DoorConnection Function(void Function(Uint8List bytes) send,
-    void Function() hangUp, String peer, void Function(DoorOffence what) blame);
+/// tells the door what the connection did wrong. [held] is how long its place
+/// is still held back: then only a private key may log in on it. Zero: not.
+typedef DoorMake = DoorConnection Function(
+    void Function(Uint8List bytes) send,
+    void Function() hangUp,
+    String peer,
+    void Function(DoorOffence what) blame,
+    Duration held);
 
-/// How long a place that misbehaved is not let in. Each offence adds its
-/// seconds; from [refuseFrom] on, new connections of that place are refused
-/// until the time has run out. A place that is refused again within
-/// [remember] pays double each time, up to [most]. Pure: the clock is given.
+/// How long a place that misbehaved is held back. Each offence adds its
+/// seconds; from [refuseFrom] on, that place is refused until the time has run
+/// out, but for the narrow way a private key has ([DoorSeats.keyGap]). A place
+/// that is refused again within [remember] pays double each time, up to [most].
+/// Pure: the clock is given.
 class DoorPenalties {
   static const Duration refuseFrom = Duration(seconds: 15);
   static const Duration most = Duration(minutes: 10);
@@ -130,10 +137,33 @@ class _Debt {
 class _Seat {
   final String place, peer;
   final bool shared;
+
+  /// Let in by the narrow way, while its place is held back.
+  final bool held;
   final int bornMs;
   late final DoorConnection c;
   Timer? deadline;
-  _Seat(this.place, this.peer, this.shared, this.bornMs);
+  _Seat(this.place, this.peer, this.shared, this.held, this.bornMs);
+
+  /// Came the narrow way and has not shown a key yet.
+  bool get trying => held && c.stage != DoorStage.inside;
+}
+
+/// So many at once, then so many a second.
+class _Bucket {
+  final int burst, perSecond;
+  double _left;
+  int _atMs = 0;
+  _Bucket(this.burst, this.perSecond) : _left = burst.toDouble();
+
+  bool take(int now) {
+    final n = _left + (now - _atMs) * perSecond / 1000.0;
+    _atMs = now;
+    _left = n > burst ? burst.toDouble() : n;
+    if (_left < 1) return false;
+    _left -= 1;
+    return true;
+  }
 }
 
 /// The rules every way in shares: how many at once, a deadline for each step
@@ -171,19 +201,32 @@ class DoorSeats {
   static const int burst = 40;
   static const int perSecond = 10;
 
+  /// The narrow way into a place that is held back: nobody is shut out of
+  /// their own account because somebody beside them misbehaves, and only a
+  /// private key proves that before anything slow is done. One connection of
+  /// that place at a time, one in this time, and it has to be quick.
+  static const Duration keyGap = Duration(seconds: 2);
+  static const Duration keyHandshake = Duration(seconds: 10);
+  static const Duration keyLogin = Duration(seconds: 90);
+
+  /// The same from all places that are held back together, apart from [burst]
+  /// and [perSecond]: they take nothing from the others.
+  static const int keyBurst = 10, keyPerSecond = 2;
+
   static const String busy = 'The station is busy. Please try again in a moment.';
 
   /// Nobody typed for this long: closed, and with it the key it opened.
   final Duration idle;
-  final Duration handshake, login, newcomer;
+  final Duration handshake, login, newcomer, heldLogin;
   final DoorMake make;
   final int Function() nowMs;
   final DoorPenalties penalties = DoorPenalties();
   final List<_Seat> _open = [];
   final Map<String, int> _perPlace = {};
   final Map<String, List<int>> _came = {};
-  double _tokens = burst.toDouble();
-  int _tokensAtMs = 0;
+  final Map<String, int> _keyTried = {};
+  final _Bucket _all = _Bucket(burst, perSecond);
+  final _Bucket _keys = _Bucket(keyBurst, keyPerSecond);
 
   /// What was refused or sent away, by reason, since the door opened.
   final Map<String, int> counts = {};
@@ -195,6 +238,7 @@ class DoorSeats {
       this.handshake = handshakeDeadline,
       this.login = loginDeadline,
       this.newcomer = newcomerDeadline,
+      this.heldLogin = keyLogin,
       int Function()? nowMs})
       : nowMs = nowMs ?? _clock;
 
@@ -217,16 +261,17 @@ class DoorSeats {
       int most = maxPerPlace,
       bool shared = false}) {
     final now = nowMs();
-    if (!shared) {
-      if (penalties.refusedFor(peer, now) > Duration.zero) {
-        return _refused('held back', now);
-      }
-      if (!_mayCome(peer, now)) {
+    final left = shared ? Duration.zero : penalties.refusedFor(peer, now);
+    final held = left > Duration.zero;
+    if (held) {
+      if (!_mayTryKey(peer, now)) return _refused('held back', now);
+    } else {
+      if (!shared && !_mayCome(peer, now)) {
         _blame(peer, DoorOffence.flood, now);
         return _refused('too many from one place', now);
       }
+      if (!_all.take(now)) return _refused('too many at once', now);
     }
-    if (!_token(now)) return _refused('too many at once', now);
     if ((_perPlace[place] ?? 0) >= most) {
       return _refused('place full', now);
     }
@@ -239,14 +284,15 @@ class DoorSeats {
         !_makeRoom(here)) {
       return _refused('place full', now);
     }
+    // Nobody of another place leaves for one that is held back.
     if ((_open.length >= maxConnections || waiting >= maxWaiting) &&
-        !_makeRoom(_open)) {
+        (held || !_makeRoom(_open))) {
       return _refused('door full', now);
     }
     if (_open.length >= maxConnections) return _refused('door full', now);
 
     _perPlace[place] = (_perPlace[place] ?? 0) + 1;
-    final seat = _Seat(place, peer, shared, now);
+    final seat = _Seat(place, peer, shared, held, now);
     var gone = false;
     void end() {
       if (gone) return;
@@ -265,8 +311,10 @@ class DoorSeats {
     final c = seat.c = make((b) {
       if (!gone) send(b);
     }, end, peer, (what) {
-      if (!shared) _blame(peer, what, nowMs());
-    });
+      // The narrow way adds nothing: the time of the place runs out as it
+      // would have, whoever goes on trying there.
+      if (!shared && !seat.trying) _blame(peer, what, nowMs());
+    }, left);
     _open.add(seat);
 
     // One-shot, and only while something is due: each step of coming in, then
@@ -290,8 +338,8 @@ class DoorSeats {
       }
       if (c.stage == DoorStage.inside) return idleDue();
       final (Duration limit, DoorOffence? what, String why) = switch (c.stage) {
-        DoorStage.handshake => (handshake, DoorOffence.silent, 'No login was started.'),
-        DoorStage.login => (login, DoorOffence.slow, 'Login took too long.'),
+        DoorStage.handshake => (held ? keyHandshake : handshake, DoorOffence.silent, 'No login was started.'),
+        DoorStage.login => (held ? heldLogin : login, DoorOffence.slow, 'Login took too long.'),
         _ => (newcomer, null, 'Connection closed after ${newcomer.inMinutes} minutes at the welcome. Connect again when you are ready.'),
       };
       final left = limit.inMilliseconds - (nowMs() - seat.bornMs);
@@ -299,12 +347,12 @@ class DoorSeats {
         seat.deadline = Timer(Duration(milliseconds: left), due);
         return;
       }
-      if (what != null && !shared) _blame(peer, what, nowMs());
+      if (what != null && !shared && !held) _blame(peer, what, nowMs());
       _count('took too long', nowMs());
       c.sendAway(why);
     }
 
-    seat.deadline = Timer(handshake, due);
+    seat.deadline = Timer(held ? keyHandshake : handshake, due);
     _say(now);
     return c;
   }
@@ -341,12 +389,16 @@ class DoorSeats {
     return true;
   }
 
-  bool _token(int now) {
-    final gained = (now - _tokensAtMs) * perSecond / 1000.0;
-    _tokensAtMs = now;
-    _tokens = _tokens + gained > burst ? burst.toDouble() : _tokens + gained;
-    if (_tokens < 1) return false;
-    _tokens -= 1;
+  /// May one more connection of a place that is held back try a private key?
+  bool _mayTryKey(String peer, int now) {
+    if (_open.any((s) => s.peer == peer && s.trying)) return false;
+    final last = _keyTried[peer];
+    if (last != null && now - last < keyGap.inMilliseconds) return false;
+    if (!_keys.take(now)) return false;
+    _keyTried[peer] = now;
+    if (_keyTried.length > 1024) {
+      _keyTried.removeWhere((_, t) => now - t >= keyGap.inMilliseconds);
+    }
     return true;
   }
 
@@ -361,7 +413,7 @@ class DoorSeats {
     }
     if (++_bansSaid > 30) return;
     final s = held.inSeconds;
-    LogService.instance.add('terminal: $peer is not let in for '
+    LogService.instance.add('terminal: $peer is held back for '
         '${s >= 120 ? '${(s + 59) ~/ 60} min' : '$s s'}: ${what.why}'
         '${_bansSaid == 30 ? ' (more places are not said for ten minutes)' : ''}');
   }
