@@ -251,7 +251,16 @@ class StallWatch {
       deepNote = '; recording where callbacks come from for '
           '${deepFor.inMinutes} min to name the next one';
     }
-    if (++_lines > maxPerMinute) return;
+    if (++_lines > maxPerMinute) {
+      // Said once: who reads the log for stops must not take silence for none.
+      if (_lines == maxPerMinute + 1) {
+        try {
+          report('perf: $label held more than $maxPerMinute times in this minute, '
+              'the rest is not listed');
+        } catch (_) {}
+      }
+      return;
+    }
     var name = said != null
         ? said
         : site == null

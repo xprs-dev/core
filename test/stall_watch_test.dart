@@ -48,7 +48,7 @@ void main() {
     expect(w.timed, greaterThan(w.slow), reason: 'quick callbacks are timed, not reported');
   });
 
-  test('at most maxPerMinute lines', () async {
+  test('at most maxPerMinute lines, and one that says more is missing', () async {
     final lines = <String>[];
     final w = StallWatch(report: lines.add, thresholdMs: 1, maxPerMinute: 2);
     await runZoned(() async {
@@ -56,7 +56,8 @@ void main() {
         await Future<void>(() => _busy(3));
       }
     }, zoneSpecification: w.spec);
-    expect(lines.length, 2);
+    expect(lines, hasLength(3));
+    expect(lines.last, contains('held more than 2 times in this minute'));
     expect(w.slow, greaterThanOrEqualTo(3), reason: "five slow tasks, an outer run never counted twice");
   });
 
