@@ -42,13 +42,13 @@ class XprsTorrents {
   Future<int> run(TorrentWords w) async {
     final folder = w.folder.isEmpty ? '' : desk.pathOf(w.folder);
     if (w.verb == 'share' && !await Directory(folder).exists()) {
-      _to.err('xprs: ${w.folder} is not a folder on this computer.');
+      _to.err('xprs: folder not found: ${w.folder}');
       return 1;
     }
     try {
       _to.busy('Connecting');
       if (!await station.online()) {
-        _to.err('xprs: no Reticulum hub answers. Is this computer online?');
+        _to.err('xprs: no connection to a Reticulum hub. Check the network connection.');
         return 2;
       }
       return await switch (w.verb) {
@@ -73,7 +73,7 @@ class XprsTorrents {
   /// [news]: how long the holders have to say what is new in one whose list is
   /// here already.
   Future<bool> _find(TorrentWords w, {Duration? news}) {
-    _to.busy('Looking for ${w.x6}');
+    _to.busy('Searching for ${w.x6}');
     return desk.look(w.x6, key: w.key, until: now.whenEnough, news: news);
   }
 
@@ -90,8 +90,8 @@ class XprsTorrents {
     return '${r['path'] ?? ''}';
   }
 
-  void _notFresh() => _to.say('Nobody who has it answered just now, so this is '
-      'what was known before.');
+  void _notFresh() => _to.say('No source responded. Showing '
+      'cached data.');
 
   Completer<void> _woken = Completer<void>();
   void _poke() {
@@ -112,14 +112,14 @@ class XprsTorrents {
     final file = File(desk.pathOf(q));
     if (await file.exists()) {
       final sha = (await sha256.bind(file.openRead()).first).toString();
-      final n = await _search(sha, 'Looking for the file ${file.uri.pathSegments.last}');
+      final n = await _search(sha, 'Searching for the file ${file.uri.pathSegments.last}');
       if (n == 0 || await file.length() > (32 << 20)) return n;
       final b = BytesBuilder(copy: false);
       await for (final part in file.openRead()) {
         b.add(part);
       }
       final like = await offThread(pictureHash, b.takeBytes());
-      return like == null ? n : _search('like:$like', 'Looking for pictures like it');
+      return like == null ? n : _search('like:$like', 'Searching for similar images');
     }
     return _search(q, 'Searching for "$q"');
   }
@@ -151,8 +151,8 @@ class XprsTorrents {
     }
     if (last.isEmpty) {
       _to.say(r.answered == 0
-          ? 'No archive answered.'
-          : 'Nothing found. ${r.answered} of ${r.asked} archives answered.');
+          ? 'No response from the archives.'
+          : 'No results. ${r.answered} of ${r.asked} archives responded.');
       return 1;
     }
     return 0;
@@ -199,19 +199,19 @@ class XprsTorrents {
     final n = there
         ? await _twin.ask({'op': 'fetch', 'id': w.x6, 'path': at, 'to': folder}, desk: desk)
         : await desk.fetch(w.x6, at, to: folder);
-    if (there) _to.say('The XPRS window has this torrent and loads it.');
+    if (there) _to.say('The download is handled by the running XPRS app.');
     final files = there ? _twin.filesOf(w.x6, at) : desk.filesOf(w.x6, at);
     final all = files.fold(0, (n, f) => n + f.size);
     final here = (n['here'] as num?)?.toInt() ?? 0;
     final lies = {for (final f in files) f.under};
-    _to.say('${there ? _twin.nameOf(w.x6) : _shelf.nameOf(w.x6)}: ${n['files'] == 0 ? 'all here already' : '${n['files']} file${n['files'] == 1 ? '' : 's'}'}'
-        '${here > 0 && n['files'] != 0 ? ', $here here already' : ''}'
+    _to.say('${there ? _twin.nameOf(w.x6) : _shelf.nameOf(w.x6)}: ${n['files'] == 0 ? 'already downloaded' : '${n['files']} file${n['files'] == 1 ? '' : 's'}'}'
+        '${here > 0 && n['files'] != 0 ? ', $here already downloaded' : ''}'
         '${lies.isEmpty ? '' : ', in ${lies.join(' and ')}'}');
     if (!fresh) _notFresh();
     for (final at in lies) {
       if (await Directory(at).exists()) continue;
-      throw StateError('the folder $at is not there. Is its disk away? '
-          'Nothing was put anywhere else');
+      throw StateError('folder not found: $at. Check that the disk is connected. '
+          'No files were written');
     }
     final told = <String>{for (final f in files) if (f.over) f.shaHex};
     // One that the window has taken over meanwhile moves there.
@@ -249,8 +249,8 @@ class XprsTorrents {
           !files.every(rests)) {
         await Future.any([_woken.future, now.whenEnough, now.whenLeft, if (there) _twin.whenGone]);
         if (there && !_twin.linked) {
-          throw StateError('the XPRS window that loads this was closed. The same command '
-              'loads it here');
+          throw StateError('the XPRS app was closed during the download. Run the command again '
+              'to continue');
         }
       }
     } finally {
@@ -264,7 +264,7 @@ class XprsTorrents {
         if ((there ? _twin.load(f.shaHex) : d.byHash(f.shaHex)) == null) f
     ];
     for (final f in gone) {
-      _to.say('${f.path} is not in the torrent any more.');
+      _to.say('${f.path} was removed from the torrent.');
       files.remove(f);
     }
     look();
@@ -278,13 +278,13 @@ class XprsTorrents {
         if (_twin.route({'op': 'download_pause', 'sha': f.shaHex}, desk) == null) d.pause(f.shaHex);
       }
       if (w.keep && !there) station.share(w.x6, false);
-      _to.say('Stopped. The same command goes on from here.');
+      _to.say('Download stopped. Run the command again to resume.');
       return 130;
     }
     if (bad.isNotEmpty) return 1;
     _sources(files);
     if (w.keep && !there && !now.isEnough) {
-      _to.say('All here. Shared on until Ctrl+C, also when this terminal is closed.');
+      _to.say('Download complete. Sharing continues until Ctrl+C is pressed.');
       await Future.any([now.whenEnough, now.whenLeft]);
       if (now.isEnough) station.share(w.x6, false);
     }
@@ -333,10 +333,9 @@ class XprsTorrents {
     }
     _to.say('Sharing $name as $id');
     final key = _shelf.publicKeyOf(id);
-    _to.say('Others get it with:');
+    _to.say('Download command:');
     _to.say('  xprs get ${key == null ? id : torrentAddressOf(key)}');
-    _to.say('or in the Torrents of XPRS. Ctrl+C ends it; it goes on when only this');
-    _to.say('terminal is closed.');
+    _to.say('The address can also be opened in the XPRS app. Press Ctrl+C to stop.');
     if (!now.isEnough) await Future.any([now.whenEnough, now.whenLeft]);
     if (now.isEnough) station.share(id, false);
     return 0;

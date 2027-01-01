@@ -755,7 +755,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
   /// disk that is away: nothing goes to the disk under it.
   Future<void> _folderFor(String file, String root) async {
     if (rootChosen && !rootSuggested() && !await Directory(root).exists()) {
-      throw StateError('the folder $root is not there');
+      throw StateError('folder not found: $root');
     }
     await File(file).parent.create(recursive: true);
   }
@@ -1499,7 +1499,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
               await _wake(d, run, o.holder, '', as: o.self, now: true)) continue;
           if (run.stopped || r != null) return false;
         }
-        if (r != null && b == null) throw StateError('it is not shared with you any more');
+        if (r != null && b == null) throw StateError('access to this torrent was revoked');
         if (b == null || b.isEmpty) {
           // Asked again on a fresh link; three in a row and it is looked for later.
           if (++silent >= 3) return false;
@@ -1622,7 +1622,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
         if (n * 32 == list.length) {
           // Every piece is what was signed and the file is not: the list is
           // not this file's, and no download can put that right.
-          throw StateError('the torrent does not describe this file');
+          throw StateError('the file is not listed in the torrent');
         }
       } else {
         await File(part).delete();
@@ -1757,10 +1757,10 @@ class TorrentDownloads implements AsyncRangedFileSource {
 
 /// What a person reads while [who] has the file and does not give it yet.
 String torrentWaitWords(TorrentWait why, String who) => switch (why) {
-      TorrentWait.waking => 'waking the device',
-      TorrentWait.asking => 'waiting for the owner to allow it',
-      TorrentWait.refused => 'refused by the owner',
-      TorrentWait.away => 'not reachable${_lastHeard(who)}',
+      TorrentWait.waking => 'waking device',
+      TorrentWait.asking => 'waiting for owner approval',
+      TorrentWait.refused => 'denied by the owner',
+      TorrentWait.away => 'offline${_lastHeard(who)}',
     };
 
 String _lastHeard(String who) {

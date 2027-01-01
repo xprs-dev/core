@@ -414,7 +414,7 @@ class XprsCommand {
     final away = _away = Completer<void>();
     shown.pause();
     try {
-      _out.write('Torrents on this computer. cd .. takes you back to $host.\r\n');
+      _out.write('Torrents on this computer. Use cd .. to return to $host.\r\n');
       return await _torrentCommand().shell(
               back: true,
               keys: (to) => _toSession = to,

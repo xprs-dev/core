@@ -982,7 +982,7 @@ class XprsCollectionShelf {
       unawaited(() async {
         try {
           if (!await FileSystemEntity.isDirectory(folder) && !await File(folder).exists()) {
-            throw StateError('$folder is not on this device');
+            throw StateError('folder not found: $folder');
           }
           final minted = await mintKey(name);
           if (minted == null) throw StateError('no key store for collections');
@@ -1027,9 +1027,9 @@ class XprsCollectionShelf {
         try {
           final path = File(_ownPath(id)).absolute.path;
           if (keyOf(id).isEmpty) throw StateError('the key of $id is not on this device');
-          if (_jobs.containsKey(path)) throw StateError('still working on it: wait or cancel');
+          if (_jobs.containsKey(path)) throw StateError('another operation is in progress for this torrent');
           final isDir = await FileSystemEntity.isDirectory(from);
-          if (!isDir && !await File(from).exists()) throw StateError('$from is not on this device');
+          if (!isDir && !await File(from).exists()) throw StateError('file not found: $from');
           // Where these files are: the folder (or the one file) at [at].
           final base = at.replaceAll(RegExp(r'/+$'), '');
           final key = isDir
@@ -1790,7 +1790,7 @@ class XprsCollectionShelf {
                     for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16),
                   ]) ??
                   '';
-              if (at.isEmpty) throw StateError('no file of the collection has that reference');
+              if (at.isEmpty) throw StateError('no file of the collection has this reference');
             }
             final d = await b.describe(at);
             if (d == null) throw StateError('$at is not in the collection');
@@ -1872,7 +1872,7 @@ class XprsCollectionShelf {
   /// silent?}`. [found]: what there is so far.
   Future<Map<String, Object?>> lookFor(String query, [void Function(List<TorrentFound> all)? found]) async {
     final q = query.trim();
-    if (q.length < 2) throw StateError('two letters at least');
+    if (q.length < 2) throw StateError('enter at least two characters');
     var last = const <TorrentFound>[];
     final r = await TorrentFinder.instance.find(q, (all) {
       last = all;
@@ -1908,7 +1908,7 @@ class XprsCollectionShelf {
             return f == null ? null : await b.thumbOf(f.shaHex);
           });
           final h = jpg == null ? null : await offThread(pictureHash, jpg, debugLabel: 'picture-hash');
-          if (h == null) throw StateError('This file has no picture to compare');
+          if (h == null) throw StateError('The file has no image to compare');
           _answer(req, {'q': 'like:$h'});
         } catch (e) {
           _fail(req, e);
@@ -1964,7 +1964,7 @@ class XprsCollectionShelf {
               final to = '${d.path}/${torrentSafeName(filePath.split('/').last)}';
               if (await File(to).exists()) return to;
               if (!await b.saveAt(filePath, generation, to)) {
-                throw StateError('that version of $filePath is not kept here');
+                throw StateError('this version of $filePath is not available');
               }
               return to;
             });
@@ -1992,7 +1992,7 @@ class XprsCollectionShelf {
                   elsewhere = e;
                   return '';
                 }
-                throw StateError('$filePath is no longer where it was on this device');
+                throw StateError('file not found: $filePath was moved or deleted');
               }
               return disk;
             }
@@ -2594,8 +2594,8 @@ class XprsCollectionShelf {
           final path = pathOf(x6);
           final me = (ProfileService.instance.activeProfile?.wireCallsign ?? '').trim();
           final key = xprsProfileScalar();
-          if (path == null || !_own.contains(path)) throw StateError('Only the owner of a torrent can ask for this');
-          if (isPrivate(path)) throw StateError('A private torrent stays on this device');
+          if (path == null || !_own.contains(path)) throw StateError('Permission denied: only the owner can do this');
+          if (isPrivate(path)) throw StateError('Private torrents cannot be stored on other devices');
           if (me.isEmpty || key == null || !to.startsWith('X3')) throw StateError('Enter the callsign of a device (X3)');
           final (npub, bytes) = await CollectionBookPool.instance
               .use(path, (b) async => (await b.admin(), await b.bytes() ?? 0));
@@ -2784,7 +2784,7 @@ class XprsCollectionShelf {
         private = f.private;
       }
     }
-    if (holder == null) throw StateError('$filePath: nobody to fetch it from');
+    if (holder == null) throw StateError('no source available for $filePath');
     await _pruneOpened();
     final d = await Directory('$dir/.opened/${e.shaHex.substring(0, 16)}')
         .create(recursive: true);
@@ -2801,7 +2801,7 @@ class XprsCollectionShelf {
         ? await offThread(_sha256Hex, bytes)
         : _sha256Hex(bytes);
     if (sum != e.shaHex) {
-      throw StateError('$filePath from $holder is not the file listed');
+      throw StateError('$filePath from $holder failed verification');
     }
     await File('$to.part').writeAsBytes(bytes, flush: true);
     await File('$to.part').rename(to);
@@ -2838,7 +2838,7 @@ class XprsCollectionShelf {
         if (b != null) CollectionStats.instance.receivedBytes(b.length);
         if (r != null && b == null) {
           // The door said no: not shared with this person (any more).
-          throw StateError('$holder no longer shares ${e.path} with you');
+          throw StateError('access to ${e.path} was revoked by $holder');
         }
         if (b == null || b.isEmpty) {
           // A range that got no answer is asked again on a fresh link; three
@@ -2857,7 +2857,7 @@ class XprsCollectionShelf {
     }
     if (sum.value?.toString() != e.shaHex) {
       await part.delete();
-      throw StateError('${e.path} from $holder is not the file listed');
+      throw StateError('${e.path} from $holder failed verification');
     }
     await part.rename(to);
   }
@@ -3034,15 +3034,15 @@ class XprsCollectionShelf {
   Future<String?> appoint(String x6, String who, {String role = 'mod'}) async {
     final c = x6.toUpperCase(), w = who.trim().toUpperCase().split('-').first;
     if (keyOf(c).isEmpty) {
-      return role == 'member' ? _nameContributor(c, w) : 'only the owner of a torrent names moderators';
+      return role == 'member' ? _nameContributor(c, w) : 'permission denied: only the owner can add moderators';
     }
     // A private one says it at its doors alone (torrent_private_io.dart).
     final secret = _ownPathOf(c);
     if (secret != null && _priv(secret) && _scopeOf(secret, w) != '') {
-      return '$w has to be let into all of this private torrent first';
+      return '$w requires full access to this private torrent first';
     }
     final k = await _keyOfPerson(w);
-    if (k == null) return 'nobody here or at the archives knows the key of $w yet';
+    if (k == null) return 'the public key of $w was not found';
     if (role == 'member') {
       await _actAsCollection(c, {'grant': w, 'k': XprsTorrentTeam._npub(k)});
       _listChanged();
@@ -3243,7 +3243,7 @@ class XprsCollectionShelf {
           // Only a name a torrent accepts (collection_names.dart), checked
           // before anything is fetched.
           final refused = torrentPathRefusal(at);
-          if (refused != null) throw StateError('its name is not accepted in a torrent: $refused');
+          if (refused != null) throw StateError('unsupported name: $refused');
           final ref = '${s['ref']}';
           final digest = MediaRef.parse(ref.startsWith('file:') ? ref : 'file:$ref')?.sha256;
           final sha = digest == null ? null : MediaRef.b64uToHex(digest);
@@ -3344,7 +3344,7 @@ class XprsCollectionShelf {
       if (!there) return free;
       free = '${at.substring(0, cut)} ($n)${at.substring(cut)}';
     }
-    throw StateError('$at is in the torrent already');
+    throw StateError('$at is already in the torrent');
   }
 
   /// Where the accepted files of own collection [c] lie, and where they arrive
@@ -3659,16 +3659,16 @@ class XprsCollectionShelf {
   Future<String?> invite(String id, String who, {String under = ''}) async {
     final p = _ownPathOf(id);
     final w = rosterCall(who) ?? '';
-    if (p == null) return 'not a collection made here';
-    if (!_priv(p)) return 'only a private collection is shared with people';
-    if (w.isEmpty) return '"${who.trim()}" is not a callsign, a group or an npub';
-    if (w == _call(self())) return 'that is you';
+    if (p == null) return 'permission denied: you do not own this torrent';
+    if (!_priv(p)) return 'access lists are only available for private torrents';
+    if (w.isEmpty) return '"${who.trim()}" is not a valid callsign, group or npub';
+    if (w == _call(self())) return 'you are the owner of this torrent';
     final group = w.startsWith('X5');
     if (group && !XprsGroups.instance.rosterOf(w).verified) {
-      return 'group $w is not known on this device: follow it first, so who is in it can be checked';
+      return 'group $w is unknown. Follow the group first';
     }
     final folder = _folder(under);
-    if (folder == null) return 'not a folder of it';
+    if (folder == null) return 'folder not found in the torrent';
     _let(p, w, folder);
     await _savePrivate();
     unawaited(_signMembers(p).catchError((Object _) {}));
@@ -3684,10 +3684,10 @@ class XprsCollectionShelf {
     final form = sendPrivate(w,
         'Shared with you: ${name.isEmpty ? '' : '"$name" '}$ref');
     if (form.isEmpty) {
-      return '$w is in, but the message could not be sealed to them: no key of theirs heard yet';
+      return 'access granted to $w. The address was not sent: no public key available';
     }
     // Held until their key is heard (XprsKeyWait): it goes by itself then.
-    if (form == 'h') return '$w is in. The message goes as soon as their key is heard here';
+    if (form == 'h') return 'access granted to $w. The address will be sent when the public key is available';
     return null;
   }
 
@@ -3734,7 +3734,7 @@ class XprsCollectionShelf {
   /// Answers an error, or null.
   Future<String?> setPrivate(String id, bool private) async {
     final p = _ownPathOf(id);
-    if (p == null) return 'not a collection made here';
+    if (p == null) return 'permission denied: you do not own this torrent';
     if (private == _priv(p)) return null;
     if (private) {
       _members[p] ??= {};
@@ -3908,14 +3908,14 @@ class XprsCollectionShelf {
 
   String _ownPath(String id) {
     final p = pathOf(id);
-    if (p == null || !_own.contains(p)) throw StateError('not a collection made here');
+    if (p == null || !_own.contains(p)) throw StateError('permission denied: you do not own this torrent');
     return p;
   }
 
   /// The list of [id] to read: with what others changed and its owner has not
   /// signed yet.
   String _localPath(String id) => TorrentChanges.instance
-      .shown(pathOf(id) ?? (throw StateError('not on this device: follow and keep it first')));
+      .shown(pathOf(id) ?? (throw StateError('the torrent is not available on this device')));
 
   Future<void> _saveShelf() async {
     await CollectionState.at(dir).open();

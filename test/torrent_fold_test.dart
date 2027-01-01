@@ -107,7 +107,7 @@ void main() {
     expect((await files()).keys, {'Talks/one.mp4', 'Talks/two.mp4', 'Talks/theirs.mp4', 'readme.txt'});
     expect(r.past.single.removed, 1);
     expect(r.past.single.skipped, 5);
-    expect(r.past.single.some, contains('Talks/one.mp4: was added by somebody else'));
+    expect(r.past.single.some, contains('Talks/one.mp4: permission denied: added by another user'));
     expect(r.renamed, [('Talks/mine.mp4', '')]);
     await counted();
     // Moved by a moderator it is still theirs.
@@ -125,7 +125,7 @@ void main() {
     ]))!;
     expect((await files())['about.txt'], sha(3));
     expect((await files()).containsKey('info.txt'), isFalse);
-    expect(r.past.last.some, ['readme.txt: is not in it any more', 'about.txt: there is another file of this name']);
+    expect(r.past.last.some, ['readme.txt: no longer in the torrent', 'about.txt: a file with this name exists']);
     await counted();
   });
 

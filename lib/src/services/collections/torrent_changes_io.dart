@@ -166,7 +166,7 @@ class TorrentChanges implements AsyncRangedFileSource {
           options: const ZxOptions());
       await a.close();
       final bytes = await _bytesIn(File(at));
-      if (bytes == null || bytes.length > TorrentChange.bytesMax) throw StateError('this is too much for one change: add it in parts');
+      if (bytes == null || bytes.length > TorrentChange.bytesMax) throw StateError('the change is too large. Add the files in smaller groups');
       final sha = sha256.convert(bytes).toString();
       await _keep(sha, bytes);
       return (ref: xprsFileRefOf(sha, 'zx'), size: bytes.length, sha: sha);

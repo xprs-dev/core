@@ -209,7 +209,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
     }
     if (role == TorrentRole.owner) {
       final zx = _ownPath(x6);
-      if (_jobs.containsKey(File(zx).absolute.path)) throw StateError('still working on it: wait or cancel');
+      if (_jobs.containsKey(File(zx).absolute.path)) throw StateError('another operation is in progress for this torrent');
       final now = DateTime.now();
       final by = TorrentChangeBy(c,
           id: 'own-${now.microsecondsSinceEpoch}', who: me, ts: now.millisecondsSinceEpoch, role: role);
@@ -218,8 +218,8 @@ extension XprsTorrentTeam on XprsCollectionShelf {
       await _teamChanged(x6);
       return _saidOf(by.id, f?.past.singleOrNull);
     }
-    if (me.isEmpty) throw StateError('there is nobody here to sign it');
-    if (!role.adds && !send) throw StateError('only its owner, a moderator or a contributor changes this torrent');
+    if (me.isEmpty) throw StateError('no active profile to sign the change');
+    if (!role.adds && !send) throw StateError('permission denied: only the owner, moderators and contributors can edit this torrent');
     final a = await _changes.write(c);
     final wire = await _signed({
       't': 'file', 'f': me, 'd': x6, 'ts': xprsNowTs(), 'file': a.ref.startsWith('file:') ? a.ref.substring(5) : a.ref,
@@ -240,7 +240,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
   /// [fields] signed by the person here.
   Future<XprsPacket> _signed(Map<String, String?> fields) async {
     final p = XprsPacket.of(fields);
-    if (!p.fits) throw StateError('this does not fit into one message');
+    if (!p.fits) throw StateError('the change exceeds the message size limit');
     return XprsPacket.parse(await signMine(p.encode()))!;
   }
 
@@ -275,9 +275,9 @@ extension XprsTorrentTeam on XprsCollectionShelf {
 
   Future<String?> _nameContributor(String x6, String who) async {
     if (!(await roleIn(x6)).decides) await freshen(x6, again: const Duration(seconds: 5));
-    if (!(await roleIn(x6)).decides) return 'only the owner and the moderators name contributors';
+    if (!(await roleIn(x6)).decides) return 'permission denied: only the owner and moderators can add contributors';
     final k = await _keyOfPerson(who);
-    if (k == null) return 'nobody here or at the archives knows the key of $who yet';
+    if (k == null) return 'the public key of $who was not found';
     await _actAsMe(x6, {'grant': who, 'k': _npub(k)});
     return null;
   }
@@ -305,7 +305,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
     var want = to.trim().replaceAll(RegExp(r'^/+|/+$'), '');
     final name = w.path.replaceAll(RegExp(r'/$'), '').split('/').last;
     if (want.isEmpty || to.trim().endsWith('/')) want = want.isEmpty ? name : '$want/$name';
-    if (torrentPathRefusal(want) case final no?) throw StateError('this name is not accepted in a torrent: $no');
+    if (torrentPathRefusal(want) case final no?) throw StateError('unsupported name: $no');
     return changeTorrent(id,
         TorrentChange([TorrentStep.move(w.path, w.path.endsWith('/') ? '$want/' : want, was: w.sha)], why: why.trim()));
   }
@@ -324,7 +324,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
   /// Takes back change [change] of torrent [id]: a change as well.
   Future<Map<String, Object?>> undo(String id, String change) async {
     final back = await CollectionBookPool.instance.use(_localPath(id), (b) => TorrentFold.undoOf(b, change));
-    if (back == null) throw StateError('this change cannot be taken back any more');
+    if (back == null) throw StateError('this change can no longer be reverted');
     return changeTorrent(id, back);
   }
 
@@ -362,12 +362,12 @@ extension XprsTorrentTeam on XprsCollectionShelf {
   /// they lie. They are read first, as work of this torrent ([jobs]).
   Future<Map<String, Object?>> addToOthers(String id, String from, {String at = '', String why = ''}) async {
     final x6 = id.toUpperCase();
-    if (keyOf(x6).isNotEmpty) throw StateError('this torrent is your own: add it');
-    if (self().isEmpty) throw StateError('there is nobody here to sign it');
-    if (await FileSystemEntity.type(from) == FileSystemEntityType.notFound) throw StateError('$from is not on this device');
+    if (keyOf(x6).isNotEmpty) throw StateError('you own this torrent. Use add instead');
+    if (self().isEmpty) throw StateError('no active profile to sign the change');
+    if (await FileSystemEntity.type(from) == FileSystemEntityType.notFound) throw StateError('file not found: $from');
     final base = at.trim().replaceAll(RegExp(r'^/+|/+$'), '');
     if (base.isNotEmpty) {
-      if (torrentPathRefusal('$base/a') case final no?) throw StateError('this folder is not accepted in a torrent: $no');
+      if (torrentPathRefusal('$base/a') case final no?) throw StateError('unsupported folder name: $no');
     }
     // A folder is added as that folder, not as its files alone.
     final name = from.replaceAll(RegExp(r'/+$'), '').split('/').last;
@@ -379,7 +379,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
       role = await roleIn(x6);
     }
     if (!role.adds && !TorrentLog.instance.takesFiles(x6)) {
-      throw StateError('this torrent takes no files from others. Its owner can allow it');
+      throw StateError('submissions are disabled for this torrent');
     }
     final zx = '$dir/$_draftsDir/$x6-${DateTime.now().microsecondsSinceEpoch}';
     _start(zx, {
@@ -456,7 +456,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
         }
       }
       await say();
-      if (said.isEmpty) throw StateError(d.left.isEmpty ? 'all of it is in the torrent already' : 'its names are not accepted in a torrent: ${d.left.first}');
+      if (said.isEmpty) throw StateError(d.left.isEmpty ? 'all files are already in the torrent' : 'unsupported file names: ${d.left.first}');
       if (_gave.add(x6)) CollectionState.at(dir).put('gave', _gave.toList());
       for (final c in said) {
         _sent.add({
@@ -547,7 +547,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
   Future<String?> setSending(String id, bool on) async {
     final c = id.toUpperCase();
     final own = _ownPathOf(c);
-    if (own == null || keyOf(c).isEmpty) return 'only its owner decides who may send files';
+    if (own == null || keyOf(c).isEmpty) return 'permission denied: only the owner can change this setting';
     await _actAsCollection(c, {'state': on ? 'open' : 'closed'});
     _listChanged();
     return null;
@@ -558,8 +558,8 @@ extension XprsTorrentTeam on XprsCollectionShelf {
   Future<String?> stopSender(String id, String who) async {
     final c = id.toUpperCase(), w = who.trim().toUpperCase().split('-').first;
     final role = await roleIn(c);
-    if (!role.decides) return 'only the owner and the moderators decide';
-    if (await _changes.roleOf(c, w) != TorrentRole.none) return '$w has a role here: take it away first';
+    if (!role.decides) return 'permission denied: only the owner and moderators can review requests';
+    if (await _changes.roleOf(c, w) != TorrentRole.none) return '$w is a team member. Remove the role first';
     final act = {'revoke': w};
     role == TorrentRole.owner ? await _actAsCollection(c, act) : await _actAsMe(c, act);
     for (final s in TorrentLog.instance.waitingChanges(c).where((s) => s.who == w).toList()) {
@@ -615,10 +615,10 @@ extension XprsTorrentTeam on XprsCollectionShelf {
   Future<Map<String, Object?>> acceptChange(String id, String sub, {List<int>? only, String at = ''}) async {
     final x6 = id.toUpperCase();
     final w = (await _changes.waiting(x6)).where((w) => w.said.id == sub).firstOrNull;
-    if (w == null) throw StateError('nothing like this waits');
-    final c = w.change ?? (throw StateError('what was sent is still on its way: try again in a moment'));
+    if (w == null) throw StateError('request not found');
+    final c = w.change ?? (throw StateError('the request is still being received. Try again later'));
     final role = await roleIn(x6);
-    if (!role.decides) throw StateError('only the owner and the moderators decide');
+    if (!role.decides) throw StateError('permission denied: only the owner and moderators can review requests');
     final base = at.trim().replaceAll(RegExp(r'^/+|/+$'), '');
     final part = only != null && only.length < c.steps.length || base.isNotEmpty;
     final mine = !part
@@ -629,10 +629,10 @@ extension XprsTorrentTeam on XprsCollectionShelf {
                 TorrentStep.add(base.isEmpty ? s.path : '$base/${s.path.split('/').last}',
                     sha: s.sha, size: s.size, list: s.list, title: s.title, description: s.description, tags: s.tags),
           ], why: c.why, from: w.said.who, thumbs: c.thumbs);
-    if (mine.steps.isEmpty) throw StateError('choose at least one file');
+    if (mine.steps.isEmpty) throw StateError('select at least one file');
     if (role == TorrentRole.owner) {
       final zx = _ownPath(x6);
-      if (_jobs.containsKey(File(zx).absolute.path)) throw StateError('still working on it: wait or cancel');
+      if (_jobs.containsKey(File(zx).absolute.path)) throw StateError('another operation is in progress for this torrent');
       final f = await CollectionBookPool.instance.use(
           zx,
           (b) => TorrentFold.fold(b, [
@@ -666,7 +666,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
     if (w == null) return false;
     final act = {'r': sub, 'hide': 'message', if (why.trim().isNotEmpty) 'm': _short(why.trim())};
     final role = await roleIn(x6);
-    if (!role.decides) throw StateError('only the owner and the moderators decide');
+    if (!role.decides) throw StateError('permission denied: only the owner and moderators can review requests');
     if (role == TorrentRole.owner) {
       await _actAsCollection(x6, act, to: w.who);
     } else {

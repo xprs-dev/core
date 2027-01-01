@@ -352,7 +352,7 @@ class TorrentVault implements AsyncRangedFileSource {
           var disk = f.disk;
           if (disk.isEmpty) {
             disk = '${tmp.path}/${f.sha}';
-            if (!await saveTo(f.sha, disk)) throw StateError('${f.path} is not here whole');
+            if (!await saveTo(f.sha, disk)) throw StateError('${f.path} is incomplete');
           }
           src.add(ZxSource(disk, storedAs: '${f.sha}.${_ext(f.path)}'));
         }

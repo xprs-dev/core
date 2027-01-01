@@ -31,7 +31,7 @@ void main() {
   test('without a screen it says so, and starts nothing', () {
     final p = TorrentPrograms(environment: env(['xdg-open'], screen: false), system: 'linux');
     expect(p.choose('/t/Route.txt').command, isEmpty);
-    expect(p.choose('/t/Route.txt').why, contains('no screen'));
+    expect(p.choose('/t/Route.txt').why, contains('No display'));
   });
 
   test('in Termux the phone shows it', () {
@@ -56,7 +56,7 @@ void main() {
     final p = TorrentPrograms(
         environment: {'PATH': '${at.path}:${Platform.environment['PATH']}', 'DISPLAY': ':0'}, system: 'linux');
     expect(await p.show('/good'), '');
-    expect(await p.show('/bad'), contains('could not show it'));
+    expect(await p.show('/bad'), contains('failed to open'));
     expect(await p.show('/long'), '');
   });
 
@@ -80,7 +80,7 @@ void main() {
       final s = TorrentStart('${at.path}/k', ['/opt/x y/xprs'],
           environment: {'HOME': at.path, 'USER': 'ana'}, run: run);
       expect(s.isOn, isFalse);
-      expect(await s.set(true), contains('start with this computer'));
+      expect(await s.set(true), contains('Autostart enabled'));
       expect(s.isOn, isTrue);
       final unit = File('${at.path}/.config/systemd/user/${TorrentStart.unit}').readAsStringSync();
       expect(unit, contains('ExecStart="/opt/x y/xprs" "torrents" "--keeper"\n'));

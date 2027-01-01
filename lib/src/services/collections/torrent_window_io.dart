@@ -46,7 +46,7 @@ class TorrentWindow {
   static const int answersMost = 16;
 
   static const String elsewhere =
-      'This works on your own computer. Type xprs torrents there';
+      'This command is only available in the xprs command on your own computer';
 
   /// A question of the wapp, as [halCollectionsRequest] answers it.
   ({int code, Object? value}) request(Map<String, dynamic> q) {
@@ -60,7 +60,7 @@ class TorrentWindow {
         } on StateError catch (e) {
           a = {'error': e.message};
         } catch (_) {
-          a = {'error': 'this station cannot answer now'};
+          a = {'error': 'the station is not available'};
         }
         _answers[req] = a;
         while (_answers.length > answersMost) {
@@ -95,14 +95,14 @@ class TorrentWindow {
         return later(() async => const {'folder': '-', 'suggested': '-'});
       case 'fetch':
         return later(() async => throw StateError(
-            'A station downloads nothing for you. This does it on your own computer:\nxprs get ${_address(id, path)}\n'));
+            'Downloads are not available on a station. Run on your own computer:\nxprs get ${_address(id, path)}\n'));
     }
     return later(() async => throw StateError(elsewhere));
   }
 
   static String _notHere(String address) =>
-      'The list of this torrent is not kept here. On your own computer xprs files '
-      'shows it and xprs get loads it, each with this address:\n$address\n';
+      'The file list of this torrent is not available on this station. On your own computer, use xprs files '
+      'or xprs get with this address:\n$address\n';
 
   String _unknown(String x6) {
     final a = _keyOf(x6) == null ? x6 : _address(x6, '');
@@ -111,7 +111,7 @@ class TorrentWindow {
 
   String _address(String x6, String path) {
     final key = _keyOf(x6);
-    if (key == null) throw StateError('this station does not know $x6');
+    if (key == null) throw StateError('torrent not found: $x6');
     return TorrentRef.ofKey(key, names: [
       for (final n in path.split('/'))
         if (n.isNotEmpty) torrentRefName(n),
@@ -123,7 +123,7 @@ class TorrentWindow {
     final t = text.trim();
     final r = parseTorrentRef(t) ??
         parseTorrentRef('@${t.replaceFirst(RegExp(r'^@'), '').toUpperCase()}');
-    if (r == null) throw StateError('$text is not the address of a torrent');
+    if (r == null) throw StateError('$text is not a valid torrent address');
     // Two torrents may have the same short name: the one asked for, or none.
     if (r.key.isNotEmpty && _keyOf(r.x6) != r.key) {
       throw StateError(_notHere(t));

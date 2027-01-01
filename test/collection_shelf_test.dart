@@ -167,7 +167,7 @@ void main() {
     shelf.browse('n0', id, '');
     final files = (await result('n0'))['files'] as List;
     final flagged = {for (final f in files) (f as Map)['name']: f['refused']};
-    expect(flagged['old ★.txt'], 'the sign "★"');
+    expect(flagged['old ★.txt'], 'unsupported character "★"');
     expect(flagged['ok.txt'], isNull);
     // Shared again once renamed: what that folder left out is forgotten.
     File('${src.path}/party 🎉.txt').renameSync('${src.path}/party.txt');
@@ -262,7 +262,7 @@ void main() {
     expect((await result('d5'))['error'], contains('no file'));
 
     shelf.describe('d2', 'nope.zx', 'x');
-    expect((await result('d2'))['error'], contains('not on this device'));
+    expect((await result('d2'))['error'], contains('not available on this device'));
   }, timeout: const Timeout(Duration(minutes: 4)));
 
   test('somebody submits a file; a moderator accepts one and refuses another', () async {
@@ -345,7 +345,7 @@ void main() {
     Uint8List hex(String h) => Uint8List.fromList(
         [for (var i = 0; i < h.length; i += 2) int.parse(h.substring(i, i + 2), radix: 16)]);
     shelf.keyFor = (c) => c == 'X1MODR' ? hex(mod.publicKeyHex) : null;
-    expect(await shelf.appoint(x6, 'X1NOKY'), contains('knows the key'));
+    expect(await shelf.appoint(x6, 'X1NOKY'), contains('public key'));
     expect(await shelf.appoint(x6, 'X1MODR'), isNull);
     expect(shelf.moderators(x6), [
       {'call': 'X1MODR', 'asked': true}
@@ -498,7 +498,7 @@ void main() {
 
     // Closed by its owner: said before anything is read.
     XprsIngest.dispatchHeard(xprsSign(XprsPacket.parse('t:moderate f:$x6 d:$x6 ts:2027-01-01_11:00:00 state:closed')!, d));
-    await expectLater(shelf.addToOthers(x6, f.path), throwsA(predicate((e) => '$e'.contains('takes no files'))));
+    await expectLater(shelf.addToOthers(x6, f.path), throwsA(predicate((e) => '$e'.contains('submissions are disabled'))));
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('an own torrent with others: moved and removed stays so when its folder is looked at again', () async {
@@ -1174,7 +1174,7 @@ void main() {
           len,
         ]);
 
-    expect(await shelf.invite(x6, 'X1FRND', under: 'Photos/../x'), 'not a folder of it');
+    expect(await shelf.invite(x6, 'X1FRND', under: 'Photos/../x'), 'folder not found in the torrent');
     expect(await shelf.invite(x6, 'X1FRND', under: 'Photos'), isNull);
     expect(sealed.single, 'Shared with you: "Trip" @$x6/PHOTOS');
     expect((shelf.members(x6)['members'] as List).single['under'], 'Photos/');
@@ -1290,7 +1290,7 @@ void main() {
       return (status: 404, lines: const <String>[], bytes: null, size: 0);
     };
     shelf.open('o2', id, 'scan.bin');
-    expect((await result('o2'))['error'], contains('no longer shares'));
+    expect((await result('o2'))['error'], contains('revoked'));
     expect(ranges.length, before + 1);
 
     // Not followed any more: the kept copy is no longer served (nothing
@@ -1374,9 +1374,9 @@ void main() {
     await settled();
 
     // What the field could not hold, and words, are nobody.
-    expect(await shelf.invite(x6, 'NPUB1HETMYG566TKSPTJ'), contains('not a callsign'));
-    expect(await shelf.invite(x6, 'hello there'), contains('not a callsign'));
-    expect(await shelf.invite(x6, 'X1OWNR'), 'that is you');
+    expect(await shelf.invite(x6, 'NPUB1HETMYG566TKSPTJ'), contains('not a valid callsign'));
+    expect(await shelf.invite(x6, 'hello there'), contains('not a valid callsign'));
+    expect(await shelf.invite(x6, 'X1OWNR'), 'you are the owner of this torrent');
     expect(sealed, isEmpty);
 
     // A whole npub: the callsign its key derives, sent the line sealed.
@@ -1385,7 +1385,7 @@ void main() {
     expect([for (final m in shelf.members(x6)['members'] as List) (m as Map)['call']], [friendCall]);
 
     // A group this device has no record of cannot be checked: refused.
-    expect(await shelf.invite(x6, 'X5CLUB'), contains('not known'));
+    expect(await shelf.invite(x6, 'X5CLUB'), contains('is unknown'));
     final club = TestGroup.found(adm);
     final clubCall = club.call;
     final ts = xprsNowTs();

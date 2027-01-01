@@ -79,7 +79,7 @@ void main() {
 
   test('what it cannot say is said', () async {
     expect((await ask({'op': 'find', 'q': 'x'}))['error'], 'two letters at least');
-    expect((await ask({'op': 'look', 'ref': 'hello'}))['error'], contains('not the address'));
+    expect((await ask({'op': 'look', 'ref': 'hello'}))['error'], contains('not a valid torrent address'));
     expect((await ask({'op': 'level', 'id': 'X6ZZZZ', 'path': ''}))['error'], contains('\nX6ZZZZ\n'));
   });
 
@@ -94,6 +94,6 @@ void main() {
       ..collectionHistory = (_, _, _) async => null;
     w = TorrentWindow(ready.add, keyOf: (_) => null);
     expect((await ask({'op': 'level', 'id': x6, 'path': 'Boats'}))['files'], hasLength(1));
-    expect((await ask({'op': 'level', 'id': 'X6PRIV', 'path': ''}))['error'], contains('not kept here'));
+    expect((await ask({'op': 'level', 'id': 'X6PRIV', 'path': ''}))['error'], contains('not available on this station'));
   });
 }

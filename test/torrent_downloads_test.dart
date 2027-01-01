@@ -568,7 +568,7 @@ void main() {
     disk.deleteSync();
     final d = film(t);
     await until(() => d.state == TorrentState.failed, 'told');
-    expect(d.error, 'the folder ${disk.path} is not there');
+    expect(d.error, 'folder not found: ${disk.path}');
     expect(disk.existsSync(), isFalse);
     // Nor by what else touches the folder.
     d.state = TorrentState.done;
@@ -740,7 +740,7 @@ void main() {
     letIn = false;
     d = ask();
     await until(() => d.state == TorrentState.failed, 'told no');
-    expect(d.error, contains('not shared with you'));
+    expect(d.error, contains('revoked'));
     await t.stop();
   });
 
@@ -966,7 +966,7 @@ void main() {
       final e = t.add(x6: 'X6FILM', name: 'Films', path: 'list.bin', shaHex: ph, size: list.length);
       await until(() => d.waits?.why == TorrentWait.asking && e.waits?.why == TorrentWait.asking, 'both wait');
       expect(knocks, hasLength(1));
-      expect(torrentWaitWords(d.waits!.why, d.waits!.who), 'waiting for the owner to allow it');
+      expect(torrentWaitWords(d.waits!.why, d.waits!.who), 'waiting for owner approval');
       expect(d.view()['wait'], 'asking');
       seeds[0].up = true;
       heard!(KnockAnswer.gives);

@@ -626,7 +626,7 @@ class XprsCollectionBook {
   Future<T?> edit<T>(String signKey, Future<T?> Function(ZxDatabaseAsync db, int generation) fn) =>
       _serial(() async {
         if (await _refs() && !await _dirs()) {
-          throw StateError('the list of this torrent was made before December 2026 and cannot be changed by others');
+          throw StateError('this torrent uses an old list format that does not support team editing');
         }
         final unweighed = await _dirs() && !await _weighed();
         final unversioned = !await _versioned();

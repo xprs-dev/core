@@ -194,7 +194,7 @@ class TorrentTwin {
     _views.clear();
     _claimed.clear();
     for (final c in [..._asks.values]) {
-      c.answer.complete({'error': 'the other program with your torrents has ended'});
+      c.answer.complete({'error': 'the program that manages your torrents was closed'});
     }
     _asks.clear();
     for (final c in _shows.values) {
@@ -459,7 +459,7 @@ class TorrentTwin {
 
   /// The answer of the other one to [req]; a refusal is a [StateError].
   Future<Map<String, Object?>> ask(Map<String, dynamic> req, {TorrentDesk? desk}) async {
-    if (!linked) throw StateError('the other program with your torrents has ended');
+    if (!linked) throw StateError('the program that manages your torrents was closed');
     final n = ++_n;
     final c = Completer<Map<String, Object?>>();
     _asks[n] = (answer: c, desk: desk);
@@ -484,9 +484,9 @@ class TorrentTwin {
         final r = halCollectionsRequest({...req, 'req': q}, desk: desk, show: show, local: true);
         if (r.value == null && r.code >= 0) return; // it answers later
         unawaited(_shelf.answerLater(
-            q, () async => r.value ?? (throw StateError('this cannot be done now'))));
+            q, () async => r.value ?? (throw StateError('operation not available'))));
       });
-      if (jsonEncode(value).length > mostSaid) throw StateError('there is too much of it');
+      if (jsonEncode(value).length > mostSaid) throw StateError('the response is too large');
     } on StateError catch (e) {
       value = {'error': e.message};
     }
@@ -502,7 +502,7 @@ class TorrentTwin {
       allHere: true,
       shared: () => const {},
       share: (_, _) {},
-      place: ({to = '', move, each}) => throw StateError('this is set in the window'));
+      place: ({to = '', move, each}) => throw StateError('change this setting in the app'));
 
   // ── Shown to whoever asked ───────────────────────────────────────────────
 
@@ -514,7 +514,7 @@ class TorrentTwin {
     _say({'show': what, 'type': type, 'n': n, 'for': asked});
     return c.future.timeout(const Duration(seconds: 30), onTimeout: () {
       _shows.remove(n);
-      return 'No program answered';
+      return 'No response from the program';
     });
   }
 

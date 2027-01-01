@@ -507,12 +507,12 @@ class XprsCollectionFollows {
     await f.rename('$from.tail');
     final ok = await offThread(_checkTail, (path: from, have: 0, size: size, root: null));
     await File('$from.tail').rename(from);
-    if (ok == null || ok.$2.isEmpty) throw StateError('the list of this torrent is damaged or was changed');
+    if (ok == null || ok.$2.isEmpty) throw StateError('the file list is invalid or corrupted');
     final admin = ok.$2, x6 = collectionCallsignOf(admin);
     if (own(x6)) return x6;
     final t = await follow(x6, '', key: admin);
     final to = t.keepPath;
-    if (to == null) throw StateError('this program keeps no torrents');
+    if (to == null) throw StateError('torrents are not available in this program');
     if (!await File(to).exists() || await File(to).length() < size) {
       await File(to).parent.create(recursive: true);
       CollectionBookPool.instance.forget(to);
@@ -1501,7 +1501,7 @@ class XprsCollectionFollows {
     var src = f.holder;
     Future<Uint8List> fetch(int off, int len) async {
       final r = await read(src, ref, off, len);
-      if (r == null) throw StateError('$src did not answer');
+      if (r == null) throw StateError('no response from $src');
       size ??= r.$2;
       return r.$1;
     }

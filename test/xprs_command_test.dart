@@ -206,9 +206,9 @@ void main() {
     expect((w.x6, w.version, w.names.length), ('X6ABCD', '1F3A9C04B2E7', 0));
     expect(t('share ./Photos')!.folder, './Photos');
     expect(t('find field day 2026')!.path, 'field day 2026');
-    expect(e('find x'), contains('words'));
+    expect(e('find x'), contains('search terms'));
     expect(e('get X1WATT'), contains('Not a torrent'));
-    expect(e('get X6ABCD --to'), contains('takes a folder'));
+    expect(e('get X6ABCD --to'), contains('requires a folder'));
     expect(e('files X6ABCD --keep'), contains('Unknown option'));
     expect(e('share a b'), contains('one folder'));
     // One word is still a person.

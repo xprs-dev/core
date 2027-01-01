@@ -305,13 +305,13 @@ class _Fold {
 
   Future<void> _add(TorrentStep s) async {
     final had = await _at(s.path);
-    if (had?.sha == s.sha) return _skip(s.path, 'is in it already');
+    if (had?.sha == s.sha) return _skip(s.path, 'already in the torrent');
     if ((had?.sha ?? '') != s.was) {
-      return _skip(s.path, had == null ? 'is not in it any more' : s.was.isEmpty ? 'there is another file of this name' : 'was changed meanwhile');
+      return _skip(s.path, had == null ? 'no longer in the torrent' : s.was.isEmpty ? 'a file with this name exists' : 'modified by a later change');
     }
-    if (had != null && !await _mine(s.path)) return _skip(s.path, 'was added by somebody else');
-    if (had != null && had.packed) return _skip(s.path, 'there is another file of this name');
-    if (had == null && (await _under('${s.path}/')).isNotEmpty) return _skip(s.path, 'there is a folder of this name');
+    if (had != null && !await _mine(s.path)) return _skip(s.path, 'permission denied: added by another user');
+    if (had != null && had.packed) return _skip(s.path, 'a file with this name exists');
+    if (had == null && (await _under('${s.path}/')).isNotEmpty) return _skip(s.path, 'a folder with this name exists');
     await _put(s.path, s.sha, s.size, s.list, (had?.version ?? 0) + 1);
     if (_whose.isNotEmpty) await db.execute('INSERT OR REPLACE INTO xprs_by (path, who) VALUES (?, ?)', [s.path, _whose]);
     if (s.title != null || s.description != null || s.tags != null) {
@@ -330,15 +330,15 @@ class _Fold {
   Future<void> _remove(TorrentStep s) async {
     final one = s.folder ? null : await _at(s.path);
     if (!s.folder && (one == null || one.sha != s.was)) {
-      return _skip(s.path, one == null ? 'is not in it any more' : 'was changed meanwhile');
+      return _skip(s.path, one == null ? 'no longer in the torrent' : 'modified by a later change');
     }
     final some = one != null ? [one] : await _under(s.path);
-    if (some.isEmpty) return _skip(s.path, 'is not in it any more');
+    if (some.isEmpty) return _skip(s.path, 'no longer in the torrent');
     var all = true;
     for (final f in some) {
       if (!await _mine(f.path)) {
         all = false;
-        _skip(f.path, 'was added by somebody else');
+        _skip(f.path, 'permission denied: added by another user');
         continue;
       }
       final m = await _meta(f.sha);
@@ -363,17 +363,17 @@ class _Fold {
   Future<void> _move(TorrentStep s) async {
     final one = s.folder ? null : await _at(s.path);
     if (!s.folder && (one == null || one.sha != s.was)) {
-      return _skip(s.path, one == null ? 'is not in it any more' : 'was changed meanwhile');
+      return _skip(s.path, one == null ? 'no longer in the torrent' : 'modified by a later change');
     }
     final some = one != null ? [one] : await _under(s.path);
-    if (some.isEmpty) return _skip(s.path, 'is not in it any more');
+    if (some.isEmpty) return _skip(s.path, 'no longer in the torrent');
     var all = true;
     for (final f in some) {
       final to = s.folder ? '${s.to}${f.path.substring(s.path.length)}' : s.to;
       final why = !await _mine(f.path)
-          ? 'was added by somebody else'
+          ? 'permission denied: added by another user'
           : await _at(to) != null
-              ? 'there is another file called $to'
+              ? 'a file named $to exists'
               : null;
       if (why != null) {
         all = false;
@@ -408,9 +408,9 @@ class _Fold {
   Future<void> _describe(TorrentStep s) async {
     final f = await _at(s.path);
     if (f == null || f.sha != s.was) {
-      return _skip(s.path, f == null ? 'is not in it any more' : 'was changed meanwhile');
+      return _skip(s.path, f == null ? 'no longer in the torrent' : 'modified by a later change');
     }
-    if (!await _mine(s.path)) return _skip(s.path, 'was added by somebody else');
+    if (!await _mine(s.path)) return _skip(s.path, 'permission denied: added by another user');
     final m = await _meta(f.sha);
     await _say(s.path, f.sha, f.size, s.title ?? m?.title, s.description ?? m?.description, s.tags ?? m?.tags ?? const []);
     _done(

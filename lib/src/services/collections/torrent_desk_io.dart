@@ -183,7 +183,7 @@ class TorrentDesk {
 
   /// Torrents and files by words, or who has a file of this computer.
   Future<Map<String, Object?>> find(String q) async {
-    if (!await online()) throw StateError('no Reticulum hub answers. Is this computer online');
+    if (!await online()) throw StateError('no connection to a Reticulum hub. Check the network connection');
     final file = await fileOf(q);
     if (file != null) return _shelf.lookForFile(file);
     final early = Completer<Map<String, Object?>>();
@@ -280,14 +280,14 @@ class TorrentDesk {
       throw StateError(stopped
           ? 'stopped'
           : f != null && f.refused && f.check == 'closed'
-              ? '$x6 is private, or nobody gives it now. Whoever shares it sees that you '
-                  'asked, as ${_follows.self()}, and can let you in'
-              : 'nobody who has $x6 was found in ${findWithin.inMinutes} minutes');
+              ? 'access to $x6 is not available: the torrent is private or offline. An access '
+                  'request was sent to the owner as ${_follows.self()}'
+              : 'no source found for $x6 within ${findWithin.inMinutes} minutes');
     }
     final now = _row(x6);
     if (now != null && now.disputed) {
-      throw StateError('two torrents go by the short name $x6. Give the whole '
-          'address of the one you want:\n  ${torrentAddressOf(now.admin!)}  '
+      throw StateError('the short name $x6 is not unique. Specify the full '
+          'address:\n  ${torrentAddressOf(now.admin!)}  '
           '(${_shelf.nameOf(x6)})\n  ${torrentAddressOf(now.rival!)}\n');
     }
     return fresh;
@@ -299,8 +299,8 @@ class TorrentDesk {
     final ref = TorrentRef(x6, names: names, version: version);
     final r = await _shelf.answerTo((q) => _shelf.resolve(q, x6, '$ref'));
     if (r['whole'] == false) {
-      throw StateError('$ref is not in ${_shelf.nameOf(x6)}: only '
-          '"${r['path']}" of it was found');
+      throw StateError('path not found in ${_shelf.nameOf(x6)}: $ref. Closest '
+          'match: "${r['path']}"');
     }
     return '${r['path'] ?? ''}'.replaceFirst(RegExp(r'/+$'), '');
   }
@@ -308,8 +308,8 @@ class TorrentDesk {
   /// What a person gave as an address, looked into: `{id, path, name}`.
   Future<Map<String, Object?>> lookInto(String text) async {
     final r = refOf(text);
-    if (r == null) throw StateError('$text is not the address of a torrent');
-    if (!await online()) throw StateError('no Reticulum hub answers. Is this computer online');
+    if (r == null) throw StateError('$text is not a valid torrent address');
+    if (!await online()) throw StateError('no connection to a Reticulum hub. Check the network connection');
     await look(r.x6, key: r.key);
     return {
       'id': r.x6,
@@ -401,7 +401,7 @@ class TorrentDesk {
   /// fetched.
   Future<void> whole(String x6, bool on) async {
     final f = _row(x6);
-    if (f == null) throw StateError('this torrent is your own');
+    if (f == null) throw StateError('you own this torrent');
     await _follows.want(f.key);
     share(x6, on);
     if (on) {
@@ -417,7 +417,7 @@ class TorrentDesk {
   Future<Map<String, Object?>> give(String folder, {bool private = false}) async {
     final at = pathOf(folder);
     if (!await Directory(at).exists()) {
-      throw StateError('$folder is not a folder on this computer');
+      throw StateError('folder not found: $folder');
     }
     var x6 = _shelf.sharedFrom(at);
     if (x6 == null) {
@@ -439,7 +439,7 @@ class TorrentDesk {
     final p = pathOf(from);
     final type = await FileSystemEntity.type(p);
     if (type != FileSystemEntityType.file && type != FileSystemEntityType.directory) {
-      throw StateError('$from is not on this computer');
+      throw StateError('file not found: $from');
     }
     final name = p.split('/').last;
     // A folder comes in as a folder, not as what is in it.
@@ -464,8 +464,8 @@ class TorrentDesk {
 
   Future<void> _show(String what, String file, {String type = ''}) async {
     final to = show;
-    final why = to == null ? 'There is no screen here to show it on' : await to(what, type: type);
-    if (why.isNotEmpty) throw StateError(file.isEmpty ? why : '$why. The file is\n$file\n');
+    final why = to == null ? 'No display available' : await to(what, type: type);
+    if (why.isNotEmpty) throw StateError(file.isEmpty ? why : '$why. File location:\n$file\n');
   }
 
   /// The file [path] of torrent [x6], once it is here.
@@ -482,8 +482,8 @@ class TorrentDesk {
     }
     final d = filesOf(x6, path).where((d) => d.state == TorrentState.done).firstOrNull;
     if (d == null) {
-      throw StateError('${_name(path)} is not here yet. get loads it'
-          '${playTypeOf(path).isEmpty ? '' : ', play plays it while it loads'}');
+      throw StateError('${_name(path)} is not downloaded. Use get to download it'
+          '${playTypeOf(path).isEmpty ? '' : ', or play to start playback during the download'}');
     }
     await _show(d.file, d.file);
     return {'name': _name(path)};
@@ -492,7 +492,7 @@ class TorrentDesk {
   /// A film or a song, also while it loads: from now on it comes in order.
   Future<Map<String, Object?>> play(String x6, String path) async {
     if (playTypeOf(path).isEmpty) {
-      throw StateError('${_name(path)} is not a film or a song. open shows a file that is here');
+      throw StateError('${_name(path)} is not a media file. Use open instead');
     }
     await _follows.want('$x6|');
     (Uri, String)? at;
@@ -500,7 +500,7 @@ class TorrentDesk {
           at = (url, type);
           return true;
         }));
-    final (url, type) = at ?? (throw StateError('${_name(path)} cannot be played now'));
+    final (url, type) = at ?? (throw StateError('${_name(path)} cannot be played'));
     await _show(url.isScheme('file') ? url.toFilePath() : '$url', '', type: type);
     return {'name': _name(path)};
   }

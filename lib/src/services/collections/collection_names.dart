@@ -28,17 +28,17 @@ final RegExp _letterOrDigit = RegExp(r'^[\p{L}\p{M}\p{Nd}]$', unicode: true);
 /// Why [name] cannot be the name of a file in a torrent (or of a folder,
 /// with [folder]), in a few words ("the sign \"🎉\""); null when it can.
 String? torrentNameRefusal(String name, {bool folder = false}) {
-  if (name.isEmpty) return 'no name';
+  if (name.isEmpty) return 'empty name';
   if (name == '.' || name == '..') return 'not a name';
-  if (name.startsWith('.')) return 'starts with a dot (hidden)';
-  if (name.startsWith(' ') || name.endsWith(' ')) return 'a space at its start or end';
-  if (utf8.encode(name).length > 255) return 'longer than 255 bytes';
+  if (name.startsWith('.')) return 'hidden file (leading dot)';
+  if (name.startsWith(' ') || name.endsWith(' ')) return 'leading or trailing space';
+  if (utf8.encode(name).length > 255) return 'exceeds 255 bytes';
   final signs = folder ? ' -_' : ' -_.()';
   for (final r in name.runes) {
     final c = String.fromCharCode(r);
     if (signs.contains(c) || _letterOrDigit.hasMatch(c)) continue;
-    if (r < 0x20 || r == 0x7f) return 'a control character';
-    return 'the sign "$c"';
+    if (r < 0x20 || r == 0x7f) return 'contains a control character';
+    return 'unsupported character "$c"';
   }
   return null;
 }

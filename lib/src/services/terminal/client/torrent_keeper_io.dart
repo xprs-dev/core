@@ -315,12 +315,12 @@ class XprsTorrentKeeper {
         final w = work;
         c
           ..say(!w.goesOn
-              ? 'Nothing was on its way or shared.'
+              ? 'No active transfers.'
               : 'Stopped. ${[
-                  if (w.loading > 0) '${w.loading} file${w.loading == 1 ? '' : 's'} still to load',
+                  if (w.loading > 0) '${w.loading} file${w.loading == 1 ? '' : 's'} pending',
                   if (w.kept > 0) '${w.kept} torrent${w.kept == 1 ? '' : 's'} shared',
-                  if (w.gives) 'room for the torrents of others',
-                  'which goes on with the next torrents command.',
+                  if (w.gives) 'storage for other users enabled',
+                  'resumes with the next torrents command.',
                 ].join(', ')}')
           ..send({'exit': 0});
         _end('told to stop');
@@ -363,7 +363,7 @@ class XprsTorrentKeeper {
   /// that alone.
   Future<int> _shell(_Command c, Map<String, Object?> m) async {
     final make = wapp;
-    if (make == null) throw StateError('this program cannot run wapps');
+    if (make == null) throw StateError('this program does not support wapps');
     final desk = station.deskFor('${m['cwd'] ?? '/'}', '${m['home'] ?? '/'}', show: c.show);
     final over = Completer<void>();
     void leave() {
@@ -384,7 +384,7 @@ class XprsTorrentKeeper {
     try {
       final line = '${m['line'] ?? ''}'.trim();
       final more = !_twin.linked && station.inWindow > 0
-          ? 'Torrents of the XPRS window (${station.inWindow}) are listed here while it is open.'
+          ? 'Includes the torrents of the running XPRS app (${station.inWindow}).'
           : '';
       if (line.isNotEmpty) {
         await Future.any([sh.once(line), over.future]);
@@ -406,11 +406,11 @@ class XprsTorrentKeeper {
     final r = await station.place(
         to: '${m['to'] ?? ''}',
         move: m['move'] as bool?,
-        each: (n) => c.busy('Moving, $n left'));
+        each: (n) => c.busy('Moving files, $n remaining'));
     c.send(r);
     final left = r['left'] as List? ?? const [];
     for (final f in left) {
-      c.err('Not moved: $f');
+      c.err('Move failed: $f');
     }
     return left.isEmpty ? 0 : 1;
   }
@@ -437,8 +437,8 @@ class _Command implements TorrentScreen {
     final n = ++_n;
     final c = _shows[n] = Completer<String>();
     send({'show': what, if (type.isNotEmpty) 'type': type, 'n': n});
-    return Future.any([c.future, gone.then((_) => 'The terminal is gone')])
-        .timeout(const Duration(seconds: 30), onTimeout: () => 'No program answered')
+    return Future.any([c.future, gone.then((_) => 'The terminal was closed')])
+        .timeout(const Duration(seconds: 30), onTimeout: () => 'No response from the program')
         .whenComplete(() => _shows.remove(n));
   }
 

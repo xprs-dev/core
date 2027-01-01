@@ -357,7 +357,7 @@ class TorrentWords {
         keep = true;
       } else if ((a == '--to' || a == '-o') && verb == 'get') {
         if (i + 1 >= args.length) {
-          return TorrentWords(verb, error: '--to takes a folder.');
+          return TorrentWords(verb, error: '--to requires a folder.');
         }
         folder = args[++i];
       } else if (a.startsWith('-')) {
@@ -369,16 +369,16 @@ class TorrentWords {
     if (verb == 'find') {
       final q = words.join(' ').trim();
       return q.length < 2
-          ? TorrentWords(verb, error: 'find takes the words to look for.')
+          ? TorrentWords(verb, error: 'find requires search terms.')
           : TorrentWords(verb, path: q);
     }
     if (verb == 'share') {
       return words.length == 1
           ? TorrentWords(verb, folder: words.single, keep: true)
-          : TorrentWords(verb, error: 'share takes one folder.');
+          : TorrentWords(verb, error: 'share requires one folder.');
     }
     if (words.isEmpty || words.length > 2) {
-      return TorrentWords(verb, error: '$verb takes a torrent, and a path in it if you like.');
+      return TorrentWords(verb, error: '$verb requires a torrent and accepts an optional path.');
     }
     // The address as the app copies it (X6 and the whole key, then a place in
     // it); the short name is read too.
@@ -388,7 +388,7 @@ class TorrentWords {
             '@${said.replaceFirst(RegExp(r'^(xprs://|@)', caseSensitive: false), '').toUpperCase()}');
     if (m == null) {
       return TorrentWords(verb,
-          error: 'Not a torrent: ${words.first}. Its address begins with X6.');
+          error: 'Not a torrent: ${words.first}. A torrent address begins with X6.');
     }
     return TorrentWords(verb,
         x6: m.x6,

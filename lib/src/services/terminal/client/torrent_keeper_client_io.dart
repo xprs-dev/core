@@ -66,13 +66,13 @@ class XprsTorrentCommand {
         final was = '${now['folder'] ?? ''}';
         if (to.isEmpty) {
           _screen.say(was.isEmpty
-              ? 'No folder was chosen yet. Suggested: ${now['suggested']}'
-              : 'Torrents are kept in $was');
+              ? 'Download folder not set. Default: ${now['suggested']}'
+              : 'Download folder: $was');
           return 0;
         }
         return _choose(k, _full(to));
       }, () async {
-        _screen.err('$_name: no background program can be started here$_why.');
+        _screen.err('$_name: the background process could not be started$_why.');
         return 1;
       });
 
@@ -109,7 +109,7 @@ class XprsTorrentCommand {
           await sizes?.cancel();
         }
       }, () async {
-        _screen.err('$_name: no background program can be started here$_why.');
+        _screen.err('$_name: the background process could not be started$_why.');
         return 1;
       }, signals: false);
 
@@ -124,7 +124,7 @@ class XprsTorrentCommand {
   Future<int> stop() async {
     final k = await _dial();
     if (k == null) {
-      _screen.say('Nothing was on its way or shared.');
+      _screen.say('No active transfers.');
       return 0;
     }
     try {
@@ -132,7 +132,7 @@ class XprsTorrentCommand {
     } on TimeoutException {
       final id = await _pid();
       if (id != null) Process.killPid(id, ProcessSignal.sigkill);
-      _screen.say('Stopped: it did not answer.');
+      _screen.say('Terminated: no response.');
       return 0;
     } finally {
       await k.close();
@@ -149,11 +149,11 @@ class XprsTorrentCommand {
     if ('${now['folder'] ?? ''}'.isNotEmpty) return true;
     final suggested = '${now['suggested']}';
     if (!_typed) {
-      _screen.say('Torrents are kept in $suggested. '
-          'Another place: $_name torrents folder DIR');
+      _screen.say('Download folder: $suggested. '
+          'To change it: $_name torrents folder DIR');
       return await _choose(k, suggested) == 0;
     }
-    _screen.say('Where should torrents be kept?');
+    _screen.say('Select the download folder.');
     final a = await _line('Folder [$suggested]: ');
     if (a == null) return false;
     return await _choose(k, a.trim().isEmpty ? suggested : _full(a)) == 0;
@@ -163,23 +163,23 @@ class XprsTorrentCommand {
     final r = await k.of({'do': 'folder', 'to': to});
     if (r['exit'] != 0) return 1;
     if (r['move'] == null) {
-      _screen.say('Torrents are kept in $to');
+      _screen.say('Download folder: $to');
       return 0;
     }
     final n = r['move'], from = r['from'];
     final what = '$n file${n == 1 ? '' : 's'} (${keeperSize(r['bytes'])})';
     // Nothing to read an answer from: nothing is moved.
-    final a = await _line('Move $what from $from there? (yes/no) ');
+    final a = await _line('Move $what from $from? (yes/no) ');
     if (a == null) {
       _screen.say('');
       if (_typed) return 130;
     }
     if (a == null || !const ['yes', 'y'].contains(a.trim().toLowerCase())) {
-      _screen.say('Torrents are kept in $to. What is in $from stays there');
+      _screen.say('Download folder: $to. Existing files remain in $from');
       return 0;
     }
     final code = await k.ask({'do': 'folder', 'to': to, 'move': true});
-    if (code == 0) _screen.say('Torrents are kept in $to');
+    if (code == 0) _screen.say('Download folder: $to');
     return code;
   }
 
@@ -280,8 +280,8 @@ class XprsTorrentCommand {
       r = await k.hello(version);
     } on TimeoutException {
       await k.close();
-      throw StateError('the background program does not answer. '
-          '$_name torrents stop ends it');
+      throw StateError('the background process is not responding. '
+          'Use $_name torrents stop to terminate it');
     }
     if (r.isEmpty) return null; // it was just ending
     final his = '${r['version'] ?? ''}';
@@ -289,8 +289,8 @@ class XprsTorrentCommand {
     if (r['hello'] == kKeeperTalk && !(older && r['others'] == 0)) return k;
     if (!older && r['hello'] != kKeeperTalk) {
       await k.close();
-      throw StateError('a newer version of this program has your torrents. '
-          'Use that one, or end it with its torrents stop');
+      throw StateError('a newer version of this program manages the torrents. '
+          'Use that version, or stop it with torrents stop');
     }
     k.send({'do': 'leave'});
     await k.gone;
@@ -428,7 +428,7 @@ class _Keeper {
     if (code is int) return code;
     if (m['do'] == 'stop') return 0;
     if (_closed) return 130; // Ctrl+C twice
-    _screen.err('${_screen.name}: the background program has ended.');
+    _screen.err('${_screen.name}: the background process was terminated.');
     return 1;
   }
 

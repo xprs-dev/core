@@ -26,8 +26,8 @@ extension XprsTorrentKeep on XprsCollectionShelf {
   /// Answers at once; how far it is, its work says ([jobs]).
   Future<Map<String, Object?>> keepFiles(String id, {required bool zx}) async {
     final x6 = id.toUpperCase();
-    if (pathOf(x6) == null) throw StateError('not on this device: follow and keep it first');
-    if (_packs.containsKey(x6)) throw StateError('still working on it: wait or cancel');
+    if (pathOf(x6) == null) throw StateError('the torrent is not available on this device');
+    if (_packs.containsKey(x6)) throw StateError('another operation is in progress for this torrent');
     if (zx == inZx(x6)) return {'zx': zx};
     if (zx) {
       final need = (await _toPack(x6)).fold<int>(0, (n, f) => n + f.size);
@@ -45,7 +45,7 @@ extension XprsTorrentKeep on XprsCollectionShelf {
     final room = await TorrentVault.roomAt(at);
     if (room == null || room > need + (64 << 20)) return;
     final more = ((need + (64 << 20) - room) / 1e9 * 10).ceil() / 10;
-    throw StateError('there is not enough room: $more GB more are needed');
+    throw StateError('insufficient disk space: $more GB more required');
   }
 
   /// What of torrent [x6] is on this device as files and in no archive yet.
@@ -190,7 +190,7 @@ extension XprsTorrentKeep on XprsCollectionShelf {
           job.state = 'cancelled';
           return;
         }
-        if (!await File(to).exists() && !await _vault.saveTo(sha, to)) throw StateError('$to could not be taken out');
+        if (!await File(to).exists() && !await _vault.saveTo(sha, to)) throw StateError('extraction failed: $to');
         if (e != null) await _download(x6, e);
         job
           ..done += 1
@@ -282,7 +282,7 @@ extension XprsTorrentKeep on XprsCollectionShelf {
   /// The file [path] of torrent [id] gets its earlier content [sha] back.
   Future<Map<String, Object?>> bringBack(String id, String path, String sha) async {
     final w = _vault.where(sha);
-    if (w == null) throw StateError('this content is not here any more');
+    if (w == null) throw StateError('this version is no longer available');
     return changeTorrent(
         id, TorrentChange([TorrentStep.add(path, sha: sha, size: w.size, was: await _shaAt(id, path))]));
   }
@@ -293,12 +293,12 @@ extension XprsTorrentKeep on XprsCollectionShelf {
   /// what of it is here: `{file, files, missing}`.
   Future<Map<String, Object?>> saveAsOne(String id, String to) async {
     final x6 = id.toUpperCase();
-    final list = pathOf(x6) ?? (throw StateError('not on this device: follow and keep it first'));
-    if (_packs.containsKey(x6)) throw StateError('still working on it: wait or cancel');
+    final list = pathOf(x6) ?? (throw StateError('the torrent is not available on this device'));
+    if (_packs.containsKey(x6)) throw StateError('another operation is in progress for this torrent');
     final at = await FileSystemEntity.isDirectory(to)
         ? '${to.replaceAll(RegExp(r'/+$'), '')}/${torrentSafeName(_nameOf(x6))}.zx'
         : to.toLowerCase().endsWith('.zx') ? to : '$to.zx';
-    if (await File(at).exists()) throw StateError('$at is there already');
+    if (await File(at).exists()) throw StateError('file already exists: $at');
     final own = _ownPathOf(x6), zx = own == null ? '' : File(own).absolute.path;
     final files = <VaultFile>[];
     var missing = 0;
@@ -359,7 +359,7 @@ extension XprsTorrentKeep on XprsCollectionShelf {
     final tmp = '$dir/.one-${DateTime.now().microsecondsSinceEpoch}.zx';
     try {
       final entries = await TorrentVault.listOf(from, tmp);
-      if (entries == null) throw StateError('${from.split('/').last} is not a torrent saved as one file');
+      if (entries == null) throw StateError('${from.split('/').last} is not an exported torrent');
       final x6 = await XprsCollectionFollows.instance.adopt(tmp, own: (x) => _ownPathOf(x) != null);
       final path = pathOf(x6) ?? XprsCollectionFollows.instance.catalogPath?.call(x6) ?? '';
       await _look(path);

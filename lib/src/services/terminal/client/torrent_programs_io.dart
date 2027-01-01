@@ -39,9 +39,9 @@ class TorrentPrograms {
   /// Or why nothing does.
   ({List<String> command, String why}) choose(String what, {String type = ''}) {
     ({List<String> command, String why}) no(String why) => (command: const [], why: why);
-    if (!_screen) return no('There is no screen here to show it on');
+    if (!_screen) return no('No display available');
     if (type.isEmpty && starts.contains(what.split('.').last.toLowerCase())) {
-      return no('This kind of file starts a program, so it is not opened from here');
+      return no('Executable files cannot be opened');
     }
     ({List<String> command, String why}) yes(List<String> c) => (command: [...c, what], why: '');
     if (_termux) {
@@ -53,7 +53,7 @@ class TorrentPrograms {
         if (_has(p.key)) return yes([p.key, ...p.value]);
       }
     }
-    return _has('xdg-open') ? yes(['xdg-open']) : no('No program that shows it was found');
+    return _has('xdg-open') ? yes(['xdg-open']) : no('No application found for this file type');
   }
 
   /// Its own session, and nothing of it on this terminal: it goes on when the
@@ -69,7 +69,7 @@ class TorrentPrograms {
       final p = await Process.start('sh', ['-c', _apart, 'sh', ...c.command], environment: _env);
       // One that cannot says so at once; one that can stays, or hands it on.
       final code = await p.exitCode.timeout(const Duration(seconds: 2), onTimeout: () => 0);
-      return code == 0 ? '' : '${c.command.first} could not show it';
+      return code == 0 ? '' : '${c.command.first} failed to open the file';
     } on ProcessException catch (e) {
       return e.message;
     }
@@ -145,8 +145,8 @@ WantedBy=default.target
 
   /// What to say of it now.
   String get now => isOn
-      ? 'Torrents start with this computer. ${_termux ? 'This needs the app Termux:Boot. ' : ''}torrents start off ends that.'
-      : 'Torrents do not start with this computer. torrents start on changes that.';
+      ? 'Autostart is enabled. ${_termux ? 'Requires Termux:Boot. ' : ''}Use torrents start off to disable it.'
+      : 'Autostart is disabled. Use torrents start on to enable it.';
 
   /// Switches it, and says what that means here.
   Future<String> set(bool on) async {
@@ -155,14 +155,14 @@ WantedBy=default.target
         await _script.parent.create(recursive: true);
         await _script.writeAsString(scriptText);
         await _run('chmod', ['700', _script.path]);
-        return 'Torrents start with this phone from now on. This needs the app Termux:Boot, opened once.';
+        return 'Autostart enabled. Requires Termux:Boot, which must be opened once.';
       }
       if (_script.existsSync()) await _script.delete();
-      return 'Torrents do not start with this phone any more.';
+      return 'Autostart disabled.';
     }
     if (!await _ok('systemctl', ['--user', 'show-environment'])) {
-      throw StateError('this computer does not start programs with systemd for ${_env['USER'] ?? 'you'}. '
-          'To start it another way, this is the command:\n'
+      throw StateError('systemd user services are not available for ${_env['USER'] ?? 'this user'}. '
+          'Command for manual configuration:\n'
           '${[...program, 'torrents', '--keeper'].map((a) => RegExp(r'^[\w./-]+$').hasMatch(a) ? a : _sh(a)).join(' ')}\n');
     }
     if (!on) {
@@ -176,23 +176,23 @@ WantedBy=default.target
         await _ok('loginctl', ['disable-linger']);
         await _lingers.delete();
       }
-      return 'Torrents do not start with this computer any more.';
+      return 'Autostart disabled.';
     }
     await Directory(home).create(recursive: true);
     await _unit.parent.create(recursive: true);
     await _unit.writeAsString(unitText);
     if (!await _ok('systemctl', ['--user', 'daemon-reload']) ||
         !await _ok('systemctl', ['--user', 'enable', unit])) {
-      throw StateError('systemd did not take ${_unit.path}');
+      throw StateError('systemd rejected ${_unit.path}');
     }
     // Before anybody logs in: a server is started and left alone.
     final user = _env['USER'] ?? '';
     final had = await _lingersNow(user);
     if (!had && await _ok('loginctl', ['enable-linger'])) await _lingers.writeAsString('');
     return had || await _lingersNow(user)
-        ? 'Torrents start with this computer from now on.'
-        : 'Torrents start when you log in. To have them start with the computer, '
-            'an administrator types: loginctl enable-linger $user';
+        ? 'Autostart enabled.'
+        : 'Autostart at login enabled. To start at boot, '
+            'run as administrator: loginctl enable-linger $user';
   }
 
   Future<bool> _lingersNow(String user) async {
