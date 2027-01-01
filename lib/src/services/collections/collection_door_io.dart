@@ -172,7 +172,7 @@ class CollectionDoor {
     final wire = xprsSign(p, d).encode();
     final rns = RnsService.instance;
     Map? no;
-    for (var again = false, others = 0;;) {
+    for (var again = false, fresh = false, others = 0;;) {
       final link = rns.stationRequests(holder);
       if (link == null) {
         LogService.instance.add('collections: door of $holder: its station is not known here');
@@ -198,6 +198,12 @@ class CollectionDoor {
       }
       // The link is left, and the next ask opens a fresh one (a link the far end
       // lost stays "active" and answers nothing, for good).
+      // A link from before that went silent: a fresh one before anything else.
+      if (old && !fresh) {
+        fresh = true;
+        rns.dropStationRequests(holder);
+        continue;
+      }
       // No link at all: another device of theirs is asked.
       if (rns.dropStationRequests(holder, failed: !old) && others < 3) {
         others++;
@@ -222,7 +228,9 @@ class CollectionDoor {
     final up = XprsKnock.instance
         .ask(holder, self: me, ref: fields['file'] ?? '', x6: fields['only'] ?? '')
         .then<bool>((a) async {
-      if (a != KnockAnswer.gives) return false;
+      // "Not here" is what a private torrent says to anybody who asks in the open.
+      // It is up, and its door decides.
+      if (a != KnockAnswer.gives && a != KnockAnswer.hasNot) return false;
       // It is up. Without a new way in time the link asks for one itself.
       await RnsService.instance.filesPathAnew(holder, const Duration(seconds: 10));
       return true;

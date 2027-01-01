@@ -1238,6 +1238,44 @@ void main() {
     expect(await knock('X1FRND', 'aB3-_xYz0123456789AbCd'), 404);
   }, timeout: const Timeout(Duration(minutes: 3)));
 
+  test('the signed list of a private torrent whose reading broke off is read at the next answer, '
+      'also when that one says nothing new', () async {
+    final src = Directory('${dir.path}/diary')..createSync();
+    File('${src.path}/page1.txt').writeAsStringSync('the first page');
+    shelf.create('c1', 'Diary', src.path, private: true);
+    final id = (await result('c1'))['id'] as String;
+    await settled();
+    final own = File(shelf.list().single.path!).readAsBytesSync();
+    final all = (await XprsServedCollection.memberHistory(id, null, under: ''))!;
+    await shelf.stopForTest();
+    await shelf.start(dir: '${dir.path}/elsewhere');
+    final fol = XprsCollectionFollows.instance;
+    fol.sendOverride = (_) async => fail('a private follow airs nothing');
+    addTearDown(() => fol.doorHistoryOverride = null);
+    var lines = all, reads = 0;
+    fol.doorHistoryOverride = (h, x6, since) async => lines;
+    fol.rangeOverride = (h, ref, off, len) async {
+      reads++;
+      if (reads <= 2 && len > 1) return null; // the link breaks
+      final end = off + len > own.length ? own.length : off + len;
+      return (Uint8List.sublistView(own, off, end), own.length);
+    };
+    final f = await fol.follow(id, 'X1OWNR', private: true);
+    final end = DateTime.now().add(const Duration(seconds: 20));
+    while (reads < 2 && DateTime.now().isBefore(end)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(f.root, isNull);
+    // Nothing new since: the identity and the line of the list, no file.
+    lines = [for (final l in all) if (l.type == 'identity' || l['tag'] == 'collection') l];
+    while (f.root == null && DateTime.now().isBefore(end)) {
+      await fol.askNow(f.key);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(f.root, isNotNull);
+    expect(File(f.keepPath!).readAsBytesSync(), own);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('a kept private copy opens its files through the door, a range at a '
       'time, checked, and serves them to nobody', () async {
     final src = Directory('${dir.path}/diary')..createSync();
