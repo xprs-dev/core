@@ -47,6 +47,51 @@ class CollectionJobSpec {
   final List<(String from, String at)> sources;
 }
 
+/// What the file that a folder of this device has at [path] is called in the
+/// torrent, by [renamed]; '' when it was taken out of it.
+String collectionRenamed(Map<String, String> renamed, String path) {
+  if (renamed.isEmpty) return path;
+  final own = renamed[path];
+  if (own != null) return own;
+  for (var i = path.lastIndexOf('/'); i > 0; i = path.lastIndexOf('/', i - 1)) {
+    final to = renamed[path.substring(0, i + 1)];
+    if (to != null) return to.isEmpty ? '' : '$to${path.substring(i + 1)}';
+  }
+  return path;
+}
+
+/// [renamed] once [from] is called [to] as well ('' taken out).
+void collectionRename(Map<String, String> renamed, String from, String to) {
+  var was = false;
+  for (final k in renamed.keys.toList()) {
+    final v = renamed[k]!;
+    if (v == from) {
+      was = true;
+      renamed[k] = to;
+    } else if (from.endsWith('/') && v.startsWith(from)) {
+      renamed[k] = to.isEmpty ? '' : '$to${v.substring(from.length)}';
+    }
+  }
+  // Something in a folder that was called otherwise before: by that name here.
+  for (final e in renamed.entries.toList()) {
+    if (e.key.endsWith('/') && e.value.isNotEmpty && from.startsWith(e.value) && from != e.value) {
+      renamed['${e.key}${from.substring(e.value.length)}'] = to;
+    }
+  }
+  // Only what this device has by that name itself.
+  if (!was) renamed[from] = to;
+  renamed.removeWhere((k, v) => k == v);
+}
+
+/// What was taken out comes back as [path]: what a folder here has of it counts
+/// again.
+void collectionCameBack(Map<String, String> renamed, String path) {
+  for (final k in [for (final e in renamed.entries) if (e.value.isEmpty && !e.key.endsWith('/')) e.key]) {
+    renamed.remove(k);
+    if (collectionRenamed(renamed, k) != path) renamed[k] = '';
+  }
+}
+
 /// Opens the file index's tables (the worker; a reader needs none).
 void collectionFilesSchema(dynamic db) {
   db.execute('CREATE TABLE IF NOT EXISTS files (zx TEXT, path TEXT, disk TEXT, '
@@ -78,6 +123,8 @@ Future<({Isolate iso, SendPort to})> collectionJobSpawn(
     required void Function(List msg) onMessage,
     int batchMax = 20000,
     int batchMs = 600000,
+    Map<String, String> renamed = const {},
+    bool keepGone = false,
     bool hostHash = false}) async {
   final port = ReceivePort();
   final ready = Completer<SendPort>();
@@ -105,6 +152,8 @@ Future<({Isolate iso, SendPort to})> collectionJobSpawn(
         batchMax,
         batchMs,
         hostHash,
+        renamed,
+        keepGone,
       ],
       debugName: 'collection-job',
       onExit: port.sendPort);
@@ -137,6 +186,9 @@ Future<void> _work(List a) async {
   final sources = [for (final s in a[4] as List) ((s as List)[0] as String, s[1] as String)];
   final batchMax = a[5] as int, batchMs = a[6] as int;
   var hostHash = a[7] as bool;
+  // What moderators named otherwise, or took out (''): a folder ends in '/'.
+  final renamed = a[8] as Map<String, String>;
+  final keepGone = a[9] as bool;
   final inbox = ReceivePort();
   to.send(['hello', inbox.sendPort]);
   var stop = false, pause = false;
@@ -424,7 +476,10 @@ Future<void> _work(List a) async {
         }
         for (final chunk in _walk(from, at, fail, left)) {
           if (stop) break;
-          for (final f in chunk) {
+          for (final g in chunk) {
+            final as = collectionRenamed(renamed, g.path);
+            if (as.isEmpty) continue;
+            final f = (disk: g.disk, path: as, size: g.size, mtime: g.mtime);
             found++;
             if (listedBefore) seen.add(f.path);
             bytes += f.size;
@@ -474,7 +529,7 @@ Future<void> _work(List a) async {
       writeSeen();
       mineQ.dispose();
       beforeQ.dispose();
-      if (!stop && listedBefore) await takeOutGone();
+      if (!stop && listedBefore && !keepGone) await takeOutGone();
       perf['looked'] = found;
       perf['lookMs'] = ms() - lookAt - perf['ackMs']!;
       if (!stop) {

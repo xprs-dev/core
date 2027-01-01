@@ -51,6 +51,7 @@ import 'collection_stats_io.dart';
 import 'collection_door_io.dart';
 import 'collection_pool_io.dart';
 import 'collection_ref.dart';
+import 'torrent_changes_io.dart';
 import 'torrent_log_io.dart';
 import 'torrent_tracker.dart';
 import 'collection_served_io.dart' show XprsServedCollection, collectionCallsignOf;
@@ -362,8 +363,30 @@ class XprsCollectionFollows {
     XprsIngest.heardListeners.add(_onHeard);
     XprsIngest.resultListeners.add(_onResult);
     await TorrentLog.instance.start('${File(_path!).parent.path}/torrent_log.zx');
+    TorrentLog.instance.reads = (x6) => _follows.values.any((f) => f.id == x6 && !f.indexOnly && !f.private);
+    // The key a torrent was followed by, before the one this device knows its
+    // short name by.
+    final known = TorrentLog.instance.keyOf;
+    TorrentLog.instance.keyOf = (c) {
+      final admin = c.startsWith('X6')
+          ? _follows.values.where((f) => f.id == c && f.admin != null).firstOrNull?.admin
+          : null;
+      return admin != null ? _bytes(admin) : known(c);
+    };
+    _letGoOfKeys = () => TorrentLog.instance.keyOf = known;
+    TorrentChanges.instance
+      ..range = ((holder, ref, offset, length) => (rangeOverride ?? _visitRange)(holder, ref, offset, length))
+      ..listOf = ((x6) {
+        final at = _follows.values
+            .where((f) => f.id == x6 && !f.indexOnly && !f.private && f.prefix.isEmpty && f.keepPath != null)
+            .firstOrNull?.keepPath;
+        return at == null ? null : (path: at, key: '');
+      });
+    await TorrentChanges.instance.start(File(_path!).parent.path);
     _listen();
   }
+
+  void Function()? _letGoOfKeys;
 
   void _listen() {
     final rns = RnsService.instance;
@@ -466,6 +489,35 @@ class XprsCollectionFollows {
     _changes.add(f);
     unawaited(askNow(f.key));
     return f;
+  }
+
+  /// Follows the torrent whose whole list lies at [from] (somebody handed it over as
+  /// a file): its signatures and data are checked as those of a list from the
+  /// network. A longer copy here stays. Answers its X6. [own]: made on this device.
+  Future<String> adopt(String from, {required bool Function(String x6) own}) async {
+    final f = File(from);
+    final size = await f.length();
+    await f.rename('$from.tail');
+    final ok = await offThread(_checkTail, (path: from, have: 0, size: size, root: null));
+    await File('$from.tail').rename(from);
+    if (ok == null || ok.$2.isEmpty) throw StateError('the list of this torrent is damaged or was changed');
+    final admin = ok.$2, x6 = collectionCallsignOf(admin);
+    if (own(x6)) return x6;
+    final t = await follow(x6, '', key: admin);
+    final to = t.keepPath;
+    if (to == null) throw StateError('this program keeps no torrents');
+    if (!await File(to).exists() || await File(to).length() < size) {
+      await File(to).parent.create(recursive: true);
+      CollectionBookPool.instance.forget(to);
+      await f.copy(to);
+      t
+        ..root = ok.$1
+        ..check = 'ok';
+      await _save();
+    }
+    _changes.add(t);
+    onCatalog?.call(t);
+    return x6;
   }
 
   /// Nobody gave the list of [key] openly so far: it may be a private one this
@@ -1554,6 +1606,8 @@ class XprsCollectionFollows {
     _subs.clear();
     CoreHost.keepAlive.removeTickListener(_tick);
     XprsIngest.heardListeners.remove(_onHeard);
+    await TorrentChanges.instance.stop();
+    _letGoOfKeys?.call();
     TorrentLog.instance.stop();
     _unreached.clear();
     _keyCame.clear();

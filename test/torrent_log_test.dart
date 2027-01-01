@@ -82,8 +82,10 @@ void main() {
     expect(log.answer(ask(mod), mod.call, x6.call), isEmpty);
     expect(log.keep(grant), isTrue);
     expect(log.answer(ask(mod), mod.call, x6.call), containsAll([grant.encode(), a.encode()]));
-    expect(log.keep(x6.says('t:moderate d:${x6.call} ts:${ts()} revoke:${mod.call}')), isTrue);
-    expect(log.answer(ask(mod), mod.call, x6.call), isEmpty);
+    final revoke = x6.says('t:moderate d:${x6.call} ts:${ts()} revoke:${mod.call}');
+    expect(log.keep(revoke), isTrue);
+    // Who has a role is no secret, what waits is.
+    expect(log.answer(ask(mod), mod.call, x6.call), [revoke.encode()]);
   });
 
   test('decided: told no more, and not taken again; also after a restart', () async {

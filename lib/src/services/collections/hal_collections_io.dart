@@ -36,6 +36,11 @@ import 'xprs_keep_for.dart';
   final tag = s('req');
   String key() => '${s('id')}|${s('prefix')}';
   const queued = (code: 0, value: null);
+  ({int code, Object? value}) later(Future<Object?> Function() work) {
+    unawaited(shelf.answerLater(tag, work));
+    return queued;
+  }
+
   if (desk != null) {
     final r = _atDesk(desk, s);
     if (r != null) return r;
@@ -51,7 +56,7 @@ import 'xprs_keep_for.dart';
       final r = shelf.takeResult(tag);
       return r == null ? (code: -3, value: null) : (code: 0, value: r);
     case 'create':
-      shelf.create(tag, s('name'), s('folder'), private: s('private') == 'true');
+      shelf.create(tag, s('name'), s('folder'), private: s('private') == 'true', zx: s('zx') == 'true');
       return queued;
     case 'add':
       shelf.add(tag, s('id'), s('from'), at: s('at'));
@@ -211,30 +216,90 @@ import 'xprs_keep_for.dart';
     // Submissions (plan-collections §2b.3).
     case 'submissions':
       return (code: 0, value: shelf.submissions(s('id')));
-    case 'submit':
-      if (s('id').isEmpty || s('ref').isEmpty) break;
-      unawaited(shelf.submit(s('id'), s('ref'), int.tryParse(s('size')) ?? 0,
-          s('name'), s('at'), s('note')));
-      return queued;
-    // A file of this device, offered to a torrent of somebody else; what was
+    // A file or folder of this device, for a torrent of somebody else: added
+    // at once by who has a role in it, else offered; what was
     // sent before, and what became of it.
     case 'send':
       if (s('id').isEmpty || s('from').isEmpty) break;
-      shelf.sendFile(tag, s('id'), s('from'), at: s('at'), note: s('note'));
+      return later(() => shelf.addToOthers(s('id'), s('from'), at: s('at'), why: s('note')));
+    // What moderators and contributors do in a torrent of somebody else, and
+    // its owner too (torrent_team_io.dart). Each answers {change, skipped?,
+    // some?}.
+    case 'take_out':
+      if (s('id').isEmpty || s('path').isEmpty) break;
+      return later(() => shelf.removeFrom(s('id'), s('path'), why: s('note')));
+    case 'move':
+      if (s('id').isEmpty || s('path').isEmpty || s('to').isEmpty) break;
+      return later(() => shelf.moveIn(s('id'), s('path'), s('to'), why: s('note')));
+    case 'undo':
+      if (s('id').isEmpty || s('change').isEmpty) break;
+      return later(() => shelf.undo(s('id'), s('change')));
+    // What happened to it, the newest first: {rows}.
+    case 'history':
+      if (s('id').isEmpty) break;
+      return later(() async => {'rows': await shelf.historyOf(s('id'))});
+    // Who has which role, and the person here: {me, open, rows, stopped?}.
+    case 'team':
+      if (s('id').isEmpty) break;
+      return later(() => shelf.team(s('id')));
+    // May everybody send files to an own torrent ('on')?
+    case 'sending':
+      if (s('id').isEmpty) break;
+      unawaited(shelf.setSending(s('id'), s('on') == 'true').then((e) => shelf.note(tag, e)));
       return queued;
+    case 'stop_sender':
+      if (s('id').isEmpty || s('who').isEmpty) break;
+      unawaited(shelf.stopSender(s('id'), s('who')).then((e) => shelf.note(tag, e)));
+      return queued;
+    // Where its files are kept: in ZX archives ('zx') or in folders. Said back at
+    // once, the work is told as every work is.
+    case 'keep_files':
+      if (s('id').isEmpty) break;
+      return later(() => shelf.keepFiles(s('id'), zx: s('zx') == 'true'));
+    case 'kept_how':
+      if (s('id').isEmpty) break;
+      return later(() => shelf.keptHow(s('id')));
+    case 'free_room':
+      if (s('id').isEmpty) break;
+      return later(() => shelf.freeRoom(s('id')));
+    // Earlier contents of a file, and one of them back.
+    case 'contents':
+      if (s('id').isEmpty || s('path').isEmpty) break;
+      return later(() => shelf.contentsOf(s('id'), s('path')));
+    case 'bring_back':
+      if (s('id').isEmpty || s('path').isEmpty || s('sha').isEmpty) break;
+      return later(() => shelf.bringBack(s('id'), s('path'), s('sha')));
+    // The whole torrent as one file, and such a file opened.
+    case 'save_as_one':
+      if (s('id').isEmpty || s('to').isEmpty) break;
+      return later(() => shelf.saveAsOne(s('id'), s('to')));
+    case 'open_one':
+      if (s('from').isEmpty) break;
+      return later(() => shelf.openOne(s('from')));
+    // What was sent and waits: {rows: [{sub, from, words, files, bytes, rows}]}.
+    case 'requests':
+      if (s('id').isEmpty) break;
+      return later(() async => {'rows': await shelf.requests(s('id'))});
     case 'sent':
       return (code: 0, value: shelf.sent(s('id')));
+    // `only`: these files of it, by their `n`; `at`: into this folder instead.
     case 'accept':
-      shelf.accept(tag, s('id'), s('sub'));
-      return queued;
+      if (!shelf.isChange(s('id'), s('sub'))) {
+        shelf.accept(tag, s('id'), s('sub'));
+        return queued;
+      }
+      return later(() => shelf.acceptChange(s('id'), s('sub'),
+          at: s('at'), only: s('only').isEmpty ? null : [for (final n in s('only').split(',')) ?int.tryParse(n.trim())]));
     case 'refuse':
-      unawaited(shelf.refuse(s('id'), s('sub')));
+      unawaited(shelf.isChange(s('id'), s('sub'))
+          ? shelf.refuseChange(s('id'), s('sub'), why: s('note')).then((_) => shelf.note(tag, null))
+          : shelf.refuse(s('id'), s('sub')));
       return queued;
     // Moderators of an own collection (plan-collections §2b.2).
     case 'moderators':
       return (code: 0, value: shelf.moderators(s('id')));
     case 'appoint':
-      unawaited(shelf.appoint(s('id'), s('who')).then((e) => shelf.note(tag, e)));
+      unawaited(shelf.appoint(s('id'), s('who'), role: s('role').isEmpty ? 'mod' : s('role')).then((e) => shelf.note(tag, e)));
       return queued;
     case 'dismiss':
       unawaited(shelf.dismiss(s('id'), s('who')));
@@ -343,6 +408,11 @@ import 'xprs_keep_for.dart';
     // A file or a folder of this computer, into a torrent of one's own.
     case 'add':
       return later(() => desk.add(id, s('from'), at: s('at')));
+    // The torrent as one file of this computer.
+    case 'save_as_one':
+      return later(() => shelf.saveAsOne(id, desk.pathOf(s('to'))));
+    case 'open_one':
+      return later(() => shelf.openOne(desk.pathOf(s('from'))));
     // A file of this computer, offered to a torrent of somebody else.
     case 'send':
       return later(() => desk.offer(id, s('from'), at: s('at'), note: s('note')));

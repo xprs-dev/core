@@ -45,6 +45,7 @@ import '../../platform/off_thread.dart';
 import '../../profile/device_identity.dart';
 import 'collection_book_io.dart';
 import 'collection_pool_io.dart';
+import 'torrent_vault_io.dart';
 
 class XprsServedCollection implements AsyncRangedFileSource {
   XprsServedCollection(String path) : path = File(path).absolute.path;
@@ -1023,7 +1024,9 @@ class XprsServedCollection implements AsyncRangedFileSource {
     final at = _bySha[sha];
     if (at == null) {
       final r = byRef?.call(sha);
-      return r == null ? null : readDisk(r.disk, r.size, r.mtime, offset, length);
+      return r == null
+          ? null
+          : await readDisk(r.disk, r.size, r.mtime, offset, length) ?? await TorrentVault.instance.bytes(sha, offset, length);
     }
     return _read(at.path, offset, length);
   }

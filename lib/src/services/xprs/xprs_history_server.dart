@@ -153,6 +153,8 @@ class XprsHistoryServer {
   /// A collection question is answered at most this often per asker,
   /// collection and folder.
   static const Duration collectionAskEvery = Duration(minutes: 1);
+  /// What people did in it, a few small packets, asked while somebody looks.
+  static const Duration actsAskEvery = Duration(seconds: 5);
   final Map<String, int> _collectionAskAt = {};
 
   static const int knownPerHour = 6;
@@ -728,10 +730,10 @@ class XprsHistoryServer {
       }
     }
     if (cmd == 'history' && (p.has('file') || askedX6) && collections != null) {
-      final k = '$from|${p['file']}|${p['only'] ?? ''}';
+      final k = '$from|${p['file']}|${p['only'] ?? ''}|${p['kind'] ?? ''}';
       final last = _collectionAskAt[k];
       if (!selfIsAsking && !peerAsking && last != null &&
-          now - last < collectionAskEvery.inMilliseconds) {
+          now - last < (p['kind'] == 'moderate' ? actsAskEvery : collectionAskEvery).inMilliseconds) {
         refused429++;
         _airControl(selfBase, from, cmdId, 429, m: 'busy');
         return;
@@ -1284,9 +1286,12 @@ class XprsHistoryServer {
       String from,
       String cmdId,
       {bool askedX6 = false, String bearer = 'lan'}) async {
+    // `kind:moderate`: what people did to it and who has which role, and not its
+    // files: asked each time somebody looks at it.
+    final acts = askedX6 && (_kinds(p)?.every((k) => k == 'moderate') ?? false);
     List<XprsPacket>? lines;
     try {
-      lines = await collections(askedX6 ? p['only']! : p['file'] ?? '',
+      if (!acts) lines = await collections(askedX6 ? p['only']! : p['file'] ?? '',
           askedX6 ? '' : p['only'] ?? '', xprsParseTs(p['since']));
     } catch (e) {
       LogService.instance.add('XPRS: collection history for $from failed: $e');
@@ -1298,6 +1303,11 @@ class XprsHistoryServer {
       final log = collectionLog?.call(p, from, _base(p['only']!)) ?? const <String>[];
       for (final (i, w) in log.indexed) {
         unawaited(_air('xprs-coll:$cmdId:l$i', w, const Duration(seconds: 60), to: from));
+      }
+      if (acts && log.isNotEmpty) {
+        answered++;
+        _airControl(selfBase, from, cmdId, 200);
+        return;
       }
     }
     if (lines == null || lines.isEmpty) {
@@ -1334,7 +1344,7 @@ class XprsHistoryServer {
       // Nothing to say of it yet: the next ask is not one too many (a torrent
       // just shared is asked for before its announcement is here).
       if (tries.isEmpty) {
-        _collectionAskAt.remove('$from|${p['file']}|${p['only'] ?? ''}');
+        _collectionAskAt.remove('$from|${p['file']}|${p['only'] ?? ''}|${p['kind'] ?? ''}');
       }
       _airControl(selfBase, from, cmdId, 404, m: tries.isEmpty ? null : 'try ${tries.join(',')}');
       return;

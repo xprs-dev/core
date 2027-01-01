@@ -21,6 +21,7 @@ import 'torrent_downloads_io.dart';
 import 'torrent_play_io.dart' show playTypeOf;
 import 'torrent_search_io.dart' show TorrentFound;
 import 'torrent_twin_io.dart';
+import 'torrent_vault_io.dart';
 
 /// Shows [what], a file or an address on this computer, with a program of the
 /// person at the terminal; [type] when it is to be played (`video/mp4`). Answers
@@ -320,7 +321,7 @@ class TorrentDesk {
   /// Offers the file [from] of this computer to torrent [x6] of somebody else,
   /// for folder [at] of it: `{sub, name, size}`.
   Future<Map<String, Object?>> offer(String x6, String from, {String at = '', String note = ''}) =>
-      _shelf.answerTo((q) => _shelf.sendFile(q, x6, pathOf(from), at: at, note: note));
+      _shelf.addToOthers(x6, pathOf(from), at: at, why: note);
 
   // ── What somebody does with one ──────────────────────────────────────────
 
@@ -374,6 +375,8 @@ class TorrentDesk {
   /// Torrent [x6] is not wanted here any more; [files]: nor what was loaded of
   /// it. One of our own is no longer shared, its folder stays.
   Future<Map<String, Object?>> drop(String x6, {bool files = false}) async {
+    // The archives of one's own may be all there is of its files.
+    if (files && !_isOwn(x6)) await TorrentVault.instance.forget(x6, files: true);
     share(x6, false);
     if (_isOwn(x6)) {
       await _shelf.forget(x6);
@@ -424,7 +427,7 @@ class TorrentDesk {
   /// The file or the folder [from] of this computer, into [at] of a torrent of
   /// one's own. It stays where it is and is read from there.
   Future<Map<String, Object?>> add(String x6, String from, {String at = ''}) async {
-    if (!_isOwn(x6)) throw StateError('only a torrent of your own takes files');
+    if (!_isOwn(x6)) return {...await _shelf.addToOthers(x6, pathOf(from), at: at), 'name': from.split('/').last};
     final p = pathOf(from);
     final type = await FileSystemEntity.type(p);
     if (type != FileSystemEntityType.file && type != FileSystemEntityType.directory) {

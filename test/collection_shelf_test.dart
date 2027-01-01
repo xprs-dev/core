@@ -10,7 +10,10 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'package:xprs_core/src/services/media/media_fetch.dart';
 import 'package:reticulum/reticulum.dart' show MediaArchive, RnsIdentity;
+import 'package:xprs_core/src/services/collections/torrent_change.dart';
+import 'package:xprs_core/src/services/collections/torrent_changes_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_tracker.dart';
+import 'package:xprs_core/src/services/collections/torrent_vault_io.dart';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:xprs_core/src/services/collections/collection_follow_io.dart';
 import 'package:xprs_core/src/services/collections/collection_served_io.dart' show collectionCallsignOf;
@@ -266,6 +269,7 @@ void main() {
     shelf.create('c1', 'Field days', src.path);
     final x6 = (await result('c1'))['id'] as String;
     await settled();
+    expect(await shelf.setSending(x6, true), isNull);
     final sent = <String>[];
     shelf.send = (w) async => sent.add(w);
     final reached = await givers([utf8.encode('the closing talk')]);
@@ -321,13 +325,6 @@ void main() {
     expect(sent.single, contains('hide:message'));
     expect(sent.single, contains('sig:'));
     expect(shelf.submissions(x6), isEmpty);
-
-    // A follower submits: a t:file to the X6, signed by the publisher.
-    shelf.self = () => 'X1ME';
-    sent.clear();
-    expect(await shelf.submit(x6, 'file:CCCC.jpg', 5, 'mast photo.jpg', 'Photos', 'from the hill'), isTrue);
-    expect(sent.single, startsWith('t:file f:X1ME d:$x6 '));
-    expect(sent.single, contains('name:mast_photo.jpg m:Photos/ from the hill'));
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('a moderator decides a submission; the device with the key adds it', () async {
@@ -336,6 +333,7 @@ void main() {
     shelf.create('c1', 'Field days', src.path);
     final x6 = (await result('c1'))['id'] as String;
     await settled();
+    expect(await shelf.setSending(x6, true), isNull);
     final sent = <String>[];
     shelf.send = (w) async => sent.add(w);
     await givers([utf8.encode('the closing talk')]);
@@ -345,7 +343,7 @@ void main() {
     Uint8List hex(String h) => Uint8List.fromList(
         [for (var i = 0; i < h.length; i += 2) int.parse(h.substring(i, i + 2), radix: 16)]);
     shelf.keyFor = (c) => c == 'X1MODR' ? hex(mod.publicKeyHex) : null;
-    expect(await shelf.appoint(x6, 'X1NOKY'), contains('no signed packet'));
+    expect(await shelf.appoint(x6, 'X1NOKY'), contains('knows the key'));
     expect(await shelf.appoint(x6, 'X1MODR'), isNull);
     expect(shelf.moderators(x6), [
       {'call': 'X1MODR', 'asked': true}
@@ -391,6 +389,7 @@ void main() {
     shelf.create('c1', 'Field days', src.path);
     final x6 = (await result('c1'))['id'] as String;
     await settled();
+    expect(await shelf.setSending(x6, true), isNull);
     shelf.send = (w) async {};
     void sends(String words, String name, int second) => XprsIngest.dispatchHeard(XprsPacket.parse(
         't:file f:X1OTHR d:$x6 ts:2026-12-01_10:00:0$second file:${refOf(words, 'txt')} size:${words.length} name:$name m:-')!);
@@ -459,21 +458,24 @@ void main() {
     shelf.send = (w) async => sent.add(w);
     shelf.archivesOf = (_) => ['X3ARCH'];
     shelf.handTo = (_, _) async => true;
+    final me = NostrCrypto.generateKeyPair();
+    shelf.signMine = (w) async => xprsSign(XprsPacket.parse(w)!, BigInt.parse(me.privateKeyHex, radix: 16)).encode();
     final f = File('${dir.path}/my talk.mp4')..writeAsStringSync('spoken on the hill');
-    shelf.sendFile('s1', x6, f.path, at: 'Videos', note: 'from saturday');
-    final r = await result('s1');
-    final wire = XprsPacket.parse(sent.single)!;
+    expect(await shelf.addToOthers(x6, f.path, at: 'Videos', why: 'from saturday'), {'reading': true, 'waiting': true});
+    await settled();
+    final wire = XprsPacket.parse(sent.where((w) => w.startsWith('t:file')).single)!;
     expect(wire.encode(), startsWith('t:file f:X1ME d:$x6 '));
-    expect(wire['m'], 'Videos/ from saturday');
-    expect(r['sub'], xprsIdentifier(wire));
-    expect(shelf.sent(x6).single['state'], 'waiting');
+    expect((wire['tag'], wire['m']), ('collection', 'from saturday'));
+    final it = shelf.sent(x6).single;
+    expect((it['sub'], it['state'], it['files']), (xprsIdentifier(wire), 'waiting', 1));
+    final content = (await TorrentChanges.instance.contentOf(wire['file']!))!;
+    expect((content.steps.single.path, content.why), ('Videos/my talk.mp4', 'from saturday'));
     final sha = sha256.convert(utf8.encode('spoken on the hill')).toString();
+    expect(content.steps.single.sha, sha);
     final held = XprsFileServer.instance.heldFile(sha);
     expect(utf8.decode((await held!.reader!(0, held.size))!), 'spoken on the hill');
-    shelf.sendFile('s2', x6, f.path);
-    expect((await result('s2'))['error'], contains('sent already'));
-    shelf.sendFile('s3', x6, '${dir.path}/nothing.mp4');
-    expect((await result('s3'))['error'], contains('not a file'));
+    await expectLater(shelf.addToOthers(x6, '${dir.path}/nothing.mp4'), throwsA(isA<StateError>()));
+    await expectLater(shelf.removeFrom(x6, 'Videos/my talk.mp4'), throwsA(isA<StateError>()));
 
     // The archives are asked what became of it, as the person who sent it.
     sent.clear();
@@ -482,16 +484,163 @@ void main() {
     expect(sent.single, contains('cmd:history only:$x6'));
 
     final d = BigInt.parse(owner.privateKeyHex, radix: 16);
-    final act = XprsPacket.parse('t:moderate f:$x6 d:$x6 ts:2027-01-01_10:00:00 r:${r['sub']} hide:message')!;
+    final act = XprsPacket.parse('t:moderate f:$x6 d:$x6 ts:2027-01-01_10:00:00 r:${it['sub']} hide:message m:we have this one')!;
     XprsIngest.dispatchHeard(act); // signed by nobody
     expect(shelf.sent(x6).single['state'], 'waiting');
     XprsIngest.dispatchHeard(xprsSign(act, d));
-    expect(shelf.sent(x6).single['state'], 'refused');
+    expect((shelf.sent(x6).single['state'], shelf.sent(x6).single['why']), ('refused', 'we have this one'));
     expect(XprsFileServer.instance.heldFile(sha), isNull, reason: 'refused: nobody needs it from here');
     await shelf.stopForTest();
     await shelf.start(dir: '${dir.path}/collections');
     expect(shelf.sent().single['state'], 'refused');
-  });
+
+    // Closed by its owner: said before anything is read.
+    XprsIngest.dispatchHeard(xprsSign(XprsPacket.parse('t:moderate f:$x6 d:$x6 ts:2027-01-01_11:00:00 state:closed')!, d));
+    await expectLater(shelf.addToOthers(x6, f.path), throwsA(predicate((e) => '$e'.contains('takes no files'))));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('an own torrent with others: moved and removed stays so when its folder is looked at again', () async {
+    final src = Directory('${dir.path}/days')..createSync();
+    Directory('${src.path}/Talks').createSync();
+    for (final (n, w) in [('Talks/one.txt', 'one'), ('Talks/two.txt', 'two'), ('readme.txt', 'read')]) {
+      File('${src.path}/$n').writeAsStringSync(w);
+    }
+    shelf.self = () => 'X1ME';
+    shelf.send = (w) async {};
+    shelf.create('c1', 'Field days', src.path);
+    final x6 = (await result('c1'))['id'] as String;
+    await settled();
+    Future<Set<String>> files() async => {
+          for (final e in await CollectionBookPool.instance.use(shelf.list().single.path!, (b) => b.entries())) e.path
+        };
+
+    // A moderator, with the key they were named with, renames and removes.
+    final mod = NostrCrypto.generateKeyPair();
+    final d = BigInt.parse(mod.privateKeyHex, radix: 16);
+    Uint8List hex(String h) => Uint8List.fromList(
+        [for (var i = 0; i < h.length; i += 2) int.parse(h.substring(i, i + 2), radix: 16)]);
+    shelf.keyFor = (c) => c == 'X1MODR' ? hex(mod.publicKeyHex) : null;
+    expect(await shelf.appoint(x6, 'X1MODR'), isNull);
+    final shaTwo = sha256.convert(utf8.encode('two')).toString();
+    final a = await TorrentChanges.instance.write(TorrentChange([
+      const TorrentStep.move('Talks/', 'Videos/'),
+      TorrentStep.remove('Videos/two.txt', was: shaTwo),
+    ]));
+    XprsIngest.dispatchHeard(xprsSign(
+        XprsPacket.parse('t:file f:X1MODR d:$x6 ts:${xprsNowTs(DateTime.now().millisecondsSinceEpoch + 2000)} '
+            'file:${a.ref.replaceFirst('file:', '')} size:${a.size} tag:collection')!, d));
+    await TorrentChanges.instance.idle();
+    expect(await files(), {'Videos/one.txt', 'readme.txt'});
+    expect(shelf.list().single.files, 2);
+    expect(shelf.diskOf(shelf.list().single.path!, 'Videos/one.txt'), '${src.path}/Talks/one.txt');
+    expect(XprsFileServer.instance.heldFile(shaTwo), isNull, reason: 'taken out: not given any more');
+    expect((await shelf.team(x6))['rows'], [containsPair('call', 'X1MODR')]);
+
+    // The owner adds a file to the folder that is called otherwise now.
+    File('${src.path}/Talks/three.txt').writeAsStringSync('three');
+    expect(await shelf.rescan(x6, asked: true), isTrue);
+    await settled();
+    expect(await files(), {'Videos/one.txt', 'Videos/three.txt', 'readme.txt'});
+
+    // The owner does the same, and takes back what the moderator did.
+    await shelf.moveIn(x6, 'readme.txt', 'about.txt');
+    await shelf.removeFrom(x6, 'Videos/three.txt', why: 'twice');
+    var h = await shelf.historyOf(x6);
+    expect([for (final x in h) (x['who'], x['why'])], [('X1ME', 'twice'), ('X1ME', null), ('X1MODR', null)]);
+    await shelf.undo(x6, h.first['id'] as String);
+    expect(await files(), {'Videos/one.txt', 'Videos/three.txt', 'about.txt'});
+    expect(await shelf.rescan(x6, asked: true), isTrue);
+    await settled();
+    expect(await files(), {'Videos/one.txt', 'Videos/three.txt', 'about.txt'});
+    // After a start as well, and the one who has a role still has it.
+    await shelf.stopForTest();
+    await XprsCollectionFollows.instance.stopForTest();
+    await XprsCollectionFollows.instance.start(path: '${dir.path}/collections/follows.json');
+    await shelf.start(dir: '${dir.path}/collections');
+    expect(await shelf.rescan(x6, asked: true), isTrue);
+    await settled();
+    expect(await files(), {'Videos/one.txt', 'Videos/three.txt', 'about.txt'});
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('kept in ZX: packed by itself, read without the originals, taken out again, and as one file on another device', () async {
+    final src = Directory('${dir.path}/days')..createSync();
+    Directory('${src.path}/Talks').createSync();
+    final film = List.generate(200000, (i) => (i * 7919) & 255);
+    File('${src.path}/Talks/one.mp4').writeAsBytesSync(film);
+    File('${src.path}/readme.txt').writeAsStringSync('read me');
+    shelf.send = (w) async {};
+    shelf.self = () => 'X1ME';
+    shelf.create('c1', 'Field days', src.path, zx: true);
+    final x6 = (await result('c1'))['id'] as String;
+    await settled();
+    Future<void> packed(int files) async {
+      final end = DateTime.now().add(const Duration(seconds: 40));
+      int here() => TorrentVault.instance.archives(x6).fold(0, (n, a) => n + a.files);
+      while ((here() != files || shelf.list().single.job != null) && DateTime.now().isBefore(end)) {
+        await listed.stream.first.timeout(const Duration(milliseconds: 500), onTimeout: () {});
+      }
+      expect((here(), shelf.list().single.job), (files, null));
+    }
+
+    await packed(2);
+    var how = await shelf.keptHow(x6);
+    expect((how['zx'], (how['archives'] as List).single['files'], how['twice']), (true, 2, 200007));
+    // The person deletes the originals: nothing is lost, and looking again takes
+    // nothing out.
+    File('${src.path}/Talks/one.mp4').deleteSync();
+    expect(await shelf.rescan(x6, asked: true), isTrue);
+    await settled();
+    await packed(2);
+    expect(shelf.list().single.files, 2);
+    final sha = sha256.convert(film).toString();
+    final held = XprsFileServer.instance.heldFile(sha)!;
+    expect(await held.reader!(1000, 500), film.sublist(1000, 1500));
+    String? opened;
+    shelf.open('o1', x6, 'Talks/one.mp4', to: (p) async {
+      opened = p;
+      return true;
+    });
+    expect((await result('o1'))['opened'], isTrue);
+    expect(File(opened!).readAsBytesSync(), film);
+
+    // A changed file: the earlier content is kept, and comes back.
+    File('${src.path}/readme.txt').writeAsStringSync('another text');
+    expect(await shelf.rescan(x6, asked: true), isTrue);
+    await settled();
+    await packed(3);
+    final old = (await shelf.contentsOf(x6, 'readme.txt'))['rows'] as List;
+    expect(old.single['size'], 7);
+    await shelf.bringBack(x6, 'readme.txt', old.single['sha'] as String);
+    shelf.describe('d1', x6, 'readme.txt');
+    expect((await result('d1'))['file']['size'], 7);
+
+    // As one file, opened where nobody has heard of it and there is no network.
+    final one = await shelf.saveAsOne(x6, dir.path);
+    expect((one['files'], one['missing'], one['file']), (2, 0, '${dir.path}/Field days.zx'));
+    expect((await shelf.freeRoom(x6))['files'], 1, reason: 'the content that is not in the torrent any more');
+
+    // Out of ZX again: back where it was.
+    expect(await shelf.keepFiles(x6, zx: false), {'zx': false});
+    await packed(0);
+    expect(File('${src.path}/Talks/one.mp4').readAsBytesSync(), film);
+    expect((await shelf.keptHow(x6))['zx'], isFalse);
+
+    await shelf.stopForTest();
+    await XprsCollectionFollows.instance.stopForTest();
+    final other = Directory('${dir.path}/other')..createSync();
+    XprsCollectionFollows.instance.sendOverride = (_) async {};
+    await XprsCollectionFollows.instance.start(path: '${other.path}/collections/follows.json');
+    await shelf.start(dir: '${other.path}/collections');
+    final got = await shelf.openOne('${dir.path}/Field days.zx');
+    expect((got['id'], got['name'], got['files'], got['wrong']), (x6, 'Field days', 2, null));
+    shelf.open('o2', x6, 'Talks/one.mp4', to: (p) async {
+      opened = p;
+      return true;
+    });
+    expect((await result('o2'))['opened'], isTrue);
+    expect(File(opened!).readAsBytesSync(), film);
+    await expectLater(shelf.openOne('${src.path}/readme.txt'), throwsA(isA<StateError>()));
+  }, timeout: const Timeout(Duration(minutes: 4)));
 
   test('asked to moderate a followed collection; accepting answers its X6', () async {
     final owner = NostrCrypto.generateKeyPair();

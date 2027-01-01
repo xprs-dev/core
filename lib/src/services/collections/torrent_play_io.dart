@@ -18,6 +18,8 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:zx/zx.dart' show ZxRangeReader;
+
 /// What is played as what. A type a player does not know is not offered.
 const Map<String, String> playTypes = {
   'mp4': 'video/mp4', 'm4v': 'video/mp4', 'mov': 'video/quicktime', //
@@ -55,6 +57,9 @@ class TorrentPlay {
   TorrentPlay._();
   static final TorrentPlay instance = TorrentPlay._();
   static TorrentPlay debugFresh() => TorrentPlay._();
+
+  /// Before `<archive>|<entry>`: a file inside a ZX archive.
+  static const String inZx = 'zx|';
 
   static Duration idle = const Duration(minutes: 10);
 
@@ -182,6 +187,10 @@ Future<void> _serve((SendPort, Duration) a) async {
     }
     inbox.close();
     end?.cancel();
+    for (final a in _archives.values) {
+      unawaited(a.then((r) => r.close(), onError: (Object _) {}));
+    }
+    _archives.clear();
   }
 
   void rest() {
@@ -315,9 +324,18 @@ Future<void> _answer(HttpRequest q, Map<String, _Playing> files, String secret,
   await a.close();
 }
 
+/// The archives something is played out of, open until this isolate ends.
+final Map<String, Future<ZxRangeReader>> _archives = {};
+
 /// Opened for each read: the download renames the file when it is whole, and
 /// one that is open cannot be renamed on Windows.
 Future<Uint8List> _read(_Playing f, int at, int n) async {
+  if (f.file.startsWith(TorrentPlay.inZx)) {
+    final cut = f.file.lastIndexOf('|');
+    final zx = f.file.substring(TorrentPlay.inZx.length, cut);
+    final r = await (_archives[zx] ??= ZxRangeReader.open(zx));
+    return await r.read(f.file.substring(cut + 1), at, n) ?? Uint8List(0);
+  }
   for (final p in f.pieces == null
       ? [f.file, '${f.file}.part']
       : ['${f.file}.part', f.file]) {

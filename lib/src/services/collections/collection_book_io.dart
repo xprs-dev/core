@@ -460,8 +460,10 @@ class XprsCollectionBook {
 
   /// Named 'fast': store options alone mean zx's strongest compressor
   /// (performance.md 8.47).
+  /// '' signs nothing: a copy of this device's own, which nobody else reads.
   static ZxDbStoreOptions _options(String signKey) =>
-      ZxDbStoreOptions(signer: parseSecretKey(signKey), compression: 'fast');
+      ZxDbStoreOptions(signer: signKey.isEmpty ? null : parseSecretKey(signKey), compression: 'fast');
+  static String? _keyOr(String signKey) => signKey.isEmpty ? null : signKey;
 
   /// Runs [op] after every edit queued before it (one writer per file).
   Future<T> _serial<T>(Future<T> Function() op) {
@@ -507,14 +509,14 @@ class XprsCollectionBook {
   /// Removes [paths] (a folder with everything below it).
   Future<void> remove(List<String> paths, {required String signKey}) =>
       _serial(() async {
-        await _archive.delete(paths, signKey: signKey);
+        await _archive.delete(paths, signKey: _keyOr(signKey));
         await _afterWrite();
       });
 
   /// Moves [from] to [to] (a folder with everything below it).
   Future<void> rename(String from, String to, {required String signKey}) =>
       _serial(() async {
-        await _archive.rename(from, to, signKey: signKey);
+        await _archive.rename(from, to, signKey: _keyOr(signKey));
         await _afterWrite();
       });
 
@@ -616,6 +618,55 @@ class XprsCollectionBook {
         await _afterWrite();
         return removed;
       });
+
+  /// Runs [fn] on the tables of this list in one version signed by [signKey],
+  /// with the number of that version (torrent_fold_io.dart: changes of several
+  /// people). The tables are as [addRefs] has them. Null from [fn]: nothing to
+  /// write, no version.
+  Future<T?> edit<T>(String signKey, Future<T?> Function(ZxDatabaseAsync db, int generation) fn) =>
+      _serial(() async {
+        if (await _refs() && !await _dirs()) {
+          throw StateError('the list of this torrent was made before December 2026 and cannot be changed by others');
+        }
+        final unweighed = await _dirs() && !await _weighed();
+        final unversioned = !await _versioned();
+        final db = await ZxDatabaseAsync.open(path, options: _options(signKey));
+        final T? out;
+        try {
+          await db.execute('BEGIN');
+          await db.execute(_refsTable);
+          await db.execute(_dirsTable);
+          for (final q in _refsIndexes) {
+            await db.execute(q);
+          }
+          if (unweighed) await _weighIn(db);
+          for (final c in [if (unversioned) 'version INTEGER', 'ph BLOB']) {
+            try {
+              await db.execute('ALTER TABLE xprs_refs ADD COLUMN $c');
+            } catch (_) {/* it has it */}
+          }
+          await db.execute(_goneTable);
+          out = await fn(db, generation + 1);
+          await db.execute(out == null ? 'ROLLBACK' : 'COMMIT');
+        } finally {
+          await db.close();
+        }
+        if (out == null) return null;
+        _hasRefs = null;
+        _hasVersion = null;
+        await _afterWrite();
+        return out;
+      });
+
+  /// Rows of a question to the tables of this list, none when it has no such
+  /// table.
+  Future<List<List<Object?>>> ask(String sql, [List<Object?> params = const []]) async {
+    try {
+      return [for (final r in (await (await _db()).execute(sql, params)).rows) r];
+    } catch (_) {
+      return const [];
+    }
+  }
 
   /// Keeps [thumbs] (by the picture's SHA-256, hex) in the catalog's
   /// `zx_media` as kind `thumbnail`, in one version signed by [signKey].
