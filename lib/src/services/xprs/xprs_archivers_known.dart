@@ -15,6 +15,8 @@
  */
 library;
 
+import 'dart:async';
+
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 
 import '../../geo/xprs_country.dart';
@@ -260,7 +262,10 @@ List<XprsKnownArchiver> xprsKnownArchivers({int? nowMs, int limit = 500}) {
   if (!archive.ready) return const [];
   final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
   _knownWatch ??= () {
-    void drop() => _known.clear();
+    void drop() {
+      if (!XprsArchive.instance.readsOffThread) _known.clear();
+    }
+
     xprsArchiverNews.addListener(drop);
     return drop;
   }();
@@ -269,6 +274,17 @@ List<XprsKnownArchiver> xprsKnownArchivers({int? nowMs, int limit = 500}) {
       kept.news == xprsArchiverNews.value &&
       kept.opened == archive.opened &&
       (now - kept.atMs).abs() < kXprsKnownArchiversKeep.inMilliseconds) {
+    return kept.list;
+  }
+  // An answer of this archive, only older or before the last announcement: it
+  // goes on while the new one is read on the archive's thread. Read here it was
+  // 90 to 220 ms in the middle of whatever asked (TANK2, 2027-01-01).
+  if (kept != null && kept.opened == archive.opened && archive.readsOffThread) {
+    if (_reading.add(limit)) {
+      unawaited(xprsKnownArchiversLater(limit: limit)
+          .then<void>((_) {}, onError: (_) {})
+          .whenComplete(() => _reading.remove(limit)));
+    }
     return kept.list;
   }
   final list = List<XprsKnownArchiver>.unmodifiable(_readKnown(archive, now, limit));
@@ -280,6 +296,7 @@ List<XprsKnownArchiver> xprsKnownArchivers({int? nowMs, int limit = 500}) {
 /// How long [xprsKnownArchivers] keeps an answer with no announcement filed.
 const Duration kXprsKnownArchiversKeep = Duration(minutes: 1);
 
+final Set<int> _reading = {};
 final Map<int, ({List<XprsKnownArchiver> list, int atMs, int news, int opened})>
     _known = {};
 void Function()? _knownWatch;

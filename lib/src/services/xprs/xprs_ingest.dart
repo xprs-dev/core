@@ -1011,13 +1011,18 @@ class XprsIngest {
   /// ([xprsWarmVerdict]), so the re-bind's own check is a lookup: sliced
   /// alone, the checks still kept the main isolate 45 to 55% busy for four
   /// seconds of every start on TANK2, the seconds the launcher appears in
-  /// (2026-12-13, performance.md 8.41).
+  /// (2026-12-13, performance.md 8.41). Sixteen at a time: the worker refuses
+  /// checks while 64 wait, and what it refused was checked here after all
+  /// (TANK2, 2027-01-01).
   static Future<int> rebindFromArchiveSliced(
-      {int limit = 200, int sliceMs = 10, int batch = 64}) async {
+      {int limit = 200, int sliceMs = 10, int batch = 16}) async {
     var n = 0;
     try {
       final slice = Stopwatch()..start();
-      final rows = _identityRowsOldestFirst(limit);
+      final rows = (await XprsArchive.instance
+              .queryLater(types: const ['identity'], limit: limit))
+          .reversed
+          .toList();
       for (var i = 0; i < rows.length; i += batch) {
         final part = rows.skip(i).take(batch).toList();
         await Future.wait([for (final r in part) ?_warmRow(r)]);

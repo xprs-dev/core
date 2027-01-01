@@ -763,9 +763,8 @@ class XprsArchive {
       // which are in no room, and must not cost every room its answer.
       if (_isWriter) {
         _gone.add('${r['type']}|${r['toc']}');
-      } else if (_rooms.isNotEmpty) {
-        _rooms.removeWhere((_, h) =>
-            h.types.contains(r['type']) && h.holds(r['toc']));
+      } else {
+        _dropRooms(r['type'], r['toc']);
       }
       _bump(r['type'] as String, r['toc'] as String, r['tier'] as int, -1,
           -((r['b'] as num?)?.toInt() ?? 0));
@@ -809,6 +808,7 @@ class XprsArchive {
     _db?.dispose();
     _db = null;
     _rooms.clear();
+    _warming.clear();
     _held.clear();
     _served.clear();
   }
@@ -1481,13 +1481,12 @@ class XprsArchive {
         _held[toc as String] = v < 0 ? 0 : v;
       }
     });
-    if (_rooms.isNotEmpty) {
+    if (_rooms.isNotEmpty || _warming.isNotEmpty) {
       for (final g in (r['gone'] as List? ?? const [])) {
         final s = '$g';
         final cut = s.indexOf('|');
         final type = s.substring(0, cut), toc = s.substring(cut + 1);
-        _rooms.removeWhere(
-            (_, h) => h.types.contains(type) && h.holds(toc));
+        _dropRooms(type, toc);
       }
     }
     final notes = r['notes'] as List? ?? const [];
@@ -3243,9 +3242,19 @@ class XprsArchive {
           // Named meanwhile ([_wasNamed]): read once more soon, as asked.
           final named = _namedCount;
           final out = <String, Set<String>>{};
+          // Who named whom is read by the reading thread: the list of who
+          // declared anything is one statement, 150 to 360 ms of it on a
+          // phone, whatever the slices after it (TANK2, 2027-01-01).
+          final read = readsOffThread ? await _holdersLater(now) : null;
+          if (gen != _gen) return; // closed meanwhile
+          final access = XprsArchiverAccess.instance;
           final sw = Stopwatch()..start();
-          for (final person in _declarers(now)) {
-            _addCoHeld(out, person, now);
+          for (final person in read?.keys ?? _declarers(now)) {
+            if (read == null) {
+              _addCoHeld(out, person, now);
+            } else if (access.admits(person)) {
+              _noteCoHeld(out, person, read[person]!);
+            }
             if (sw.elapsedMilliseconds < 8) continue;
             await Future<void>.delayed(Duration.zero);
             if (gen != _gen) return; // closed meanwhile
@@ -3260,8 +3269,27 @@ class XprsArchive {
         }
       }();
 
-  void _addCoHeld(Map<String, Set<String>> out, String person, int now) {
-    for (final c in holdersFor(person, nowMs: now)) {
+  void _addCoHeld(Map<String, Set<String>> out, String person, int now) =>
+      _noteCoHeld(out, person, holdersFor(person, nowMs: now));
+
+  /// Everybody whose declaration stands and names this station, with the
+  /// archives it names, read by the reading thread; null when it is not there.
+  Future<Map<String, List<String>>?> _holdersLater(int now) async {
+    final gen = _gen;
+    final w = await _readerWorker();
+    if (w == null || gen != _gen) return null;
+    final got = await w.call('holders', now);
+    if (got is! Map) {
+      if (!w.alive && gen == _gen) _reader = null;
+      return null;
+    }
+    return {
+      for (final e in got.entries) e.key as String: (e.value as List).cast<String>()
+    };
+  }
+
+  void _noteCoHeld(Map<String, Set<String>> out, String person, List<String> holders) {
+    for (final c in holders) {
       if (c == person || _isMe(c)) continue;
       (out[c] ??= <String>{}).add(person);
     }
@@ -3274,10 +3302,14 @@ class XprsArchive {
 
   /// Who named this station in a declaration that stands, and is let in.
   List<String> _declarers(int now) {
-    final db = _db;
-    if (db == null) return const [];
     final access = XprsArchiverAccess.instance;
+    return [for (final p in _named(now)) if (access.admits(p)) p];
+  }
+
+  Set<String> _named(int now) {
+    final db = _db;
     final seen = <String>{};
+    if (db == null) return seen;
     // Newest active declaration per person, as holdersFor reads it: by its
     // index, all the packets of a long list, the ones not naming us too.
     for (final r in db.select(
@@ -3287,7 +3319,7 @@ class XprsArchive {
         [now, now])) {
       seen.add(r['fromc'] as String);
     }
-    return [for (final p in seen) if (access.admits(p)) p];
+    return seen;
   }
 
   Map<String, Set<String>>? _coHeld;
@@ -3816,9 +3848,7 @@ class XprsArchive {
     if (_db == null) return const [];
     if (readsOffThread) {
       final gen = _gen;
-      final w = await (_reader ??= startStoreWorker(
-          _path, storeSecretFor(_path), _ArchiveReader.open,
-          name: 'xprs-archive-reader'));
+      final w = await _readerWorker();
       if (gen != _gen) return const []; // closed meanwhile
       final got = await w?.call('query', {
         ...q.toMap(),
@@ -3841,6 +3871,36 @@ class XprsArchive {
     }
     return ask(q);
   }
+
+  Future<StoreWorker?> _readerWorker() => _reader ??= startStoreWorker(
+      _path, storeSecretFor(_path), _ArchiveReader.open,
+      name: 'xprs-archive-reader');
+
+  /// Have the newest [limit] of [types], to anybody, in memory before somebody
+  /// who cannot wait asks for them (a wapp's page): read by the reading thread,
+  /// kept as [_query] keeps its own. What is filed or deleted while it is read
+  /// counts.
+  Future<void> warmNewest(List<String> types, {int limit = _roomRowsMax}) async {
+    if (!readsOffThread || !_typeIndex || types.isEmpty || limit > _roomRowsMax) return;
+    final key = _standingKey(types, null, '', limit);
+    if (_rooms.containsKey(key) || _warming.containsKey(key)) return;
+    final held = _warming[key] = _RoomRows('', types.toSet(), null, const []);
+    final gen = _gen;
+    try {
+      final rows = await askLater(XprsArchiveAsk(types: types, limit: limit));
+      // Closed, or one of them deleted meanwhile: the next ask reads.
+      if (gen != _gen || !identical(_warming[key], held) || _rooms.containsKey(key)) return;
+      held.rows = [
+        for (final r in rows) ((r['ts'] as int) * 1000, r)
+      ];
+      if (_rooms.length >= _roomsMax) _rooms.remove(_rooms.keys.first);
+      _rooms[key] = held;
+    } finally {
+      if (identical(_warming[key], held)) _warming.remove(key);
+    }
+  }
+
+  final Map<String, _RoomRows> _warming = {};
 
   /// The names our own rows are filed under. On the reading thread, as the
   /// asking side said.
@@ -3955,9 +4015,7 @@ class XprsArchive {
         // standing question, and twelve of those would be megabytes of
         // packets held for nobody (performance.md 8.7).
         lim <= _roomRowsMax) {
-      final tos = [for (final d in to ?? const ['*']) d.trim().isEmpty ? '' : d == '*' ? d : _base(d)]..sort();
-      final ts = [...types]..sort();
-      roomKey = '${room ?? ''}|${ts.join(',')}|${tos.join(',')}|$lim';
+      roomKey = _standingKey(types, to, room ?? '', lim);
       final held = _rooms[roomKey];
       if (held != null) {
         roomHits++;
@@ -4801,8 +4859,24 @@ class XprsArchive {
     if (_filed.length > _filedMax) _filed.remove(_filed.keys.first);
   }
 
+  /// A kept answer that could hold a row that went is read again when asked.
+  void _dropRooms(Object? type, Object? toc) {
+    bool had(String _, _RoomRows h) => h.types.contains(type) && h.holds(toc);
+    _rooms.removeWhere(had);
+    _warming.removeWhere(had);
+  }
+
+  /// The name of a standing question in [_rooms]; [to] null is whoever.
+  static String _standingKey(List<String> types, List<String>? to, String room, int lim) {
+    final tos = [for (final d in to ?? const <String>[]) d.trim().isEmpty ? '' : _base(d)]..sort();
+    return '$room|${([...types]..sort()).join(',')}|${to == null ? '*' : tos.join(',')}|$lim';
+  }
+
   void _roomsNote(String type, String room, String id, String toc) {
     _filedNote(id);
+    for (final h in _warming.values) {
+      if (h.types.contains(type) && h.holds(toc)) h.fresh.add(id);
+    }
     for (final e in _rooms.entries.toList()) {
       final h = e.value;
       if ((h.room.isNotEmpty && h.room != room) ||
@@ -4904,7 +4978,12 @@ class _ArchiveReader implements StoreWorkerTarget {
 
   @override
   Object? handle(String op, Object? arg) {
-    final a = XprsArchive.instance, q = arg as Map;
+    final a = XprsArchive.instance;
+    if (op == 'holders') {
+      final now = arg as int;
+      return {for (final p in a._named(now)) p: a.holdersFor(p, nowMs: now)};
+    }
+    final q = arg as Map;
     a
       .._typeIndex = q['typeIndex'] as bool
       .._callTypeIndex = q['callTypeIndex'] as bool

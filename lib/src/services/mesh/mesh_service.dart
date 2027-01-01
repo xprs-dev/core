@@ -546,20 +546,24 @@ class MeshService {
     if (prefs != null && _lifeBaseSec < 0) _lifeBaseSec = prefs.meshLifetimeSec;
     if (prefs != null) {
       final startWatch = Stopwatch()..start();
-      void stage(String what) {
+      // The stores are opened one a turn; what arrives meanwhile waits at the
+      // door until everything that receives it is in place.
+      PacketGateway.hold();
+      Future<void> stage(String what) async {
         // Said when a stage is slow: this whole block runs on the UI isolate
         // before the app can answer a touch (performance.md section 2).
         if (startWatch.elapsedMilliseconds >= 150) {
           LogService.instance.add(
               'perf: mesh start $what ${startWatch.elapsedMilliseconds}ms');
         }
+        await Future<void>.delayed(Duration.zero);
         startWatch.reset();
       }
       try {
         MeshStore.instance
             .init(wappsDataStorage(prefs).getAbsolutePath('mesh.zx'));
         MeshStore.instance.sweep();
-        stage('custody store');
+        await stage('custody store');
         // The heard-traffic spool (docs/XPRS.md sections 24 and 31.3) lives
         // beside the custody store and re-opens with it on profile change.
         // Its key resolver is wired by RnsService, which owns the keys.
@@ -579,7 +583,7 @@ class MeshService {
           ..offThreadWrites = true
           ..init(wappsDataStorage(prefs)
               .getAbsolutePath('xprs_archive.zx'));
-        stage('archive open');
+        await stage('archive open');
         // A key binding lives in memory and a `t:identity` is re-announced only
         // every thirty minutes (18.1), so a restart used to leave this station
         // unable to seal a private message (9.2) or check a signature for up to
@@ -597,7 +601,7 @@ class MeshService {
         // from it).
         XprsGroupKeys.instance.init(
             wappsDataStorage(prefs).getAbsolutePath('xprs_groups.zx'));
-        stage('group store');
+        await stage('group store');
         // The passphrases a reader has used to open redacted text (9.2.1), so a
         // tap can try them before prompting. Same profile-encrypted store.
         XprsPassphrases.instance.init(
@@ -679,7 +683,7 @@ class MeshService {
         // deposits another copy and keeps its ladder running.
         XprsOutbox.instance.init(
             wappsDataStorage(prefs).getAbsolutePath('xprs_outbox.zx'));
-        stage('outbox restore');
+        await stage('outbox restore');
         // Direct messages waiting for their recipient's key (6.2, 6.4: sealed
         // by default). Same profile-encrypted store: these are words. The
         // wait looks for the key on the station itself (q:identity) and on
@@ -831,6 +835,7 @@ class MeshService {
             .ensure(reload: true)
             .then((_) => XprsBots.instance.announceAll())
             .catchError((_) {}));
+        await stage('services');
         XprsGossip.instance
             .init(wappsDataStorage(prefs).getAbsolutePath('xprs_gossip.zx'));
         // Who each key is and how its holder is reached (XprsPeople): inside
@@ -838,6 +843,7 @@ class MeshService {
         // In memory when the profile is still locked.
         XprsPeople.instance
             .init(wappsDataStorage(prefs).getAbsolutePath('people.zx'));
+        await stage('people');
         if (prefs.xprsAlwaysOn) {
           // 12.9.4: the table stops being pocket-sized.
           XprsGossip.instance.maxBytes = 256 * 1024 * 1024;
@@ -1057,6 +1063,7 @@ class MeshService {
               : null;
         };
         XprsCatchup.instance.start(cs);
+        await stage('handlers');
         final mediaArchive = MediaArchive.forDirectory(
             wappsDataStorage(prefs).getAbsolutePath(''));
         _media = mediaArchive;
@@ -1203,9 +1210,11 @@ class MeshService {
             MeshBulkSpool.instance.enqueueFromArchive(ref.token, dest, self);
           }
         };
+        await stage('media');
         MeshBulkSpool.instance.init(
             wappsDataStorage(prefs).getAbsolutePath('mesh/bulk'), mediaArchive);
         MeshBulkSpool.instance.sweep();
+        await stage('spool');
         // Any archiver serves the chat media it holds on `cmd:file`, blossom
         // style (§12.9.2). The lookup is a MediaArchive metadata read by
         // digest — no blob load, so it is UI-isolate-safe (docs/architecture.md
@@ -1806,6 +1815,7 @@ class MeshService {
       }
       digipeater.heard(p, wire, bearer);
     };
+    unawaited(PacketGateway.release());
     // Leaves listen too: extended SCANNING is a separate controller capability
     // from extended advertising, so a phone that can't beacon (e.g. C61) may
     // still hear the street. Idempotent; harmless where unsupported.
@@ -1946,6 +1956,20 @@ class MeshService {
   Future<void> _restoreFromDisk() async {
     try {
       await XprsArchive.instance.warmCoHeld();
+      // Read before anybody needs them, on the archive's own thread: who the
+      // archives are, and what the wapps follow.
+      if (XprsArchive.instance.readsOffThread) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final l = await xprsKnownArchiversLater(nowMs: now);
+        if (_known.isEmpty && l.isNotEmpty) {
+          _knownMs = now;
+          _knownNews = xprsArchiverNews.value;
+          _known = {for (final k in l) k.callsign: k};
+        }
+        for (final k in XprsIngest.policy.followedKinds) {
+          await XprsArchive.instance.warmNewest([k], limit: 200);
+        }
+      }
       await XprsIngest.rebindFromArchiveSliced();
       var n = 0;
       for (final g in XprsGroupKeys.instance.followedGroups()) {
@@ -1954,8 +1978,8 @@ class MeshService {
         n += await XprsGroups.instance
             .hydrateSliced(XprsGroupKeys.instance.actsFor(g));
       }
-      n += await XprsGroups.instance.hydrateSliced(XprsArchive.instance
-          .query(types: const ['moderate'], limit: 512)
+      n += await XprsGroups.instance.hydrateSliced((await XprsArchive.instance
+              .queryLater(types: const ['moderate'], limit: 512))
           .map((r) => r['wire'])
           .whereType<String>()
           .toList()
@@ -2478,7 +2502,7 @@ class MeshService {
     // Room is reserved before the fit, exactly as the LAN builder does: ` sig:`
     // plus 60 base85 characters is 65 bytes, and a `hears:` list sized against
     // the full advert would push the signed packet over the ceiling.
-    final d = xprsProfileScalar();
+    var d = xprsProfileScalar();
     final budget = CoreHost.radio.maxPayload - (d != null ? 65 : 0);
 
     // `peers:` is the true total even when `hears:` is cut to fit. Without it a
@@ -2489,18 +2513,21 @@ class MeshService {
         ? p.without(const {'hears'})
         : p.with_('hears', fit.hears.join(','));
     laps.lap('neighbourFit');
-    if (d != null) p = xprsSign(p, d);
-    laps.lap('sign');
 
     // Every fourth airing is the device's own X3 observation instead of the
     // person's: the advert window is the scarcest thing a phone has, so the
     // two take turns rather than halving each other (one frame, 'xprs').
     if (_deviceIsSeparate && (++_bleBeaconTurn % 4) == 0) {
-      final dp = _deviceObservation('ble', fresh, budget + (d != null ? 65 : 0));
-      if (dp != null) p = dp;
+      final dp = _deviceObservation(
+          'ble', fresh, CoreHost.radio.maxPayload - 65, sign: false);
+      if (dp != null) {
+        p = dp;
+        d = DeviceIdentity.instance.scalar;
+      }
       laps.lap('deviceObservation');
     }
     laps.done();
+    if (d != null) p = await xprsSignAway(p, d);
 
     // No `busy:` or `txtime:` yet. Section 10.6 defines both over the last hour
     // and this node measures neither — `channelLoad` is a short sliding window
@@ -2577,16 +2604,20 @@ class MeshService {
 
     // The one composer (xprs_observation.dart): the same packet the deposit
     // to our archivers carries, built against the format's own 250 here.
-    final p = _observation(self, 'lan',
-        XprsMonitor.instance.directlyHeard(), XprsPacket.maxBytes);
-    if (p == null) return;
+    final wire = (await xprsComposeAway(() => [
+          _observation(self, 'lan', XprsMonitor.instance.directlyHeard(),
+                  XprsPacket.maxBytes)
+              ?.encode()
+        ]))
+        .firstOrNull;
+    if (wire == null) return;
 
     // Through the one lane door, so the beacon is charged and gated exactly
     // like a repeat or a bridge. Deliberately ONE lane and not the fan-out:
     // this packet claims `link:lan`, which is a statement about the LAN and
     // would be a lie on any other bearer.
-    final aired = await airOnLane(p.encode(), 'lan', slot: 'beacon');
-    XprsIngest.own(p.encode(), bearer: aired ? 'lan' : 'none');
+    final aired = await airOnLane(wire, 'lan', slot: 'beacon');
+    XprsIngest.own(wire, bearer: aired ? 'lan' : 'none');
     if (aired) {
       _xprsLanBeaconsSent++;
     } else {
@@ -2594,11 +2625,15 @@ class MeshService {
     }
     // The device speaks for itself beside the person: the LAN has room for
     // both, so its observation goes every time.
-    final dp = _deviceObservation('lan', XprsMonitor.instance.directlyHeard(),
-        XprsPacket.maxBytes);
+    final dp = (await xprsComposeAway(() => [
+          _deviceObservation('lan', XprsMonitor.instance.directlyHeard(),
+                  XprsPacket.maxBytes)
+              ?.encode()
+        ]))
+        .firstOrNull;
     if (dp != null) {
-      final ok = await airOnLane(dp.encode(), 'lan', slot: 'beacon:device');
-      XprsIngest.own(dp.encode(), bearer: ok ? 'lan' : 'none');
+      final ok = await airOnLane(dp, 'lan', slot: 'beacon:device');
+      XprsIngest.own(dp, bearer: ok ? 'lan' : 'none');
     }
   }
 
@@ -3651,18 +3686,16 @@ class MeshService {
     // socket had given it none: without these two lines it answered q:mail
     // and delivered nothing, ever (docs/performance.md 8.23).
     final pub = XprsPublisher.instance;
-    final identity = pub.ownIdentityWire();
-    if (identity != null) c.send(identity);
+    (await xprsComposeAway(() => [pub.ownIdentityWire()])).forEach(c.send);
     // The device too: what is asked of its X3 comes down this socket.
     final dev = DeviceIdentity.instance;
     final own = dev.ready && !dev.isDevice(self) && dev.scalar != null;
     if (own) {
-      final w = pub.deviceIdentityWire();
-      if (w != null) c.send(w);
+      (await xprsComposeAway(() => [pub.deviceIdentityWire()])).forEach(c.send);
     }
     await turn();
     final hold = XprsCatchup.instance.mailboxHoldCsv();
-    pub.mailboxWires(hold).forEach(c.send);
+    (await xprsComposeAway(() => pub.mailboxWires(hold))).forEach(c.send);
     await turn();
     var ask = XprsPacket.of({
       't': 'request', 'f': self, 'd': c.callsign, 'ts': xprsNowTs(), 'q': 'mail', 'only': self,
