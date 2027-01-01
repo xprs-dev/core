@@ -137,6 +137,9 @@ import '../../platform/fs.dart';
 import 'package:xprs_core/src/platform/os.dart' as platform;
 
 class MeshService {
+  /// The public rooms, read ahead at the start: packets wait for it.
+  Future<void> _roomsRead = Future.value();
+
   /// The roster-change listener that tends the groups' reading keys.
   StreamSubscription<String>? _groupReadSub;
   StreamSubscription<void>? _publicModsSub;
@@ -583,6 +586,13 @@ class MeshService {
           ..init(wappsDataStorage(prefs)
               .getAbsolutePath('xprs_archive.zx'));
         await stage('archive open');
+        // The public rooms, read on the archive's thread while the rest opens:
+        // the first message handed to a chat makes it ask for all three.
+        _roomsRead = Future.wait([
+          for (final room in const ['local', 'regional', 'global'])
+            XprsArchive.instance.warmNewest(const ['message'], room: room, limit: 200),
+        ]);
+        await xprsPrimeProfilePub();
         // A key binding lives in memory and a `t:identity` is re-announced only
         // every thirty minutes (18.1), so a restart used to leave this station
         // unable to seal a private message (9.2) or check a signature for up to
@@ -1817,7 +1827,8 @@ class MeshService {
     };
     // What is too old or too much in the custody store goes once everything is
     // up: nothing at the start needs it gone.
-    unawaited(PacketGateway.release()
+    unawaited(_roomsRead
+        .then((_) => PacketGateway.release())
         .then((_) => MeshStore.instance.sweepSliced())
         .catchError((_) {}));
     // Leaves listen too: extended SCANNING is a separate controller capability
@@ -4132,6 +4143,7 @@ class MeshService {
     String? keyNpub;
     Uint8List? key;
     XprsOwnDevices.instance
+      ..checkAway = xprsWarmVerdict
       ..log = LogService.instance.add
       ..loadSiblings =
           (() => PreferencesService.instanceSync?.xprsOwnDeviceX3s ?? const [])
@@ -4346,7 +4358,7 @@ class MeshService {
   /// Parked-mail counts, live transfers and quotas — what the mesh status HAL
   /// endpoint reports.
   Map<String, dynamic> storeStatus() {
-    final c = MeshStore.instance.counts();
+    final c = MeshStore.instance.countsSeen();
     return {
       'inTransit': c.inTransit,
       'archived': c.archived,

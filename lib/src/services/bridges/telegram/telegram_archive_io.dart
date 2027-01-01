@@ -148,6 +148,7 @@ class TelegramArchive implements MediaHolder {
       throw StateError('the Telegram archive would not open');
     }
     a._w = w;
+    await a._readSizes();
     return a;
   }
 
@@ -334,8 +335,26 @@ class TelegramArchive implements MediaHolder {
     ];
   }
 
+  /// The size of every file it keeps, by hash, read on the worker. Each file
+  /// a peer asks this device for is asked here too, nearly always for nothing:
+  /// the first such ask opened the archive on the thread that draws (114 ms,
+  /// TANK2, app performance.md 8.69). Null: not read, or too many to hold.
+  Map<String, int>? _sizes;
+  static const _sizesMax = 100000;
+
+  Future<void> _readSizes() async {
+    try {
+      final m = await _call('sizes', _sizesMax + 1) as Map;
+      _sizes = m.length > _sizesMax ? null : m.cast<String, int>();
+    } catch (_) {
+      _sizes = null; // asked of the file, as before
+    }
+  }
+
   @override
   int? sizeOf(String key) {
+    final sizes = _sizes;
+    if (sizes != null) return sizes[key];
     final db = _read();
     if (db == null) return null;
     final r = db.select('SELECT size FROM media WHERE sha256 = ? LIMIT 1', [key]);
@@ -344,6 +363,7 @@ class TelegramArchive implements MediaHolder {
 
   @override
   MediaMeta? metaOf(String key) {
+    if (_sizes?.containsKey(key) == false) return null;
     final db = _read();
     if (db == null) return null;
     final r = db.select(
@@ -367,6 +387,7 @@ class TelegramArchive implements MediaHolder {
 
   @override
   Uint8List? readRange(String key, int offset, int length) {
+    if (_sizes?.containsKey(key) == false) return null;
     final db = _read();
     if (db == null || offset < 0 || length <= 0) return null;
     final row = db.select('SELECT size, blob FROM media WHERE sha256 = ? LIMIT 1', [key]);
@@ -482,6 +503,7 @@ class TelegramArchive implements MediaHolder {
         // Here now: whoever waits for it (a bubble) is told, as when bytes
         // land in the media store.
         final dot = token.lastIndexOf('.');
+        _sizes?[token.substring(5, dot)] = r[1] as int;
         MediaArchive.holderPut(
             token.substring(5, dot), r[1] as int, token.substring(dot + 1));
         return token;
@@ -582,6 +604,7 @@ class TelegramArchive implements MediaHolder {
       _reader = null;
       _unreadable = false;
       _count = null;
+      await _readSizes();
       if (r is! List) return const TelegramCleared(0, 0, []);
       return TelegramCleared(r[0] as int, r[1] as int, [
         for (final t in r[2] as List) ((t as List)[0] as String, t[1] as int?)
@@ -777,6 +800,12 @@ class _ArchiveWriter implements StoreWorkerTarget {
               r['topic'] as int?,
             ]
         ];
+      case 'sizes':
+        return {
+          for (final r in db.select(
+              'SELECT sha256, size FROM media LIMIT ?', [arg as int]))
+            r['sha256'] as String: r['size'] as int
+        };
       case 'stats':
         final big = arg as int;
         int one(String q, [List<Object?> p = const []]) {

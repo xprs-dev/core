@@ -247,6 +247,7 @@ class MeshStore {
     _received = null;
     _bloom = null;
     _pending = _pendingWas = null;
+    _countsSeen = null;
     _db?.dispose();
     _db = null;
   }
@@ -1393,9 +1394,41 @@ class MeshStore {
     return out;
   }
 
+  /// [counts] for a screen or a status: what was counted last, and counted
+  /// again on the store's own thread for the next look. Here it read both
+  /// tables whole (90 ms, TANK2, app performance.md 8.69).
+  MeshStoreCounts countsSeen() {
+    final w = _worker;
+    if (w == null || !w.alive) return counts();
+    unawaited(countsLater());
+    return _countsSeen ?? const MeshStoreCounts(0, 0, 0, 0);
+  }
+
+  MeshStoreCounts? _countsSeen;
+  Future<MeshStoreCounts>? _counting;
+
+  /// [counts], read on the store's own thread where there is one.
+  Future<MeshStoreCounts> countsLater() => _counting ??= () async {
+        await Future<void>.delayed(Duration.zero);
+        try {
+          await _workerStarting;
+          final w = _worker;
+          if (w == null || !w.alive) return _countsSeen = counts();
+          final got = await w.call('counts', null);
+          if (got is! List) return _countsSeen ?? const MeshStoreCounts(0, 0, 0, 0);
+          final c = got.cast<int>();
+          return _countsSeen = MeshStoreCounts(c[0], c[1], c[2], c[3]);
+        } finally {
+          _counting = null;
+        }
+      }();
+
   MeshStoreCounts counts() {
     final db = _db;
-    if (db == null) return const MeshStoreCounts(0, 0, 0, 0);
+    return db == null ? const MeshStoreCounts(0, 0, 0, 0) : _countsOf(db);
+  }
+
+  static MeshStoreCounts _countsOf(ZxSqlDb db) {
     final t = db.select(
         'SELECT COALESCE(SUM(CASE WHEN state=0 THEN 1 ELSE 0 END),0) i, '
         'COALESCE(SUM(CASE WHEN state=1 THEN 1 ELSE 0 END),0) a, '
@@ -1483,6 +1516,9 @@ class _MeshStoreTarget implements StoreWorkerTarget {
                 c.toMap(),
             ],
         };
+      case 'counts':
+        final c = MeshStore._countsOf(db);
+        return [c.inTransit, c.archived, c.bytes, c.receivedAms];
       case 'purge':
         return _purgeRoutine();
     }

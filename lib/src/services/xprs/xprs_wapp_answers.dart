@@ -4,12 +4,14 @@
  * of answers for every host that runs wapps -- the app on its screens, a
  * server in a terminal -- each naming who is asking.
  */
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 
 import '../wapps/wapp_groups_order.dart';
 import '../people/xprs_people.dart';
+import '../receive/core_state.dart';
 import '../receive/wapp_delivery.dart';
 import 'xprs_archive.dart';
 import 'xprs_copies.dart';
@@ -331,14 +333,30 @@ String xprsWappGroupNick(String call) {
     return hit.nick;
   }
   // Indexed on (type, fromc), newest first, at most four rows (the archive
-  // keeps about that many per callsign).
-  final nick = wappGroupName(call, chainNick: '', identityWires: [
-    for (final r in XprsArchive.instance
-        .query(types: const ['identity'], from: call, limit: 4))
-      if (r['wire'] is String) r['wire'] as String,
-  ]);
-  _nicks[call] = (nick: nick, retryAtMs: now + 10 * 1000);
-  return nick;
+  // keeps about that many per callsign). One is quick; a list of groups is a
+  // search for each of them, 118 ms on the thread that draws (TANK2, app
+  // performance.md 8.69): read on the archive's thread, the name follows with
+  // `core.groups`.
+  String keep(List<Map<String, dynamic>> rows) {
+    final nick = wappGroupName(call, chainNick: '', identityWires: [
+      for (final r in rows)
+        if (r['wire'] is String) r['wire'] as String,
+    ]);
+    _nicks[call] =
+        (nick: nick, retryAtMs: DateTime.now().millisecondsSinceEpoch + 10 * 1000);
+    return nick;
+  }
+
+  final a = XprsArchive.instance;
+  if (!a.readsOffThread) {
+    return keep(a.query(types: const ['identity'], from: call, limit: 4));
+  }
+  // Not asked for twice while it is read.
+  _nicks[call] = (nick: '', retryAtMs: now + 60 * 1000);
+  unawaited(a.queryLater(types: const ['identity'], from: call, limit: 4).then((rows) {
+    if (keep(rows).isNotEmpty) CoreState.instance.changed(CoreState.groups);
+  }).catchError((_) {}));
+  return '';
 }
 
 /// [rows] as JSON bytes that fit [cap]: what does not fit is left off the end

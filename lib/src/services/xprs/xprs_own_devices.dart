@@ -115,7 +115,18 @@ class XprsOwnDevices {
   ///
   /// [answerOn] is the lane an answer goes back on, as the lane hands it to
   /// the history server (`rns` for the Reticulum lane); [bearer] by default.
-  void heard(XprsPacket p, {required String bearer, String? answerOn}) {
+  ///
+  /// The signature is checked on the crypto thread first where there is one
+  /// ([checkAway]); the packet is taken in when its verdict is known.
+  void heard(XprsPacket p, {required String bearer, String? answerOn}) =>
+      _heard(p, bearer, answerOn, checked: false);
+
+  /// Works out the verdict for a packet elsewhere, for a later lookup; null
+  /// where it is checked at once (tests).
+  Future<void> Function(XprsPacket p, Uint8List? key)? checkAway;
+
+  void _heard(XprsPacket p, String bearer, String? answerOn,
+      {required bool checked}) {
     final type = p.type;
     final ask = type == 'request' || type == 'command';
     final me = deviceX3().trim().toUpperCase();
@@ -125,11 +136,19 @@ class XprsOwnDevices {
     if (ask && (me.isEmpty || to.split('-').first != me)) return;
     if (type == 'observation' || type == 'result' || type == 'receipt') return;
     final id = xprsIdentifier(p);
-    if (_decided.contains(id)) return;
-    if (_decided.length >= _decidedMax) _decided.remove(_decided.first);
-    _decided.add(id);
+    if (!checked) {
+      if (_decided.contains(id)) return;
+      if (_decided.length >= _decidedMax) _decided.remove(_decided.first);
+      _decided.add(id);
+    }
     if (held(id)) {
       echoes++;
+      return;
+    }
+    final away = checkAway;
+    if (!checked && away != null && !xprsVerdictKnown(p, ownKey())) {
+      away(p, ownKey()).catchError((_) {}).whenComplete(
+          () => _heard(p, bearer, answerOn, checked: true));
       return;
     }
     if (!p.has('sig') || xprsVerify(p, ownKey()) != XprsSigState.verified) {

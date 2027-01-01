@@ -37,6 +37,7 @@ import 'package:reticulum/reticulum.dart' as reticulum;
 import 'package:reticulum/reticulum.dart' show NostrCrypto, NostrKeyGenerator;
 
 import '../platform/core_host.dart';
+import '../platform/off_thread.dart';
 import '../services/log_service.dart';
 import 'profile_service.dart';
 import 'storage_paths.dart';
@@ -138,7 +139,9 @@ class DeviceIdentity {
           nsec = (await CoreHost.secureStore.read(_secureKey) ?? '').trim();
         } catch (_) {}
       }
-      if (nsec.isNotEmpty && NostrKeyGenerator.derivePublicKey(nsec) == npub) {
+      // Apart from the thread that draws: 20 to 40 ms of curve at each start.
+      if (nsec.isNotEmpty &&
+          await offThread(NostrKeyGenerator.derivePublicKey, nsec) == npub) {
         _adopt(call, npub, nsec);
         return;
       }

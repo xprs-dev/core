@@ -1914,6 +1914,7 @@ class XprsHistoryServer {
       required String bearer,
       required int now,
       required int size}) async {
+    await XprsArchive.instance.coHeldReady();
     late _Page page;
     for (final r in _pageSteps(p, (x) => page = x,
         from: from,
