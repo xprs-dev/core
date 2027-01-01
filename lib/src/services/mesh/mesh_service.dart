@@ -562,8 +562,9 @@ class MeshService {
       try {
         MeshStore.instance
             .init(wappsDataStorage(prefs).getAbsolutePath('mesh.zx'));
-        MeshStore.instance.sweep();
         await stage('custody store');
+        MeshStore.instance.sweep();
+        await stage('custody sweep');
         // The heard-traffic spool (docs/XPRS.md sections 24 and 31.3) lives
         // beside the custody store and re-opens with it on profile change.
         // Its key resolver is wired by RnsService, which owns the keys.
@@ -838,11 +839,12 @@ class MeshService {
         await stage('services');
         XprsGossip.instance
             .init(wappsDataStorage(prefs).getAbsolutePath('xprs_gossip.zx'));
+        await stage('gossip');
         // Who each key is and how its holder is reached (XprsPeople): inside
         // the profile, encrypted with it, since it holds people's addresses.
         // In memory when the profile is still locked.
-        XprsPeople.instance
-            .init(wappsDataStorage(prefs).getAbsolutePath('people.zx'));
+        await XprsPeople.instance
+            .initLater(wappsDataStorage(prefs).getAbsolutePath('people.zx'));
         await stage('people');
         if (prefs.xprsAlwaysOn) {
           // 12.9.4: the table stops being pocket-sized.
@@ -1108,7 +1110,7 @@ class MeshService {
           // ones this device chose, then those it knows by announcement.
           ..archivers = (() => xprsMapSources(
                 chosen: PreferencesService.instanceSync?.xprsArchivers ?? const [],
-                known: [for (final k in xprsKnownArchivers(limit: 50)) k.callsign],
+                known: [for (final k in xprsKnownArchivers()) k.callsign],
               )..removeWhere(DeviceIdentity.instance.isDevice))
           // A public file is asked of its sender's declared archivers before
           // the sender (archiver.md, "Attachments of public messages").

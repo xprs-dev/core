@@ -177,6 +177,47 @@ void main() {
     expect(p.personWith(XprsIdType.callsign, 'X3PTZM'), _ana);
   });
 
+  test('read on another thread it is the same record, and goes on writing', () async {
+    final tmp = Directory.systemTemp.createTempSync('xprspeople');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final path = '${tmp.path}/people.zx';
+    p.init(path);
+    p.note(_joao, XprsIdType.callsign, 'X1QZ3N', evidence: XprsIdEvidence.derived);
+    p.note(_joao, XprsIdType.reticulum, _rns,
+        evidence: XprsIdEvidence.observed, via: 'rns');
+    p.claimCallsign('X1QZ3N', _joao);
+    final holder = p.leaseHolder('X1QZ3N');
+    p.close();
+    p.debugReset();
+    p.nowMs = () => now;
+
+    final reading = p.initLater(path);
+    expect(p.holderCount, 0, reason: 'nothing is read on this thread');
+    await reading;
+    expect(p.ready, isTrue);
+    expect(p.holderCount, 1);
+    expect(p.leaseHolder('X1QZ3N'), holder);
+    final r = p.of(_joao, type: XprsIdType.reticulum).single;
+    expect(r.evidence, XprsIdEvidence.observed);
+    expect(r.via, 'rns');
+
+    p.note(_ana, XprsIdType.callsign, 'X3PTZM', evidence: XprsIdEvidence.derived);
+    p.close();
+    p.debugReset();
+    p.nowMs = () => now;
+    await p.initLater(path);
+    expect(p.personWith(XprsIdType.callsign, 'X3PTZM'), _ana);
+  });
+
+  test('closed while it is being read, it stays closed', () async {
+    final tmp = Directory.systemTemp.createTempSync('xprspeople');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final reading = p.initLater('${tmp.path}/people.zx');
+    p.close();
+    await reading;
+    expect(p.ready, isFalse);
+  });
+
   test('a re-sighting within the hour is not written to the store again', () {
     final tmp = Directory.systemTemp.createTempSync('xprspeople');
     addTearDown(() => tmp.deleteSync(recursive: true));

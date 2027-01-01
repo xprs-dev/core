@@ -517,6 +517,15 @@ class _ReticulumBearer implements XprsBearer {
         if (h != me && !DeviceIdentity.instance.isDevice(h)) h,
     };
     final unplaced = <String>[];
+    // Each of these is several reads of the archive: one a turn once they
+    // took 8 ms together (104 ms for one request, TANK2, 2027-01-01).
+    final slice = Stopwatch()..start();
+    Future<void> turn() async {
+      if (slice.elapsedMilliseconds < 8) return;
+      await Future<void>.delayed(Duration.zero);
+      slice.reset();
+    }
+
     void leaveFor(String c) {
       final declared = XprsArchive.instance.holdersFor(c);
       if (declared.isNotEmpty) {
@@ -535,10 +544,13 @@ class _ReticulumBearer implements XprsBearer {
     final ours = author == me || XprsGroups.instance.administers(author);
     if (ours && asking) {
       leaveFor(group);
+      await turn();
       holders.addAll(foundThrough(group).take(3));
-      for (final e in XprsGroups.instance.rosterOf(group).roles.entries) {
+      await turn();
+      for (final e in [...XprsGroups.instance.rosterOf(group).roles.entries]) {
         if (e.value == XprsRole.mod || e.value == XprsRole.admin) {
           leaveFor(e.key);
+          await turn();
         }
       }
     }
@@ -546,7 +558,9 @@ class _ReticulumBearer implements XprsBearer {
       // An act naming this station (its own appointment) is read here.
       if (n == me || DeviceIdentity.instance.isDevice(n)) continue;
       leaveFor(n);
+      await turn();
       holders.addAll(cameThrough(group, n).take(2));
+      await turn();
     }
     bool notUs(String c) => c != me && !DeviceIdentity.instance.isDevice(c);
     holders.removeWhere((c) => !notUs(c));
@@ -555,8 +569,10 @@ class _ReticulumBearer implements XprsBearer {
     // that answers it can be left where the requester reads (above, for
     // [named]): the admin's station seldom heard it otherwise.
     final ownDecl = asking && author == me
-        ? XprsPublisher.instance.mailboxWires(XprsCatchup.instance.mailboxHoldCsv())
+        ? await xprsComposeAway(() =>
+            XprsPublisher.instance.mailboxWires(XprsCatchup.instance.mailboxHoldCsv()))
         : const <String>[];
+    await turn();
     // The people an act NAMES may never have heard the group announce itself:
     // a `t:identity` is undirected, so over Reticulum it is an announce, and
     // the hubs drop those between their own clients (see [send]). Without the

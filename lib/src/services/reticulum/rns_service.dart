@@ -5747,10 +5747,17 @@ class RnsService {
               await _seedPeersFromStore();
               // A node heard meanwhile was given "now"; the stored first
               // sighting is older and wins.
-              (await st.loadFirstSeenSoon()).forEach((id, seen) {
+              // Tens of thousands of them: in slices, with a turn for
+              // everybody else between (performance.md 8.69).
+              final slice = Stopwatch()..start();
+              for (final MapEntry(key: id, value: seen)
+                  in (await st.loadFirstSeenSoon()).entries) {
                 final had = _firstSeenByHex[id];
                 if (had == null || seen < had) _firstSeenByHex[id] = seen;
-              });
+                if (slice.elapsedMilliseconds < 8) continue;
+                await Future<void>.delayed(Duration.zero);
+                slice.reset();
+              }
               LogService.instance.add('RNS: observed cache: ${_firstSeenByHex.length} known');
               _obStats = await st.statsSoon();
             }).catchError((Object _) {}));
@@ -10079,7 +10086,12 @@ class RnsService {
     final st = _obStore;
     if (st == null) return;
     var n = 0;
+    final slice = Stopwatch()..start();
     for (final r in (await st.namedPeersSoon(limit: _peerIdsMax ~/ 2)).reversed) {
+      if (slice.elapsedMilliseconds >= 8) {
+        await Future<void>.delayed(Duration.zero);
+        slice.reset();
+      }
       final pub = _hexToBytes('${r['pubkey'] ?? ''}');
       final call = '${r['callsign'] ?? ''}'.trim();
       if (pub == null || pub.isEmpty || call.isEmpty) continue;

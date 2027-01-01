@@ -276,7 +276,7 @@ WebChatApi stationWebChatApi({
       ..mapSources = (() {
         final all = xprsMapSources(
           chosen: PreferencesService.instanceSync?.xprsArchivers ?? const [],
-          known: [for (final k in xprsKnownArchivers(limit: 200)) k.callsign],
+          known: [for (final k in xprsKnownArchivers()) k.callsign],
         )..removeWhere(DeviceIdentity.instance.isDevice); // never itself
         LogService.instance.add('station: no world map of its own; asking ${all.take(8).join(', ')}');
         return all;

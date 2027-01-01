@@ -87,7 +87,7 @@ Map<String, dynamic> xprsArchiverStatusMap() {
     // The archivers in the cache and the country each says it is in
     // (xprs_country.dart, from `pos:`); null: no place said.
     'known': [
-      for (final k in xprsKnownArchivers(limit: 200))
+      for (final k in xprsKnownArchivers())
         {'call': k.callsign, 'pos': k.pos, 'country': k.country?.code},
     ],
     // Who may use it (XprsArchiverAccess), and who declared it.
