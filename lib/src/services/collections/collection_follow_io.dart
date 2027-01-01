@@ -597,6 +597,9 @@ class XprsCollectionFollows {
 
   Future<void> unfollow(String key) async {
     final f = _follows.remove(key);
+    _listOwed.remove(key);
+    _doorTries.remove(key);
+    _doorTimers.remove(key)?.cancel();
     await _save();
     // Lists drawn from the follows hear it (the shelf's "list" event): a
     // collection no longer followed stayed on the screen until a restart.
@@ -962,8 +965,10 @@ class XprsCollectionFollows {
     }
     if (lines == null) {
       LogService.instance.add('collections: ${f.id} at ${f.holder}: door not reached');
+      _doorLater(f);
       return false;
     }
+    _doorReached(f);
     if (lines.isEmpty && (f.unsure || f.knocking)) {
       // An open one, or a private one this person is not on the list of: the
       // door says the same to both. Asked on the open lanes too.
@@ -1007,6 +1012,30 @@ class XprsCollectionFollows {
     _onResult(XprsPacket.of({'t': 'result', 'r': id, 'code': '200'}));
     if (open != null) unawaited(open.whenComplete(() => keepNow(f.key)));
     return true;
+  }
+
+  /// Private follows whose signed list was not read to its end: read at the next
+  /// answer of the door, also when that one says nothing new.
+  final Set<String> _listOwed = {};
+  final Map<String, Timer> _doorTimers = {};
+  final Map<String, int> _doorTries = {};
+
+  /// Nobody was at the door of [f], or its list broke off: asked again after one, two,
+  /// four and eight minutes, then when somebody can be reached again.
+  void _doorLater(CollectionFollow f) {
+    _doorTimers.remove(f.key)?.cancel();
+    final tries = _doorTries[f.key] ?? 0;
+    if (tries > 3 || _follows[f.key] != f) return;
+    _doorTries[f.key] = tries + 1;
+    _doorTimers[f.key] = Timer(Duration(minutes: 1 << tries), () {
+      if (_follows[f.key] == f) unawaited(askNow(f.key));
+    });
+  }
+
+  /// Its door answered. The tries count on while its list is not here.
+  void _doorReached(CollectionFollow f) {
+    _doorTimers.remove(f.key)?.cancel();
+    if (f.root != null && !_listOwed.contains(f.key)) _doorTries.remove(f.key);
   }
 
   /// Test seam: a private collection's door, as [CollectionDoor.history].
@@ -1217,7 +1246,8 @@ class XprsCollectionFollows {
     }
     unawaited(_save());
     if (code == 206) unawaited(askNow(f.key));
-    if (f.keepPath != null && (ask.got.isNotEmpty || code == 404)) {
+    if (f.keepPath != null &&
+        (ask.got.isNotEmpty || code == 404 || f.private && (f.root == null || _listOwed.contains(f.key)))) {
       unawaited(keepNow(f.key));
     }
     if (!f.keepFiles && ask.got.isNotEmpty) {
@@ -1264,6 +1294,7 @@ class XprsCollectionFollows {
       return false;
     }
     final read = _reader(f);
+    if (f.private) _listOwed.add(key);
     try {
       final local = File(path);
       final have = await local.exists() ? await local.length() : 0;
@@ -1357,6 +1388,7 @@ class XprsCollectionFollows {
             'which answered before ${f.holder}');
       }
       if (size == have) {
+        _listOwed.remove(key);
         if (!f.indexOnly) onCatalog?.call(f);
         return true;
       }
@@ -1404,6 +1436,7 @@ class XprsCollectionFollows {
       f
         ..root = checked.$1
         ..check = 'ok';
+      _listOwed.remove(key);
       await _save();
       _changes.add(f);
       await CollectionBookPool.instance.use(path, (b) => b.reload());
@@ -1414,6 +1447,7 @@ class XprsCollectionFollows {
       return false;
     } finally {
       _keeping.remove(key);
+      if (_listOwed.contains(key)) _doorLater(f);
       // Its holder came back while this one was reading elsewhere: once
       // more, now that the holder is a link away.
       if (_keepAgain.remove(key)) unawaited(keepNow(key));
@@ -1634,6 +1668,12 @@ class XprsCollectionFollows {
     XprsIngest.heardListeners.remove(_onHeard);
     await TorrentChanges.instance.stop();
     _letGoOfKeys?.call();
+    for (final t in _doorTimers.values) {
+      t.cancel();
+    }
+    _doorTimers.clear();
+    _doorTries.clear();
+    _listOwed.clear();
     TorrentLog.instance.stop();
     _unreached.clear();
     _keyCame.clear();
