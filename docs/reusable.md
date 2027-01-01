@@ -1663,7 +1663,10 @@ The graph reads it too (`RnsService.graphSnapshot`, 2027-01-01): of the XPRS
 devices it draws only those in `day`, and it adds one node for each person of
 `day` a gateway brought in from a network in reach (id `net:<network>:<call>`,
 `via` radio, the name of the network as the role); nobody of Telegram, e-mail
-or LXMF is drawn. A `localOnly` snapshot stays without them.
+or LXMF is drawn. The stations the monitor heard are drawn by the same rule
+(a replay of old words and a node a gateway aired on the LAN are in the
+monitor and are not XPRS devices of the day). A `localOnly` snapshot stays
+without them.
 History older than a day is the archives' (a search asks them), never a count
 here. A new network needs one line in `xprs_networks.dart` and nothing here.
 Test seams: `onlineCalls`, `archiveSince`, `personOf`, `nowMs`, `me`;
