@@ -563,8 +563,6 @@ class MeshService {
         MeshStore.instance
             .init(wappsDataStorage(prefs).getAbsolutePath('mesh.zx'));
         await stage('custody store');
-        MeshStore.instance.sweep();
-        await stage('custody sweep');
         // The heard-traffic spool (docs/XPRS.md sections 24 and 31.3) lives
         // beside the custody store and re-opens with it on profile change.
         // Its key resolver is wired by RnsService, which owns the keys.
@@ -1817,7 +1815,11 @@ class MeshService {
       }
       digipeater.heard(p, wire, bearer);
     };
-    unawaited(PacketGateway.release());
+    // What is too old or too much in the custody store goes once everything is
+    // up: nothing at the start needs it gone.
+    unawaited(PacketGateway.release()
+        .then((_) => MeshStore.instance.sweepSliced())
+        .catchError((_) {}));
     // Leaves listen too: extended SCANNING is a separate controller capability
     // from extended advertising, so a phone that can't beacon (e.g. C61) may
     // still hear the street. Idempotent; harmless where unsupported.
@@ -1879,7 +1881,7 @@ class MeshService {
         _announceCheckinPoint();
       }
       if (++sweepTick % 10 == 0) {
-        MeshStore.instance.sweep(); // TTL + quota
+        await MeshStore.instance.sweepSliced(); // TTL + quota
         if (!await next('store')) return;
         MeshBulkSpool.instance.sweep();
       }
