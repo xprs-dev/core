@@ -625,7 +625,26 @@ void main() {
     expect(await shelf.keepFiles(x6, zx: false), {'zx': false});
     await packed(0);
     expect(File('${src.path}/Talks/one.mp4').readAsBytesSync(), film);
+    expect(File('${src.path}/readme.txt').readAsStringSync(), 'another text', reason: 'a file of the person is not written over');
+    expect(File('${src.path}/readme (2).txt').readAsStringSync(), 'read me', reason: 'nor is what the torrent had lost');
     expect((await shelf.keptHow(x6))['zx'], isFalse);
+
+    // Removed while a file is only in an archive: it is written to its folder first,
+    // and no archive is left behind.
+    await shelf.keepFiles(x6, zx: true);
+    await packed(2);
+    File('${src.path}/Talks/one.mp4').deleteSync();
+    how = await shelf.keptHow(x6);
+    expect((how['only'], how['only_bytes']), (1, film.length));
+    final zx = (how['archives'] as List).single['file'] as String;
+    halCollectionsRequest({'op': 'forget', 'id': x6});
+    final end = DateTime.now().add(const Duration(seconds: 40));
+    while (shelf.list().isNotEmpty && DateTime.now().isBefore(end)) {
+      await listed.stream.first.timeout(const Duration(milliseconds: 500), onTimeout: () {});
+    }
+    expect(shelf.list(), isEmpty);
+    expect(File('${src.path}/Talks/one.mp4').readAsBytesSync(), film);
+    expect(File(zx).existsSync(), isFalse);
 
     await shelf.stopForTest();
     await XprsCollectionFollows.instance.stopForTest();

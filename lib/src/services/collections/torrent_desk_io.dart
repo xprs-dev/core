@@ -383,8 +383,7 @@ class TorrentDesk {
   /// Torrent [x6] is not wanted here any more; [files]: nor what was loaded of
   /// it. One of our own is no longer shared, its folder stays.
   Future<Map<String, Object?>> drop(String x6, {bool files = false}) async {
-    // The archives of one's own may be all there is of its files.
-    if (files && !_isOwn(x6)) await TorrentVault.instance.forget(x6, files: true);
+    await _shelf.leaveArchives(x6, delete: files);
     share(x6, false);
     if (_isOwn(x6)) {
       await _shelf.forget(x6);

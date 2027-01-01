@@ -171,11 +171,12 @@ class CollectionDoor {
     });
     final wire = xprsSign(p, d).encode();
     final rns = RnsService.instance;
-    for (var again = false;; again = true) {
+    Map? no;
+    for (var again = false, others = 0;;) {
       final link = rns.stationRequests(holder);
       if (link == null) {
         LogService.instance.add('collections: door of $holder: its station is not known here');
-        return null;
+        return no;
       }
       final old = link.isOpen;
       if (old || await link.open(timeout: const Duration(seconds: 20))) {
@@ -183,16 +184,28 @@ class CollectionDoor {
         // waited for as long there.
         final r = await link.request(path, [wire, offset, length, XprsPublisher.instance.ownIdentityWire() ?? '', ...give],
             timeout: Duration(seconds: old && length == 0 ? 25 : 60));
-        if (r != null) return r is Map ? r : null;
+        if (r != null && r is! Map) return null;
+        if (r is Map) {
+          // They have several devices, and another one may hold it.
+          if (r['s'] != 404 || others >= 3 || !rns.askAnotherOf(holder)) return r;
+          no = r;
+          others++;
+          continue;
+        }
         LogService.instance.add('collections: door of $holder: no answer to ${fields['cmd']}');
       } else {
         LogService.instance.add('collections: door of $holder: no link');
       }
       // The link is left, and the next ask opens a fresh one (a link the far end
       // lost stays "active" and answers nothing, for good).
-      rns.dropStationRequests(holder);
+      // No link at all: another device of theirs is asked.
+      if (rns.dropStationRequests(holder, failed: !old) && others < 3) {
+        others++;
+        continue;
+      }
       // A phone asleep: asked to come up, and the door is tried once more.
-      if (again || !await _wake(holder, me, fields)) return null;
+      if (again || no != null || !await _wake(holder, me, fields)) return no;
+      again = true;
     }
   }
 
