@@ -41,6 +41,7 @@ import 'dart:async';
 
 import 'package:reticulum/reticulum.dart' show NostrCrypto;
 
+import '../../platform/off_thread.dart';
 import '../../storage/store_db.dart';
 import '../log_service.dart';
 
@@ -279,6 +280,18 @@ enum XprsClaim {
   refused,
 }
 
+/// What [XprsPeople.initLater] is handed by the thread that read the store.
+typedef _PeopleRead = ({
+  Map<String, List<XprsIdentity>> by,
+  Map<String, Set<String>> index,
+  Map<String, XprsLease> leases,
+  Map<String, Map<String, String>> heldBy,
+  Map<String, Map<String, XprsLease>> witness,
+  Map<String, XprsLease> primary,
+  Map<String, String> named,
+  Map<String, int> saidTs,
+});
+
 class XprsPeople {
   XprsPeople._();
   static final XprsPeople instance = XprsPeople._();
@@ -307,10 +320,10 @@ class XprsPeople {
 
   /// holder -> its identities. Insertion order is touch order: a touched
   /// holder is re-inserted, so the first key is the one touched longest ago.
-  final Map<String, List<XprsIdentity>> _by = {};
+  Map<String, List<XprsIdentity>> _by = {};
 
   /// `type|value` -> holders.
-  final Map<String, Set<String>> _index = {};
+  Map<String, Set<String>> _index = {};
 
   ZxSqlDb? _db;
   final List<(String, List<Object?>)> _pending = [];
@@ -335,136 +348,203 @@ class XprsPeople {
   /// profile, a platform with no stores) everything works in memory.
   void init(String path) {
     close();
-    try {
+    _opening(() {
       final db = openStoreDb(path, pageSize: 4096);
-      db.execute(
-        'CREATE TABLE IF NOT EXISTS identities('
-        'holder TEXT NOT NULL, type TEXT NOT NULL, value TEXT NOT NULL,'
-        'evidence INTEGER NOT NULL, first_ms INTEGER NOT NULL,'
-        'last_ms INTEGER NOT NULL, via TEXT NOT NULL, scope TEXT NOT NULL,'
-        'PRIMARY KEY(holder, type, value))',
-      );
-      db.execute(
-        'CREATE INDEX IF NOT EXISTS idx_id_value ON identities(type, value)',
-      );
-      // What a holder SAID of a kind (XPRS.md 6.3.3): the time of the
-      // newest packet that stated it, so an older one cannot bring a
-      // withdrawn identity back.
-      db.execute(
-        'CREATE TABLE IF NOT EXISTS said('
-        'holder TEXT NOT NULL, type TEXT NOT NULL, ts INTEGER NOT NULL,'
-        'PRIMARY KEY(holder, type))',
-      );
+      _load(db);
       _db = db;
-      _by.clear();
-      _index.clear();
-      // The newest [maxRows], read newest first and filed oldest first, so
-      // a holder's place in the map is its touch order again.
-      final rows = db.select(
-        'SELECT holder,type,value,evidence,first_ms,last_ms,via,scope '
-        'FROM identities ORDER BY last_ms DESC LIMIT ?',
-        [maxRows],
-      ).toList();
-      for (final r in rows.reversed) {
-        final e = (r['evidence'] as int).clamp(0, XprsIdEvidence.values.length - 1);
-        final id = XprsIdentity(
-          r['type'] as String,
-          r['value'] as String,
-          XprsIdEvidence.values[e],
-          r['first_ms'] as int,
-          r['last_ms'] as int,
-          via: r['via'] as String? ?? '',
-          scope: r['scope'] as String? ?? '',
-        );
-        final holder = r['holder'] as String;
-        _by.putIfAbsent(holder, () => []).add(id);
-        _index.putIfAbsent(_k(id.type, id.value), () => {}).add(holder);
-      }
-      // Who holds each issued callsign, since when and until when (6.4.2).
-      db.execute(
-        'CREATE TABLE IF NOT EXISTS leases('
-        'callsign TEXT PRIMARY KEY, holder TEXT NOT NULL,'
-        'since_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL)',
-      );
-      _leases.clear();
-      _heldBy.clear();
-      for (final r in db.select(
-          'SELECT callsign,holder,since_ms,last_ms FROM leases '
-          'ORDER BY last_ms ASC LIMIT ?',
-          [primaryMax])) {
-        final c = r['callsign'] as String;
-        final holder = r['holder'] as String;
-        _leases[c] = XprsLease(holder, r['since_ms'] as int, r['last_ms'] as int);
-        _index1(c, holder);
-      }
-      // What each archiver said of who holds an issued callsign. Kept: a
-      // station that restarted would otherwise know nothing again until
-      // its archivers' directories came round, and that gap is the one an
-      // impostor needs.
-      db.execute(
-        'CREATE TABLE IF NOT EXISTS witness('
-        'callsign TEXT NOT NULL, archiver TEXT NOT NULL,'
-        'holder TEXT NOT NULL, since_ms INTEGER NOT NULL,'
-        'last_ms INTEGER NOT NULL, PRIMARY KEY(callsign, archiver))',
-      );
-      _witness.clear();
-      final said = db.select(
-          'SELECT callsign,archiver,holder,since_ms,last_ms FROM witness '
-          'WHERE archiver <> ? ORDER BY last_ms DESC LIMIT ?',
-          [_primaryRow, maxRows]).toList();
-      for (final r in said.reversed) {
-        final by = _witness.putIfAbsent(r['callsign'] as String, () => {});
-        if (by.length >= _witnessPerCall) continue;
-        by[r['archiver'] as String] = XprsLease(r['holder'] as String,
-            r['since_ms'] as int, r['last_ms'] as int);
-      }
-      // What hub1 said, apart (witnessPrimary).
-      _primary.clear();
-      for (final r in db.select(
-          'SELECT callsign,holder,since_ms,last_ms FROM witness '
-          'WHERE archiver = ? ORDER BY last_ms ASC LIMIT ?',
-          [_primaryRow, primaryMax])) {
-        _primary[r['callsign'] as String] = XprsLease(r['holder'] as String,
-            r['since_ms'] as int, r['last_ms'] as int);
-      }
-      db.execute('CREATE TABLE IF NOT EXISTS named('
-          'k TEXT PRIMARY KEY, holder TEXT NOT NULL, ts INTEGER NOT NULL)');
-      _named.clear();
-      for (final r in db
-          .select('SELECT k,holder FROM named ORDER BY ts DESC LIMIT ?', [maxNamed])
-          .toList()
-          .reversed) {
-        _named[r['k'] as String] = r['holder'] as String;
-      }
       _changed();
-      _saidTs.clear();
-      for (final r in db.select(
-          'SELECT holder,type,ts FROM said ORDER BY ts DESC LIMIT ?',
-          [maxRows])) {
-        _saidTs[_k(r['holder'] as String, r['type'] as String)] =
-            r['ts'] as int;
-      }
-      // Derived callsigns are leased since 2026-12-21: seed once from what
-      // this record already holds (seedFromIdentities).
-      db.execute('CREATE TABLE IF NOT EXISTS marks('
-          'name TEXT PRIMARY KEY, v INTEGER NOT NULL)');
-      final seeded = db.select(
-          "SELECT v FROM marks WHERE name='seed-derived' LIMIT 1").isNotEmpty;
-      if (!seeded) {
-        var n = 0;
-        batch(() {
-          n = seedFromIdentities();
-          _write(
-              "INSERT OR REPLACE INTO marks(name,v) VALUES('seed-derived',?)",
-              [nowMs()]);
-        });
-        LogService.instance
-            .add('People: $n callsign(s) leased to the key first heard (6.4.2)');
-      }
+      _seedOnce(db);
+    });
+  }
+
+  int _gen = 0;
+
+  /// [init] with the reading done on another thread, for the isolate that
+  /// draws: tens of thousands of rows held it for 352 ms at each start (TANK2,
+  /// app performance.md 8.69). The lists are made there and handed over as they
+  /// are, all in one turn: until then this is what it is before [init], and
+  /// nobody can lease a callsign against half of the record.
+  Future<void> initLater(String path) async {
+    close();
+    final gen = _gen;
+    try {
+      final read = await offThread(_readAway, (path, storeSecretFor(path)));
+      if (gen != _gen) return; // opened or closed meanwhile
+      _opening(() {
+        final db = openStoreDb(path, pageSize: 4096);
+        _by = read.by;
+        _index = read.index;
+        _leases = read.leases;
+        _heldBy = read.heldBy;
+        _witness = read.witness;
+        _primary = read.primary;
+        _named = read.named;
+        _saidTs = read.saidTs;
+        _db = db;
+        _changed();
+        _seedOnce(db);
+      });
+    } catch (e) {
+      LogService.instance.add('People: not read on another thread ($e), read here');
+      if (gen == _gen) init(path);
+    }
+  }
+
+  static _PeopleRead _readAway((String, String?) from) {
+    final db = openStoreDbWithSecret(from.$1, from.$2, pageSize: 4096);
+    try {
+      final p = XprsPeople._().._load(db);
+      return (
+        by: p._by,
+        index: p._index,
+        leases: p._leases,
+        heldBy: p._heldBy,
+        witness: p._witness,
+        primary: p._primary,
+        named: p._named,
+        saidTs: p._saidTs,
+      );
+    } finally {
+      db.dispose();
+    }
+  }
+
+  void _opening(void Function() open) {
+    try {
+      open();
     } on ProfileLockedException {
       LogService.instance.add('People: profile locked, kept in memory');
     } catch (e) {
       LogService.instance.add('People: store failed to open: $e');
+    }
+  }
+
+  /// Makes the tables that are missing and reads everything into the lists.
+  void _load(ZxSqlDb db) {
+    db.execute(
+      'CREATE TABLE IF NOT EXISTS identities('
+      'holder TEXT NOT NULL, type TEXT NOT NULL, value TEXT NOT NULL,'
+      'evidence INTEGER NOT NULL, first_ms INTEGER NOT NULL,'
+      'last_ms INTEGER NOT NULL, via TEXT NOT NULL, scope TEXT NOT NULL,'
+      'PRIMARY KEY(holder, type, value))',
+    );
+    db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_id_value ON identities(type, value)',
+    );
+    // What a holder SAID of a kind (XPRS.md 6.3.3): the time of the
+    // newest packet that stated it, so an older one cannot bring a
+    // withdrawn identity back.
+    db.execute(
+      'CREATE TABLE IF NOT EXISTS said('
+      'holder TEXT NOT NULL, type TEXT NOT NULL, ts INTEGER NOT NULL,'
+      'PRIMARY KEY(holder, type))',
+    );
+    _by.clear();
+    _index.clear();
+    // The newest [maxRows], read newest first and filed oldest first, so
+    // a holder's place in the map is its touch order again.
+    final rows = db.select(
+      'SELECT holder,type,value,evidence,first_ms,last_ms,via,scope '
+      'FROM identities ORDER BY last_ms DESC LIMIT ?',
+      [maxRows],
+    ).toList();
+    for (final r in rows.reversed) {
+      final e = (r['evidence'] as int).clamp(0, XprsIdEvidence.values.length - 1);
+      final id = XprsIdentity(
+        r['type'] as String,
+        r['value'] as String,
+        XprsIdEvidence.values[e],
+        r['first_ms'] as int,
+        r['last_ms'] as int,
+        via: r['via'] as String? ?? '',
+        scope: r['scope'] as String? ?? '',
+      );
+      final holder = r['holder'] as String;
+      _by.putIfAbsent(holder, () => []).add(id);
+      _index.putIfAbsent(_k(id.type, id.value), () => {}).add(holder);
+    }
+    // Who holds each issued callsign, since when and until when (6.4.2).
+    db.execute(
+      'CREATE TABLE IF NOT EXISTS leases('
+      'callsign TEXT PRIMARY KEY, holder TEXT NOT NULL,'
+      'since_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL)',
+    );
+    _leases.clear();
+    _heldBy.clear();
+    for (final r in db.select(
+        'SELECT callsign,holder,since_ms,last_ms FROM leases '
+        'ORDER BY last_ms ASC LIMIT ?',
+        [primaryMax])) {
+      final c = r['callsign'] as String;
+      final holder = r['holder'] as String;
+      _leases[c] = XprsLease(holder, r['since_ms'] as int, r['last_ms'] as int);
+      _index1(c, holder);
+    }
+    // What each archiver said of who holds an issued callsign. Kept: a
+    // station that restarted would otherwise know nothing again until
+    // its archivers' directories came round, and that gap is the one an
+    // impostor needs.
+    db.execute(
+      'CREATE TABLE IF NOT EXISTS witness('
+      'callsign TEXT NOT NULL, archiver TEXT NOT NULL,'
+      'holder TEXT NOT NULL, since_ms INTEGER NOT NULL,'
+      'last_ms INTEGER NOT NULL, PRIMARY KEY(callsign, archiver))',
+    );
+    _witness.clear();
+    final said = db.select(
+        'SELECT callsign,archiver,holder,since_ms,last_ms FROM witness '
+        'WHERE archiver <> ? ORDER BY last_ms DESC LIMIT ?',
+        [_primaryRow, maxRows]).toList();
+    for (final r in said.reversed) {
+      final by = _witness.putIfAbsent(r['callsign'] as String, () => {});
+      if (by.length >= _witnessPerCall) continue;
+      by[r['archiver'] as String] = XprsLease(r['holder'] as String,
+          r['since_ms'] as int, r['last_ms'] as int);
+    }
+    // What hub1 said, apart (witnessPrimary).
+    _primary.clear();
+    for (final r in db.select(
+        'SELECT callsign,holder,since_ms,last_ms FROM witness '
+        'WHERE archiver = ? ORDER BY last_ms ASC LIMIT ?',
+        [_primaryRow, primaryMax])) {
+      _primary[r['callsign'] as String] = XprsLease(r['holder'] as String,
+          r['since_ms'] as int, r['last_ms'] as int);
+    }
+    db.execute('CREATE TABLE IF NOT EXISTS named('
+        'k TEXT PRIMARY KEY, holder TEXT NOT NULL, ts INTEGER NOT NULL)');
+    _named.clear();
+    for (final r in db
+        .select('SELECT k,holder FROM named ORDER BY ts DESC LIMIT ?', [maxNamed])
+        .toList()
+        .reversed) {
+      _named[r['k'] as String] = r['holder'] as String;
+    }
+    _saidTs.clear();
+    for (final r in db.select(
+        'SELECT holder,type,ts FROM said ORDER BY ts DESC LIMIT ?',
+        [maxRows])) {
+      _saidTs[_k(r['holder'] as String, r['type'] as String)] =
+          r['ts'] as int;
+    }
+  }
+
+  void _seedOnce(ZxSqlDb db) {
+    // Derived callsigns are leased since 2026-12-21: seed once from what
+    // this record already holds (seedFromIdentities).
+    db.execute('CREATE TABLE IF NOT EXISTS marks('
+        'name TEXT PRIMARY KEY, v INTEGER NOT NULL)');
+    final seeded = db.select(
+        "SELECT v FROM marks WHERE name='seed-derived' LIMIT 1").isNotEmpty;
+    if (!seeded) {
+      var n = 0;
+      batch(() {
+        n = seedFromIdentities();
+        _write(
+            "INSERT OR REPLACE INTO marks(name,v) VALUES('seed-derived',?)",
+            [nowMs()]);
+      });
+      LogService.instance
+          .add('People: $n callsign(s) leased to the key first heard (6.4.2)');
     }
   }
 
@@ -554,6 +634,7 @@ class XprsPeople {
   }
 
   void close() {
+    _gen++;
     flush();
     _flushTimer?.cancel();
     _flushTimer = null;
@@ -883,7 +964,7 @@ class XprsPeople {
   static const String said = 'said';
 
   /// `holder|type` -> `ts` of the newest statement of that kind.
-  final Map<String, int> _saidTs = {};
+  Map<String, int> _saidTs = {};
 
   /// [holder] stated, in a packet their key signed at [tsMs], that their
   /// identities of kind [idtype] are [data] (comma-separated; `-` withdraws
@@ -1032,7 +1113,7 @@ class XprsPeople {
   // ── Whose account it is, proven from both sides (XPRS.md 6.3.3) ──────────
 
   /// `type|value` to the key the account itself named.
-  final Map<String, String> _named = {};
+  Map<String, String> _named = {};
   static const int maxNamed = 20000;
 
   /// The account [type]:[value], speaking on its own network, named the person
@@ -1104,7 +1185,7 @@ class XprsPeople {
   /// How much later an activity must be to be written to the store again.
   static const int _leaseStepMs = 24 * 60 * 60 * 1000;
 
-  final Map<String, XprsLease> _leases = {};
+  Map<String, XprsLease> _leases = {};
   final Map<String, int> _leaseSaved = {};
 
   int leasesTaken = 0,
@@ -1152,7 +1233,7 @@ class XprsPeople {
       callType(c) == XprsIdType.callsign ? c.substring(0, 2) : null;
 
   /// npub -> the callsign it holds of each kind (`X1` -> `X1WATT`).
-  final Map<String, Map<String, String>> _heldBy = {};
+  Map<String, Map<String, String>> _heldBy = {};
 
   void _index1(String c, String holder) {
     final k = _kindOf(c);
@@ -1325,13 +1406,13 @@ class XprsPeople {
   // hearings, so a single early date does not move it.
 
   /// callsign -> archiver -> what it said.
-  final Map<String, Map<String, XprsLease>> _witness = {};
+  Map<String, Map<String, XprsLease>> _witness = {};
   static const int _witnessCalls = 8192;
   static const int _witnessPerCall = 8;
 
   /// callsign -> what hub1 said. Kept apart from the other archives: it is
   /// not one vote among several, and its listing names every holder.
-  final Map<String, XprsLease> _primary = {};
+  Map<String, XprsLease> _primary = {};
 
   /// Callsigns hub1 is believed about, at most: its listing's own cap.
   static const int primaryMax = 50000;

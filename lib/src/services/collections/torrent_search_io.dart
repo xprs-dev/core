@@ -484,7 +484,7 @@ class TorrentFinder {
   List<String> Function() archives = () => {
         ...?PreferencesService.instanceSync?.xprsArchivers,
         ...XprsCanonical.instance.archives,
-        for (final k in xprsKnownArchivers(limit: 20))
+        for (final k in xprsKnownArchivers())
           if (!k.stale) k.callsign,
       }.take(asks).toList();
 

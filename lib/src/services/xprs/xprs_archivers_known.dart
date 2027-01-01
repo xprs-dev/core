@@ -257,19 +257,23 @@ int xprsCompareArchivers(XprsKnownArchiver a, XprsKnownArchiver b) {
 /// on a phone's main isolate (app performance.md 8.44). What changes
 /// without a new announcement (an observation, an archiver going stale) is
 /// a minute late at most.
-List<XprsKnownArchiver> xprsKnownArchivers({int? nowMs, int limit = 500}) {
+///
+/// One list for everybody: kept apart for each length asked for, the map
+/// sources and the files read theirs here although the whole one was at hand
+/// (168 ms, TANK2, 2027-01-01).
+List<XprsKnownArchiver> xprsKnownArchivers({int? nowMs}) {
   final archive = XprsArchive.instance;
   if (!archive.ready) return const [];
   final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
   _knownWatch ??= () {
     void drop() {
-      if (!XprsArchive.instance.readsOffThread) _known.clear();
+      if (!XprsArchive.instance.readsOffThread) _known = null;
     }
 
     xprsArchiverNews.addListener(drop);
     return drop;
   }();
-  final kept = _known[limit];
+  final kept = _known;
   if (kept != null &&
       kept.news == xprsArchiverNews.value &&
       kept.opened == archive.opened &&
@@ -280,43 +284,45 @@ List<XprsKnownArchiver> xprsKnownArchivers({int? nowMs, int limit = 500}) {
   // goes on while the new one is read on the archive's thread. Read here it was
   // 90 to 220 ms in the middle of whatever asked (TANK2, 2027-01-01).
   if (kept != null && kept.opened == archive.opened && archive.readsOffThread) {
-    if (_reading.add(limit)) {
-      unawaited(xprsKnownArchiversLater(limit: limit)
+    if (!_reading) {
+      _reading = true;
+      unawaited(xprsKnownArchiversLater()
           .then<void>((_) {}, onError: (_) {})
-          .whenComplete(() => _reading.remove(limit)));
+          .whenComplete(() => _reading = false));
     }
     return kept.list;
   }
-  final list = List<XprsKnownArchiver>.unmodifiable(_readKnown(archive, now, limit));
-  _known[limit] =
-      (list: list, atMs: now, news: xprsArchiverNews.value, opened: archive.opened);
+  final list = List<XprsKnownArchiver>.unmodifiable(_readKnown(archive, now, _knownRows));
+  _known = (list: list, atMs: now, news: xprsArchiverNews.value, opened: archive.opened);
   return list;
 }
 
 /// How long [xprsKnownArchivers] keeps an answer with no announcement filed.
 const Duration kXprsKnownArchiversKeep = Duration(minutes: 1);
 
-final Set<int> _reading = {};
-final Map<int, ({List<XprsKnownArchiver> list, int atMs, int news, int opened})>
-    _known = {};
+/// The announcements one list is made from.
+const int _knownRows = 500;
+
+bool _reading = false;
+({List<XprsKnownArchiver> list, int atMs, int news, int opened})? _known;
 void Function()? _knownWatch;
 
 /// Forgets what [xprsKnownArchivers] and [xprsArchiverMetered] keep (a test
 /// that swaps the archive).
 void xprsForgetKnownArchivers() {
-  _known.clear();
+  _known = null;
   _metered.clear();
 }
 
 /// [xprsKnownArchivers] read on the archive's own thread, for whoever can wait:
 /// beside a busy disk that read held the main isolate of n5 for a second
 /// (app performance.md 8.66). The answer is kept for the other one too.
-Future<List<XprsKnownArchiver>> xprsKnownArchiversLater({int? nowMs, int limit = 500}) async {
+Future<List<XprsKnownArchiver>> xprsKnownArchiversLater({int? nowMs}) async {
   final archive = XprsArchive.instance;
   if (!archive.ready) return const [];
   final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
   final news = xprsArchiverNews.value, opened = archive.opened;
-  final byCall = _byArchiver(await archive.queryLater(types: const ['service'], limit: limit));
+  final byCall = _byArchiver(await archive.queryLater(types: const ['service'], limit: _knownRows));
   final out = <XprsKnownArchiver>[];
   for (final MapEntry(key: f, value: rows) in byCall.entries) {
     final o = await archive.queryLater(from: f, types: const ['observation'], limit: 1);
@@ -325,7 +331,7 @@ Future<List<XprsKnownArchiver>> xprsKnownArchiversLater({int? nowMs, int limit =
   }
   if (opened != archive.opened) return const []; // another file meanwhile
   final list = List<XprsKnownArchiver>.unmodifiable(out..sort(xprsCompareArchivers));
-  _known[limit] = (list: list, atMs: now, news: news, opened: opened);
+  _known = (list: list, atMs: now, news: news, opened: opened);
   return list;
 }
 
