@@ -50,7 +50,7 @@ void main() {
       return true;
     }), 2, reason: 'the same content is there once');
     expect(told.last, a.size + b.size);
-    expect(v.archives('X6AAAA').single, (zx: '${dir.path}/out/Field days files 1.zx', files: 2, bytes: a.size + b.size));
+    expect(v.archives('X6AAAA').single, (zx: '${dir.path}/out/Field days files 1.zx', files: 2, bytes: a.size + b.size, mine: true));
     expect(File(v.archives('X6AAAA').single.zx).lengthSync(), lessThan(a.size + 30000), reason: 'words get smaller');
     expect(await v.bytes(a.sha, 2000000, 5000), film.sublist(2000000, 2005000));
     expect((await v.bytes(a.sha, film.length - 10, 100))!.length, 10);
@@ -111,6 +111,14 @@ void main() {
     expect(got.files, 2);
     expect(got.wrong, isEmpty);
     expect(await w.bytes(a.sha, 0, 300000), File(a.disk).readAsBytesSync());
+    // It is a file of the person: nothing is written into it, and it stays.
+    final was = File(one).lengthSync();
+    await w.pack('X6AAAA', '${there.path}/out', 'T', [c]);
+    await w.drop([b.sha]);
+    await w.tidy('X6AAAA');
+    await w.forget('X6AAAA', files: true);
+    expect(File(one).lengthSync(), was);
+    expect(Directory('${there.path}/out').listSync().whereType<File>(), isEmpty);
     w.stop();
 
     // Somebody gave it another content under that hash.

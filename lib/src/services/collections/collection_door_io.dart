@@ -61,7 +61,9 @@ class CollectionDoor {
   static void serve(
       Future<CollectionDoorAnswer> Function(String from, XprsPacket ask, int offset, int length)
           answer,
-      {Uint8List? Function(String call)? keyOf}) {
+      {Uint8List? Function(String call)? keyOf,
+      Future<CollectionDoorAnswer?> Function(String from, XprsPacket ask, int offset, int length, List<Object?> given)? team}) {
+    _team = team;
     _decide = answer;
     _keyOf = keyOf;
     if (_serving) return;
@@ -71,6 +73,14 @@ class CollectionDoor {
 
   static Future<CollectionDoorAnswer> Function(String, XprsPacket, int, int)? _decide;
   static Uint8List? Function(String call)? _keyOf;
+
+  /// Who knocked and proved their key with it, this run.
+  static final Map<String, Uint8List> _proven = {};
+  static Uint8List? provenKey(String call) => _proven[call];
+
+  /// What several people do in a private torrent (torrent_private_io.dart), asked
+  /// first; null from it: the question is another one.
+  static Future<CollectionDoorAnswer?> Function(String, XprsPacket, int, int, List<Object?>)? _team;
 
   /// One ask at the door, as the link carries it (`[wire, offset, length,
   /// identity]`),
@@ -121,6 +131,10 @@ class CollectionDoor {
       final id = XprsPacket.parse(data[3] as String);
       final proven = id != null && id.type == 'identity' ? identityKeyOf(id, from).key : null;
       signed = proven != null && xprsVerify(p, proven) == XprsSigState.verified;
+      if (signed) {
+        if (_proven.length > 1000) _proven.remove(_proven.keys.first);
+        _proven[from] = proven;
+      }
     }
     if (!signed) return refuse(404, '$from: not signed by a key this holder can tell');
     final off = data.length > 1 && data[1] is int ? data[1] as int : 0;
@@ -128,7 +142,8 @@ class CollectionDoor {
     if (off < 0 || len < 0) return no(400);
     if (len > rangeMax) len = rangeMax;
     try {
-      return await answer(from, p, off, len);
+      final t = await _team?.call(from, p, off, len, data.length > 4 ? data.sublist(4) : const []);
+      return t ?? await answer(from, p, off, len);
     } catch (e) {
       LogService.instance.add('collections: door: $e');
       return no(500);
@@ -141,8 +156,9 @@ class CollectionDoor {
   /// profile, as the profile (a person is let in, not a device: the
   /// callsign is the one whose key signs), and a range when it reads
   /// bytes. Null: no link, no key, or no answer.
+  /// [give]: what goes with the question (`cmd:put`).
   static Future<Map?> ask(String holder, Map<String, String?> fields,
-      {int offset = 0, int length = 0}) async {
+      {int offset = 0, int length = 0, List<Object?> give = const []}) async {
     final d = xprsProfileScalar();
     final me = ProfileService.instance.activeProfile?.wireCallsign ?? '';
     if (d == null || me.isEmpty) return null;
@@ -165,7 +181,7 @@ class CollectionDoor {
       if (old || await link.open(timeout: const Duration(seconds: 20))) {
         // A link from before may lead to a phone that sleeps since: a list is not
         // waited for as long there.
-        final r = await link.request(path, [wire, offset, length, XprsPublisher.instance.ownIdentityWire() ?? ''],
+        final r = await link.request(path, [wire, offset, length, XprsPublisher.instance.ownIdentityWire() ?? '', ...give],
             timeout: Duration(seconds: old && length == 0 ? 25 : 60));
         if (r != null) return r is Map ? r : null;
         LogService.instance.add('collections: door of $holder: no answer to ${fields['cmd']}');

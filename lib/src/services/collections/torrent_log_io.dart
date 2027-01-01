@@ -75,6 +75,10 @@ class TorrentLog {
   /// answers nobody about it.
   bool Function(String x6) reads = (_) => false;
 
+  /// Is torrent [x6] private? Then only what came through a door is kept, and told
+  /// only there (torrent_private_io.dart).
+  bool Function(String x6) secret = (_) => false;
+
   /// Something was kept for torrent x6: a role, a decision, a change.
   final Set<void Function(String x6, XprsPacket p)> kept = {};
 
@@ -110,6 +114,7 @@ class TorrentLog {
       _db?.dispose();
     } catch (_) {}
     _db = null;
+    _ofRef = null;
     _path = null;
   }
 
@@ -125,6 +130,8 @@ class TorrentLog {
         'who TEXT, about TEXT, wire TEXT, PRIMARY KEY (x6, id))');
     db.execute('CREATE INDEX IF NOT EXISTS log_at ON log (x6, type, at)');
     db.execute('CREATE INDEX IF NOT EXISTS log_about ON log (x6, about)');
+    db.execute('CREATE INDEX IF NOT EXISTS log_who ON log (x6, who, at)');
+    db.execute('CREATE INDEX IF NOT EXISTS log_type ON log (type)');
     // `key`: whom the callsign means, as the grant says it; `since` and `until`
     // in ms; `wire`: the act, for whoever asks.
     db.execute('CREATE TABLE IF NOT EXISTS people (x6 TEXT, who TEXT, role TEXT, key TEXT, '
@@ -145,7 +152,8 @@ class TorrentLog {
 
   /// Keeps [p] when it is for the log of a torrent this device answers for.
   /// Called for every packet heard: nothing but string checks for all others.
-  bool keep(XprsPacket p) {
+  /// [atDoor]: it came through the door of a private torrent, or was made here.
+  bool keep(XprsPacket p, {bool atDoor = false}) {
     final d = p['d'];
     if (d == null || d.length < 3 || (d[0] != 'X' && d[0] != 'x') || d[1] != '6') return false;
     final type = p.type;
@@ -155,7 +163,7 @@ class TorrentLog {
     final x6 = _bare(d), who = _bare(p['f'] ?? '');
     if (who.isEmpty || _path == null) return false;
     try {
-      if (!answersFor(x6) && !reads(x6)) return false;
+      if (secret(x6) ? !atDoor : !answersFor(x6) && !reads(x6)) return false;
       final db = _open(make: true)!;
       final id = xprsIdentifier(p);
       if (db.select('SELECT 1 AS one FROM log WHERE x6 = ? AND id = ? LIMIT 1', [x6, id]).firstOrNull != null) return false;
@@ -184,6 +192,7 @@ class TorrentLog {
         if (type == 'moderate') _role(db, x6, who, p);
         _bound(db, x6, change ? 'change' : type, t);
       });
+      if (change) _ofRef?[_plain(p['file'] ?? '')] = x6;
       for (final f in kept.toList()) {
         f(x6, p);
       }
@@ -224,10 +233,13 @@ class TorrentLog {
     return r['role'] == 'mod' ? TorrentRole.moderator : TorrentRole.contributor;
   }
 
+  /// In the place of a callsign: whether the torrent takes files from anybody.
+  static const String _rule = '*';
+
   /// Does torrent [x6] take files from somebody without a role? Until it says
   /// `state:closed` (10.4.2).
   bool takesFiles(String x6) =>
-      _open()?.select("SELECT role FROM people WHERE x6 = ? AND who = '*' LIMIT 1", [_bare(x6)]).firstOrNull?['role'] != 'closed';
+      _open()?.select('SELECT role FROM people WHERE x6 = ? AND who = ? LIMIT 1', [_bare(x6), _rule]).firstOrNull?['role'] != 'closed';
 
   /// Is nothing taken from [who] any more? A moderator took a role from them
   /// that they did not have.
@@ -245,7 +257,7 @@ class TorrentLog {
 
   /// Those nothing is taken from.
   List<String> stoppedIn(String x6) => [
-        for (final r in _open()?.select("SELECT who FROM people WHERE x6 = ? AND role = 'none' ORDER BY who LIMIT 1000", [_bare(x6)]) ??
+        for (final r in _open()?.select('SELECT who FROM people WHERE x6 = ? AND role = ? ORDER BY who LIMIT 1000', [_bare(x6), 'none']) ??
             const <Map<String, Object?>>[])
           '${r['who']}'
       ];
@@ -277,10 +289,10 @@ class TorrentLog {
     final torrent = by == x6;
     final state = p['state'];
     if (torrent && (state == 'open' || state == 'closed')) {
-      final was = db.select("SELECT since FROM people WHERE x6 = ? AND who = '*' LIMIT 1", [x6]).firstOrNull;
+      final was = db.select('SELECT since FROM people WHERE x6 = ? AND who = ? LIMIT 1', [x6, _rule]).firstOrNull;
       if (was == null || ts >= (was['since'] as num)) {
         db.execute('INSERT OR REPLACE INTO people (x6, who, role, key, since, until, at, wire) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-            [x6, '*', state, '', ts, null, now(), p.encode()]);
+            [x6, _rule, state, '', ts, null, now(), p.encode()]);
       }
     }
     if (!p.has('grant') && !p.has('revoke')) return;
@@ -351,11 +363,13 @@ class TorrentLog {
   /// What the signed question [ask] of [from] about torrent [x6] is told of the
   /// log: the decisions since `since:`, then what waits. Empty for anybody it
   /// is not for.
-  List<String> answer(XprsPacket ask, String from, String x6) {
+  /// [atDoor]: who asks was let in, and proven, at the door of a private torrent.
+  List<String> answer(XprsPacket ask, String from, String x6, {bool atDoor = false}) {
     try {
       final c = _bare(x6);
+      if (secret(c) != atDoor) return const [];
       final db = _open();
-      if (db == null || !answersFor(c)) return const [];
+      if (db == null || !atDoor && !answersFor(c)) return const [];
       final told = _countingFor(db, c, _bare(from), xprsParseTs(ask['since']));
       final all = tells(c, from);
       // Somebody who sent something hears what became of it, and no more.
@@ -368,7 +382,7 @@ class TorrentLog {
       final open = [...told.roles, ...told.changes];
       if (!all && own.isEmpty) return open;
       final key = keyFor(c, _bare(from));
-      if (key == null || xprsVerify(ask, key) != XprsSigState.verified) return open;
+      if (!atDoor && (key == null || xprsVerify(ask, key) != XprsSigState.verified)) return open;
       if (!all) {
         return [
           ...open,
@@ -508,11 +522,32 @@ class TorrentLog {
       changes.add(wire);
     }
     final roles = [
-      for (final r in db.select("SELECT wire, at FROM people WHERE x6 = ? AND wire != '' ORDER BY since LIMIT 100", [x6]))
+      for (final r in db.select('SELECT wire, at FROM people WHERE x6 = ? AND length(wire) > 0 ORDER BY since LIMIT 100', [x6]))
         if (changes.isNotEmpty || sinceMs == null || (r['at'] as num) >= since) '${r['wire']}',
     ];
     return (roles: roles, changes: [...acts, ...changes.take(answerMax * 2)]);
   }
+
+  /// What [who] did in torrent [x6] and it did not take in yet: changes, decisions.
+  List<String> mineFor(String x6, Set<String> who) => [
+        for (final w in who)
+          for (final r in _open()?.select(
+                  'SELECT id, wire FROM log WHERE x6 = ? AND who = ? ORDER BY at DESC LIMIT 100', [_bare(x6), _bare(w)]) ??
+              const <Map<String, Object?>>[])
+            if (!decided(x6, '${r['id']}')) '${r['wire']}'
+      ];
+
+  /// The torrent whose change has the content [ref] (or this hash); ''.
+  String ofChange(String ref) {
+    final known = _ofRef ??= {
+      for (final r in _open()?.select('SELECT x6, wire FROM log WHERE type = ? LIMIT 20000', ['change']) ?? const <Map<String, Object?>>[])
+        if (XprsPacket.parse('${r['wire']}')?['file'] case final f?) _plain(f): '${r['x6']}'
+    };
+    return known[_plain(ref)] ?? '';
+  }
+
+  Map<String, String>? _ofRef;
+  static String _plain(String ref) => (ref.startsWith('file:') ? ref.substring(5) : ref).split('.').first;
 
   /// The wires about change [id] that somebody who has nothing else needs to
   /// take it: for the devices of the torrent.

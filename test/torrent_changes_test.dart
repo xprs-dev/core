@@ -96,7 +96,7 @@ void main() {
       ..clear()
       ..addAll({'X3ARCH': archive, mod.call: archive, cont.call: archive, stranger.call: archive});
     for (final d in [archive, reader, owner]) {
-      d.changes.range = (holder, ref, off, len) async {
+      d.changes.range = (_, holder, ref, off, len) async {
         reads++;
         final h = _hex(TorrentChanges.shaOf(ref));
         final from = online[holder]?.changes;

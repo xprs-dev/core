@@ -754,7 +754,7 @@ class TorrentDownloads implements AsyncRangedFileSource {
   /// The folder of [file] below [root]. A [rootChosen] that is missing is a
   /// disk that is away: nothing goes to the disk under it.
   Future<void> _folderFor(String file, String root) async {
-    if (rootChosen && !await Directory(root).exists()) {
+    if (rootChosen && !rootSuggested() && !await Directory(root).exists()) {
       throw StateError('the folder $root is not there');
     }
     await File(file).parent.create(recursive: true);

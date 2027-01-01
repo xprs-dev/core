@@ -62,6 +62,8 @@ void main() {
     expect(XprsMailbox.worthCarrying(_p(notice)), isFalse);
     expect(XprsMailbox.worthKeeping(_p('t:message f:X1ME d:a@b.org m:x')), isTrue);
     expect(XprsMailbox.worthKeeping(_p('t:message f:X1A d:X1ME m:x')), isTrue);
+    expect(XprsMailbox.worthKeeping(_p('t:request f:X1A d:X3ME q:have file:abc.txt')), isFalse);
+    expect(XprsMailbox.worthKeeping(_p('t:request f:X1A d:X3ME q:identity')), isTrue);
   });
 
   test('the gateway keeps it and hands it to nobody', () {

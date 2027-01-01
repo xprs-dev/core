@@ -419,6 +419,14 @@ import 'xprs_keep_for.dart';
     // Lets somebody into a private torrent of one's own: {call, note?}.
     case 'invite':
       return later(() => desk.invite(id, s('who'), under: s('under')));
+    // What was sent, with what became of it meanwhile.
+    case 'sent_now':
+      return later(() async {
+        for (final x6 in {for (final r in shelf.sent(id)) if (r['state'] == 'waiting') '${r['x6']}'}) {
+          await shelf.freshen(x6, again: const Duration(seconds: 15));
+        }
+        return {'rows': shelf.sent(id)};
+      });
     // A file shown by a program at the terminal, a film also while it loads.
     case 'open':
       return later(() => desk.open(id, path));

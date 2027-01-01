@@ -19,15 +19,18 @@ extension XprsTorrentTeam on XprsCollectionShelf {
       ..listOf = ((x6) {
         final own = _ownPathOf(x6);
         if (own == null) return others(x6);
-        return _priv(own) || keyOf(x6).isEmpty ? null : (path: own, key: keyOf(x6));
+        return keyOf(x6).isEmpty ? null : (path: own, key: keyOf(x6));
       })
       ..busy = ((p) => _jobs.containsKey(File(p).absolute.path))
       ..act = ((x6, act, {to = ''}) => _actAsCollection(x6, act, to: to))
       ..folded = _folded
       ..changed = ((x6) => unawaited(_teamChanged(x6)));
     TorrentLog.instance.kept.add(_heardOfTeam);
+    final secret = TorrentLog.instance.secret;
+    TorrentLog.instance.secret = (x6) => secret(x6) || _priv(_ownPathOf(x6) ?? '');
     _stopTeam = () {
       TorrentLog.instance.kept.remove(_heardOfTeam);
+      TorrentLog.instance.secret = secret;
       _changes
         ..listOf = others
         ..busy = ((_) => false)
@@ -36,7 +39,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
         ..changed = null;
     };
     for (final r in list()) {
-      if (r.id.isNotEmpty && !r.private) unawaited(_changes.settle(r.id));
+      if (r.id.isNotEmpty) unawaited(_changes.settle(r.id));
     }
   }
 
@@ -71,6 +74,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
       CollectionState.at(dir).put('renamed', _renamed);
     }
     await _look(zx);
+    if (_priv(own)) unawaited(_signMembers(own).catchError((Object _) {}));
     if (f.came.any((c) => c.$4.isNotEmpty)) unawaited(_fetchAdded(x6));
   }
 
@@ -100,6 +104,11 @@ extension XprsTorrentTeam on XprsCollectionShelf {
 
   void _heardOfTeam(String x6, XprsPacket p) {
     var moved = false;
+    // Who changes something as a moderator has said yes to being one.
+    if (p.type == 'file' && _offers[x6]?.remove((p['f'] ?? '').split('-').first.toUpperCase()) != null) {
+      unawaited(_saveModerators());
+      moved = true;
+    }
     for (final s in _sent) {
       if (s['x6'] != x6 || s['change'] != true) continue;
       final f = TorrentLog.instance.fateOf(x6, '${s['sub']}');
@@ -138,9 +147,15 @@ extension XprsTorrentTeam on XprsCollectionShelf {
   Future<void> freshen(String id,
       {Duration within = const Duration(seconds: 6), Duration again = const Duration(minutes: 1)}) async {
     final x6 = id.toUpperCase(), me = self().split('-').first.toUpperCase();
-    if (me.isEmpty || _privateFollow(x6) || _priv(_ownPathOf(x6) ?? '')) return;
+    if (me.isEmpty) return;
     final t = DateTime.now().millisecondsSinceEpoch;
     if (t - (_freshMs[x6] ?? 0) < again.inMilliseconds) return;
+    if (_isSecret(x6)) {
+      _freshMs[x6] = t;
+      // A door that is shut is waited for a moment; what comes later is said then.
+      await _meet(x6).timeout(within + const Duration(seconds: 3), onTimeout: () => false);
+      return;
+    }
     final to = _askFor(x6);
     if (to.isEmpty) return;
     _freshMs[x6] = t;
@@ -194,7 +209,6 @@ extension XprsTorrentTeam on XprsCollectionShelf {
     }
     if (role == TorrentRole.owner) {
       final zx = _ownPath(x6);
-      if (_priv(zx)) throw StateError('a private torrent cannot be changed this way yet');
       if (_jobs.containsKey(File(zx).absolute.path)) throw StateError('still working on it: wait or cancel');
       final now = DateTime.now();
       final by = TorrentChangeBy(c,
@@ -205,7 +219,6 @@ extension XprsTorrentTeam on XprsCollectionShelf {
       return _saidOf(by.id, f?.past.singleOrNull);
     }
     if (me.isEmpty) throw StateError('there is nobody here to sign it');
-    if (_privateFollow(x6)) throw StateError('a private torrent cannot be changed this way yet');
     if (!role.adds && !send) throw StateError('only its owner, a moderator or a contributor changes this torrent');
     final a = await _changes.write(c);
     final wire = await _signed({
@@ -234,6 +247,11 @@ extension XprsTorrentTeam on XprsCollectionShelf {
   /// Keeps [p] here and gives it to the torrent: to its device and its archives.
   Future<String> _sayToTorrent(String x6, XprsPacket p) async {
     final id = xprsIdentifier(p);
+    if (_isSecret(x6)) {
+      TorrentLog.instance.keep(p, atDoor: true);
+      unawaited(_giveAtDoors(x6, [p.encode()], sha: p.type == 'file' ? TorrentChanges.shaOf(p['file'] ?? '') : ''));
+      return id;
+    }
     TorrentLog.instance.keep(p);
     await send(p.encode());
     for (final a in _askFor(x6)) {
@@ -334,6 +352,8 @@ extension XprsTorrentTeam on XprsCollectionShelf {
   // ── Adding and sending files ──
 
   static const String _draftsDir = '.drafts';
+  /// The torrent a draft is for.
+  String _draftOf(String zx) => zx.split('/').last.split('-').first;
   bool _isDraft(String zx) => zx.startsWith('$dir/$_draftsDir/');
 
   /// Adds the file or folder [from] of this device to torrent [id] of somebody
@@ -342,7 +362,6 @@ extension XprsTorrentTeam on XprsCollectionShelf {
   /// they lie. They are read first, as work of this torrent ([jobs]).
   Future<Map<String, Object?>> addToOthers(String id, String from, {String at = '', String why = ''}) async {
     final x6 = id.toUpperCase();
-    if (_privateFollow(x6)) throw StateError('a private torrent cannot be changed this way yet');
     if (keyOf(x6).isNotEmpty) throw StateError('this torrent is your own: add it');
     if (self().isEmpty) throw StateError('there is nobody here to sign it');
     if (await FileSystemEntity.type(from) == FileSystemEntityType.notFound) throw StateError('$from is not on this device');
@@ -473,6 +492,51 @@ extension XprsTorrentTeam on XprsCollectionShelf {
     }
   }
 
+  /// What this person gave to torrent [x6] is on another device too: then it may be
+  /// deleted here. Others that have some of the torrent are asked what they have,
+  /// when somebody looks at the list of what was sent, every ten minutes at most.
+  Future<void> _lookForCopies(String x6) async {
+    final t = DateTime.now().millisecondsSinceEpoch;
+    final open = [
+      for (final s in _sent)
+        if (s['x6'] == x6 && s['change'] == true && s['safe'] != true && (s['state'] == 'accepted' || s['state'] == 'part')) s
+    ];
+    if (open.isEmpty || t - (_copiesMs[x6] ?? 0) < const Duration(minutes: 10).inMilliseconds) return;
+    _copiesMs[x6] = t;
+    final me = {self().split('-').first.toUpperCase(), DeviceIdentity.instance.callsign.toUpperCase()};
+    final who = {
+      for (final c in [...archivesOf(x6), ..._knownHolders(x6)]) c.split('-').first.toUpperCase()
+    }..removeWhere((c) => c.isEmpty || me.contains(c));
+    final have = (await Future.wait([
+      for (final c in who.take(12)) XprsCollectionShelf.askHeld(c, x6).catchError((Object _) => null)
+    ])).nonNulls.toList();
+    if (have.isEmpty || !_started) return;
+    final db = _index ??= openStoreDb('$dir/${XprsCollectionShelf.indexFile}', pageSize: 4096);
+    var found = false;
+    for (final s in open) {
+      var all = true;
+      for (var last = ''; all;) {
+        final page = db.select('SELECT path, sha FROM files WHERE zx = ? AND path > ? ORDER BY path LIMIT 500', [s['zx'], last]);
+        if (page.isEmpty) break;
+        last = '${page.last['path']}';
+        for (final r in page) {
+          final sha = [for (final x in r['sha'] as List) (x as int).toRadixString(16).padLeft(2, '0')].join();
+          // A file that was not taken into the torrent needs no copy.
+          final inIt = pathOf(x6) == null ||
+              await CollectionBookPool.instance.use(_localPath(x6), (b) => b.pathOfSha(XprsCollectionShelf._hexBytes(sha))) != null;
+          if (inIt && !have.any((h) => h.whole || h.prefixes.any((p) => p.isNotEmpty && sha.startsWith(p.toLowerCase())))) {
+            all = false;
+            break;
+          }
+        }
+      }
+      if (all) found = s['safe'] = true;
+    }
+    if (!found) return;
+    _saveSent();
+    _listChanged();
+  }
+
   // ── What was sent, for who decides ──
 
   /// Is [sub] a change that waits, and not a single file of an older version?
@@ -484,7 +548,6 @@ extension XprsTorrentTeam on XprsCollectionShelf {
     final c = id.toUpperCase();
     final own = _ownPathOf(c);
     if (own == null || keyOf(c).isEmpty) return 'only its owner decides who may send files';
-    if (_priv(own)) return 'a private torrent takes no files from others yet';
     await _actAsCollection(c, {'state': on ? 'open' : 'closed'});
     _listChanged();
     return null;
@@ -525,7 +588,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
               for (final (i, s) in c.steps.take(XprsCollectionShelf.pageMax).indexed)
                 {
                   'n': i, 'path': s.path, 'size': s.size, 'sha': s.sha,
-                  if (c.thumbs.any((t) => t.shaHex == s.sha)) 'thumb': true,
+                  'thumb': ?await _thumbFile(c, s.sha),
                   if (path != null)
                     'here': ?await CollectionBookPool.instance.use(_localPath(x6), (b) => b.pathOfSha(XprsCollectionShelf._hexBytes(s.sha))),
                 }
@@ -533,6 +596,18 @@ extension XprsTorrentTeam on XprsCollectionShelf {
           },
         }
     ];
+  }
+
+  /// The small picture of file [sha] that came with change [c], as a file here.
+  Future<String?> _thumbFile(TorrentChange c, String sha) async {
+    final t = c.thumbs.where((t) => t.shaHex == sha).firstOrNull;
+    if (t == null) return null;
+    final f = File('$thumbDir/$sha.jpg');
+    if (await f.exists()) return f.path;
+    await f.parent.create(recursive: true);
+    await File('${f.path}.part').writeAsBytes(t.jpg, flush: true);
+    await File('${f.path}.part').rename(f.path);
+    return f.path;
   }
 
   /// Accepts what was sent as [sub] to torrent [id]; [only]: these of its files;

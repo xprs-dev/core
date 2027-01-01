@@ -52,7 +52,10 @@ class TorrentChanges implements AsyncRangedFileSource {
 
   /// Reads a range of [ref] at [holder]: the bytes and the whole size
   /// (XprsCollectionFollows, as a list is read).
-  Future<(Uint8List, int)?> Function(String holder, String ref, int offset, int length)? range;
+  Future<(Uint8List, int)?> Function(String x6, String holder, String ref, int offset, int length)? range;
+
+  /// Who may have the changes to torrent [x6] besides who made them: its archives.
+  Iterable<String> Function(String x6) sources = (_) => const [];
 
   /// The signed list of torrent [x6] on this device, and the nsec it is signed
   /// with when it is one's own ('' for others); null: none here.
@@ -162,8 +165,8 @@ class TorrentChanges implements AsyncRangedFileSource {
           ],
           options: const ZxOptions());
       await a.close();
-      final bytes = await File(at).readAsBytes(); // arch-size: a change is at most TorrentChange.bytesMax
-      if (bytes.length > TorrentChange.bytesMax) throw StateError('this is too much for one change: add it in parts');
+      final bytes = await _bytesIn(File(at));
+      if (bytes == null || bytes.length > TorrentChange.bytesMax) throw StateError('this is too much for one change: add it in parts');
       final sha = sha256.convert(bytes).toString();
       await _keep(sha, bytes);
       return (ref: xprsFileRefOf(sha, 'zx'), size: bytes.length, sha: sha);
@@ -221,22 +224,29 @@ class TorrentChanges implements AsyncRangedFileSource {
     final sha = shaOf(s.ref);
     if (sha.isEmpty || s.size <= 0 || s.size > TorrentChange.bytesMax) return Future.value(false);
     final had = _failedMs[sha];
-    if (had != null && now() - had < const Duration(minutes: 1).inMilliseconds) return Future.value(false);
+    if (had != null && now() - had < const Duration(seconds: 15).inMilliseconds) return Future.value(false);
     return _fetching[sha] ??= () async {
       try {
         if (await File(_fileOf(sha)).exists()) return true;
-        final from = {...log.devicesOf(x6).map((c) => c.split('-').first.toUpperCase()), s.who};
-        for (final c in from) {
-          final got = BytesBuilder(copy: false);
-          while (got.length < s.size) {
-            final n = s.size - got.length < 1 << 18 ? s.size - got.length : 1 << 18;
-            final r = await range?.call(c, s.ref, got.length, n).timeout(const Duration(seconds: 40), onTimeout: () => null);
-            if (r == null || r.$1.isEmpty) break;
-            got.add(r.$1);
-          }
-          if (got.length != s.size) continue;
-          final bytes = got.takeBytes();
-          if (sha256.convert(bytes).toString() != sha) continue;
+        // Each a moment after the one before, and the first that gives it: one that
+        // is asleep, the owner mostly, kept the others waiting for 40 s.
+        final named = [for (final c in [...log.devicesOf(x6), ...sources(x6)]) c.split('-').first.toUpperCase()];
+        final from = {if (log.answersFor(x6)) s.who, ...named, s.who}..remove('');
+        final got = Completer<List<int>?>();
+        var left = from.length;
+        for (final (i, c) in from.indexed) {
+          unawaited(() async {
+            if (i > 0) {
+              await Future.any<Object?>([got.future, Future<void>.delayed(Duration(seconds: 2 * i))]);
+              if (got.isCompleted) return;
+            }
+            final b = await _from(x6, c, s).catchError((Object _) => null);
+            if (b != null && !got.isCompleted) got.complete(b);
+            if (--left == 0 && !got.isCompleted) got.complete(null);
+          }());
+        }
+        final bytes = from.isEmpty ? null : await got.future;
+        if (bytes != null) {
           await _keep(sha, bytes);
           _failedMs.remove(sha);
           return true;
@@ -251,17 +261,60 @@ class TorrentChanges implements AsyncRangedFileSource {
     });
   }
 
+  /// The content of [s] from [holder], whole and right; null: not from there.
+  Future<List<int>?> _from(String x6, String holder, TorrentSaid s) async {
+    final got = BytesBuilder(copy: false);
+    while (got.length < s.size) {
+      final n = s.size - got.length < 1 << 18 ? s.size - got.length : 1 << 18;
+      final r = await range?.call(x6, holder, s.ref, got.length, n).timeout(const Duration(seconds: 40), onTimeout: () => null);
+      if (r == null || r.$1.isEmpty) return null;
+      got.add(r.$1);
+    }
+    final bytes = got.takeBytes();
+    return bytes.length == s.size && sha256.convert(bytes).toString() == shaOf(s.ref) ? bytes : null;
+  }
+
   // ── Given by its hash ──
 
   static String _hex(List<int> b) => [for (final x in b) x.toRadixString(16).padLeft(2, '0')].join();
   File? _given(List<int> hash) {
-    if (_dir == null) return null;
+    if (_dir == null || _hidden(_hex(hash))) return null;
     final f = File(_fileOf(_hex(hash)));
     return f.existsSync() ? f : null;
   }
 
   /// A change is given on any network: it is small, and somebody waits for it.
-  bool gives(String shaHex) => _dir != null && File(_fileOf(shaHex)).existsSync();
+  bool gives(String shaHex) => _dir != null && !_hidden(shaHex) && File(_fileOf(shaHex)).existsSync();
+
+  /// Of a private torrent: given at its doors alone.
+  bool _hidden(String shaHex) {
+    final x6 = log.ofChange(base64Url.encode([for (var i = 0; i < 64; i += 2) int.parse(shaHex.substring(i, i + 2), radix: 16)]).replaceAll('=', ''));
+    return x6.isNotEmpty && log.secret(x6);
+  }
+
+  /// The content of the change with hash [sha], and one that came with its
+  /// announcement.
+  Future<Uint8List?> bytesOf(String sha) async {
+    final f = File(_fileOf(sha));
+    return sha.isEmpty || !await f.exists() ? null : await _bytesIn(f);
+  }
+
+  /// A change as it lies here; null when it is larger than one may be.
+  static Future<Uint8List?> _bytesIn(File f) async {
+    final b = BytesBuilder(copy: false);
+    await for (final part in f.openRead(0, TorrentChange.bytesMax + 1)) {
+      b.add(part);
+    }
+    return b.length > TorrentChange.bytesMax ? null : b.takeBytes();
+  }
+
+  Future<void> take(Uint8List bytes) async {
+    if (bytes.length > TorrentChange.bytesMax) return;
+    final sha = sha256.convert(bytes).toString();
+    if (await File(_fileOf(sha)).exists()) return;
+    await _keep(sha, bytes);
+    if (await _open(sha) == null) await File(_fileOf(sha)).delete(); // not a change
+  }
 
   @override
   Uint8List? read(Uint8List fileHash) => null;
@@ -323,7 +376,7 @@ class TorrentChanges implements AsyncRangedFileSource {
         LogService.instance.add('torrents: the changes to $c were not put in: $e ${'$st'.split('\n').take(3).join(' ')}');
       } finally {
         o.working = false;
-        if (o.ids.isEmpty && o.path.isEmpty && identical(_of[c], o)) _of.remove(c);
+        if (o.ids.isEmpty && o.path.isEmpty && o.waits.isEmpty && identical(_of[c], o)) _of.remove(c);
       }
     }();
   }
@@ -358,6 +411,12 @@ class TorrentChanges implements AsyncRangedFileSource {
       unawaited(_fetch(x6, s).then((ok) {
         if (ok && _dir != null) unawaited(settle(x6));
       }));
+    }
+    // What waits is another: said to whoever decides on it.
+    final waits = [for (final s in log.waitingChanges(x6)) '${s.id}${here.containsKey(s.id) ? '' : '?'}'].join(' ');
+    if (waits != o.waits) {
+      o.waits = waits;
+      changed?.call(x6);
     }
     final list = listOf(x6);
     if (list == null) {
@@ -549,6 +608,7 @@ class _One {
   int base = 0;
   String path = '';
   List<String> ids = const [];
+  String waits = '';
   bool working = false, again = false;
   Future<void> work = Future.value();
 }

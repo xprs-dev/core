@@ -100,7 +100,13 @@ class TorrentDesk {
     return [
       ..._rowsOf([
         for (final r in _shelf.list())
-          if (!twin.theirs(r.id)) {...r.toJson(), if (r.path == null) 'nolist': true}
+          if (!twin.theirs(r.id))
+            {
+              ...r.toJson(),
+              if (r.path == null) 'nolist': true,
+              // Packed into archives, or here with another torrent.
+              if (_shelf.hereAnyway(r.id) case final n when n > 0) 'anyway': n,
+            }
       ], _loads.all, (r) => on.contains(r['id'])),
       // The program with the window gives what it has while it runs.
       ..._rowsOf(twin.rows, twin.loads, (r) => r['role'] == 'own' || r['role'] == 'kept', all: true),
@@ -159,7 +165,9 @@ class TorrentDesk {
       here[f] = (here[f] ?? 0) + d.have;
     }
     for (final f in (level['folders'] as List? ?? const [])) {
-      if (f is Map && here[f['name']] != null) f['have'] = here[f['name']];
+      if (f is! Map) continue;
+      final n = (here[f['name']] ?? 0) + TorrentVault.instance.weight(x6, '$p${f['name']}/');
+      if (n > 0) f['have'] = n;
     }
     // Where a file that is here lies, to open it with something else.
     for (final f in (level['files'] as List? ?? const [])) {

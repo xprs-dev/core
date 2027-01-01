@@ -362,6 +362,7 @@ class XprsCollectionFollows {
     // assigns those again when it starts, after this on the app.
     XprsIngest.heardListeners.add(_onHeard);
     XprsIngest.resultListeners.add(_onResult);
+    TorrentLog.instance.secret = (x6) => _follows.values.any((f) => f.id == x6 && f.private);
     await TorrentLog.instance.start('${File(_path!).parent.path}/torrent_log.zx');
     TorrentLog.instance.reads = (x6) => _follows.values.any((f) => f.id == x6 && !f.indexOnly && !f.private);
     // The key a torrent was followed by, before the one this device knows its
@@ -375,10 +376,16 @@ class XprsCollectionFollows {
     };
     _letGoOfKeys = () => TorrentLog.instance.keyOf = known;
     TorrentChanges.instance
-      ..range = ((holder, ref, offset, length) => (rangeOverride ?? _visitRange)(holder, ref, offset, length))
+      ..range = ((x6, holder, ref, offset, length) => (rangeOverride ??
+          (TorrentLog.instance.secret(x6) ? _doorRange : _visitRange))(holder, ref, offset, length))
+      ..sources = ((x6) => {
+            for (final f in _follows.values)
+              if (f.id == x6) ...[f.holder, ...f.alt],
+            if (!TorrentLog.instance.secret(x6)) ...archivers().take(3),
+          })
       ..listOf = ((x6) {
         final at = _follows.values
-            .where((f) => f.id == x6 && !f.indexOnly && !f.private && f.prefix.isEmpty && f.keepPath != null)
+            .where((f) => f.id == x6 && !f.indexOnly && f.prefix.isEmpty && f.keepPath != null)
             .firstOrNull?.keepPath;
         return at == null ? null : (path: at, key: '');
       });
@@ -684,6 +691,12 @@ class XprsCollectionFollows {
     });
   }
 
+  /// Asks for news of [key] and waits until its list is read, when there is more.
+  Future<void> freshList(String key) async {
+    if (!await askNow(key)) return;
+    await _reading[key];
+  }
+
   /// Asks the holder of [key] what changed since the newest change seen.
   /// No holder known (a link names only the X6): an archiver is asked, and
   /// its `404 m:try <holder>` (the X6's own `t:mailbox hold:`) names it.
@@ -933,7 +946,20 @@ class XprsCollectionFollows {
   /// open lanes' answer would be.
   Future<bool> _askDoor(CollectionFollow f, String ts, DateTime now) async {
     f.askedMs = now.millisecondsSinceEpoch;
-    final lines = await (doorHistoryOverride ?? CollectionDoor.history)(f.holder, f.id, f.seen);
+    var lines = await (doorHistoryOverride ?? CollectionDoor.history)(f.holder, f.id, f.seen);
+    // The owner is away: a moderator has the list too, for who is in it.
+    if (lines == null || lines.isEmpty && f.private) {
+      for (final a in f.alt.toList()) {
+        final l = await (doorHistoryOverride ?? CollectionDoor.history)(a, f.id, f.seen);
+        if (l == null || l.isEmpty) continue;
+        lines = l;
+        f.alt
+          ..remove(a)
+          ..add(f.holder);
+        f.holder = a;
+        break;
+      }
+    }
     if (lines == null) {
       LogService.instance.add('collections: ${f.id} at ${f.holder}: door not reached');
       return false;

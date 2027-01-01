@@ -66,7 +66,9 @@ class TorrentVault implements AsyncRangedFileSource {
         'size INTEGER, at INTEGER, path TEXT)');
     db.execute('CREATE INDEX IF NOT EXISTS held_x6 ON held (x6, path)');
     db.execute('CREATE INDEX IF NOT EXISTS held_zx ON held (zx)');
-    db.execute('CREATE TABLE IF NOT EXISTS archives (zx TEXT PRIMARY KEY, x6 TEXT, n INTEGER)');
+    // `mine` 0: a file the person gave us to read from. It is theirs: nothing is put
+    // into it or taken out of it, and it is never deleted.
+    db.execute('CREATE TABLE IF NOT EXISTS archives (zx TEXT PRIMARY KEY, x6 TEXT, n INTEGER, mine INTEGER)');
     db.execute('CREATE INDEX IF NOT EXISTS archives_x6 ON archives (x6, n)');
     _db = db;
     RnsService.instance.addFileSource(this);
@@ -102,11 +104,19 @@ class TorrentVault implements AsyncRangedFileSource {
   }
 
   /// The archives of torrent [x6], with how much is in each and how large it is.
-  List<({String zx, int files, int bytes})> archives(String x6) => [
-        for (final r in _db?.select('SELECT zx FROM archives WHERE x6 = ? ORDER BY n', [x6]) ?? const <Map<String, Object?>>[])
+  List<({String zx, int files, int bytes, bool mine})> archives(String x6) => [
+        for (final r in _db?.select('SELECT zx, mine FROM archives WHERE x6 = ? ORDER BY n LIMIT 1000', [x6]) ?? const <Map<String, Object?>>[])
           if (_db!.select('SELECT COUNT(*) AS n, TOTAL(size) AS b FROM held WHERE zx = ? LIMIT 1', [r['zx']]).first case final s)
-            (zx: '${r['zx']}', files: (s['n'] as num).toInt(), bytes: (s['b'] as num).toInt())
+            (zx: '${r['zx']}', files: (s['n'] as num).toInt(), bytes: (s['b'] as num).toInt(), mine: r['mine'] == 1)
       ];
+
+  /// Bytes of torrent [x6] here under folder [prefix], as they were called when they
+  /// were packed.
+  int weight(String x6, String prefix) {
+    final r = _db?.select('SELECT TOTAL(size) AS b FROM held WHERE x6 = ? AND path >= ? AND path < ? LIMIT 1',
+        [x6, prefix, '${prefix.substring(0, prefix.length - 1)}0']).firstOrNull;
+    return ((r?['b'] as num?) ?? 0).toInt();
+  }
 
   /// Contents [path] of torrent [x6] had here, the newest first.
   List<({String sha, int size, int at})> contentsOf(String x6, String path) => [
@@ -195,8 +205,8 @@ class TorrentVault implements AsyncRangedFileSource {
 
   /// The archive that takes [bytes] more: the last one while it has room.
   String _archiveFor(ZxSqlDb db, String x6, String folder, String name, int bytes) {
-    final last = db.select('SELECT zx, n FROM archives WHERE x6 = ? ORDER BY n DESC LIMIT 1', [x6]).firstOrNull;
-    if (last != null) {
+    final last = db.select('SELECT zx, n, mine FROM archives WHERE x6 = ? ORDER BY n DESC LIMIT 1', [x6]).firstOrNull;
+    if (last != null && last['mine'] == 1) {
       final f = File('${last['zx']}');
       if (f.existsSync() && f.lengthSync() + bytes <= archiveMax) return f.path;
     }
@@ -205,7 +215,7 @@ class TorrentVault implements AsyncRangedFileSource {
       n++;
     }
     final zx = '$folder/$name files $n.zx';
-    db.execute('INSERT OR REPLACE INTO archives (zx, x6, n) VALUES (?, ?, ?)', [zx, x6, n]);
+    db.execute('INSERT OR REPLACE INTO archives (zx, x6, n, mine) VALUES (?, ?, ?, 1)', [zx, x6, n]);
     return zx;
   }
 
@@ -264,7 +274,8 @@ class TorrentVault implements AsyncRangedFileSource {
               _db?.execute('DELETE FROM held WHERE sha = ?', [sha]);
             }
           });
-          if (!await File(zx).exists()) continue;
+          final mine = _db?.select('SELECT mine FROM archives WHERE zx = ? LIMIT 1', [zx]).firstOrNull?['mine'] == 1;
+          if (!mine || !await File(zx).exists()) continue;
           final a = await ZxArchive.open(zx);
           try {
             await a.delete([for (final (_, e) in some) e]);
@@ -281,7 +292,7 @@ class TorrentVault implements AsyncRangedFileSource {
         var free = 0;
         for (final a in archives(x6)) {
           final f = File(a.zx);
-          if (!await f.exists()) continue;
+          if (!a.mine || !await f.exists()) continue;
           final was = await f.length();
           CollectionReaderPool.instance.forget(a.zx);
           if (a.files == 0) {
@@ -306,7 +317,7 @@ class TorrentVault implements AsyncRangedFileSource {
   Future<void> forget(String x6, {bool files = false}) => _one(() async {
         for (final a in archives(x6)) {
           CollectionReaderPool.instance.forget(a.zx);
-          if (!files) continue;
+          if (!files || !a.mine) continue;
           for (final p in [a.zx, '${a.zx}.zx-lock']) {
             if (await File(p).exists()) await File(p).delete();
           }
@@ -405,7 +416,7 @@ class TorrentVault implements AsyncRangedFileSource {
     if (db == null) return (files: 0, wrong: const <String>[]);
     final wrong = <String>[];
     final n = ((db.select('SELECT MAX(n) AS n FROM archives WHERE x6 = ? LIMIT 1', [x6]).first['n'] as num?)?.toInt() ?? 0) + 1;
-    db.execute('INSERT OR REPLACE INTO archives (zx, x6, n) VALUES (?, ?, ?)', [zx, x6, n]);
+    db.execute('INSERT OR REPLACE INTO archives (zx, x6, n, mine) VALUES (?, ?, ?, 0)', [zx, x6, n]);
     var ok = 0, bytes = 0;
     for (final f in files) {
       final entry = entries[f.sha];

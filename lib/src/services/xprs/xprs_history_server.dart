@@ -154,7 +154,7 @@ class XprsHistoryServer {
   /// collection and folder.
   static const Duration collectionAskEvery = Duration(minutes: 1);
   /// What people did in it, a few small packets, asked while somebody looks.
-  static const Duration actsAskEvery = Duration(seconds: 5);
+  static const int actsAskFloorMs = 5000;
   final Map<String, int> _collectionAskAt = {};
 
   static const int knownPerHour = 6;
@@ -733,7 +733,7 @@ class XprsHistoryServer {
       final k = '$from|${p['file']}|${p['only'] ?? ''}|${p['kind'] ?? ''}';
       final last = _collectionAskAt[k];
       if (!selfIsAsking && !peerAsking && last != null &&
-          now - last < (p['kind'] == 'moderate' ? actsAskEvery : collectionAskEvery).inMilliseconds) {
+          now - last < (p['kind'] == 'moderate' ? actsAskFloorMs : collectionAskEvery.inMilliseconds)) {
         refused429++;
         _airControl(selfBase, from, cmdId, 429, m: 'busy');
         return;

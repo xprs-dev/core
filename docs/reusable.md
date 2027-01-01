@@ -2706,6 +2706,33 @@ address. Before sending something that nobody waits for (a copy, a statement) as
 `RnsService.instance.lxmfBack`. A loop of its own per message or per service is the
 fault this replaced. The class is pure and takes a clock, for other lanes.
 
+## Torrents several people build (2027-01-01)
+
+`services/collections/`:
+
+- `TorrentChange` (`torrent_change.dart`, pure): files added, removed, moved, described, as
+  text lines, checked when read. Any change to a torrent is one; do not write a list another
+  way.
+- `TorrentFold.fold(book, changes, signKey:)`: puts changes into a list, with the rights of
+  who made them, in one version; what was not applied and the steps that take it back come
+  out. The same for the signed list and for a working copy (`signKey: ''`).
+- `XprsCollectionBook.edit(signKey, fn)`: any edit of the tables of a list, signed as one
+  version. `ask(sql)`: rows, or none when the list has no such table.
+- `TorrentChanges.shown(path)`: the list to READ. A reader that opens `keepPath` itself
+  misses what others changed and the owner has not signed.
+- `TorrentLog.roleAt` / `people` / `takesFiles` / `fateOf`: who may do what, what became of
+  something sent.
+- `XprsCollectionShelf.freshen(x6)`: asks what others did, when somebody looks.
+- `torrent_private_io.dart`, for anything several people share without an archive: who may
+  enter is a signed table in the list itself, `_meet` hears and gives at the doors,
+  `_giveAtDoors` hands over something new, `_mayEnter` decides. `CollectionDoor.provenKey`:
+  the key somebody proved by knocking.
+- `TorrentVault` (`torrent_vault_io.dart`): files by hash in ZX archives; `pack`, `bytes`,
+  `saveTo`, `save`/`listOf`/`adopt` for one file, `roomAt(path)` the free room of a disk.
+  The library picks the format by the ending of a name: a temporary name ends in `.zx`.
+- The shelf deletes archives in its folder that nothing names: a new store there goes into
+  `_stores`.
+
 ## A name for a call from the platform: StallWatch.nowIn (2026-12-31)
 
 The first word a callback says of itself is what `perf: main isolate busy` and

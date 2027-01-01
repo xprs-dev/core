@@ -10,7 +10,9 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/services/xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'package:xprs_core/src/services/media/media_fetch.dart';
 import 'package:reticulum/reticulum.dart' show MediaArchive, RnsIdentity;
+import 'package:xprs_core/src/services/collections/hal_collections_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_change.dart';
+import 'package:xprs_core/src/services/collections/torrent_desk_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_changes_io.dart';
 import 'package:xprs_core/src/services/collections/torrent_tracker.dart';
 import 'package:xprs_core/src/services/collections/torrent_vault_io.dart';
@@ -633,6 +635,16 @@ void main() {
     await shelf.start(dir: '${other.path}/collections');
     final got = await shelf.openOne('${dir.path}/Field days.zx');
     expect((got['id'], got['name'], got['files'], got['wrong']), (x6, 'Field days', 2, null));
+    shelf.browse('b1', x6, '');
+    expect((await result('b1'))['files'], hasLength(1));
+    final desk = TorrentDesk(
+        cwd: dir.path, home: dir.path, shared: () => {}, share: (_, _) {},
+        place: ({String to = '', bool? move, void Function(int left)? each}) async => {}, online: () async => false);
+    halCollectionsRequest({'op': 'level', 'id': x6, 'path': '', 'req': 'L1'}, desk: desk);
+    final top = await result('L1');
+    expect((top['folders'] as List).single['have'], film.length);
+    shelf.browse('b2', x6, 'Talks');
+    expect(((await result('b2'))['files'] as List).single['dl']['state'], 'done');
     shelf.open('o2', x6, 'Talks/one.mp4', to: (p) async {
       opened = p;
       return true;
@@ -1094,6 +1106,21 @@ void main() {
     await shelf.invite(x6, call);
     expect((await askAs(newcomer, call, identity))['s'], 200,
         reason: 'a member whose key arrives with the ask');
+
+    // Somebody changes it with the owner: the signed list names everybody who is in,
+    // so that a moderator can let them in, and the door tells of the roles.
+    expect(await shelf.appoint(x6, 'X1FRND', role: 'member'), isNull);
+    final acts = await ask(friend, 'X1FRND', {...history, 'kind': 'moderate'});
+    expect(acts['s'], 200);
+    expect([for (final w in acts['w'] as List) ?XprsPacket.parse(w as String)!['grant']], ['X1FRND']);
+    expect((await ask(stranger, 'X1STRG', {...history, 'kind': 'moderate'}))['s'], 404);
+    Future<Set<String>> named() => CollectionBookPool.instance.use(
+        row.path!, (b) async => {for (final r in await b.ask('SELECT who FROM xprs_members')) '${r[0]}'});
+    final until = DateTime.now().add(const Duration(seconds: 20));
+    while ((await named()).length < 3 && DateTime.now().isBefore(until)) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(await named(), containsAll(['X1OWNR', 'X1FRND', call]));
 
     // Taken out: the door closes at once.
     expect(await shelf.removeMember(x6, 'X1FRND'), isTrue);

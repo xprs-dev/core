@@ -324,6 +324,9 @@ class XprsMailbox {
   static bool worthKeeping(XprsPacket p) {
     // The devices of the person ask the gateway for it (architecture.md 4).
     if (xprsOnlyForWhoAsks(p)) return false;
+    // Who has a file now: whoever asks waits seconds and then asks somebody else. Left
+    // as mail, each file of a torrent was one message nobody needed.
+    if (p.type == 'request' && p['q'] == 'have') return false;
     if (p.type == 'command') {
       final cmd = p['cmd'];
       if (p.has('x') || (cmd != 'history' && cmd != 'file')) return false;
