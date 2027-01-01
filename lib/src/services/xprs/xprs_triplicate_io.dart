@@ -153,6 +153,10 @@ StationVisitor? _archiveVisitor() {
           sign: (w) {
             final p = XprsPacket.parse(w);
             return p == null ? null : xprsSign(p, key).encode();
+          },
+          signAway: (w) async {
+            final p = XprsPacket.parse(w);
+            return p == null ? null : (await xprsSignAway(p, key)).encode();
           });
 }
 

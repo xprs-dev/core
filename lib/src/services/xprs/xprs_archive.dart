@@ -3072,7 +3072,13 @@ class XprsArchive {
 
   /// Everybody whose declaration names this station and another archive: who
   /// [XprsTriplicate] looks after. Read from [coHeld], so asked per packet.
+  /// Before the first reading there is nobody: what is missed then is found by
+  /// the comparison.
   Set<String> get coHeldPeople {
+    if (_coHeld == null && readsOffThread) {
+      unawaited(warmCoHeld());
+      return const {};
+    }
     final m = coHeld();
     if (!identical(m, _coHeldFrom)) {
       _coHeldFrom = m;
@@ -3207,31 +3213,81 @@ class XprsArchive {
     if (held != null && now - _coHeldAtMs < _coHeldFor.inMilliseconds) {
       return held;
     }
-    final db = _db;
-    if (db == null) return const {};
-    final me = {
-      for (final n in [archiverName, selfCallsign, ...selfAlsoKnownAs])
-        _base(n),
-    }..remove('');
-    final access = XprsArchiverAccess.instance;
+    if (_db == null) return const {};
+    // A statement per person: 470 ms for the list of a phone, in the middle
+    // of receiving a message (TANK2, 2027-01-01). Whoever asks meanwhile gets
+    // the list as it was.
+    if (held != null && readsOffThread) {
+      unawaited(warmCoHeld());
+      return held;
+    }
     final out = <String, Set<String>>{};
+    for (final person in _declarers(now)) {
+      _addCoHeld(out, person, now);
+    }
+    _coHeldAtMs = now;
+    return _coHeld = out;
+  }
+
+  Future<void>? _coHeldWarming;
+
+  /// Read [coHeld] in slices of 8 ms with a turn for everybody else between
+  /// them: before the first packet needs it, and each time it is due again.
+  Future<void> warmCoHeld() => _coHeldWarming ??= () async {
+        // A turn first: this may not end before it is kept as the one running.
+        await Future<void>.delayed(Duration.zero);
+        try {
+          if (_db == null) return;
+          final gen = _gen;
+          final now = DateTime.now().millisecondsSinceEpoch;
+          // Named meanwhile ([_wasNamed]): read once more soon, as asked.
+          final named = _namedCount;
+          final out = <String, Set<String>>{};
+          final sw = Stopwatch()..start();
+          for (final person in _declarers(now)) {
+            _addCoHeld(out, person, now);
+            if (sw.elapsedMilliseconds < 8) continue;
+            await Future<void>.delayed(Duration.zero);
+            if (gen != _gen) return; // closed meanwhile
+            sw.reset();
+          }
+          _coHeldAtMs = named == _namedCount
+              ? now
+              : now - _coHeldFor.inMilliseconds + 15000;
+          _coHeld = out;
+        } finally {
+          _coHeldWarming = null;
+        }
+      }();
+
+  void _addCoHeld(Map<String, Set<String>> out, String person, int now) {
+    for (final c in holdersFor(person, nowMs: now)) {
+      if (c == person || _isMe(c)) continue;
+      (out[c] ??= <String>{}).add(person);
+    }
+  }
+
+  bool _isMe(String base) =>
+      base == _base(archiverName) ||
+      base == _selfBase ||
+      selfAlsoKnownAs.any((n) => _base(n) == base);
+
+  /// Who named this station in a declaration that stands, and is let in.
+  List<String> _declarers(int now) {
+    final db = _db;
+    if (db == null) return const [];
+    final access = XprsArchiverAccess.instance;
     final seen = <String>{};
     // Newest active declaration per person, as holdersFor reads it: by its
     // index, all the packets of a long list, the ones not naming us too.
     for (final r in db.select(
-        'SELECT fromc, wire FROM mailbox_decl WHERE pos>=0 '
+        'SELECT fromc FROM mailbox_decl WHERE pos>=0 '
         'AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) '
         'ORDER BY fromc, (until IS NULL) ASC, ts DESC LIMIT 4000',
         [now, now])) {
-      final person = r['fromc'] as String;
-      if (!seen.add(person) || !access.admits(person)) continue;
-      for (final c in holdersFor(person, nowMs: now)) {
-        if (me.contains(c) || c == person) continue;
-        (out[c] ??= <String>{}).add(person);
-      }
+      seen.add(r['fromc'] as String);
     }
-    _coHeldAtMs = now;
-    return _coHeld = out;
+    return [for (final p in seen) if (access.admits(p)) p];
   }
 
   Map<String, Set<String>>? _coHeld;
@@ -3247,7 +3303,10 @@ class XprsArchive {
     return holdersFor(_base(call), nowMs: nowMs).any(me.contains);
   }
 
+  int _namedCount = 0;
+
   void _wasNamed(String call) {
+    _namedCount++;
     // Who shares whom is read again soon, not in five minutes: a person who
     // just chose this archive is looked after from their first words on.
     final soon = DateTime.now().millisecondsSinceEpoch -
@@ -3722,25 +3781,52 @@ class XprsArchive {
     bool fromEmail = false,
     bool toEmail = false,
     int limit = 60,
-  }) async {
+  }) =>
+      askLater(XprsArchiveAsk(
+          sinceMs: sinceMs,
+          untilMs: untilMs,
+          types: types,
+          to: to,
+          from: from,
+          fromEmail: fromEmail,
+          toEmail: toEmail,
+          limit: limit));
+
+  /// Are questions read on a thread of their own here ([askLater])?
+  bool get readsOffThread => offThreadWrites && !_isWriter && !_isReader;
+
+  /// [q] answered here.
+  List<Map<String, dynamic>> ask(XprsArchiveAsk q) => query(
+      sinceMs: q.sinceMs,
+      untilMs: q.untilMs,
+      only: q.only,
+      types: q.types,
+      to: q.to,
+      from: q.from,
+      mailFor: q.mailFor,
+      ownOnly: q.ownOnly,
+      fromEmail: q.fromEmail,
+      toEmail: q.toEmail,
+      about: q.about,
+      corrections: q.corrections,
+      limit: q.limit);
+
+  /// [q] answered by the reading thread ([queryLater]).
+  Future<List<Map<String, dynamic>>> askLater(XprsArchiveAsk q) async {
     if (_db == null) return const [];
-    if (offThreadWrites && !_isWriter && !_isReader) {
+    if (readsOffThread) {
       final gen = _gen;
       final w = await (_reader ??= startStoreWorker(
           _path, storeSecretFor(_path), _ArchiveReader.open,
           name: 'xprs-archive-reader'));
       if (gen != _gen) return const []; // closed meanwhile
       final got = await w?.call('query', {
-        'since': sinceMs,
-        'until': untilMs,
-        'types': types,
-        'to': to,
-        'from': from,
-        'fromEmail': fromEmail,
-        'toEmail': toEmail,
-        'limit': limit,
+        ...q.toMap(),
         'typeIndex': _typeIndex,
         'callTypeIndex': _callTypeIndex,
+        'heardBy': _heardBy,
+        // Whose rows are our own: the thread has no profile to ask.
+        'names': q.ownOnly ? _ownNames().toList() : const <String>[],
       });
       if (gen != _gen) return const [];
       if (got is List && got.length == 2) {
@@ -3753,16 +3839,19 @@ class XprsArchive {
       // It ended: the next ask starts another.
       if (w != null && !w.alive) _reader = null;
     }
-    return query(
-        sinceMs: sinceMs,
-        untilMs: untilMs,
-        types: types,
-        to: to,
-        from: from,
-        fromEmail: fromEmail,
-        toEmail: toEmail,
-        limit: limit);
+    return ask(q);
   }
+
+  /// The names our own rows are filed under. On the reading thread, as the
+  /// asking side said.
+  Set<String>? _readerNames;
+  Set<String> _ownNames() =>
+      _readerNames ??
+      {
+        if (_selfBase.isNotEmpty) _selfBase.toUpperCase(),
+        ...selfAlsoKnownAs,
+        if (archiverName.isNotEmpty) _base(archiverName).toUpperCase(),
+      };
 
   /// What was filed after [after], in the order it was filed, whenever it was
   /// written: how a reader that keeps its place reads each row once, instead
@@ -4013,11 +4102,7 @@ class XprsArchive {
     // rows asked for and no others (tool/station_asks_time.dart).
     final onlyCall =
         only != null && only.trim().isNotEmpty ? _base(only) : null;
-    final ownNames = <String>{
-      if (ownOnly && _selfBase.isNotEmpty) _selfBase.toUpperCase(),
-      if (ownOnly) ...selfAlsoKnownAs,
-      if (ownOnly && archiverName.isNotEmpty) _base(archiverName).toUpperCase(),
-    };
+    final ownNames = ownOnly ? _ownNames() : const <String>{};
     final callTyped = _callTypeIndex &&
         types != null &&
         types.isNotEmpty &&
@@ -4816,20 +4901,73 @@ class _ArchiveReader implements StoreWorkerTarget {
     final a = XprsArchive.instance, q = arg as Map;
     a
       .._typeIndex = q['typeIndex'] as bool
-      .._callTypeIndex = q['callTypeIndex'] as bool;
+      .._callTypeIndex = q['callTypeIndex'] as bool
+      .._heardBy = q['heardBy'] as bool
+      .._readerNames = {...(q['names'] as List).cast<String>()};
     final sw = Stopwatch()..start();
-    final rows = a.query(
-        sinceMs: q['since'] as int?,
-        untilMs: q['until'] as int?,
-        types: (q['types'] as List?)?.cast<String>(),
-        to: (q['to'] as List?)?.cast<String>(),
-        from: q['from'] as String?,
-        fromEmail: q['fromEmail'] as bool,
-        toEmail: q['toEmail'] as bool,
-        limit: q['limit'] as int);
+    final rows = a.ask(XprsArchiveAsk.fromMap(q));
     return [sw.elapsedMilliseconds, rows];
   }
 
   @override
   void close() => XprsArchive.instance._closeReader();
+}
+
+/// One question to [XprsArchive.query] as a value, so that the same question
+/// is answered here or on the reading thread ([XprsArchive.askLater]).
+class XprsArchiveAsk {
+  const XprsArchiveAsk({
+    this.sinceMs,
+    this.untilMs,
+    this.only,
+    this.types,
+    this.to,
+    this.from,
+    this.mailFor,
+    this.ownOnly = false,
+    this.fromEmail = false,
+    this.toEmail = false,
+    this.about,
+    this.corrections = true,
+    this.limit = 200,
+  });
+
+  final int? sinceMs, untilMs;
+  final String? only, from, mailFor;
+  final List<String>? types, to;
+  final Set<String>? about;
+  final bool ownOnly, fromEmail, toEmail, corrections;
+  final int limit;
+
+  Map<String, Object?> toMap() => {
+        'since': sinceMs,
+        'until': untilMs,
+        'only': only,
+        'types': types,
+        'to': to,
+        'from': from,
+        'mailFor': mailFor,
+        'ownOnly': ownOnly,
+        'fromEmail': fromEmail,
+        'toEmail': toEmail,
+        'about': about?.toList(),
+        'corrections': corrections,
+        'limit': limit,
+      };
+
+  static XprsArchiveAsk fromMap(Map<Object?, Object?> q) => XprsArchiveAsk(
+        sinceMs: q['since'] as int?,
+        untilMs: q['until'] as int?,
+        only: q['only'] as String?,
+        types: (q['types'] as List?)?.cast<String>(),
+        to: (q['to'] as List?)?.cast<String>(),
+        from: q['from'] as String?,
+        mailFor: q['mailFor'] as String?,
+        ownOnly: q['ownOnly'] as bool,
+        fromEmail: q['fromEmail'] as bool,
+        toEmail: q['toEmail'] as bool,
+        about: (q['about'] as List?)?.cast<String>().toSet(),
+        corrections: q['corrections'] as bool,
+        limit: q['limit'] as int,
+      );
 }

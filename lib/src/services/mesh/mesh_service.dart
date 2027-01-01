@@ -1845,72 +1845,74 @@ class MeshService {
     });
     _sweepTimer?.cancel();
     var sweepTick = 0;
-    _sweepTimer = Timer.periodic(const Duration(seconds: 60), (_) {
-      // What this minute costs the one isolate, said only when it is felt
-      // (each step below runs up to its first await before returning).
+    _sweepTimer = Timer.periodic(const Duration(minutes: 1), (_) async {
+      // Each step in a turn of its own (performance.md 8.61): together they
+      // held the thread that draws for 134 ms. What a step costs is said when
+      // it is felt (it runs up to its first await before returning).
+      final mine = _sweepTimer;
       final sw = Stopwatch()..start();
-      var mark = 0;
-      final cost = <String>[];
-      void lap(String what) {
-        final now = sw.elapsedMilliseconds;
-        if (now - mark >= 50) cost.add('$what=${now - mark}ms');
-        mark = now;
+      // False when the mesh was stopped or started again meanwhile.
+      Future<bool> next(String what) async {
+        final ms = sw.elapsedMilliseconds;
+        if (ms >= 80) LogService.instance.add('perf: mesh sweep $what took ${ms}ms');
+        await Future<void>.delayed(Duration.zero);
+        sw.reset();
+        return identical(mine, _sweepTimer) && _table != null;
       }
 
       if (_table?.sweep() ?? false) revision++;
-      lap('table');
+      if (!await next('table')) return;
       if (XprsCheckinPoint.instance
           .due(DateTime.now().millisecondsSinceEpoch ~/ 1000)) {
         _announceCheckinPoint();
       }
       if (++sweepTick % 10 == 0) {
         MeshStore.instance.sweep(); // TTL + quota
-        lap('store');
+        if (!await next('store')) return;
         MeshBulkSpool.instance.sweep();
       }
       // Once an hour, look whether the week is up for the callsign leases.
       if (sweepTick % 60 == 1) {
         _leasesWeekly();
-        lap('leases');
+        if (!await next('leases')) return;
       }
       // Deliver what we hold to recipients we can reach NOW (12.8.1). The
       // release-on-hearing trigger covers the station that speaks to us, which
       // is the right rule on a radio; an always-on archiver mostly never hears
       // its recipients speak, it simply gains a path to them, and without this
       // minute it would hold their mail for ever while they sat online.
-      lap('spool');
+      if (!await next('spool')) return;
       unawaited(XprsMailbox.instance.sweepHeld());
-      lap('held');
+      if (!await next('held')) return;
       // 12.8.1: mail that found no lane toward its holder is tried again.
       unawaited(XprsForwarder.instance
           .retryPending(selfBase: NostrCrypto.bareCallsign(tableCallsign)));
       // A group's record to this station's archivers (10.9.2): one group
       // and one archiver a minute at most, each pair once a week.
       unawaited(XprsGroupDeposit.instance.tick());
-      lap('groupDeposit');
+      if (!await next('groupDeposit')) return;
       // A public archiver's directory (12.9): recomposed every ten minutes
       // (the announcer's own gate), announced only when it changed.
       unawaited(XprsDirectoryAnnouncer.instance.tick());
-      lap('directory');
+      if (!await next('directory')) return;
       // Who we hear, repeated to our archivers on its period (12.1).
       _reportHeard();
-      lap('reportHeard');
+      if (!await next('reportHeard')) return;
       // Who we lean on, reconsidered every minute (12.3). Cheap — a scan of a
       // station table that is bounded at a few hundred entries — and the first
       // minutes are exactly when it matters: a phone that has just met the
       // network should not spend five of them with nowhere to leave its mail.
       _reconsiderArchiver();
-      lap('archiver');
+      if (!await next('archiver')) return;
       unawaited(XprsCanonical.instance.reconsider());
+      if (!await next('canonical')) return;
       triplicateSweep();
+      if (!await next('triplicate')) return;
       _learnArchives();
+      if (!await next('learnArchives')) return;
       if (PowerState.instance.worksForOthers) XprsHosting.instance.sweep();
       _dialArchivers();
-      lap('dial');
-      if (sw.elapsedMilliseconds >= 250) {
-        LogService.instance.add(
-            'perf: mesh sweep took ${sw.elapsedMilliseconds}ms (${cost.join(' ')})');
-      }
+      if (!await next('dial')) return;
       // lifetime: accumulate service time every 15 min (section 10.5). A kill
       // loses at most that tail, same trade the dongle makes with its NVS.
       if (sweepTick % 15 == 0 && _lifeBaseSec >= 0) {
@@ -1943,6 +1945,7 @@ class MeshService {
   /// live announcement takes.
   Future<void> _restoreFromDisk() async {
     try {
+      await XprsArchive.instance.warmCoHeld();
       await XprsIngest.rebindFromArchiveSliced();
       var n = 0;
       for (final g in XprsGroupKeys.instance.followedGroups()) {
@@ -2014,8 +2017,14 @@ class MeshService {
     // the medium it came from (§13.1), and carry it to the media it has not
     // been on. Until `heard` took a bearer, only a degenerate version of the
     // first was possible.
+    final sw = Stopwatch()..start();
     digipeater.heard(p, wire, bearer);
+    final repeated = sw.elapsedMilliseconds;
     XprsBridge.instance.heard(p, wire, bearer);
+    if (sw.elapsedMilliseconds >= 80) {
+      LogService.instance.add('perf: after t:${p.type} $bearer: '
+          'repeat=${repeated}ms bridge=${sw.elapsedMilliseconds - repeated}ms');
+    }
 
     // The rest of this is beacon handling, and only a beacon is a beacon.
     if (p.type != 'observation') return;

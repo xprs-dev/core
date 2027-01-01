@@ -13,11 +13,11 @@ void main() {
   final a = XprsArchive.instance;
   final t0 = DateTime.utc(2026, 11, 23, 10);
   late Directory dir;
-  void put(String type, int i, String rest) {
+  void put(String type, int i, String rest, {bool own = false}) {
     final at = t0.add(Duration(seconds: i));
     final ts = at.toIso8601String().substring(0, 19).replaceFirst('T', '_');
     a.admit(XprsPacket.parse('t:$type f:X1N${i % 7} ts:$ts $rest')!,
-        bearer: 'lan', nowMs: at.millisecondsSinceEpoch);
+        bearer: 'lan', own: own, nowMs: at.millisecondsSinceEpoch);
   }
 
   List<String> said(List<Map<String, dynamic>> rows) =>
@@ -99,5 +99,38 @@ void main() {
     final out = ask();
     a.close();
     expect(await out.timeout(const Duration(seconds: 5)), isEmpty);
+  });
+
+  test('every kind of question: the same rows here and on the thread', () async {
+    a
+      ..offThreadWrites = true
+      ..selfCallsign = 'X1N3'
+      ..init('${dir.path}/a.zx');
+    addTearDown(() => a.selfCallsign = '');
+    while (!a.writesOffThread) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    for (var i = 0; i < 700; i++) {
+      put(const ['message', 'reaction', 'identity', 'file'][i % 4], i,
+          '${i % 3 == 0 ? 'd:X1DEST ' : ''}m:row $i', own: i % 7 == 3);
+    }
+    await a.flushNow();
+    final at = t0.add(const Duration(seconds: 300)).millisecondsSinceEpoch;
+    final asks = {
+      'all': const XprsArchiveAsk(limit: 50),
+      'window': XprsArchiveAsk(sinceMs: at, untilMs: at + 60000, limit: 50),
+      'only': const XprsArchiveAsk(only: 'X1N2', limit: 50),
+      'own': const XprsArchiveAsk(ownOnly: true, limit: 50),
+      'mail': const XprsArchiveAsk(mailFor: 'X1DEST', only: 'X1N1', limit: 50),
+      'about': const XprsArchiveAsk(about: {'X1N4', 'X1DEST'}, limit: 50),
+      'said to nobody': const XprsArchiveAsk(to: [''], types: ['message'], limit: 50),
+      'from': const XprsArchiveAsk(from: 'X1N5', corrections: false, limit: 50),
+    };
+    for (final e in asks.entries) {
+      final here = a.ask(e.value);
+      expect(here, isNotEmpty, reason: e.key);
+      expect(await a.askLater(e.value), here, reason: e.key);
+    }
+    expect({for (final r in a.ask(asks['own']!)) r['from']}, {'X1N3'});
   });
 }

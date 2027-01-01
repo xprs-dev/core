@@ -50,6 +50,7 @@ void main() {
   };
   final t0 = DateTime.now().subtract(const Duration(hours: 1));
   var n = 0;
+  var away = false; // the archive read on a thread of its own
 
   // [rest] after the type: `d:` and the rest, `m:` last.
   XprsPacket signed(String from, String type, String rest) => xprsSign(
@@ -69,13 +70,18 @@ void main() {
     me = DeviceIdentity.instance.callsign;
     a
       ..keyResolver = ((c) => pubs[c])
+      ..offThreadWrites = away
       ..init('${dir.path}/archive.zx');
     a.selfCallsign = me;
     a.debugForgetCoHeld();
+    while (away && !a.writesOffThread) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
   });
   tearDown(() {
     a
       ..close()
+      ..offThreadWrites = false
       ..keyResolver = null;
     DeviceIdentity.instance.resetForTest();
     dir.deleteSync(recursive: true);
@@ -101,12 +107,29 @@ void main() {
     expect(a.sharedWith('X3NEWP'), {'X1ALIC'});
   });
 
-  group('what a partner is served', () {
+  test('read in slices: the same list, again and again', () async {
+    declare('X1ALIC', '$me,X3PART,X3MORE');
+    declare('X1BOBB', 'X3PART,$me');
+    final here = a.coHeld();
+    for (var i = 0; i < 2; i++) {
+      a.debugForgetCoHeld();
+      await a.warmCoHeld();
+      expect(a.coHeld(), here);
+      expect(a.coHeldPeople, {'X1ALIC', 'X1BOBB'});
+    }
+  });
+
+  for (final off in [false, true]) {
+  group('what a partner is served${off ? ', read on the thread' : ''}', () {
+    setUpAll(() => away = off);
+    tearDownAll(() => away = false);
     late List<XprsPacket> aired;
     final srv = XprsHistoryServer.instance;
 
     setUp(() async {
-      srv.install();
+      srv
+        ..reset()
+        ..install();
       aired = [];
       srv.txOverride = (key, bytes, ttl) async {
         final p = XprsPacket.parse(utf8.decode(bytes));
@@ -181,4 +204,5 @@ void main() {
       expect(got, isNot(contains('alice wrote')));
     });
   });
+  }
 }

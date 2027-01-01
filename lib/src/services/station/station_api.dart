@@ -241,12 +241,17 @@ String? stationProofFault(Object? proof, String call, String nonce, String linkH
 
 /// Who is visiting: the callsign, its signed `t:identity`, and its signature.
 class StationVisitor {
-  const StationVisitor({required this.call, required this.identityWire, required this.sign});
+  const StationVisitor(
+      {required this.call, required this.identityWire, required this.sign, this.signAway});
   final String call;
   final String? Function() identityWire;
 
   /// [wire] signed with the visitor's key, or null when no key is held.
   final String? Function(String wire) sign;
+
+  /// The same on the crypto worker, where the visitor has one: two visits
+  /// opening in one turn held the thread that draws for 139 ms.
+  final Future<String?> Function(String wire)? signAway;
 }
 
 /// One visit to one station: the calls the portal page makes, typed.
@@ -307,8 +312,10 @@ class StationVisit {
       final n = await call('GET', '/api/session');
       final nonce = n?.json['nonce'];
       if (n == null || !n.ok || nonce is! String) return null;
-      final wire = v.sign(
-          XprsPacket.of({'t': 'session', 'f': v.call, 'ts': xprsNowTs(), 'm': nonce}).encode());
+      final said =
+          XprsPacket.of({'t': 'session', 'f': v.call, 'ts': xprsNowTs(), 'm': nonce}).encode();
+      final away = v.signAway;
+      final wire = away == null ? v.sign(said) : await away(said);
       if (wire == null) return null;
       final r = await call('POST', '/api/session', const {},
           Uint8List.fromList(utf8.encode(jsonEncode({'wire': wire}))));

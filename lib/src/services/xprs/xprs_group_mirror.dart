@@ -156,7 +156,7 @@ class XprsGroupMirror {
     _keyAskedMs[call] = now;
     if (_keyAskedMs.length > 64) _keyAskedMs.remove(_keyAskedMs.keys.first);
     final peers = {for (final p in pairs()) p.peer};
-    final out = send ?? ((w) => XprsPublisher.instance.publishWire(w));
+    final out = send ?? ((w) => XprsPublisher.instance.publishAsk(w));
     for (final peer in peers) {
       keyAsks++;
       unawaited(out(XprsPacket.of({
@@ -305,7 +305,7 @@ class XprsGroupMirror {
       ..nextAtMs = now + s.intervalMs;
     _pending[id] = pair.key;
     asks++;
-    final out = send ?? ((w) => XprsPublisher.instance.publishWire(w));
+    final out = send ?? ((w) => XprsPublisher.instance.publishAsk(w));
     await out(p.encode());
   }
 

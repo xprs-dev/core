@@ -72,6 +72,8 @@ import '../power_state.dart';
 import 'lxmf_away.dart';
 import 'rns_iface_kind.dart';
 import '../media_disk_cache.dart';
+import '../../util/compat.dart' show kIsWeb;
+import '../social/backfill_pace.dart';
 import '../social/direct_follow_resolver.dart';
 import '../social/keep_service.dart';
 import '../social/archiver_service.dart';
@@ -9471,6 +9473,7 @@ class RnsService {
   // bug. Lumping them into one "rejected" number would hide the second behind
   // the first.
   int npdReplay = 0;
+  int npdShed = 0; // a stranger's question dropped, the crypto worker being full
   int npdBadMac = 0;
   int npdRateLimited = 0;
 
@@ -9485,6 +9488,7 @@ class RnsService {
       'silent': npdSilent,
       'answered': npdAnswered,
       'replay': npdReplay,
+      'shed': npdShed,
       'badmac': npdBadMac,
       'ratelimited': npdRateLimited,
       for (final e in _npdRxByVia.entries) 'rx.${e.key}': e.value,
@@ -9495,6 +9499,7 @@ class RnsService {
     npdSilent = 0;
     npdAnswered = 0;
     npdReplay = 0;
+    npdShed = 0;
     npdBadMac = 0;
     npdRateLimited = 0;
     return out;
@@ -9541,6 +9546,13 @@ class RnsService {
     try {
       d = BigInt.parse(privHex, radix: 16);
     } catch (_) {
+      return;
+    }
+    // Anybody can send one of these, so a stranger's key is never worked out
+    // here: with the worker full the question is dropped, which reads to the
+    // asker as "nothing held". Who we asked ourselves is in the cache already.
+    if (!kIsWeb && !await RnsCrypto.xprsPrime(d, head.senderPub, shed: true)) {
+      npdShed++;
       return;
     }
     final npd = npdDecode(p.data, d);
@@ -9705,6 +9717,9 @@ class RnsService {
       nonce[i] = rnd.nextInt(256);
     }
 
+    // The key of a peer asked for the first time, worked out off this thread:
+    // a round of questions reaches a dozen of them in one turn.
+    await RnsCrypto.xprsPrime(d, peerPub);
     final packet = npdEncode(
       type: NpdType.req,
       d: d,
@@ -10102,7 +10117,7 @@ class RnsService {
       since: sinceSec,
       limit: limit,
     );
-    final byId = await _fanOutQuery(filter, topic: topic);
+    final byId = await _fanOutQuery(filter, topic: topic, paced: topic);
 
     final out = <Map<String, dynamic>>[];
     final tierFollows = _follows.asSet;
@@ -10150,7 +10165,12 @@ class RnsService {
     List<String>? localAuthors,
     int maxPeers = 12,
     Duration timeout = const Duration(seconds: 40),
+    /// Leave out who was asked this and had nothing a moment ago
+    /// ([BackfillPace]), so a round reaches whoever was not asked yet.
+    String? paced,
   }) async {
+    final pace = BackfillPace.instance;
+    final startedMs = DateTime.now().millisecondsSinceEpoch;
     final relay = _relay;
     final store = _relayStore;
     final byId = <String, NostrEvent>{};
@@ -10193,18 +10213,22 @@ class RnsService {
     final seen = <String>{};
     final unique = <RnsIdentity>[];
     for (final id in targets) {
-      if (seen.add(_hex(id.hash))) unique.add(id);
+      final h = _hex(id.hash);
+      if (!seen.add(h)) continue;
+      if (paced != null && !pace.mayAskPeer(paced, h, startedMs)) continue;
+      unique.add(id);
     }
     final pick = unique.length <= maxPeers
         ? unique
         : unique.sublist(0, maxPeers);
     final results = await Future.wait(
       pick.map((id) async {
+        var got = const <NostrEvent>[];
         try {
-          return await relay.query(id, filter, timeout: timeout);
-        } catch (_) {
-          return const <NostrEvent>[];
-        }
+          got = await relay.query(id, filter, timeout: timeout);
+        } catch (_) {}
+        if (paced != null) pace.peer(paced, _hex(id.hash), startedMs, got: got.length);
+        return got;
       }),
     );
     var answered = 0;

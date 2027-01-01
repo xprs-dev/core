@@ -9,10 +9,14 @@
  *    [onGroupNotes], since a conversation is the host's view to merge into.
  *
  * When to fetch is decided here, not by the screen that shows the result
- * (architecture.md §3.1): every [cadence], and, until the first sweep that
- * returns anything, whenever an uplink comes up or a new relay peer is heard
- * (a device that just joined usually starts before either). No sub-minute
- * timer: those two events are what used to be polled for every 15 seconds.
+ * (architecture.md §3.1): when a person opens the feed or a group, every
+ * [cadence] while it is open, and, until the first sweep that returns
+ * anything, when an uplink comes up or a new relay peer is heard. How often
+ * is kept for the whole app in [BackfillPace], not per page: a round that
+ * brought nothing makes the next wait longer, and a peer that stayed silent
+ * is left alone. Without it every peer heard started a round of twelve
+ * questions, one each five seconds for as long as any wapp was open, and
+ * none was ever answered (TANK2, 2027-01-01).
  */
 import 'dart:async';
 
@@ -21,6 +25,7 @@ import 'package:reticulum/reticulum.dart' show NostrCrypto;
 import '../log_service.dart';
 import '../reticulum/rns_service.dart';
 import '../storage/activity_archive.dart';
+import 'backfill_pace.dart';
 
 /// One recovered note, read: who wrote it (as a callsign), what, and when.
 class BackfillNote {
@@ -121,20 +126,32 @@ class FeedBackfill {
   bool _disposed = false;
 
   /// The newest sweep that returned Activity notes (seconds); 0 until one has.
-  int _lastSec = 0;
+  /// For the app, as [BackfillPace]: a page opened again goes on from there.
+  /// (A change of profile restarts the app.)
+  static int _lastSec = 0;
 
   /// A sweep has returned something: the early triggers are no longer needed.
-  bool _pulled = false;
+  static bool _pulled = false;
 
+  /// The feed or a group is on the screen. Called again when another group is
+  /// opened: [BackfillPace] says whether there is anything to ask.
   void start() {
-    if (_disposed || _timer != null) return;
+    if (_disposed) return;
+    if (_timer != null) {
+      unawaited(sweep());
+      return;
+    }
     _timer = Timer.periodic(cadence, (_) => unawaited(sweep()));
     final rns = RnsService.instance;
-    for (final s in [rns.uplinkUps, rns.relayPeerFound]) {
-      _subs.add(s.listen((_) {
+    _subs
+      ..add(rns.uplinkUps.listen((_) {
+        // Another way out: whom a round can reach is a new question.
+        BackfillPace.instance.forgetRounds();
+        if (!_pulled) unawaited(sweep());
+      }))
+      ..add(rns.relayPeerFound.listen((_) {
         if (!_pulled) unawaited(sweep());
       }));
-    }
     unawaited(sweep());
   }
 
@@ -175,8 +192,9 @@ class FeedBackfill {
 
   Future<int> _activity() async {
     final arch = archive();
-    if (arch == null) return 0;
-    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (arch == null || !BackfillPace.instance.mayAsk('activity', nowMs)) return 0;
+    final nowSec = nowMs ~/ 1000;
     // A small overlap so nothing slips between two sweeps.
     final since = _lastSec == 0 ? nowSec - window.inSeconds : _lastSec - 300;
     final List<Map<String, dynamic>> notes;
@@ -185,6 +203,7 @@ class FeedBackfill {
     } catch (_) {
       return 0;
     }
+    BackfillPace.instance.round('activity', nowMs, got: notes.length);
     if (_disposed) return 0;
     final self = RnsService.instance.selfPubHex;
     var added = 0;
@@ -211,12 +230,14 @@ class FeedBackfill {
     final self = RnsService.instance.selfPubHex;
     var got = 0;
     for (final topic in topics) {
+      if (!BackfillPace.instance.mayAsk(topic, nowSec * 1000)) continue;
       final List<Map<String, dynamic>> notes;
       try {
         notes = await RnsService.instance.fetchFeedBackfill(since, topic: topic);
       } catch (_) {
         continue;
       }
+      BackfillPace.instance.round(topic, nowSec * 1000, got: notes.length);
       if (_disposed) return got;
       // fetchFeedBackfill answers newest first; a conversation appends.
       final read = <BackfillNote>[];

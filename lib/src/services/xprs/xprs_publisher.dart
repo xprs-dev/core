@@ -2508,10 +2508,12 @@ class XprsPublisher {
   /// directory, a key): signed on the crypto worker first. The answer to one ask
   /// brings the next, in the same turn of the thread that draws, and the two
   /// signatures held it for up to 187 ms (TANK2, 2026-12-28).
-  Future<Map<String, String>> publishAsk(String wireIn) {
+  Future<Map<String, String>> publishAsk(String wireIn, {String? slot}) {
     final w = signedAsk(wireIn);
     // Nothing to sign: it leaves in this turn, as [publishWire] does.
-    return w is String ? publishWire(w) : w.then(publishWire);
+    return w is String
+        ? publishWire(w, slot: slot)
+        : w.then((s) => publishWire(s, slot: slot));
   }
 
   /// [wireIn] signed on the crypto worker as this device or this person, for an
@@ -3107,7 +3109,9 @@ class XprsPublisher {
     final wire = XprsPacket.of(
         {'t': 'request', 'f': self, 'd': c, 'ts': ts, 'q': 'identity'}).encode();
     LogService.instance.add('XPRS: asking $c for its identity (18.1)');
-    await publishWire(wire, slot: 'qidentity:$c');
+    // A group's acts waiting for their authors ask for seventeen of these in
+    // one turn: signed here they held the thread 420 ms (TANK2, 2027-01-01).
+    await publishAsk(wire, slot: 'qidentity:$c');
   }
 
   /// Test seam: exactly the wires [publishStatus] would air for [head] and

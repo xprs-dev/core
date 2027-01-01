@@ -33,7 +33,7 @@ const List<String> coreKnownScans = [
   r"mail | SELECT COUNT(*) c FROM mail LIMIT N",
   r"mail | SELECT DISTINCT tag FROM mail LIMIT N",
   r"mailbox_decl | DELETE FROM mailbox_decl WHERE until IS NOT NULL AND until < ?",
-  r"mailbox_decl | SELECT fromc, wire FROM mailbox_decl WHERE pos>=N AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) ORDER BY fromc, (until IS NULL) ASC, ts DESC L",
+  r"mailbox_decl | SELECT fromc FROM mailbox_decl WHERE pos>=N AND (since IS NULL OR since<=?) AND (until IS NULL OR until>=?) ORDER BY fromc, (until IS NULL) ASC, ts DESC LIMIT N",
   r"media_undescribed | SELECT u.msg AS msg, u.size AS size, u.name AS name, u.fromc AS fromc, o.sha AS sha, o.ext AS ext FROM media_undescribed u LEFT JOIN media_refs o ON o.msg = u.m",
   r"mesh_store | DELETE FROM mesh_store WHERE state = N AND COALESCE(live, N) = N AND ts < ?",
   r"mesh_store | DELETE FROM mesh_store WHERE state = N AND am NOT IN (SELECT am FROM mesh_store WHERE state = N ORDER BY urg DESC, ts DESC LIMIT ?)",

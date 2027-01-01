@@ -857,15 +857,62 @@ class XprsHistoryServer {
     final lane = xprsBearerReach(bearer) == XprsReach.local
         ? bearer
         : (xprsLocalLaneOfStation(from, nowMs: now) ?? bearer);
-    final paged = _page(p,
+    void answer(_Page paged) => _replay(p, paged,
         from: from,
-        person: person,
         selfBase: selfBase,
         servingRoom: servingRoom,
+        selfIsAsking: selfIsAsking,
         onlyBase: onlyBase,
-        bearer: lane,
-        now: now,
-        size: pageSize);
+        bearer: bearer,
+        lane: lane,
+        cmdId: cmdId,
+        now: now);
+    if (!archive.readsOffThread) {
+      return answer(_page(p,
+          from: from,
+          person: person,
+          selfBase: selfBase,
+          servingRoom: servingRoom,
+          onlyBase: onlyBase,
+          bearer: lane,
+          now: now,
+          size: pageSize));
+    }
+    // Read on the archive's own thread: a page was 290 ms of reading on the
+    // thread that draws (TANK2, 2027-01-01). One after the other, in the
+    // order they were asked: who answers, and whom a new question replaces,
+    // is decided when the page is there.
+    _reading = _reading
+        .then((_) => _pageLater(p,
+            from: from,
+            person: person,
+            selfBase: selfBase,
+            servingRoom: servingRoom,
+            onlyBase: onlyBase,
+            bearer: lane,
+            now: now,
+            size: pageSize))
+        .then(answer)
+        .catchError((Object e) {
+      LogService.instance.add('XPRS: history for $from not answered: $e');
+    });
+  }
+
+  /// The pages being read for the paced door, one after the other.
+  Future<void> _reading = Future<void>.value();
+
+  /// Say [paged] to [from], paced, on the radio or beside it.
+  void _replay(XprsPacket p, _Page paged,
+      {required String from,
+      required String selfBase,
+      required bool servingRoom,
+      required bool selfIsAsking,
+      required String onlyBase,
+      required String bearer,
+      required String lane,
+      required String cmdId,
+      required int now}) {
+    final archive = XprsArchive.instance;
     var rows = paged.rows;
     answered++;
 
@@ -1433,8 +1480,12 @@ class XprsHistoryServer {
   /// the bearer does not admit, a hosted room not shared), so a page thinned
   /// by them still says 206 and still says where to go on from; counting
   /// after the drop answered 200 on a window that held more.
-  ({List<Map<String, dynamic>> rows, String? until, int withheld}) _page(
-      XprsPacket p,
+  ///
+  /// Each question to the archive is handed out ([_Read]) and answered by
+  /// whoever runs this: [_page] here, [_pageLater] on the reading thread. One
+  /// body, so that both doors and both ways serve the same records.
+  Iterable<_Read> _pageSteps(
+      XprsPacket p, void Function(_Page) done,
       {required String from,
       required String person,
       required String selfBase,
@@ -1442,7 +1493,7 @@ class XprsHistoryServer {
       required String onlyBase,
       required String bearer,
       required int now,
-      required int size}) {
+      required int size}) sync* {
     final archive = XprsArchive.instance;
     // Who writes e-mail to somebody, and to whom they write, is told to them
     // alone, and only when their signature says it is them: the words are
@@ -1463,7 +1514,8 @@ class XprsHistoryServer {
         for (final r in all)
           if (_admitted(r, bearer) && !_notTheHolder(r)) r,
       ];
-      return (rows: may, until: null, withheld: all.length - may.length);
+      done((rows: may, until: null, withheld: all.length - may.length));
+      return;
     }
     // `only:x1abcd@example.org`: the e-mail kept for that address, asked by
     // the person whose it is (architecture.md 4, "E-mail is asked for").
@@ -1481,29 +1533,21 @@ class XprsHistoryServer {
         onlyBase.startsWith('X5') &&
         kinds.contains('message') &&
         now - (sinceMs ?? 0) >= rosterFreshLook.inMilliseconds;
-    final raw = [
-      if (mailAsk && mine)
-        // What came in and what they wrote, so each of their devices has both.
-        ...([
-          ...archive.query(
+    final read1 = _Read(XprsArchiveAsk(
               sinceMs: sinceMs,
               untilMs: untilMs,
               to: [from],
               types: const ['message'],
               fromEmail: true,
-              limit: size + 1),
-          ...archive.query(
+              limit: size + 1)),
+        read2 = _Read(XprsArchiveAsk(
               sinceMs: sinceMs,
               untilMs: untilMs,
               from: from,
               types: const ['message'],
               toEmail: true,
-              limit: size + 1),
-        ]..sort((a, b) =>
-                ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0)))
-            .take(size + 1)
-      else if (!mailAsk)
-      ...archive.query(
+              limit: size + 1)),
+        read3 = _Read(XprsArchiveAsk(
           sinceMs: sinceMs,
           untilMs: untilMs,
           only: p['only'],
@@ -1515,7 +1559,24 @@ class XprsHistoryServer {
           // competed with all of them for the slots (the C61, 2026-09-15).
           mailFor: from,
           corrections: !beside,
-          limit: size + 1)
+          limit: size + 1));
+    if (mailAsk && mine) {
+      yield read1;
+      yield read2;
+    } else if (!mailAsk) {
+      yield read3;
+    }
+    final raw = [
+      if (mailAsk && mine)
+        // What came in and what they wrote, so each of their devices has both.
+        ...([
+          ...read1.rows,
+          ...read2.rows,
+        ]..sort((a, b) =>
+                ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0)))
+            .take(size + 1)
+      else if (!mailAsk)
+      ...read3.rows
     ];
     // The rooms this station keeps are served to whoever asks, public
     // archiver or not (XPRS.md 12): a room is undirected talk said to
@@ -1530,15 +1591,17 @@ class XprsHistoryServer {
       ];
       if (roomKinds.isNotEmpty) {
         final have = {for (final r in raw) r['id']};
-        raw
-          ..addAll([
-            for (final r in archive.query(
+        final read4 = _Read(XprsArchiveAsk(
                 sinceMs: sinceMs,
                 untilMs: untilMs,
                 only: p['only'],
                 types: roomKinds,
                 to: const [''],
-                limit: size + 1))
+                limit: size + 1));
+        yield read4;
+        raw
+          ..addAll([
+            for (final r in read4.rows)
               if (have.add(r['id'])) r
           ])
           ..sort((a, b) =>
@@ -1551,15 +1614,17 @@ class XprsHistoryServer {
     // of whom its owner follows privately.
     if (ownOnly && onlyBase.isNotEmpty && XprsHosting.instance.hosts(onlyBase)) {
       final have = {for (final r in raw) r['id']};
-      raw
-        ..addAll([
-          for (final r in archive.query(
+      final read5 = _Read(XprsArchiveAsk(
               sinceMs: sinceMs,
               untilMs: untilMs,
               from: onlyBase,
               types: kinds,
               to: const [''],
-              limit: size + 1))
+              limit: size + 1));
+      yield read5;
+      raw
+        ..addAll([
+          for (final r in read5.rows)
             if (have.add(r['id'])) r
         ])
         ..sort((a, b) =>
@@ -1587,12 +1652,14 @@ class XprsHistoryServer {
           ownOnly: ownOnly,
           shared: shared);
       if (shared.isNotEmpty) {
-        coHeld = archive.query(
+        final read6 = _Read(XprsArchiveAsk(
             sinceMs: sinceMs,
             untilMs: untilMs,
             types: kinds,
             about: shared,
-            limit: kCoHeldFirstPage);
+            limit: kCoHeldFirstPage));
+        yield read6;
+        coHeld = read6.rows;
         final have = {for (final r in raw) r['id']};
         raw
           ..addAll([
@@ -1612,15 +1679,17 @@ class XprsHistoryServer {
     if (ownOnly && kinds.contains('file')) {
       final have = {for (final r in raw) r['id']};
       final files = XprsFileServer.instance;
-      raw
-        ..addAll([
-          for (final r in archive.query(
+      final read7 = _Read(XprsArchiveAsk(
               sinceMs: sinceMs,
               untilMs: untilMs,
               only: p['only'],
               types: const ['file'],
               mailFor: from,
-              limit: size + 1))
+              limit: size + 1));
+      yield read7;
+      raw
+        ..addAll([
+          for (final r in read7.rows)
             if (_heldDescription(r, files) && have.add(r['id'])) r
         ])
         ..sort((a, b) =>
@@ -1634,14 +1703,16 @@ class XprsHistoryServer {
     // declarations of the callsign asked about.
     if (ownOnly && kinds.contains('mailbox') && onlyBase.isNotEmpty) {
       final have = {for (final r in raw) r['id']};
-      raw
-        ..addAll([
-          for (final r in archive.query(
+      final read8 = _Read(XprsArchiveAsk(
               sinceMs: sinceMs,
               untilMs: untilMs,
               from: onlyBase,
               types: const ['mailbox'],
-              limit: 4))
+              limit: 4));
+      yield read8;
+      raw
+        ..addAll([
+          for (final r in read8.rows)
             if (have.add(r['id'])) r
         ])
         ..sort((a, b) =>
@@ -1805,7 +1876,57 @@ class XprsHistoryServer {
     if (hostedRoom != null) {
       covered.removeWhere((r) => _withheldRoomRow(r, onlyBase, from));
     }
-    return (rows: covered, until: until, withheld: withheld);
+    done((rows: covered, until: until, withheld: withheld));
+  }
+
+  _Page _page(XprsPacket p,
+      {required String from,
+      required String person,
+      required String selfBase,
+      required bool servingRoom,
+      required String onlyBase,
+      required String bearer,
+      required int now,
+      required int size}) {
+    late _Page page;
+    for (final r in _pageSteps(p, (x) => page = x,
+        from: from,
+        person: person,
+        selfBase: selfBase,
+        servingRoom: servingRoom,
+        onlyBase: onlyBase,
+        bearer: bearer,
+        now: now,
+        size: size)) {
+      r.rows = XprsArchive.instance.ask(r.ask);
+    }
+    return page;
+  }
+
+  /// [_page] for a door that can wait: the archive is read on its own thread,
+  /// and what is done here between two reads is a turn of its own.
+  Future<_Page> _pageLater(XprsPacket p,
+      {required String from,
+      required String person,
+      required String selfBase,
+      required bool servingRoom,
+      required String onlyBase,
+      required String bearer,
+      required int now,
+      required int size}) async {
+    late _Page page;
+    for (final r in _pageSteps(p, (x) => page = x,
+        from: from,
+        person: person,
+        selfBase: selfBase,
+        servingRoom: servingRoom,
+        onlyBase: onlyBase,
+        bearer: bearer,
+        now: now,
+        size: size)) {
+      r.rows = await XprsArchive.instance.askLater(r.ask);
+    }
+    return page;
   }
 
   /// Is [r] an identity row whose `k:` is not the key holding its callsign?
@@ -1930,13 +2051,32 @@ class XprsHistoryServer {
           ];
   }
 
-  /// [serveInline], its result codes signed on the crypto thread where there
-  /// is one (XprsTcp).
+  /// [serveInline] where there are threads (XprsTcp): the asker's signature and
+  /// the result codes on the crypto worker, the page on the archive's reading
+  /// thread.
   Future<List<String>> serveInlineLater(XprsPacket cmd,
       {required String selfBase, String bearer = 'lan'}) async {
     if (!_signsAway) return serveInline(cmd, selfBase: selfBase, bearer: bearer);
-    final a = _inline(cmd, selfBase: selfBase, bearer: bearer);
-    if (a == null) return const [];
+    if (cmd.has('sig')) {
+      await xprsWarmVerdict(cmd, XprsArchive.instance.keyResolver?.call(_base(cmd['f'] ?? '')));
+    }
+    final q = _inlineAsk(cmd, selfBase: selfBase);
+    if (q == null) return const [];
+    final a = _inlineAnswer(
+        cmd,
+        q,
+        q.refuse != null
+            ? null
+            : await _pageLater(cmd,
+                from: q.from,
+                person: q.person,
+                selfBase: q.self,
+                servingRoom: q.servingRoom,
+                onlyBase: q.onlyBase,
+                bearer: bearer,
+                now: q.now,
+                size: inlinePageSize),
+        bearer: bearer);
     final signed = await Future.wait([
       _signAway(a.self, a.head),
       if (a.tail case final t?) _signAway(a.self, t),
@@ -1955,9 +2095,10 @@ class XprsHistoryServer {
       !(collectionHistory != null &&
           (p.has('file') || (p['only'] ?? '').startsWith('X6')));
 
-  ({String self, XprsPacket head, List<String> records, XprsPacket? tail})? _inline(
-      XprsPacket cmd,
-      {required String selfBase, required String bearer}) {
+  /// What is asked on a socket, ready to be read: who asks whom, past every
+  /// check that needs no page. Null when it is nothing for this door.
+  ({String self, String person, String from, String onlyBase, bool servingRoom, int now, int? refuse})?
+      _inlineAsk(XprsPacket cmd, {required String selfBase}) {
     if (cmd.type != 'command' || (cmd['cmd'] ?? '') != 'history') return null;
     // A question about a torrent is answered from the torrent
     // ([_answerCollection], which the same line reached first), not from the
@@ -1967,34 +2108,6 @@ class XprsHistoryServer {
         (cmd.has('file') || (cmd['only'] ?? '').startsWith('X6'))) {
       return null;
     }
-    // Where an answer's time goes, said when it is felt (the stall watch
-    // named this handler holding the Pi's server for seconds, 2026-11-23).
-    final sw = Stopwatch()..start();
-    var mark = 0;
-    final laps = <String>[];
-    void lap(String what) {
-      final now = sw.elapsedMilliseconds;
-      if (now - mark >= 20) laps.add('$what=${now - mark}ms');
-      mark = now;
-    }
-
-    try {
-      return _serveInline(cmd, selfBase: selfBase, lap: lap, bearer: bearer);
-    } finally {
-      if (sw.elapsedMilliseconds >= 100) {
-        // With what was asked: a slow answer is a slow KIND of ask.
-        LogService.instance.add('perf: inline history for '
-            '${cmd['f']} took ${sw.elapsedMilliseconds}ms (${laps.join(' ')}) '
-            'kind:${cmd['kind'] ?? ''} only:${cmd['only'] ?? ''}');
-      }
-    }
-  }
-
-  ({String self, XprsPacket head, List<String> records, XprsPacket? tail})? _serveInline(
-      XprsPacket cmd,
-      {required String selfBase,
-      required void Function(String) lap,
-      String bearer = 'lan'}) {
     // The device's X3 is the archiver; the person's X1 is still served for
     // the stations that chose it before the move (see [_onPacket]).
     final person = selfBase;
@@ -2008,15 +2121,55 @@ class XprsHistoryServer {
     if (!archive.ready) return null;
     final from = _base(cmd['f'] ?? '');
     if (from.isEmpty) return null;
-    lap('start');
     if (cmd.has('sig')) {
       final state = xprsVerify(cmd, archive.keyResolver?.call(from));
       if (state == XprsSigState.forged) return null;
     }
-    lap('verify');
     final now = DateTime.now().millisecondsSinceEpoch;
     archive.flushBeforeRead(nowMs: now);
-    lap('flush');
+    // A hosted room on this lane as on the air (10.10.1): shared peers only.
+    final onlyBase = _base(cmd['only'] ?? '');
+    final roomVerdict = onlyBase.startsWith('X5') ? hostedRoom?.call(onlyBase, from) : null;
+    return (
+      self: selfBase,
+      person: person,
+      from: from,
+      onlyBase: onlyBase,
+      servingRoom: roomVerdict == true,
+      now: now,
+      refuse: roomVerdict == false ? 404 : null,
+    );
+  }
+
+  ({String self, XprsPacket head, List<String> records, XprsPacket? tail})? _inline(
+      XprsPacket cmd,
+      {required String selfBase, required String bearer}) {
+    final a = _inlineAsk(cmd, selfBase: selfBase);
+    if (a == null) return null;
+    return _inlineAnswer(
+        cmd,
+        a,
+        a.refuse != null
+            ? null
+            : _page(cmd,
+                from: a.from,
+                person: a.person,
+                selfBase: a.self,
+                servingRoom: a.servingRoom,
+                onlyBase: a.onlyBase,
+                bearer: bearer,
+                now: a.now,
+                size: inlinePageSize),
+        bearer: bearer);
+  }
+
+  ({String self, XprsPacket head, List<String> records, XprsPacket? tail}) _inlineAnswer(
+      XprsPacket cmd,
+      ({String self, String person, String from, String onlyBase, bool servingRoom, int now, int? refuse}) a,
+      _Page? paged,
+      {required String bearer}) {
+    final archive = XprsArchive.instance;
+    final selfBase = a.self, from = a.from, now = a.now;
     final cmdId = xprsIdentifier(cmd);
     ({String self, XprsPacket head, List<String> records, XprsPacket? tail}) only(
             int code, {String? m}) =>
@@ -2026,40 +2179,23 @@ class XprsHistoryServer {
           records: const [],
           tail: null
         );
-    // A hosted room on this lane as on the air (10.10.1): shared peers only.
-    final onlyBase = _base(cmd['only'] ?? '');
-    final roomVerdict = onlyBase.startsWith('X5') ? hostedRoom?.call(onlyBase, from) : null;
-    if (roomVerdict == false) {
-      return only(404);
-    }
-    final servingRoom = roomVerdict == true;
-    final paged = _page(cmd,
-        from: from,
-        person: person,
-        selfBase: selfBase,
-        servingRoom: servingRoom,
-        onlyBase: onlyBase,
-        bearer: bearer,
-        now: now,
-        size: inlinePageSize);
+    if (paged == null) return only(a.refuse ?? 404);
     final rows = paged.rows;
-    lap('query');
     answered++;
     if (rows.isEmpty && paged.until == null) {
       // As on the paced door: held but not to be told on this lane (403), and
       // who else to ask (12.9).
       if (paged.withheld > 0) return only(403, m: 'scope');
-      final tries = _triesFor(cmd, from: from, selfBase: selfBase, servingRoom: servingRoom);
+      final tries = _triesFor(cmd, from: from, selfBase: selfBase, servingRoom: a.servingRoom);
       return only(404, m: tries.isEmpty ? null : 'try ${tries.join(',')}');
     }
     if (!_isOwn(from, selfBase)) _recordAsk(from, now, bearer: bearer);
     if (paged.until != null) _left206(from, cmd, paged.until!, now);
     final records = _withArchiverObservations(archive, rows, bearer: bearer);
-    _keysFirst(records, rows, from: from, onlyBase: onlyBase);
+    _keysFirst(records, rows, from: from, onlyBase: a.onlyBase);
     for (final w in records) {
       bytesServed += w.length;
     }
-    lap('keys');
     return (
       self: selfBase,
       head: _unsigned(selfBase, from, cmdId, 202),
@@ -2653,4 +2789,14 @@ class _Replay {
   final String question;
   Timer? timer;
   bool stopped = false;
+}
+
+/// One page of an answer ([XprsHistoryServer._pageSteps]).
+typedef _Page = ({List<Map<String, dynamic>> rows, String? until, int withheld});
+
+/// A question to the archive and, once it was read, its rows.
+class _Read {
+  _Read(this.ask);
+  final XprsArchiveAsk ask;
+  List<Map<String, dynamic>> rows = const [];
 }

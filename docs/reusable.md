@@ -691,8 +691,12 @@ the page only merges them into its view. `FeedBackfill` recovers Activity
 posts (into the `ActivityArchive`) and group messages (handed to the page)
 every 3 minutes, and on `RnsService.uplinkUps` / `relayPeerFound` until
 peers first answer: events instead of a sub-minute poll. `BackfillNote` is a
-recovered note read once (callsign of its key, `activityMid`, `toRow()`);
-`NomadnetPoller` is the same shape for the Nomadnet feed.
+recovered note read once (callsign of its key, `activityMid`, `toRow()`).
+Call `start()` when the person opens the feed or a group, again for the next
+group. `BackfillPace` (`services/social/backfill_pace.dart`, pure) says whether
+a topic may be asked again and which peer: kept for the whole app, one minute
+after an empty answer, doubling to half an hour. Use it for anything that asks
+peers the same question more than once. `NomadnetPoller` is the same shape for the Nomadnet feed.
 
 ### Notifications by topic — `XprsNotification.withSource`
 
