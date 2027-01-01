@@ -340,6 +340,10 @@ class TorrentDownloads implements AsyncRangedFileSource {
   /// missing its disk is not there, and nothing goes to the disk under it.
   bool rootChosen = false;
 
+  /// Is [root] only what would be taken, with nobody asked yet? Then it may be
+  /// made, though [rootChosen].
+  bool Function() rootSuggested = () => false;
+
   /// Is a file that is here with one torrent put into the folder of another
   /// that lists it too (the same bytes, or a copy where the disk knows no
   /// links)? A phone does not: its shared storage knows none.

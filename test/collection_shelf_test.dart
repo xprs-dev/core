@@ -307,7 +307,16 @@ void main() {
     await settled();
     expect(shelf.list().single.files, 2);
 
+    final told = <String>[];
+    shelf
+      ..archivesOf = ((_) => ['X3ARCH'])
+      ..handTo = (to, w) async {
+        told.add('$to $w');
+        return true;
+      };
     expect(await shelf.refuse(x6, waiting.last['sub'] as String), isTrue);
+    expect([for (final t in told) t.split(' ').first], ['X3ARCH', 'X1OTHR'],
+        reason: 'each archive of the torrent, and who sent it');
     expect(sent.single, contains('t:moderate f:$x6 d:$x6'));
     expect(sent.single, contains('hide:message'));
     expect(sent.single, contains('sig:'));
@@ -436,6 +445,52 @@ void main() {
     XprsIngest.dispatchHeard(own('t:moderate f:$x6 d:$x6 ts:2026-12-01_10:02:01 r:${subs[0]} add:file'));
     XprsIngest.dispatchHeard(own('t:moderate f:$x6 d:$x6 ts:2026-12-01_10:02:02 r:${subs[1]} hide:message'));
     expect(shelf.submissions(x6), isEmpty);
+  });
+
+  test('a file sent from the disk is given from where it lies, and what became of it is heard', () async {
+    final owner = NostrCrypto.generateKeyPair();
+    final x6 = collectionCallsignOf(owner.publicKeyHex);
+    final fol = XprsCollectionFollows.instance;
+    fol.sendOverride = (_) async {};
+    fol.self = () => 'X1ME';
+    (await fol.follow(x6, 'X3HOLD')).admin = owner.publicKeyHex;
+    shelf.self = () => 'X1ME';
+    final sent = <String>[];
+    shelf.send = (w) async => sent.add(w);
+    shelf.archivesOf = (_) => ['X3ARCH'];
+    shelf.handTo = (_, _) async => true;
+    final f = File('${dir.path}/my talk.mp4')..writeAsStringSync('spoken on the hill');
+    shelf.sendFile('s1', x6, f.path, at: 'Videos', note: 'from saturday');
+    final r = await result('s1');
+    final wire = XprsPacket.parse(sent.single)!;
+    expect(wire.encode(), startsWith('t:file f:X1ME d:$x6 '));
+    expect(wire['m'], 'Videos/ from saturday');
+    expect(r['sub'], xprsIdentifier(wire));
+    expect(shelf.sent(x6).single['state'], 'waiting');
+    final sha = sha256.convert(utf8.encode('spoken on the hill')).toString();
+    final held = XprsFileServer.instance.heldFile(sha);
+    expect(utf8.decode((await held!.reader!(0, held.size))!), 'spoken on the hill');
+    shelf.sendFile('s2', x6, f.path);
+    expect((await result('s2'))['error'], contains('sent already'));
+    shelf.sendFile('s3', x6, '${dir.path}/nothing.mp4');
+    expect((await result('s3'))['error'], contains('not a file'));
+
+    // The archives are asked what became of it, as the person who sent it.
+    sent.clear();
+    shelf.askArchives();
+    expect(sent.single, startsWith('t:command f:X1ME d:X3ARCH '));
+    expect(sent.single, contains('cmd:history only:$x6'));
+
+    final d = BigInt.parse(owner.privateKeyHex, radix: 16);
+    final act = XprsPacket.parse('t:moderate f:$x6 d:$x6 ts:2027-01-01_10:00:00 r:${r['sub']} hide:message')!;
+    XprsIngest.dispatchHeard(act); // signed by nobody
+    expect(shelf.sent(x6).single['state'], 'waiting');
+    XprsIngest.dispatchHeard(xprsSign(act, d));
+    expect(shelf.sent(x6).single['state'], 'refused');
+    expect(XprsFileServer.instance.heldFile(sha), isNull, reason: 'refused: nobody needs it from here');
+    await shelf.stopForTest();
+    await shelf.start(dir: '${dir.path}/collections');
+    expect(shelf.sent().single['state'], 'refused');
   });
 
   test('asked to moderate a followed collection; accepting answers its X6', () async {

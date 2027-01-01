@@ -216,6 +216,14 @@ import 'xprs_keep_for.dart';
       unawaited(shelf.submit(s('id'), s('ref'), int.tryParse(s('size')) ?? 0,
           s('name'), s('at'), s('note')));
       return queued;
+    // A file of this device, offered to a torrent of somebody else; what was
+    // sent before, and what became of it.
+    case 'send':
+      if (s('id').isEmpty || s('from').isEmpty) break;
+      shelf.sendFile(tag, s('id'), s('from'), at: s('at'), note: s('note'));
+      return queued;
+    case 'sent':
+      return (code: 0, value: shelf.sent(s('id')));
     case 'accept':
       shelf.accept(tag, s('id'), s('sub'));
       return queued;
@@ -335,6 +343,9 @@ import 'xprs_keep_for.dart';
     // A file or a folder of this computer, into a torrent of one's own.
     case 'add':
       return later(() => desk.add(id, s('from'), at: s('at')));
+    // A file of this computer, offered to a torrent of somebody else.
+    case 'send':
+      return later(() => desk.offer(id, s('from'), at: s('at'), note: s('note')));
     // Lets somebody into a private torrent of one's own: {call, note?}.
     case 'invite':
       return later(() => desk.invite(id, s('who'), under: s('under')));

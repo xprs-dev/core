@@ -51,6 +51,7 @@ import 'collection_stats_io.dart';
 import 'collection_door_io.dart';
 import 'collection_pool_io.dart';
 import 'collection_ref.dart';
+import 'torrent_log_io.dart';
 import 'torrent_tracker.dart';
 import 'collection_served_io.dart' show XprsServedCollection, collectionCallsignOf;
 import 'collection_state_io.dart';
@@ -360,6 +361,7 @@ class XprsCollectionFollows {
     // assigns those again when it starts, after this on the app.
     XprsIngest.heardListeners.add(_onHeard);
     XprsIngest.resultListeners.add(_onResult);
+    await TorrentLog.instance.start('${File(_path!).parent.path}/torrent_log.zx');
     _listen();
   }
 
@@ -949,8 +951,13 @@ class XprsCollectionFollows {
     };
   }
 
+  /// Somebody can be reached again, or the slow cadence came round: the host's
+  /// own torrents ask their archives what was sent to them (XprsCollectionShelf).
+  void Function()? askOwn;
+
   void _askReachable() {
     final now = DateTime.now().millisecondsSinceEpoch;
+    askOwn?.call();
     final cut = now - reachRetry.inMilliseconds;
     for (final f in _follows.values) {
       if (f.askedMs < cut && _asks(f, now)) unawaited(askNow(f.key));
@@ -966,6 +973,7 @@ class XprsCollectionFollows {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _tickAt < 60000) return;
     _tickAt = now;
+    askOwn?.call();
     final cut = now - cadence.inMilliseconds;
     for (final f in _follows.values) {
       if (f.askedMs < cut && _asks(f, now)) unawaited(askNow(f.key));
@@ -1546,6 +1554,7 @@ class XprsCollectionFollows {
     _subs.clear();
     CoreHost.keepAlive.removeTickListener(_tick);
     XprsIngest.heardListeners.remove(_onHeard);
+    TorrentLog.instance.stop();
     _unreached.clear();
     _keyCame.clear();
     XprsIngest.resultListeners.remove(_onResult);

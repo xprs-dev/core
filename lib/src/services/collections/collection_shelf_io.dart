@@ -22,6 +22,7 @@ import 'dart:isolate';
 import 'dart:math' show min;
 import 'dart:typed_data';
 
+import '../../profile/device_identity.dart';
 import '../../platform/core_host.dart';
 import '../../platform/off_thread.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto, NostrKeyGenerator, PieceOrder;
@@ -59,6 +60,7 @@ import 'package:crypto/crypto.dart' show Digest, sha256;
 
 import '../files/capacity_governor.dart';
 import '../files/giving.dart';
+import 'torrent_log_io.dart';
 import 'torrent_downloads_io.dart';
 import 'torrent_search_io.dart';
 import 'torrent_play_io.dart' show playTypeOf;
@@ -401,6 +403,9 @@ class XprsCollectionShelf {
           for (final x in e.value as List) Map<String, Object?>.from(x as Map)
         ];
       }
+      for (final x in (st.get('sent') as List? ?? const [])) {
+        if (x is Map) _sent.add(Map<String, Object?>.from(x));
+      }
       final mods = await st.getOrImport('moderators', '${this.dir}/moderators.json');
       if (mods is Map) {
         for (final e in (mods['of'] as Map? ?? const {}).entries) {
@@ -436,10 +441,10 @@ class XprsCollectionShelf {
     final follows = XprsCollectionFollows.instance;
     XprsFileServer.instance.addResolver(_heldByRef);
     XprsServedCollection.byRef = (sha) {
-      final r = _byRef(sha);
+      final r = _byRef(sha) ?? _sentAs(sha);
       return r == null ? null : (path: r.path, disk: r.disk, size: r.size, mtime: r.mtime);
     };
-    RnsService.instance.sharedOnPurpose = (sha) => _byRef(sha) != null;
+    RnsService.instance.sharedOnPurpose = (sha) => _byRef(sha) != null || _sentAs(sha) != null;
     XprsGiving.instance.about = _about;
     XprsServedCollection.isPrivate = isPrivate;
     XprsServedCollection.working = (p) => _jobs.containsKey(File(p).absolute.path);
@@ -466,6 +471,7 @@ class XprsCollectionShelf {
     StationHost.torrentHeld = held;
     _subs.add(downloads.changes.listen(_onDownload));
     _subs.add(RnsService.instance.uplinkUps.listen((_) => _hostDue()));
+    follows.askOwn = askArchives;
     await downloads.start(this.dir);
     CollectionDoor.serve(_atDoor, keyOf: (c) => keyFor(c));
     // A browser reads a private collection through the station API with the
@@ -507,6 +513,7 @@ class XprsCollectionShelf {
     }
     _next();
     unawaited(_takeUp());
+    askArchives(soon: true);
   }
 
   /// Archives in [dir] that nothing names (neither made here nor a kept
@@ -586,7 +593,10 @@ class XprsCollectionShelf {
     await downloads.stop();
     XprsServedCollection.holdsFiles = null;
     XprsServedCollection.working = null;
-    XprsCollectionFollows.instance.onCatalog = null;
+    XprsCollectionFollows.instance
+      ..onCatalog = null
+      ..askOwn = null;
+    _askedLogMs.clear();
     PowerState.instance.powered.removeListener(_onPower);
     PowerState.instance.profile.removeListener(_onProfile);
     PowerState.instance.removeForegroundListener(_onForeground);
@@ -616,6 +626,7 @@ class XprsCollectionShelf {
     _subs.clear();
     XprsIngest.heardListeners.remove(_onHeard);
     _submissions.clear();
+    _sent.clear();
     _moderators.clear();
     _moderating.clear();
     _offers.clear();
@@ -1268,7 +1279,7 @@ class XprsCollectionShelf {
   /// A file listed by reference that this device holds, by its hash: looked
   /// up in the file index (one keyed read), served from where it is.
   XprsHeldFile? _heldByRef(String shaHex) {
-    final r = _byRef(shaHex);
+    final r = _byRef(shaHex) ?? _sentAs(shaHex);
     if (r == null) return null;
     final name = r.path.split('/').last;
     final dot = name.lastIndexOf('.');
@@ -1285,6 +1296,7 @@ class XprsCollectionShelf {
   ({String what, String name, int bytes})? _about(String shaHex) {
     final d = downloads.byHash(shaHex);
     if (d != null) return (what: d.x6, name: d.name, bytes: 0);
+    if (_sentAs(shaHex) case final r?) return (what: r.zx, name: r.path.split('/').last, bytes: r.size);
     final r = _byRefIn(shaHex, (_, __) => true);
     final s = r == null ? null : _seen[r.zx];
     return s == null || s.id.isEmpty ? null : (what: s.id, name: s.name, bytes: s.bytes ?? 0);
@@ -1377,6 +1389,7 @@ class XprsCollectionShelf {
   /// The owner is back in the app: own collections not looked at lately
   /// are looked at again ([rescan]), one job after another.
   void _onForeground() {
+    askArchives(soon: true);
     for (final p in [..._own]) {
       final id = _seen[File(p).absolute.path]?.id ?? '';
       if (id.isNotEmpty) unawaited(rescan(id));
@@ -2631,7 +2644,8 @@ class XprsCollectionShelf {
     if (!((path != null && _own.contains(path)) || _moderating.containsKey(x6))) return;
     final list = _submissions.putIfAbsent(x6, () => []);
     final id = xprsIdentifier(p);
-    if (list.any((s) => s['sub'] == id)) return;
+    // Decided before, and told again by an archive.
+    if (list.any((s) => s['sub'] == id) || TorrentLog.instance.decided(x6, id)) return;
     final day = DateTime.now().millisecondsSinceEpoch - 86400000;
     if (list.where((s) => s['from'] == from && (s['at'] as int? ?? 0) > day).length >=
         submissionsPerDay) {
@@ -2663,6 +2677,7 @@ class XprsCollectionShelf {
     final x6 = (p['d'] ?? '').toUpperCase();
     final from = (p['f'] ?? '').toUpperCase().split('-').first;
     if (!x6.startsWith('X6')) return;
+    if (from == x6) _heardOfSent(x6, p);
     final me = self().toUpperCase().split('-').first;
     if (from == x6 && me.isNotEmpty) {
       final admin = XprsCollectionFollows.instance.follows
@@ -2808,12 +2823,19 @@ class XprsCollectionShelf {
   Uint8List? Function(String call) keyFor = (c) => XprsArchive.instance.keyResolver?.call(c);
 
   /// Sends an act signed as collection [c]; its id, or null.
-  Future<String?> _actAsCollection(String c, Map<String, String?> act) async {
+  /// [to]: whoever it is about, told too.
+  Future<String?> _actAsCollection(String c, Map<String, String?> act, {String to = ''}) async {
     final d = XprsGroupKeys.instance.scalarFor(c);
     if (d == null) return null;
     final p = XprsPacket.of({'t': 'moderate', 'f': c, 'd': c, 'ts': xprsNowTs(), ...act});
     final signed = xprsSign(p, d);
+    // Here too: what is decided is not asked about again, and a role is known.
+    TorrentLog.instance.keep(signed);
     await send(signed.encode());
+    // And to each archive of the torrent: whoever asks one of them hears it.
+    for (final a in {...archivesOf(c), if (to.isNotEmpty) to}) {
+      unawaited(handTo(a, signed.encode()).catchError((Object _) => false));
+    }
     return xprsIdentifier(signed);
   }
 
@@ -2844,29 +2866,125 @@ class XprsCollectionShelf {
                 }
       ];
 
+  // ── What this person sent to torrents of others ──
+
+  /// Newest last: `{sub, x6, torrent, name, at, sha, ref, size, disk, mtime,
+  /// ms, state}`; `state` is waiting, accepted or refused.
+  final List<Map<String, Object?>> _sent = [];
+  static const int sentMax = 500;
+
+  /// A file sent and not refused is given from where it lies on this device.
+  ({String zx, String path, String disk, int size, int mtime})? _sentAs(String shaHex) {
+    for (final s in _sent) {
+      if (s['sha'] != shaHex.toLowerCase() || s['state'] == 'refused') continue;
+      return (
+        zx: '${s['x6']}', path: '${s['name']}', disk: '${s['disk']}',
+        size: s['size'] as int, mtime: s['mtime'] as int,
+      );
+    }
+    return null;
+  }
+
+  /// What was sent to torrent [x6] ('' to all), the newest first.
+  List<Map<String, Object?>> sent([String x6 = '']) => [
+        for (final s in _sent.reversed)
+          if (x6.isEmpty || s['x6'] == x6.toUpperCase()) s
+      ];
+
+  /// How many of them wait for an answer and have to be given from here: for a
+  /// month, then nobody is expected to come for them.
+  int get sentWaiting {
+    final cut = DateTime.now().millisecondsSinceEpoch - const Duration(days: 30).inMilliseconds;
+    return _sent.where((s) => s['state'] == 'waiting' && (s['ms'] as int) > cut).length;
+  }
+
+  void _saveSent() => CollectionState.at(dir).put('sent', _sent);
+
+  /// Sends the file at [from] of this device to torrent [x6], for folder [at]
+  /// of it. Nothing is copied: it is read from where it lies, so it stays there
+  /// until it is in the torrent. Answers `{sub, name, size}`.
+  void sendFile(String req, String x6, String from, {String at = '', String note = ''}) =>
+      unawaited(() async {
+        try {
+          final c = x6.toUpperCase();
+          final f = File(from);
+          if (!await f.exists()) throw StateError('$from is not a file on this device');
+          if (keyOf(c).isNotEmpty) throw StateError('this torrent is your own: add it');
+          final st = await f.stat();
+          final sha = await offThread(flashSha256OfFile, f.absolute.path, debugLabel: 'torrent-send');
+          final name = from.split('/').last, dot = name.lastIndexOf('.');
+          final ref = xprsFileRefOf(sha, dot > 0 ? name.substring(dot + 1).toLowerCase() : 'bin');
+          final again = _sent.where((s) => s['x6'] == c && s['sha'] == sha && s['state'] != 'refused').firstOrNull;
+          if (again != null) throw StateError('$name was sent already');
+          final wire = submission(c, ref, st.size, name, at, note);
+          if (wire == null) throw StateError('its name or its folder is not accepted in a torrent');
+          final sub = xprsIdentifierOf(wire)!;
+          _sent.add({
+            'sub': sub, 'x6': c, 'torrent': _nameOf(c), 'name': name, 'at': at, 'sha': sha, 'ref': ref,
+            'size': st.size, 'disk': f.absolute.path, 'mtime': st.modified.millisecondsSinceEpoch,
+            'ms': DateTime.now().millisecondsSinceEpoch, 'state': 'waiting',
+          });
+          while (_sent.length > sentMax) {
+            _sent.removeAt(0);
+          }
+          _saveSent();
+          await send(wire);
+          _listChanged();
+          _answer(req, {'sub': sub, 'name': name, 'size': st.size});
+        } catch (e) {
+          _fail(req, e);
+        }
+      }());
+
+  /// Torrent [x6] says what became of something: of what this person sent?
+  void _heardOfSent(String x6, XprsPacket p) {
+    final about = p['r'];
+    final state = p['add'] == 'file' ? 'accepted' : p['hide'] == 'message' ? 'refused' : null;
+    if (about == null || state == null) return;
+    final s = _sent.where((s) => s['sub'] == about && s['x6'] == x6).firstOrNull;
+    if (s == null || s['state'] == state) return;
+    final admin = XprsCollectionFollows.instance.follows
+        .where((f) => f.id == x6 && f.admin != null)
+        .firstOrNull
+        ?.admin;
+    final key = admin != null ? _hexBytes(admin) : keyFor(x6);
+    if (key == null || xprsVerify(p, key) != XprsSigState.verified) return;
+    s['state'] = state;
+    _saveSent();
+    _listChanged();
+    publish(changedTopic, jsonEncode({'sent': about, 'id': x6, 'name': s['name'], 'state': state}));
+  }
+
   /// Sends the file [ref] (already in this device's archive, which serves
   /// it) to collection [x6]: where it should go ([at], a folder) and why.
   Future<bool> submit(String x6, String ref, int size, String name, String at,
       String note) async {
+    final wire = submission(x6, ref, size, name, at, note);
+    if (wire == null) return false;
+    await send(wire);
+    return true;
+  }
+
+  /// The `t:file` that offers a file to torrent [x6]; null when it would not
+  /// take it.
+  String? submission(String x6, String ref, int size, String name, String at, String note) {
     final me = self();
-    if (me.isEmpty || !x6.toUpperCase().startsWith('X6')) return false;
+    if (me.isEmpty || !x6.toUpperCase().startsWith('X6')) return null;
     // A name the torrent would refuse is not sent (collection_names.dart).
     final folders = at.trim().replaceAll(RegExp(r'/+$'), '');
-    if (torrentPathRefusal(folders.isEmpty ? name : '$folders/$name') != null) return false;
+    if (torrentPathRefusal(folders.isEmpty ? name : '$folders/$name') != null) return null;
     final where = at.trim().isEmpty ? '' : '${at.trim().replaceAll(RegExp(r'/+$'), '')}/';
     final words = '$where ${note.trim()}'.trim().replaceAll(RegExp(r'\s+'), ' ');
     final file = ref.startsWith('file:') ? ref.substring(5) : ref;
-    final String wire;
     try {
-      wire = XprsPacket.of({
+      final p = XprsPacket.of({
         't': 'file', 'f': me, 'd': x6.toUpperCase(), 'ts': xprsNowTs(), 'file': file,
         'size': '$size', 'name': name.replaceAll(RegExp(r'\s+'), '_'), 'm': words,
-      }).encode();
+      });
+      return p.fits ? p.encode() : null;
     } on ArgumentError {
-      return false;
+      return null;
     }
-    await send(wire);
-    return true;
   }
 
   /// Accepts submission [sub] of own collection [x6]. The file is fetched like
@@ -2932,6 +3050,57 @@ class XprsCollectionShelf {
         }
       }());
 
+  /// Hands a wire to one station (a test replaces it).
+  Future<bool> Function(String call, String wire) handTo =
+      (c, w) => XprsPublisher.instance.handToOrHold(c, w);
+
+  // ── What was sent while this device was away ──
+
+  /// When the archives of each own torrent were asked last (ms, this run).
+  final Map<String, int> _askedLogMs = {};
+  static const Duration askLogEvery = Duration(hours: 6);
+  static const Duration askLogSoon = Duration(minutes: 15);
+
+  /// The devices torrent [x6] names, this one left out (a test replaces it).
+  List<String> Function(String x6) archivesOf = (x6) => [
+        for (final c in XprsArchive.instance.holdersFor(x6))
+          if (!DeviceIdentity.instance.isDevice(c) && c != XprsArchive.instance.archiverName) c
+      ];
+
+  /// Asks the archives of the own torrents what was sent to them (TorrentLog):
+  /// each keeps its own, a sender gives a copy to one of them. At a start, with
+  /// the app in front, when somebody can be reached again, and every few hours.
+  /// Only torrents people may send to: private ones have nobody at an archive.
+  void askArchives({bool soon = false}) {
+    final t = DateTime.now().millisecondsSinceEpoch;
+    final dev = DeviceIdentity.instance.callsign;
+    final asks = <String, String>{
+      for (final path in _own)
+        if (_seen[File(path).absolute.path]?.id case final x6?)
+          if (x6.isNotEmpty && !_priv(File(path).absolute.path) && keyOf(x6).isNotEmpty)
+            x6: dev.isNotEmpty ? dev : self(),
+      // What became of what this person sent.
+      for (final s in _sent)
+        if (s['state'] == 'waiting' && sentWaiting > 0) '${s['x6']}': self(),
+    };
+    for (final MapEntry(key: x6, value: me) in asks.entries) {
+      if (me.isEmpty) continue;
+      final last = _askedLogMs[x6];
+      if (last != null && t - last < (soon ? askLogSoon : askLogEvery).inMilliseconds) continue;
+      final at = archivesOf(x6);
+      if (at.isEmpty) continue;
+      _askedLogMs[x6] = t;
+      for (final a in at) {
+        unawaited(send(XprsPacket.of({
+          't': 'command', 'f': me, 'd': a, 'ts': xprsNowTs(), 'cmd': 'history', 'only': x6,
+          if (last != null) 'since': xprsNowTs(last),
+        }).encode()).catchError((Object e) {
+          LogService.instance.add('collections: $a not asked about $x6: $e');
+        }));
+      }
+    }
+  }
+
   // ── What was accepted, until it is in the torrent ──
 
   /// A name for [at] no other file of [c] has: a file somebody sends never
@@ -2969,7 +3138,7 @@ class XprsCollectionShelf {
     // A folder the person chose is never made here (its disk may be away):
     // the hidden one only inside it.
     final root = Directory(_arriving).parent;
-    if (!downloads.rootChosen || await root.exists()) await Directory(_arriving).create(recursive: true);
+    if (!downloads.rootChosen || downloads.rootSuggested() || await root.exists()) await Directory(_arriving).create(recursive: true);
     downloads.place(c, _arriving);
     final ext = '${s['at']}'.split('/').last;
     downloads.add(
@@ -3065,9 +3234,13 @@ class XprsCollectionShelf {
   /// Submission [sub] is in the torrent: said by the collection, so every
   /// moderator's list drops it.
   Future<void> _tookIn(String c, String sub) async {
+    final by = _senderOf(c, sub);
     _decided(c, sub);
-    await _actAsCollection(c, {'r': sub, 'add': 'file'});
+    await _actAsCollection(c, {'r': sub, 'add': 'file'}, to: by);
   }
+
+  String _senderOf(String c, String sub) =>
+      '${(_submissions[c] ?? const []).where((x) => x['sub'] == sub).firstOrNull?['from'] ?? ''}';
 
   /// After a start: what was accepted and is not listed yet goes on.
   Future<void> _takeUp() async {
@@ -3099,10 +3272,7 @@ class XprsCollectionShelf {
     }
     final d = XprsGroupKeys.instance.scalarFor(c);
     if (d != null) {
-      final p = XprsPacket.of({
-        't': 'moderate', 'f': c, 'd': c, 'ts': xprsNowTs(), 'r': sub, 'hide': 'message',
-      });
-      await send(xprsSign(p, d).encode());
+      await _actAsCollection(c, {'r': sub, 'hide': 'message'}, to: _senderOf(c, sub));
     } else if (_moderating.containsKey(c) && self().isNotEmpty) {
       await send(XprsPacket.of({
         't': 'moderate', 'f': self(), 'd': c, 'ts': xprsNowTs(), 'r': sub, 'hide': 'message',

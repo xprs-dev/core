@@ -317,6 +317,11 @@ class TorrentDesk {
         parseTorrentRef('@${s.replaceFirst(RegExp(r'^(xprs://|@)', caseSensitive: false), '').toUpperCase()}');
   }
 
+  /// Offers the file [from] of this computer to torrent [x6] of somebody else,
+  /// for folder [at] of it: `{sub, name, size}`.
+  Future<Map<String, Object?>> offer(String x6, String from, {String at = '', String note = ''}) =>
+      _shelf.answerTo((q) => _shelf.sendFile(q, x6, pathOf(from), at: at, note: note));
+
   // ── What somebody does with one ──────────────────────────────────────────
 
   /// Downloads [path] of torrent [x6] ('' all of it), into [to] when that is

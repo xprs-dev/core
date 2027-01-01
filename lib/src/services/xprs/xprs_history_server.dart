@@ -110,6 +110,10 @@ class XprsHistoryServer {
   Future<List<XprsPacket>?> Function(String fileRef, String only, int? sinceMs)?
       collectionHistory;
 
+  /// The log of torrent [x6] for the signed question [ask] of [from]: wires to
+  /// hand on as they are (collections/torrent_log_io.dart).
+  List<String> Function(XprsPacket ask, String from, String x6)? collectionLog;
+
   /// A private collection's history for [who] (a callsign a session
   /// proved), as its door answers a member: null when [who] is not one, or
   /// it is not held here. Set by the collections.
@@ -1286,6 +1290,15 @@ class XprsHistoryServer {
           askedX6 ? '' : p['only'] ?? '', xprsParseTs(p['since']));
     } catch (e) {
       LogService.instance.add('XPRS: collection history for $from failed: $e');
+    }
+    // What was sent to it and decided, for its own devices and its moderators
+    // (TorrentLog): packets as they were signed. Before the word that ends the
+    // answer, which stays what it is.
+    if (askedX6) {
+      final log = collectionLog?.call(p, from, _base(p['only']!)) ?? const <String>[];
+      for (final (i, w) in log.indexed) {
+        unawaited(_air('xprs-coll:$cmdId:l$i', w, const Duration(seconds: 60), to: from));
+      }
     }
     if (lines == null || lines.isEmpty) {
       notFound++;

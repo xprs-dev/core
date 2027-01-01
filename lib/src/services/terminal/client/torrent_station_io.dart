@@ -93,6 +93,7 @@ class XprsTorrentStation {
     TorrentDownloads.instance
       ..root = (() => folder)
       ..rootChosen = true
+      ..rootSuggested = (() => chosen.isEmpty)
       ..wholeFolders = true;
     _drops = RnsService.instance.uplinkDowns.listen(_redial.lost);
     await XprsCollectionFollows.instance.start();

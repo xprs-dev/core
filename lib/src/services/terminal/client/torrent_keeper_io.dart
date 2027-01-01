@@ -236,7 +236,8 @@ class XprsTorrentKeeper {
           for (final d in TorrentDownloads.instance.all)
             if (!d.hosted && !d.over && d.state != TorrentState.paused) d
         ].length,
-        kept: station.on.length,
+        // What was offered to somebody is read from here when they take it.
+        kept: station.on.length + XprsCollectionShelf.instance.sentWaiting,
         reading: XprsCollectionShelf.instance.jobs.length,
         gives: station.givesRoom,
       );
