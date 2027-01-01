@@ -174,11 +174,13 @@ class _Radio {
             : null);
     if (at != null) {
       at.off.remove(d.id);
+      wish = at.hz;
       return '';
     }
     if (tuned.length == 1 && idle(tuned.first)) tuned.clear();
     if (tuned.length >= tunedMax) return 'A radio listens on $tunedMax frequencies at most. Remove one first';
     final usual = radioUsual(d, DateTime.now().timeZoneOffset.inMinutes ~/ 60)!;
+    wish = usual.hz;
     tuned.add(_Tuned(usual.hz)
       ..off.addAll([for (final o in kRadioLanguages) o.id])
       ..off.remove(d.id));
@@ -256,6 +258,9 @@ class _Radio {
   String error = '';
   double offset = 0;
   int frames = 0, sinceMs = 0, saidMs = 0;
+
+  /// A frequency its owner chose just now: the radio goes there first.
+  int wish = 0;
 
   /// The platform is being asked to hand it over.
   bool opening = false;
@@ -498,7 +503,7 @@ class RadioService {
     CoreHost.notify(XprsNotification(
       level: NotificationLevel.info,
       title: 'Radio connected',
-      body: '${r.nick.isNotEmpty ? r.nick : r.model}. Open Devices to listen with it.',
+      body: '${r.nick.isNotEmpty ? r.nick : r.model}. Tap to open Devices and listen with it.',
       source: 'core:radio',
       tag: 'radio-${r.id}-${DateTime.now().millisecondsSinceEpoch ~/ 10000}',
     ));
@@ -701,6 +706,8 @@ class RadioService {
         if (!identical(r.capture, from)) return;
         r.plan = RadioPlan(e.together, (hz) => r.channel(hz)?.activity ?? RadioActivity(),
             sky: (hz) => r.channel(hz)?.sky ?? false, known: (hz) => (r.channel(hz)?.watch.cycle ?? 0) > 0);
+        if (r.wish != 0) r.plan!.wait(DateTime.now().millisecondsSinceEpoch, r.wish);
+        r.wish = 0;
       case RadioEventKind.frame:
         if (identical(r.capture, from)) {
           hear(r.id, e.bytes!, hz: e.hz, carrier: e.carrier, level: e.level, offset: e.offset);
@@ -1022,6 +1029,7 @@ class RadioService {
         if (t != null) return 'It listens there already';
         if (r.tuned.length >= _Radio.tunedMax) return 'A radio listens on ${_Radio.tunedMax} frequencies at most';
         r.tuned.add(_Tuned(hz).._set(j['sky']));
+        r.wish = hz;
         continue;
       }
       if (t == null) return 'It does not listen there';

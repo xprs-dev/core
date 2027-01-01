@@ -5,6 +5,7 @@ import 'package:test/test.dart';
 import 'package:xprs_core/src/platform/core_host.dart';
 import 'package:xprs_core/src/platform/usb_radio.dart';
 import 'package:xprs_core/src/services/radio/radio_languages.dart';
+import 'package:xprs_core/src/services/radio/radio_plan.dart';
 import 'package:xprs_core/src/services/radio/radio_service.dart';
 import 'package:xprs_core/src/services/radio/radio_types.dart';
 import 'package:xprs_core/src/services/radio/rtl_stick_io.dart';
@@ -206,6 +207,13 @@ void main() {
       expect(set('xprs', true), '');
       expect(of('xprs')['freqs'], tuned().single, reason: 'on the same sound as APRS');
       expect(s.set({'radio': call, 'protocol': 'morse', 'listen': true}), contains('not known'));
+    });
+
+    test('the radio goes first where somebody just switched something on', () {
+      final plan = RadioPlan([[144800000], [439987500]], (_) => RadioActivity());
+      plan.wait(1000, 439987500);
+      expect(plan.tick(2000, 144800000), 439987500);
+      expect(plan.tick(4000, 439987500), isNull, reason: 'and stays a minute');
     });
 
     test('no room for another frequency: said, and nothing changed', () {
