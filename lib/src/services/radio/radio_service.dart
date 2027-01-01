@@ -493,17 +493,17 @@ class RadioService {
       }
       if (r.callsign.isEmpty) await _identify(r);
       if (r.on && r.capture == null) _run(r);
-      if (_looked && !r.on && !had.contains(d.id)) _plugIn(r);
+      if (_looked && !had.contains(d.id)) _plugIn(r);
     }
     _changed();
   }
 
-  /// Somebody plugged in a radio that is not listening: what to do next is a tap away.
+  /// Somebody plugged in a radio: it is seen, and what comes next is a tap away.
   void _plugIn(_Radio r) {
     CoreHost.notify(XprsNotification(
       level: NotificationLevel.info,
       title: 'Radio connected',
-      body: '${r.nick.isNotEmpty ? r.nick : r.model}. Tap to open Devices and listen with it.',
+      body: '${r.nick.isNotEmpty ? r.nick : r.model}. ${r.on ? 'It is listening again.' : 'Tap to open Devices and listen with it.'}',
       source: 'core:radio',
       tag: 'radio-${r.id}-${DateTime.now().millisecondsSinceEpoch ~/ 10000}',
     ));
