@@ -765,7 +765,7 @@ class XprsArchive {
         _gone.add('${r['type']}|${r['toc']}');
       } else if (_rooms.isNotEmpty) {
         _rooms.removeWhere((_, h) =>
-            h.types.contains(r['type']) && h.to.contains(r['toc']));
+            h.types.contains(r['type']) && h.holds(r['toc']));
       }
       _bump(r['type'] as String, r['toc'] as String, r['tier'] as int, -1,
           -((r['b'] as num?)?.toInt() ?? 0));
@@ -1487,7 +1487,7 @@ class XprsArchive {
         final cut = s.indexOf('|');
         final type = s.substring(0, cut), toc = s.substring(cut + 1);
         _rooms.removeWhere(
-            (_, h) => h.types.contains(type) && h.to.contains(toc));
+            (_, h) => h.types.contains(type) && h.holds(toc));
       }
     }
     final notes = r['notes'] as List? ?? const [];
@@ -3945,14 +3945,17 @@ class XprsArchive {
         !toEmail &&
         about == null &&
         (from == null || from.trim().isEmpty) &&
-        to != null &&
+        // To anybody: the newest of some types, on their index. Check-in asks
+        // for its events so at each opening and for each list, and each was
+        // read again: 229 ms before its first picture (TANK2, 2027-01-01).
+        (to != null || _typeIndex) &&
         types != null &&
         types.isNotEmpty &&
         // A page of a few hundred rows is kept; a thousand-row ask is not a
         // standing question, and twelve of those would be megabytes of
         // packets held for nobody (performance.md 8.7).
         lim <= _roomRowsMax) {
-      final tos = [for (final d in to) d.trim().isEmpty ? '' : _base(d)]..sort();
+      final tos = [for (final d in to ?? const ['*']) d.trim().isEmpty ? '' : d == '*' ? d : _base(d)]..sort();
       final ts = [...types]..sort();
       roomKey = '${room ?? ''}|${ts.join(',')}|${tos.join(',')}|$lim';
       final held = _rooms[roomKey];
@@ -4340,7 +4343,7 @@ class XprsArchive {
       _rooms[roomKey] = _RoomRows(
           room ?? '',
           types!.toSet(),
-          {for (final d in to!) d.trim().isEmpty ? '' : _base(d)},
+          to == null ? null : {for (final d in to) d.trim().isEmpty ? '' : _base(d)},
           [for (final r in rows) (r['pts'] as int, _rowOf(r))]);
     }
     return [for (final r in rows) _rowOf(r)];
@@ -4804,7 +4807,7 @@ class XprsArchive {
       final h = e.value;
       if ((h.room.isNotEmpty && h.room != room) ||
           !h.types.contains(type) ||
-          !h.to.contains(toc)) {
+          !h.holds(toc)) {
         continue;
       }
       h.fresh.add(id);
@@ -4876,7 +4879,10 @@ class _RoomRows {
   _RoomRows(this.room, this.types, this.to, this.rows);
   final String room;
   final Set<String> types;
-  final Set<String> to;
+
+  /// Null: whoever it was sent to.
+  final Set<String>? to;
+  bool holds(Object? toc) => to?.contains(toc) ?? true;
 
   /// `(pts, row)`, newest first.
   List<(int, Map<String, dynamic>)> rows;

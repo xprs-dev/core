@@ -103,6 +103,26 @@ void main() {
     expect(a.roomScans, scans);
   });
 
+  test('the newest of a type to anybody is kept too, and a deletion is seen', () {
+    say('X1AAAA', '15:00:00', 'm:a');
+    say('X1BBBB', '15:00:01', 'd:X1AAAA m:b');
+    a.flush();
+    expect(a.typeIndexReady, isTrue);
+    List<String> all() => [
+          for (final x in a.query(types: const ['message'], limit: 10))
+            '${x['wire']}'.split(' m:').last,
+        ];
+    expect(all(), ['b', 'a']);
+    final scans = a.roomScans;
+    say('X1CCCC', '15:00:02', 'd:X1DDDD m:c');
+    a.flush();
+    expect(all(), ['c', 'b', 'a']);
+    expect(a.roomScans, scans);
+    a.debugDelete("DELETE FROM packets WHERE id = '${a.query(types: const ['message'], limit: 10)[1]['id']}'");
+    expect(all(), ['c', 'a']);
+    expect(a.roomScans, scans + 1);
+  });
+
   // The periodic write: everything heard in twenty seconds used to go in
   // one transaction on the isolate that draws the screen (2 to 5 s on a
   // phone). It goes in slices, with the event loop given a turn between.
