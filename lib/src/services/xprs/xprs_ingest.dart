@@ -20,6 +20,7 @@
  * whole mesh's chatter and fill its disk with strangers (section 12.3: a
  * station pushes to the archivers its operator CHOSE).
  */
+import 'package:xprs_core/src/platform/diag_laps.dart';
 import '../people/xprs_persons.dart';
 import '../../profile/device_identity.dart';
 import 'xprs_triplicate_io.dart';
@@ -501,6 +502,7 @@ class XprsIngest {
     bool? localLink,
     String peer = '',
   }) {
+    DiagLaps.begin();
     final firstHand = XprsMonitor.instance.offer(
       p,
       bearer: bearer,
@@ -519,6 +521,7 @@ class XprsIngest {
     // Before the echo check: a history page carries our OWN old messages too
     // (the asker's mail both ways), and a page of nothing but those must
     // still count as a page.
+    DiagLaps.lap('monitor');
     dispatchHeard(p);
     if (from.isEmpty) return;
     if (from == self) {
@@ -529,6 +532,7 @@ class XprsIngest {
       return;
     }
 
+    DiagLaps.lap('heardListeners');
     // Somebody on another mesh, written by the gateway that carried them
     // (3.2): a record with no key, until a person says the node is theirs
     // (6.3.3).
@@ -554,6 +558,7 @@ class XprsIngest {
     // and, when whole and verified, handed to the media store. Safe for every
     // packet: a non-file or non-chunk is ignored. A chunk is nobody's history:
     // it ends here, in the assembler, and is not filed.
+    DiagLaps.lap('foreign');
     XprsInlineAsm.instance.feed(p);
     if (xprsIsInlineChunk(p)) return;
 
@@ -571,6 +576,7 @@ class XprsIngest {
       }
     }
 
+    DiagLaps.lap('inline+gatewayOut');
     // A mailbox declaration heard on the street counts exactly like one that
     // arrived over a hub: the author is saying where their mail may rest.
     if (p.type == 'mailbox') XprsArchive.instance.recordMailboxDecl(p);
@@ -591,6 +597,7 @@ class XprsIngest {
     // -- says nothing about whether WE can hear its author, so the gossip's
     // direct sighting takes the monitor's first-hand verdict: no `via:`, a
     // fresh `ts:`, and on the LAN the author's own address.
+    DiagLaps.lap('mailbox+climate');
     if (firstHand) {
       XprsGossip.instance.noteDirect(from, self,
           bearer: gb, shortRange: viaApi ? localLink : null);
@@ -608,6 +615,7 @@ class XprsIngest {
       }
     }
 
+    DiagLaps.lap('directHeard');
     // Another archiver's directory announcement (12.9): a `t:service` with
     // `file:<ref>.xdir` from an archiver this station leans on. Two string
     // checks when it is not one.
@@ -702,6 +710,7 @@ class XprsIngest {
     // whether the act arrived over BLE, LAN, or a custody session. Cheap --
     // the act is stored and the replay is redone only when one arrives, never
     // per message (docs/performance.md 8.7).
+    DiagLaps.lap('hears+identity');
     _noteOwner(p, from, _base(selfCallsign));
     // Addressed to a bot this install runs (XPRS.md 3.3): gated and handed
     // to it. One prefix test for anything else.
@@ -710,6 +719,7 @@ class XprsIngest {
     // theirs to read. Nothing at all while nobody is.
     XprsPersons.instance.offer(p, bearer: _archiveBearer(bearer));
 
+    DiagLaps.lap('owner+bots+persons');
     if (p.type == 'moderate') {
       // One of the group's chosen archivers records only what extends its
       // chain (XPRS.md 10.6.1); anything else is not kept, nor served.
@@ -725,6 +735,7 @@ class XprsIngest {
     triplicateOffer(p); // 12.9.9: the other archives of its people
     if (p.type == 'file') XprsFileIndex.instance.offer(p);
 
+    DiagLaps.lap('push+triplicate+fileindex');
     // The preference governs the ARCHIVER — other people's traffic. A packet
     // addressed to us is our own mail and is kept either way.
     final forUs =
@@ -774,6 +785,7 @@ class XprsIngest {
       XprsArchive.instance
           .admit(p, bearer: _archiveBearer(bearer), rssi: rssi, tier: shelf);
     }
+    DiagLaps.lap('admit');
     // A message referencing a file binds that file's audience (§11.2): if we
     // come to hold the picture, we serve it to exactly the people the message
     // reached. A `t:file r:` describing a preview's original binds the same.
@@ -796,6 +808,7 @@ class XprsIngest {
       if (forUs) _fetchOnSight(p);
     }
 
+    DiagLaps.lap('file');
     // ANSWER A REACHABILITY TEST, ON WHATEVER BEARER IT ARRIVED ON.
     //
     // §7's `t:ping` / `t:pong` is a core type and the core already answered it
@@ -850,6 +863,7 @@ class XprsIngest {
       }
     }
 
+    DiagLaps.lap('deliver');
     // …and CARRY it when it is somebody else's mail.
     //
     // This is the other half of what the funnel owes, and it was missing on
@@ -887,6 +901,7 @@ class XprsIngest {
       }
     }
 
+    DiagLaps.lap('carry');
     try {
       onCommand?.call(
         p,

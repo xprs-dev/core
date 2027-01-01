@@ -24,6 +24,7 @@
  * Also holds the `t:mailbox` declarations (section 13.12) that decide which
  * Reticulum-borne traffic may enter at all — see XprsIngest for the rule.
  */
+import 'package:xprs_core/src/platform/diag_laps.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -3721,6 +3722,7 @@ class XprsArchive {
     // 200 ms, with its shape, because nothing else names it (performance.md
     // 8.32: counters first).
     final sw = Stopwatch()..start();
+    final sch = _isReader ? null : DiagLaps.sched();
     final rows = _query(
         sinceMs: sinceMs,
         untilMs: untilMs,
@@ -3740,9 +3742,9 @@ class XprsArchive {
         id: id,
         corrections: corrections);
     final ms = sw.elapsedMilliseconds;
-    if (ms >= 200) {
+    if (ms >= (_isReader ? 200 : 15)) {
       LogService.instance.add('perf: archive query took ${ms}ms${_isReader ? ' on its own thread' : ''} '
-          '(rows=${rows.length} limit=$limit types=${types?.join(',')} '
+          '(${DiagLaps.spent(sch)} rows=${rows.length} limit=$limit types=${types?.join(',')} '
           'since=${sinceMs != null} until=${untilMs != null} '
           'only=${only ?? ''} from=${from ?? ''} to=${to?.join(',')} '
           'own=$ownOnly mailFor=${mailFor != null} '

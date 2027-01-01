@@ -40,6 +40,7 @@
  * or the inbox. `tool/arch_guard.dart` (`one-receive-door`) fails the build
  * when it does, because a rule nobody checks is a rule that lasts one sprint.
  */
+import 'package:xprs_core/src/platform/diag_laps.dart';
 import '../people/xprs_people.dart';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -300,6 +301,7 @@ class PacketGateway {
         localLink: localLink,
         peer: peer,
       );
+      DiagLaps.end('intake ${what()} via:${p['via'] ?? ''}');
       at = cost.lap('heard', at, what);
       try {
         onXprsPacket?.call(p, bearer, peer, rssi, text);
