@@ -923,6 +923,10 @@ class XprsCollectionBook {
     return null;
   }
 
+  /// Is a file called [path] in it?
+  Future<bool> has(String path) async =>
+      (await _catalog('f.path = ?', [path], tail: 'LIMIT 1')).isNotEmpty;
+
   /// The folder names directly under [prefix], as [level] lists them.
   Future<List<String>> _folderNames(String prefix) async => [
         for (final f in ((await level(prefix, max: 1000))['folders'] as List? ?? const []))

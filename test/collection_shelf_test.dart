@@ -93,6 +93,48 @@ void main() {
     return j;
   }
 
+  /// The network of a test: whoever is asked gives [files] (by SHA-256, hex),
+  /// a range at a time.
+  Future<List<String>> givers(List<List<int>> files) async {
+    final him = await RnsIdentity.generate();
+    final by = {for (final f in files) sha256.convert(f).toString(): Uint8List.fromList(f)};
+    final reached = <String>[];
+    final dl = shelf.downloads;
+    final wasTracker = dl.tracker, wasRange = dl.rangeOf, wasKnock = dl.knock;
+    dl
+      ..tracker = (TorrentTracker.debugFresh()
+        ..self = (() => 'X3MEEEE')
+        ..archives = (() => const [])
+        ..tierOf = ((_) => 0)
+        ..reach = (c, by) async {
+          reached.add(c);
+          return him;
+        })
+      ..knock = null
+      ..rangeOf = (i, h, o, n) async {
+        final f = by[[for (final x in h) x.toRadixString(16).padLeft(2, '0')].join()];
+        return f == null ? null : (bytes: Uint8List.sublistView(f, o, o + n), size: f.length);
+      };
+    addTearDown(() => dl
+      ..tracker = wasTracker
+      ..knock = wasKnock
+      ..rangeOf = wasRange);
+    return reached;
+  }
+
+  /// Until nothing waits for a decision on [x6].
+  Future<void> decided(String x6, {int left = 0}) async {
+    final end = DateTime.now().add(const Duration(minutes: 1));
+    while (shelf.submissions(x6).length > left && DateTime.now().isBefore(end)) {
+      await listed.stream.first.timeout(const Duration(seconds: 2), onTimeout: () {});
+    }
+    expect(shelf.submissions(x6), hasLength(left));
+    await settled();
+  }
+
+  String refOf(String words, String ext) =>
+      xprsFileRefOf(sha256.convert(utf8.encode(words)).toString(), ext);
+
   test('names a torrent does not accept are left out, and it says which', () async {
     final src = Directory('${dir.path}/edge')..createSync();
     File('${src.path}/ok.txt').writeAsStringSync('generated');
@@ -226,11 +268,12 @@ void main() {
     await settled();
     final sent = <String>[];
     shelf.send = (w) async => sent.add(w);
-    shelf.fetchFile = (ref, from, size) async => from == 'X1OTHR' ? 'the closing talk'.codeUnits : null;
+    final reached = await givers([utf8.encode('the closing talk')]);
+    final listBytes = File(shelf.list().single.path!).lengthSync();
 
     // Two files sent to the collection by somebody else (§2b.3).
     for (final w in [
-      't:file f:X1OTHR d:$x6 ts:2026-12-01_10:00:00 file:AAAA.mp4 size:16 name:closing.mp4 m:Videos/ the closing talk',
+      't:file f:X1OTHR d:$x6 ts:2026-12-01_10:00:00 file:${refOf('the closing talk', 'mp4')} size:16 name:closing.mp4 m:Videos/ the closing talk',
       't:file f:X1OTHR d:$x6 ts:2026-12-01_10:00:01 file:BBBB.mp4 size:9 name:spam.mp4 m:buy now',
     ]) {
       XprsIngest.dispatchHeard(XprsPacket.parse(w)!);
@@ -240,9 +283,29 @@ void main() {
     expect(shelf.list().single.news, 2);
 
     shelf.accept('a1', x6, waiting.first['sub'] as String);
-    expect((await result('a1'))['path'], 'Videos/closing.mp4');
+    final took = await result('a1');
+    expect(took['path'], 'Videos/closing.mp4');
+    expect(took['taking'], isTrue, reason: 'fetched like any file, not while somebody waits');
+    await decided(x6, left: 1);
+    expect(reached, contains('X1OTHR'), reason: 'who sent it has it');
     shelf.browse('b1', x6, 'Videos/');
     expect([for (final f in (await result('b1'))['files'] as List) f['name']], ['closing.mp4']);
+    // Listed by reference where it lies, never packed into the list every
+    // follower downloads; and no download of the owner's any more.
+    shelf.describe('d1', x6, 'Videos/closing.mp4');
+    expect((await result('d1'))['file']['byref'], isTrue);
+    final lies = File(shelf.diskOf(shelf.list().single.path!, 'Videos/closing.mp4')!);
+    expect(lies.path, contains('Field days (received)/Videos/closing.mp4'));
+    expect(lies.readAsStringSync(), 'the closing talk');
+    expect(shelf.downloads.all, isEmpty);
+    expect(File(shelf.list().single.path!).lengthSync() - listBytes, lessThan(64 << 10));
+    // The collection says that it is decided: every moderator's list drops it.
+    expect(sent.single, allOf(contains('t:moderate f:$x6'), contains('add:file'), contains('sig:')));
+    sent.clear();
+    // Looked at again, it stays (its folder is one of the torrent's sources).
+    expect(await shelf.rescan(x6, asked: true), isTrue);
+    await settled();
+    expect(shelf.list().single.files, 2);
 
     expect(await shelf.refuse(x6, waiting.last['sub'] as String), isTrue);
     expect(sent.single, contains('t:moderate f:$x6 d:$x6'));
@@ -266,7 +329,7 @@ void main() {
     await settled();
     final sent = <String>[];
     shelf.send = (w) async => sent.add(w);
-    shelf.fetchFile = (ref, from, size) async => 'the closing talk'.codeUnits;
+    await givers([utf8.encode('the closing talk')]);
 
     // Appointed by its X6 (§2b.2): the grant is signed as the collection.
     final mod = NostrCrypto.generateKeyPair();
@@ -285,7 +348,7 @@ void main() {
     XprsPacket signed(String w) => xprsSign(XprsPacket.parse(w)!, d);
 
     XprsIngest.dispatchHeard(XprsPacket.parse(
-        't:file f:X1OTHR d:$x6 ts:2026-12-01_10:00:00 file:AAAA.mp4 size:16 name:closing.mp4 m:Videos/ talk')!);
+        't:file f:X1OTHR d:$x6 ts:2026-12-01_10:00:00 file:${refOf('the closing talk', 'mp4')} size:16 name:closing.mp4 m:Videos/ talk')!);
     final sub = shelf.submissions(x6).single['sub'] as String;
 
     // Somebody else's "add" is nobody's decision.
@@ -306,12 +369,74 @@ void main() {
     // The moderator's, signed with their key, adds it.
     XprsIngest.dispatchHeard(signed('t:moderate f:X1MODR d:$x6 ts:2026-12-01_10:02:00 r:$sub add:file'));
     expect((await result('mod:$sub'))['path'], 'Videos/closing.mp4');
-    expect(shelf.submissions(x6), isEmpty);
+    await decided(x6);
 
     expect(await shelf.dismiss(x6, 'X1MODR'), isTrue);
     expect(sent.last, contains('revoke:X1MODR'));
     expect(shelf.moderators(x6), isEmpty);
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('an accepted file takes no name that is taken, goes on after a start, and comes once', () async {
+    final src = Directory('${dir.path}/days')..createSync();
+    File('${src.path}/a.txt').writeAsStringSync('the file of the owner');
+    shelf.create('c1', 'Field days', src.path);
+    final x6 = (await result('c1'))['id'] as String;
+    await settled();
+    shelf.send = (w) async {};
+    void sends(String words, String name, int second) => XprsIngest.dispatchHeard(XprsPacket.parse(
+        't:file f:X1OTHR d:$x6 ts:2026-12-01_10:00:0$second file:${refOf(words, 'txt')} size:${words.length} name:$name m:-')!);
+    sends('another file called a', 'a.txt', 0);
+    sends('the file of the owner', 'copy.txt', 1);
+    String sub(String name) => shelf.submissions(x6).firstWhere((s) => s['name'] == name)['sub'] as String;
+
+    // In the torrent already, under another name: nothing is fetched.
+    shelf.accept('a1', x6, sub('copy.txt'));
+    expect(await result('a1'), {'already': true, 'path': 'a.txt'});
+    expect(shelf.submissions(x6), hasLength(1));
+
+    // Nobody gives it now: it waits, says so, and is still wanted after a start.
+    await givers(const []);
+    shelf.accept('a2', x6, sub('a.txt'));
+    expect((await result('a2'))['path'], 'a (2).txt');
+    expect(shelf.submissions(x6).single['taking'], isTrue);
+    await shelf.stopForTest();
+    await givers([utf8.encode('another file called a')]);
+    await shelf.start(dir: '${dir.path}/collections');
+    expect(shelf.submissions(x6).single['taking'], isTrue);
+    await decided(x6);
+    shelf.browse('b1', x6, '');
+    final files = {for (final f in (await result('b1'))['files'] as List) (f as Map)['name']: f['size']};
+    expect(files, {'a.txt': 21, 'a (2).txt': 21});
+    expect(File('${src.path}/a.txt').readAsStringSync(), 'the file of the owner');
+    expect(Directory(src.path).listSync(), hasLength(1), reason: 'nothing is put among the files of the owner');
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('what the collection says is decided leaves the list of a moderator', () async {
+    final owner = NostrCrypto.generateKeyPair();
+    final x6 = collectionCallsignOf(owner.publicKeyHex);
+    final fol = XprsCollectionFollows.instance;
+    fol.sendOverride = (_) async {};
+    fol.self = () => 'X1MODR';
+    (await fol.follow(x6, 'X3HOLD')).admin = owner.publicKeyHex;
+    shelf.self = () => 'X1MODR';
+    shelf.send = (w) async {};
+    final d = BigInt.parse(owner.privateKeyHex, radix: 16);
+    XprsPacket own(String w) => xprsSign(XprsPacket.parse(w)!, d);
+    XprsIngest.dispatchHeard(own('t:moderate f:$x6 d:$x6 ts:2026-12-01_10:00:00 grant:X1MODR role:mod'));
+    await shelf.answerAsked(x6, true);
+    for (var i = 0; i < 2; i++) {
+      XprsIngest.dispatchHeard(XprsPacket.parse(
+          't:file f:X1OTHR d:$x6 ts:2026-12-01_10:01:0$i file:${refOf('file $i', 'txt')} size:6 name:f$i.txt m:-')!);
+    }
+    final subs = [for (final s in shelf.submissions(x6)) s['sub']];
+    expect(subs, hasLength(2));
+    // Nobody signed this one: it decides nothing.
+    XprsIngest.dispatchHeard(XprsPacket.parse('t:moderate f:$x6 d:$x6 ts:2026-12-01_10:02:00 r:${subs[0]} add:file')!);
+    expect(shelf.submissions(x6), hasLength(2));
+    XprsIngest.dispatchHeard(own('t:moderate f:$x6 d:$x6 ts:2026-12-01_10:02:01 r:${subs[0]} add:file'));
+    XprsIngest.dispatchHeard(own('t:moderate f:$x6 d:$x6 ts:2026-12-01_10:02:02 r:${subs[1]} hide:message'));
+    expect(shelf.submissions(x6), isEmpty);
+  });
 
   test('asked to moderate a followed collection; accepting answers its X6', () async {
     final owner = NostrCrypto.generateKeyPair();

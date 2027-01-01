@@ -236,8 +236,7 @@ class XprsCollectionShelf {
   Future<void> Function(String wire) send =
       (w) => XprsPublisher.instance.publishWire(w);
 
-  /// Fetches a submitted file from its contributor and gives its bytes
-  /// (a test replaces it).
+  /// Fetches a small file to open and gives its bytes (a test replaces it).
   Future<List<int>?> Function(String ref, String from, int size) fetchFile =
       (ref, from, size) async {
     final r = MediaRef.parse(ref.startsWith('file:') ? ref : 'file:$ref');
@@ -507,6 +506,7 @@ class XprsCollectionShelf {
       _queue(j);
     }
     _next();
+    unawaited(_takeUp());
   }
 
   /// Archives in [dir] that nothing names (neither made here nor a kept
@@ -1260,6 +1260,8 @@ class XprsCollectionShelf {
         if (!_jobs.values.any((j) => j.state == 'running')) {
           await CoreHost.keepAlive.release('collections');
         }
+        // A failure is not tried again at once: with the next work, or start.
+        await _takenListed(zxPath, again: state == 'done' && job.failed == 0);
         _next();
       }());
 
@@ -1861,7 +1863,12 @@ class XprsCollectionShelf {
 
   List<String> _knownHolders(String x6) => [
         for (final f in XprsCollectionFollows.instance.follows)
-          if (f.id == x6 && !f.private) ...[f.holder, ...f.alt]
+          if (f.id == x6 && !f.private) ...[f.holder, ...f.alt],
+        // Who sent an accepted file has it.
+        ...{
+          for (final s in _submissions[x6] ?? const <Map<String, Object?>>[])
+            if (s['taken'] != null && s['here'] == null) '${s['from']}',
+        },
       ];
 
   Future<TorrentDownload> _download(String id, CollectionEntry e,
@@ -2495,7 +2502,10 @@ class XprsCollectionShelf {
       }));
 
   void _onDownload(TorrentDownload d) {
-    if (d.state == TorrentState.done) _keptWhole(d.x6);
+    if (d.state == TorrentState.done) {
+      _keptWhole(d.x6);
+      _arrived(d);
+    }
     publish(changedTopic, jsonEncode({
         'download': d.shaHex,
         'id': d.x6,
@@ -2673,6 +2683,9 @@ class XprsCollectionShelf {
         unawaited(_saveModerators());
         _listChanged();
       }
+      // Decided, by the owner or another moderator: nobody's work any more.
+      final about = p['r'];
+      if (about != null && (p['add'] == 'file' || p['hide'] == 'message')) _decided(x6, about);
       return;
     }
     final key = _moderators[x6]?[from];
@@ -2691,13 +2704,19 @@ class XprsCollectionShelf {
     if (p['add'] == 'file') {
       accept('mod:$sub', x6, sub);
     } else if (p['hide'] == 'message') {
-      final list = _submissions[x6];
-      if (list != null && list.any((x) => x['sub'] == sub)) {
-        list.removeWhere((x) => x['sub'] == sub);
-        unawaited(_saveSubmissions());
-        _listChanged();
-      }
+      // Said again by the collection itself: the other moderators check its
+      // acts alone, and would go on showing what one of them decided.
+      unawaited(refuse(x6, sub));
     }
+  }
+
+  /// Submission [sub] of [x6] is decided: it leaves this list.
+  void _decided(String x6, String sub) {
+    final list = _submissions[x6];
+    if (list == null || !list.any((x) => x['sub'] == sub)) return;
+    list.removeWhere((x) => x['sub'] == sub);
+    unawaited(_saveSubmissions());
+    _listChanged();
   }
 
   static Uint8List _hexBytes(String hex) => Uint8List.fromList([
@@ -2809,8 +2828,21 @@ class XprsCollectionShelf {
   }
 
   /// What waits for a moderator in own collection [x6].
-  List<Map<String, Object?>> submissions(String x6) =>
-      List.of(_submissions[x6.toUpperCase()] ?? const []);
+  /// One that was accepted and is on its way here has `taking` and how much of
+  /// it came (`percent`).
+  List<Map<String, Object?>> submissions(String x6) => [
+        for (final s in _submissions[x6.toUpperCase()] ?? const <Map<String, Object?>>[])
+          s['taken'] == null
+              ? s
+              : {
+                  ...s,
+                  'taking': true,
+                  if (downloads.byHash('${s['sha']}') case final d?) ...{
+                    'percent': d.size == 0 ? 100 : d.have * 100 ~/ d.size,
+                    if (d.error != null) 'error': d.error,
+                  },
+                }
+      ];
 
   /// Sends the file [ref] (already in this device's archive, which serves
   /// it) to collection [x6]: where it should go ([at], a folder) and why.
@@ -2837,69 +2869,234 @@ class XprsCollectionShelf {
     return true;
   }
 
-  /// Accepts submission [sub] of own collection [x6]: fetches the file from
-  /// whoever sent it and adds it where they asked, in a version signed by
-  /// the collection's key. Answers `{"version":n}`.
+  /// Accepts submission [sub] of own collection [x6]. The file is fetched like
+  /// any file of a torrent (in pieces, to the disk, going on after a break and
+  /// a restart) and then listed by reference where it lies. It used to be read
+  /// whole into memory and packed into the archive of the list, which every
+  /// follower downloads in full (2027-01-01).
+  /// Answers `{"path"}` at once, with `taking` while it is on its way; the
+  /// submission leaves the list when its file is in the torrent.
   void accept(String req, String x6, String sub) => unawaited(() async {
         try {
           final c = x6.toUpperCase();
+          final s = (_submissions[c] ?? const []).where((x) => x['sub'] == sub).firstOrNull;
+          if (s == null) throw StateError('no such submission');
           if (keyOf(c).isEmpty && _moderating.containsKey(c)) {
             // A moderator decides; the device with the collection's key adds
             // it (§2b.2): the act is signed by this profile.
             final me = self();
-            final s = (_submissions[c] ?? const []).where((x) => x['sub'] == sub).firstOrNull;
-            if (me.isEmpty || s == null) throw StateError('no such submission');
+            if (me.isEmpty) throw StateError('no such submission');
             await send(XprsPacket.of({
               't': 'moderate', 'f': me, 'd': c, 'ts': xprsNowTs(), 'r': sub, 'add': 'file',
             }).encode());
-            _submissions[c]!.removeWhere((x) => x['sub'] == sub);
-            await _saveSubmissions();
-            _listChanged();
+            _decided(c, sub);
             _answer(req, {'sent': true, 'path': '${s['name']}'});
             return;
           }
-          final s = (_submissions[c] ?? const []).where((x) => x['sub'] == sub).firstOrNull;
-          if (s == null) throw StateError('no such submission');
           final path = _ownPath(c);
-          final key = keyOf(c);
-          if (key.isEmpty) throw StateError('the key of $c is not on this device');
+          if (keyOf(c).isEmpty) throw StateError('the key of $c is not on this device');
+          if (s['taken'] != null) {
+            unawaited(_take(c, s)); // asked for again: it is looked for again
+            _answer(req, {'taking': true, 'path': s['at']});
+            return;
+          }
           final m = '${s['m']}';
           final first = m.split(' ').first;
           final folder = first.endsWith('/') ? first : '';
-          final at = '$folder${'${s['name']}'.replaceAll('_', ' ')}';
+          var at = '$folder${'${s['name']}'.replaceAll('_', ' ')}';
           // Only a name a torrent accepts (collection_names.dart), checked
           // before anything is fetched.
           final refused = torrentPathRefusal(at);
           if (refused != null) throw StateError('its name is not accepted in a torrent: $refused');
-          final bytes = await fetchFile('${s['ref']}', '${s['from']}', s['size'] as int? ?? 0);
-          if (bytes == null) throw StateError('${s['from']} did not send it: try again when in reach');
-          CollectionStats.instance.receivedBytes(bytes.length);
-          final tmp = File('${Directory.systemTemp.path}/xprs-submit-${DateTime.now().microsecondsSinceEpoch}');
-          await tmp.writeAsBytes(bytes);
-          var version = 0;
-          try {
-            await CollectionBookPool.instance.use(path, (b) async {
-              await b.add([(tmp.path, at)], signKey: key);
-              version = b.generation;
-            });
-          } finally {
-            if (await tmp.exists()) await tmp.delete();
+          final ref = '${s['ref']}';
+          final digest = MediaRef.parse(ref.startsWith('file:') ? ref : 'file:$ref')?.sha256;
+          final sha = digest == null ? null : MediaRef.b64uToHex(digest);
+          if (sha == null) throw StateError('${s['from']} did not say which file it is');
+          final here = await CollectionBookPool.instance.use(path, (b) => b.pathOfSha(_hexBytes(sha)));
+          if (here != null) {
+            await _tookIn(c, sub);
+            _answer(req, {'already': true, 'path': here});
+            return;
           }
-          _submissions[c]!.removeWhere((x) => x['sub'] == sub);
+          at = await _freeIn(c, path, at);
+          s
+            ..['sha'] = sha
+            ..['at'] = at
+            ..['taken'] = DateTime.now().millisecondsSinceEpoch;
           await _saveSubmissions();
+          await _take(c, s);
           _listChanged();
-          _answer(req, {'version': version, 'path': at});
+          _answer(req, {'taking': true, 'path': at});
         } catch (e) {
           _fail(req, e);
         }
       }());
+
+  // ── What was accepted, until it is in the torrent ──
+
+  /// A name for [at] no other file of [c] has: a file somebody sends never
+  /// takes the place of one that is there.
+  Future<String> _freeIn(String c, String zx, String at) async {
+    final others = {
+      for (final s in _submissions[c] ?? const <Map<String, Object?>>[])
+        if (s['taken'] != null) '${s['at']}'.toLowerCase(),
+    };
+    final slash = at.lastIndexOf('/'), dot = at.lastIndexOf('.');
+    final cut = dot > slash + 1 ? dot : at.length;
+    var free = at;
+    for (var n = 2; n < 1000; n++) {
+      final want = free;
+      final there = others.contains(want.toLowerCase()) ||
+          await File('${_receivedIn(c)}/$want').exists() ||
+          await CollectionBookPool.instance.use(zx, (b) => b.has(want));
+      if (!there) return free;
+      free = '${at.substring(0, cut)} ($n)${at.substring(cut)}';
+    }
+    throw StateError('$at is in the torrent already');
+  }
+
+  /// Where the accepted files of own collection [c] lie, and where they arrive
+  /// first. Never a folder of the owner's own; what arrives is in a hidden
+  /// one, which no look at a folder lists half done.
+  String _receivedIn(String c) => '${downloads.root?.call() ?? '$dir/files'}/${torrentSafeName('${_nameOf(c)} (received)')}';
+  String get _arriving => '${downloads.root?.call() ?? '$dir/files'}/.arriving';
+
+  /// Fetches accepted submission [s] of [c], or goes on with it.
+  Future<void> _take(String c, Map<String, Object?> s) async {
+    final sha = '${s['sha']}';
+    final d = downloads.byHash(sha);
+    if (d != null && d.state == TorrentState.done) return _arrived(d);
+    // A folder the person chose is never made here (its disk may be away):
+    // the hidden one only inside it.
+    final root = Directory(_arriving).parent;
+    if (!downloads.rootChosen || await root.exists()) await Directory(_arriving).create(recursive: true);
+    downloads.place(c, _arriving);
+    final ext = '${s['at']}'.split('/').last;
+    downloads.add(
+        x6: c,
+        name: c,
+        path: '${s['at']}',
+        shaHex: sha,
+        size: s['size'] as int? ?? 0,
+        ext: ext.contains('.') ? ext.split('.').last.toLowerCase() : '',
+        now: true);
+  }
+
+  /// Accepted files on their way, by their hash: `(collection, submission)`.
+  Iterable<(String, Map<String, Object?>)> _takenOf(String shaHex) sync* {
+    for (final e in _submissions.entries) {
+      for (final s in e.value) {
+        if (s['taken'] != null && s['sha'] == shaHex) yield (e.key, s);
+      }
+    }
+  }
+
+  /// The file of [d] is here: put where the received files of its collection
+  /// lie, and listed. One another torrent downloaded too is copied, it is that
+  /// one's.
+  void _arrived(TorrentDownload d) {
+    // Said several times of one file; put there once.
+    if (!_putting.add(d.shaHex)) return;
+    unawaited(_putInPlace(d)
+        .catchError((Object e) => LogService.instance
+            .add('collections: an accepted file was not put in its place: $e'))
+        .whenComplete(() => _putting.remove(d.shaHex)));
+  }
+
+  final Set<String> _putting = {};
+  Future<void> _putInPlace(TorrentDownload d) async {
+    for (final (c, s) in _takenOf(d.shaHex).toList()) {
+      if (s['here'] != null) continue;
+      final to = '${_receivedIn(c)}/${s['at']}';
+      await File(to).parent.create(recursive: true);
+      if (!await File(to).exists() || await File(to).length() != d.size) {
+        final mine = d.file.startsWith('$_arriving/') && d.also.isEmpty;
+        if (!mine) {
+          await File(d.file).copy('$to.part');
+          await File('$to.part').rename(to);
+        } else {
+          await File(d.file).rename(to);
+        }
+      }
+      s['here'] = to;
+      await _saveSubmissions();
+      if (d.x6 == c) await downloads.remove(d.shaHex);
+      _listTaken(c);
+    }
+  }
+
+  /// Lists the accepted files of [c] that are here, in one version. While
+  /// other work on it runs they wait for its end ([_end]).
+  void _listTaken(String c) {
+    final p = _ownPathOf(c);
+    if (p == null) return;
+    final zx = File(p).absolute.path;
+    if (_jobs.containsKey(zx) || keyOf(c).isEmpty) return;
+    final out = [
+      for (final s in _submissions[c] ?? const <Map<String, Object?>>[])
+        if (s['here'] case final String f) [f, _folderOf('${s['at']}')],
+    ];
+    if (out.isEmpty) return;
+    // One source for all of them: a look at the torrent's folders sees them
+    // again, and takes out what its owner deletes there.
+    (_roots[zx] ??= {})[_receivedIn(c)] = '';
+    _start(zx, {'from': out.first[0], 'at': out.first[1], 'sources': jsonEncode(out), 'kind': 'add'});
+  }
+
+  static String _folderOf(String at) => at.contains('/') ? at.substring(0, at.lastIndexOf('/')) : '';
+
+  /// Work on [zx] ended: the accepted files that are listed now are decided,
+  /// and said to be ([_tookIn]). [again]: those that came meanwhile are listed.
+  Future<void> _takenListed(String zx, {required bool again}) async {
+    final c = _seen[zx]?.id ?? '';
+    final wait = [
+      for (final s in _submissions[c] ?? const <Map<String, Object?>>[])
+        if (s['here'] != null) s,
+    ];
+    if (wait.isEmpty) return;
+    for (final s in wait) {
+      final at = await CollectionBookPool.instance
+          .use(zx, (b) => b.pathOfSha(_hexBytes('${s['sha']}')));
+      if (at != null) await _tookIn(c, '${s['sub']}');
+    }
+    if (again) _listTaken(c);
+  }
+
+  /// Submission [sub] is in the torrent: said by the collection, so every
+  /// moderator's list drops it.
+  Future<void> _tookIn(String c, String sub) async {
+    _decided(c, sub);
+    await _actAsCollection(c, {'r': sub, 'add': 'file'});
+  }
+
+  /// After a start: what was accepted and is not listed yet goes on.
+  Future<void> _takeUp() async {
+    for (final e in _submissions.entries.toList()) {
+      if (keyOf(e.key).isEmpty) continue;
+      for (final s in e.value.toList()) {
+        if (s['taken'] == null) continue;
+        final here = s['here'];
+        if (here is String && await File(here).exists()) {
+          _listTaken(e.key);
+        } else {
+          s.remove('here');
+          unawaited(_take(e.key, s));
+        }
+      }
+    }
+  }
 
   /// Refuses submission [sub]: `hide:message` signed as the collection
   /// (§10.3), so every moderator's queue drops it.
   Future<bool> refuse(String x6, String sub) async {
     final c = x6.toUpperCase();
     final list = _submissions[c];
-    if (list == null || !list.any((x) => x['sub'] == sub)) return false;
+    final was = list?.where((x) => x['sub'] == sub).firstOrNull;
+    if (list == null || was == null) return false;
+    // Accepted before and on its way: not any more.
+    if (was['taken'] != null && downloads.byHash('${was['sha']}')?.x6 == c) {
+      unawaited(downloads.remove('${was['sha']}'));
+    }
     final d = XprsGroupKeys.instance.scalarFor(c);
     if (d != null) {
       final p = XprsPacket.of({
