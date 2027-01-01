@@ -45,6 +45,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:hex/hex.dart';
+import 'package:reticulum/reticulum.dart' show NostrCrypto;
+
 import '../log_service.dart';
 import '../mesh/mesh_custody.dart';
 import '../mesh/mesh_service.dart';
@@ -58,6 +61,7 @@ import '../xprs/xprs_ingest.dart';
 import 'rx_cost.dart';
 import 'wapp_delivery.dart';
 import '../xprs/xprs_packet.dart';
+import '../xprs/xprs_sig.dart';
 
 /// How the bytes reached us. Not the bearer — the shape of the arrival.
 enum RxLane {
@@ -183,6 +187,72 @@ class PacketGateway {
     }
   }
 
+  /// What waits for a signature, by callsign: an identity whose key is being
+  /// checked on the crypto thread, and whatever else that callsign said since.
+  /// Checked here it held the thread that draws for 20 to 50 ms each, and a
+  /// start hears dozens (TANK2, app performance.md 8.69). The rest waits behind
+  /// it, because a message or a command is only believed with the key.
+  static final Map<String, List<(XprsPacket, void Function())>> _behind = {};
+  static const int _behindMax = 200;
+  static String _freed = '';
+
+  static bool _afterKey(XprsPacket p, void Function() again) {
+    if (!WappDelivery.verifyOffThread) return false;
+    final from = (p['f'] ?? '').toUpperCase();
+    if (from.isEmpty || from == _freed) return false;
+    final q = _behind[from];
+    if (q != null) {
+      if (q.length >= _behindMax) return false;
+      q.add((p, again));
+      return true;
+    }
+    if (p.type != 'identity' || xprsVerdictKnown(p, _keyNamed(p))) return false;
+    unawaited(_handOn(from, _behind[from] = [(p, again)]));
+    return true;
+  }
+
+  static Uint8List? _keyNamed(XprsPacket p) {
+    final k = p['k'] ?? '';
+    if (!k.startsWith('npub1')) return null;
+    try {
+      final hex = NostrCrypto.decodeNpub(k);
+      return hex.length == 64 ? Uint8List.fromList(HEX.decode(hex)) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _handOn(
+      String from, List<(XprsPacket, void Function())> q) async {
+    try {
+      // What arrives meanwhile goes behind: [q] grows while this runs.
+      for (var i = 0; i < q.length; i++) {
+        final (p, again) = q[i];
+        if (p.type == 'identity') {
+          try {
+            await xprsWarmVerdict(p, _keyNamed(p));
+          } catch (_) {/* checked where it is needed, as before */}
+        } else {
+          await Future<void>.delayed(Duration.zero);
+        }
+        if (!identical(_behind[from], q)) return; // reset meanwhile
+        final through = _through;
+        _through = true;
+        _freed = from;
+        try {
+          again();
+        } catch (e) {
+          LogService.instance.add('Gateway: a packet behind a key threw: $e');
+        } finally {
+          _through = through;
+          _freed = '';
+        }
+      }
+    } finally {
+      if (identical(_behind[from], q)) _behind.remove(from);
+    }
+  }
+
   /// The packet being taken in is one that waited.
   static bool _through = false;
 
@@ -218,6 +288,8 @@ class PacketGateway {
     _holdEnds = null;
     _waiting = null;
     _handing = _through = false;
+    _behind.clear();
+    _freed = '';
     blobs = sessions = xprsFrames = compactFrames = parcels = ignored = 0;
     translatedTwice = 0;
     echoes = 0;
@@ -310,17 +382,17 @@ class PacketGateway {
     final packetSized = bytes.length <= XprsPacket.maxReadBytes;
     final text = packetSized ? utf8.decode(bytes, allowMalformed: true) : '';
     final p = packetSized ? XprsPacket.parse(text) : null;
-    if (p != null &&
-        _keep(() => receive(bytes,
-            bearer: bearer,
-            lane: lane,
-            peer: peer,
-            rssi: rssi,
-            serverSide: serverSide,
-            viaApi: viaApi,
-            localLink: localLink,
-            freq: freq))) {
-      return RxVerdict.xprs;
+    if (p != null) {
+      void again() => receive(bytes,
+          bearer: bearer,
+          lane: lane,
+          peer: peer,
+          rssi: rssi,
+          serverSide: serverSide,
+          viaApi: viaApi,
+          localLink: localLink,
+          freq: freq);
+      if (_keep(again) || _afterKey(p, again)) return RxVerdict.xprs;
     }
     // The LAN only: the storm was measured there, and Bluetooth's advert
     // rotation and custody hand-overs depend on hearing a frame again.
@@ -433,10 +505,12 @@ class PacketGateway {
   void receiveInternet(String from, Uint8List payload,
       {String bearer = 'rns'}) {
     if (payload.isEmpty) return;
-    if (_keep(() => receiveInternet(from, payload, bearer: bearer))) return;
+    void again() => receiveInternet(from, payload, bearer: bearer);
+    if (_keep(again)) return;
     final cost = RxCost.instance;
     var at = cost.now;
     final p = XprsPacket.parse(utf8.decode(payload, allowMalformed: true));
+    if (p != null && _afterKey(p, again)) return;
     // The bearer is the author's own network: this device read the person's
     // account there and translated the message itself.
     if (p != null &&

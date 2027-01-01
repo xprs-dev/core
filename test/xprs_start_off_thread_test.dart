@@ -6,9 +6,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:reticulum/reticulum.dart' show XprsCrypto;
+import 'package:hex/hex.dart';
+import 'package:reticulum/reticulum.dart' show NostrCrypto, XprsCrypto;
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/receive/packet_gateway.dart';
+import 'package:xprs_core/src/services/receive/wapp_delivery.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
@@ -125,5 +127,58 @@ void main() {
     say('d');
     expect(heard, ['a', 'b', 'c', 'd'], reason: 'the door is open again');
     PacketGateway.debugReset();
+  });
+
+  group('an identity whose signature is not checked yet', () {
+    final pub = XprsCrypto.publicKeyXOnly(key);
+    final npub = NostrCrypto.encodeNpub(HEX.encode(pub));
+    final heard = <String>[];
+    setUp(() {
+      PacketGateway.debugReset();
+      heard.clear();
+      PacketGateway.onXprsPacket =
+          (p, b, peer, rssi, wire) => heard.add('${p['f']} ${p['m'] ?? p.type}');
+      WappDelivery.verifyOffThread = true;
+    });
+    tearDown(() {
+      WappDelivery.verifyOffThread = false;
+      PacketGateway.debugReset();
+    });
+    void say(XprsPacket p) => PacketGateway.instance.receive(
+        Uint8List.fromList(utf8.encode(p.encode())),
+        bearer: 'lan', lane: RxLane.advert);
+    XprsPacket identity(String ts) => xprsSign(
+        XprsPacket.parse('t:identity f:X1AAAA ts:$ts k:$npub')!, key);
+    XprsPacket words(String from, String m) =>
+        XprsPacket.parse('t:status f:$from ts:2027-01-01_10:00:00 m:$m')!;
+
+    test('what its author says after it waits behind it, others do not', () async {
+      final id = identity('2027-01-01_09:00:00');
+      say(id);
+      say(words('X1AAAA', 'a'));
+      say(identity('2027-01-01_09:30:00'));
+      say(words('X1AAAA', 'b'));
+      say(words('X1BBBB', 'other'));
+      expect(heard, ['X1BBBB other'], reason: 'the signature is not checked here');
+      for (var i = 0; i < 200 && heard.length < 5; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(heard.skip(1),
+          ['X1AAAA identity', 'X1AAAA a', 'X1AAAA identity', 'X1AAAA b']);
+      expect(xprsVerdictKnown(id, pub), isTrue);
+      say(words('X1AAAA', 'later'));
+      expect(heard.last, 'X1AAAA later', reason: 'nothing waits any more');
+    });
+
+    test('a signature that is wrong is handed on and known as wrong', () async {
+      final good = identity('2027-01-01_11:00:00');
+      final bad = XprsPacket.parse(good.encode().replaceFirst('11:00:00', '11:00:01'))!;
+      say(bad);
+      for (var i = 0; i < 200 && heard.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(heard, ['X1AAAA identity']);
+      expect(xprsVerify(bad, pub), XprsSigState.forged);
+    });
   });
 }

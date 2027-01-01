@@ -274,12 +274,13 @@ class XprsServedCollection implements AsyncRangedFileSource {
   /// minutes: every collection's deposit carries them, and signing them
   /// again for each one cost two signatures a collection.
   static ({int at, List<String> wires})? _deviceWiresKept;
-  static List<String> _deviceWires() {
+  static Future<List<String>> _deviceWires() async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final kept = _deviceWiresKept;
     if (kept != null && now - kept.at < 600000) return kept.wires;
     final pub = XprsPublisher.instance;
-    final w = [?pub.deviceIdentityWire(), ?pub.deviceReticulumWire()];
+    final w = await xprsComposeAway(
+        () => [pub.deviceIdentityWire(), pub.deviceReticulumWire()]);
     _deviceWiresKept = (at: now, wires: w);
     return w;
   }
@@ -404,7 +405,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
       if (holdWire == null) return;
       final pub = XprsPublisher.instance;
       pub.depositArchivers([
-        if (dev.ready) ..._deviceWires(),
+        if (dev.ready) ...await _deviceWires(),
         ...declared,
       ], what: 'collection');
       _fileOwn(declared);
@@ -427,7 +428,7 @@ class XprsServedCollection implements AsyncRangedFileSource {
     // heard on Bluetooth or the LAN); its Reticulum identity besides, so
     // the archivers it reaches the device through can reach it back.
     final pub = XprsPublisher.instance;
-    final keyFirst = dev.ready ? _deviceWires() : const <String>[];
+    final keyFirst = dev.ready ? await _deviceWires() : const <String>[];
     pub.depositArchivers([...keyFirst, ...declared, wire], what: 'collection');
     _fileOwn(declared);
     done[myId] = {'g': generation, 'at': nowMs, 'ok': false};
