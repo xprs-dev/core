@@ -6,7 +6,8 @@ import 'dart:typed_data';
 import 'radio_types.dart';
 
 bool get radiosSupported => false;
-Stream<void> radioChanges() => const Stream.empty();
+String radioAirAt(String base) => '';
+Stream<void> radioChanges(String base) => const Stream.empty();
 List<RadioDevice> listRadios(String base) => const [];
 
 class RadioCapture {

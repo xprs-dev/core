@@ -44,8 +44,13 @@ Future<void> main() async {
       db.execute('INSERT OR REPLACE INTO newest(fromc,pts) VALUES(?,?)', [f, pts]);
     }
   });
+  db.execute('DELETE FROM fixes');
+  db.execute('DELETE FROM said');
   db.dispose();
   a.init(path);
+  final f = Stopwatch()..start();
+  a.flush();
+  print('first flush (prune and the one-time fill of said): ${f.elapsedMilliseconds} ms');
   await Future<void>.delayed(const Duration(seconds: 2));
   print('file ${File(path).lengthSync() >> 20} MB');
   for (var k = 0; k < 4; k++) {

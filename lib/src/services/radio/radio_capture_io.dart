@@ -24,6 +24,8 @@ import 'fm_receiver.dart';
 import 'radio_languages.dart';
 import 'radio_types.dart';
 import 'simulated_air_io.dart';
+import 'usb_port_io.dart';
+import 'usb_radio_io.dart';
 
 const int _oRdwrNonblock = 0x0002 | 0x0800;
 const int _eacces = 13, _ebusy = 16, _enodev = 19;
@@ -65,15 +67,30 @@ class _Libc {
   int get errno => _errno().value;
 }
 
-/// Real radios are read on Linux; a simulated one works anywhere.
-bool get radiosSupported => Platform.isLinux;
+/// Real radios are read through the driver of Linux, or driven by this program
+/// where the platform hands them over ([CoreHost.usbRadio]: Android).
+bool get radiosSupported => Platform.isLinux || Platform.isAndroid;
+
+/// Where the simulated air of this device is ([base]: where XPRS keeps its files).
+String radioAirAt(String base) => simulatedAirAt(base);
 
 /// Something was plugged in or pulled out.
-Stream<void> radioChanges() => !Platform.isLinux
-    ? const Stream.empty()
-    : Directory('/dev')
-        .watch(events: FileSystemEvent.create | FileSystemEvent.delete)
-        .where((e) => e.path.contains('swradio'));
+Stream<void> radioChanges(String base) {
+  final out = StreamController<void>.broadcast();
+  void look(String folder, bool Function(String path) radio) {
+    if (!Directory(folder).existsSync()) return;
+    Directory(folder)
+        .watch(events: FileSystemEvent.create | FileSystemEvent.delete | FileSystemEvent.move)
+        .where((e) => radio(e.path))
+        .listen((_) => out.add(null), onError: (_) {});
+  }
+
+  if (Platform.isLinux) look('/dev', (p) => p.contains('swradio'));
+  for (final air in simulatedAirs(base)) {
+    look(File(air).parent.path, (p) => p == air);
+  }
+  return out.stream;
+}
 
 /// The radios on USB now. Reads sysfs with blocking calls: run it off the
 /// isolate that draws.
@@ -349,6 +366,10 @@ Future<void> _work((SendPort, String, List<RadioTuning>, int) a) async {
   out.send(ctl.sendPort);
 
   try {
+    if (path.startsWith('usb:')) {
+      await _driven(path, on, gain, out, () => stop, (l) => at = l);
+      return;
+    }
     if (!path.startsWith('/dev/')) {
       Directory(path).createSync(recursive: true);
       final air = SimulatedAir(path)..open();
@@ -374,9 +395,56 @@ Future<void> _work((SendPort, String, List<RadioTuning>, int) a) async {
     }
     await _device(path, on, gain, out, () => stop, (l) => at = l);
   } catch (e) {
-    out.send(['error', '$e']);
+    final gone = !path.startsWith('/dev/') && !path.startsWith('usb:') && !Directory(path).existsSync();
+    out.send(['error', gone ? kRadioUnplugged : '$e']);
   } finally {
     ctl.close();
+  }
+}
+
+/// A radio this program drives itself (usb_radio_io.dart). [path] is
+/// `usb:` and the number of the open device or its file, its vendor, its product
+/// and what it calls itself, with `|` between.
+Future<void> _driven(String path, List<RadioTuning> on, int gain, SendPort out,
+    bool Function() stopped, void Function(_Listening l) at) async {
+  final p = path.substring(4).split('|');
+  final fd = int.tryParse(p[0]);
+  final port = fd == null ? UsbPort.open(p[0]) : UsbPort(fd);
+  UsbRadio? radio;
+  try {
+    port.claim();
+    final r = usbRadio(int.parse(p[1], radix: 16), int.parse(p[2], radix: 16), port, p.last);
+    if (r == null) throw const UsbFailed('a radio that is not known here');
+    await r.open();
+    radio = r;
+    final rate = radioRate([for (final c in on) c.hz], signed: r.signed);
+    final l = _Listening(on, rate, r.signed, out);
+    at(l);
+    r
+      ..rate(rate)
+      ..gain(gain);
+    if (!r.tune(l.centre)) throw const UsbFailed('does not reach this frequency');
+    r.start();
+    port.listen(r.endpoint);
+    var silent = 0;
+    while (!stopped()) {
+      var move = false;
+      if (port.next((b) => move = l.take(b))) {
+        silent = 0;
+      } else if (++silent > 10) {
+        throw const UsbFailed('the radio sends nothing');
+      }
+      if (move && !r.tune(l.centre)) throw const UsbFailed('does not reach this frequency');
+      // Let a stop in: a turn of this isolate, not a wait.
+      await Future<void>.delayed(Duration.zero);
+    }
+  } finally {
+    try {
+      radio?.stop();
+    } catch (_) {
+      // Pulled out: nothing to switch off.
+    }
+    port.close();
   }
 }
 
@@ -471,7 +539,7 @@ Future<void> _device(String path, List<RadioTuning> on, int gain, SendPort out,
             'error',
             switch (why) {
               _ebusy => 'in use by another program',
-              _enodev => 'the radio was unplugged',
+              _enodev => kRadioUnplugged,
               _ => 'reading failed ($why)',
             }
           ]);

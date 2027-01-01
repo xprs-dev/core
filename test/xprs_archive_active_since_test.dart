@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:test/test.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
+import 'package:xprs_core/src/storage/store_db.dart';
 
 String _ts(DateTime d) =>
     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}_'
@@ -27,7 +28,8 @@ void main() {
   test('the authors since a time, newest first; a future date is left out', () {
     a.init('${dir.path}/a.zx');
     void say(String from, DateTime at, {DateTime? heard}) => a.admit(
-        XprsPacket.parse('t:identity f:$from ts:${_ts(at)} nick:x')!,
+        XprsPacket.parse(
+            't:message f:$from ts:${_ts(at)} scope:regional link:lan m:hello')!,
         bearer: 'lan',
         nowMs: (heard ?? now).millisecondsSinceEpoch);
     say('X1OLD', now.subtract(const Duration(days: 3)));
@@ -62,7 +64,48 @@ void main() {
       for (final r in a.activeSince(nowMs - 24 * 3600 * 1000, nowMs: nowMs))
         r.call: r.net,
     };
-    expect(day, {'CT2XYZ': 'aprs', 'MT0C39F654': '', 'CT1ABC': ''},
-        reason: 'the callsign of a node says its network itself');
+    expect(day, {'CT2XYZ': 'aprs', 'MT0C39F654': ''},
+        reason: 'the callsign of a node says its network itself; CT1ABC '
+            'only announced who it is');
+  });
+
+  test('an identity announcement is not something said', () {
+    a.init('${dir.path}/a.zx');
+    String at(int min) => _ts(now.subtract(Duration(minutes: min)));
+    void hear(String wire) => a.admit(XprsPacket.parse(wire)!,
+        bearer: 'lan', nowMs: nowMs);
+    // An install announces itself every thirty minutes and says nothing.
+    hear('t:identity f:X1IDLE ts:${at(20)} nick:x');
+    hear('t:identity f:X3IDLE ts:${at(20)} nick:y');
+    // Somebody who wrote three hours ago and whose phone announced since.
+    hear('t:message f:X1TALK ts:${at(180)} scope:regional link:lan m:hello');
+    hear('t:identity f:X1TALK ts:${at(5)} nick:z');
+    a.flush();
+    final day = a.activeSince(nowMs - 24 * 3600 * 1000, nowMs: nowMs);
+    expect([for (final r in day) r.call], ['X1TALK']);
+    expect(nowMs - day.single.tsMs, 180 * 60000,
+        reason: 'active since what they said, not since the announcement');
+  });
+
+  test('an archive written before the rule learns who said something, once', () {
+    final path = '${dir.path}/a.zx';
+    a.init(path);
+    final t = DateTime.now().toUtc();
+    final at = _ts(t.subtract(const Duration(hours: 2)));
+    void hear(String wire) => a.admit(XprsPacket.parse(wire)!, bearer: 'lan');
+    hear('t:message f:X1TALK ts:$at scope:regional link:lan m:hello');
+    hear('t:identity f:X1TALK ts:${_ts(t.subtract(const Duration(minutes: 3)))} nick:z');
+    hear('t:identity f:X1IDLE ts:$at nick:x');
+    a.flush();
+    a.close();
+    // As the store was before: no row of who said something, no mark.
+    final db = openStoreDb(path, autoCompact: false);
+    db.execute('DELETE FROM said');
+    db.execute('DELETE FROM fixes');
+    db.dispose();
+    a.init(path);
+    a.flush(); // the housekeeping of a start
+    final day = a.activeSince(t.millisecondsSinceEpoch - 86400000);
+    expect([for (final r in day) r.call], ['X1TALK']);
   });
 }

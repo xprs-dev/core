@@ -4,6 +4,17 @@ library;
 
 import 'dart:typed_data';
 
+/// Why a radio stopped, when it is no longer there.
+const String kRadioUnplugged = 'the radio was unplugged';
+
+/// The radios this program can drive itself, by what they say they are: vendor and
+/// product in one number.
+const Map<int, String> kUsbRadioNames = {
+  0x0bda2838: 'RTL-SDR',
+  0x0bda2832: 'RTL-SDR',
+  0x1d506089: 'HackRF One',
+};
+
 /// A receiver plugged into this machine.
 class RadioDevice {
   const RadioDevice({

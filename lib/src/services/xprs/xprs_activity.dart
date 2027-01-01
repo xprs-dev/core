@@ -2,7 +2,7 @@
 // 24 hours, each with the network they are on and what they are.
 //
 //   active      - said anything dated in the last day, as this station's
-//                 archive holds it (`newest`, per author): their own signed
+//                 archive holds it (`said`, per author): their own signed
 //                 words, or words a gateway brought in from another network;
 //                 or heard first-hand in the last few minutes;
 //   online now  - of those, who is heard now (RnsService.xprsPresence; on
@@ -25,6 +25,12 @@
 //     had said nothing for one to twenty-eight days. Whoever is announced AND
 //     active is online; whoever is only announced is history, and a search
 //     finds them;
+//   - an identity announcement by itself (`t:identity`). An install sends
+//     one every thirty minutes, whoever holds the key, person or server: on
+//     2027-01-01 a phone counted 190 on XPRS for the day, and 146 of them
+//     had sent nothing but that. It says a program runs somewhere. Active is
+//     whoever sent anything else (`said` in the archive, `saidMs` in the
+//     monitor for who is heard now);
 //   - a torrent (`X6`) or a group (`X5`): an address, not anybody;
 //   - what a simulated radio heard (XprsArchive.activeSince leaves it out);
 //   - a node of another network whose person is active on XPRS too: one
@@ -90,14 +96,20 @@ class XprsActivity {
 
   /// Test seams. The presence: each callsign with whether an XPRS packet of
   /// its own was heard (`heard`), or only an announce of its address.
-  static Iterable<({String call, bool heard})> Function() onlineCalls = () => [
-        for (final d in RnsService.instance.xprsPresence())
-          (
-            call: d.callsign,
-            heard: d.evidence == XprsEvidence.air ||
-                d.evidence == XprsEvidence.remoteWire,
-          ),
-      ];
+  static Iterable<({String call, bool heard})> Function() onlineCalls = () {
+    final t = nowMs(), m = XprsMonitor.instance;
+    return [
+      for (final d in RnsService.instance.xprsPresence())
+        (
+          call: d.callsign,
+          // Its identity announcement alone is not a packet of its own
+          // saying something: an install sends one every thirty minutes.
+          heard: (d.evidence == XprsEvidence.air ||
+                  d.evidence == XprsEvidence.remoteWire) &&
+              t - m.saidMs(d.callsign) <= heardNow.inMilliseconds,
+        ),
+    ];
+  };
 
   /// The archive's answer: who said anything since a time.
   static List<({String call, int tsMs, String net})> Function(int sinceMs)
