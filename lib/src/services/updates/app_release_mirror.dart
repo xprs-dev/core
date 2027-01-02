@@ -706,10 +706,10 @@ class AppReleaseFinder {
   // ── seams ──────────────────────────────────────────────────────────────
   List<String> Function()? stations;
   Future<void> Function(String station)? ask;
-  List<XprsFileFound> Function(String station)? described;
+  FutureOr<List<XprsFileFound>> Function(String station)? described;
 
   /// The publisher's verified update descriptions held here.
-  List<XprsFileFound> Function()? signedDescribed;
+  FutureOr<List<XprsFileFound>> Function()? signedDescribed;
 
   /// Asks [stations] for the publisher's descriptions.
   Future<void> Function(List<String> stations)? askPublisher;
@@ -751,17 +751,17 @@ class AppReleaseFinder {
   }
 
   /// The update records [station] holds, verified against its key.
-  static List<XprsFileFound> defaultDescribed(String station) {
+  static Future<List<XprsFileFound>> defaultDescribed(String station) async {
     final hex = RnsService.instance.pubkeyForCallsign(station);
     if (hex == null || hex.length != 64) return const [];
-    return XprsFileCatalog.instance.described(
+    return XprsFileCatalog.instance.describedLater(
         station, Uint8List.fromList(HEX.decode(hex)),
         tag: kAppUpdateTag, name: (n) => versionFromAssetName(n) != null);
   }
 
   /// The publisher's update descriptions this station holds, verified.
-  static List<XprsFileFound> defaultSignedDescribed() =>
-      XprsFileCatalog.instance.described(kAppReleasePublisher, _publisherPub,
+  static Future<List<XprsFileFound>> defaultSignedDescribed() =>
+      XprsFileCatalog.instance.describedLater(kAppReleasePublisher, _publisherPub,
           tag: kAppUpdateTag, name: (n) => versionFromAssetName(n) != null);
 
   /// Every release the archives know of, newest first: one look at each
@@ -791,12 +791,8 @@ class AppReleaseFinder {
           .timeout(askWithin, onTimeout: () {})
           .catchError((_) {});
     }
-    if (signedDescribed == null) {
-      await XprsFileCatalog.instance.warm(kAppReleasePublisher, _publisherPub,
-          tag: kAppUpdateTag, name: (n) => versionFromAssetName(n) != null);
-    }
     final signed = <String, XprsFileFound>{};
-    for (final f in (signedDescribed ?? defaultSignedDescribed)()) {
+    for (final f in await (signedDescribed ?? defaultSignedDescribed)()) {
       signed.putIfAbsent(f.shaHex, () => f);
     }
     final byVersion = <String, Map<String, ReleaseAsset>>{};
@@ -819,7 +815,7 @@ class AppReleaseFinder {
     }
 
     for (final s in list) {
-      for (final f in (described ?? defaultDescribed)(s)) {
+      for (final f in await (described ?? defaultDescribed)(s)) {
         add(f.name, f.size, f.shaHex);
         if (versionFromAssetName(f.name) == null) continue;
         final h = holdersOf[f.shaHex] ??= [];

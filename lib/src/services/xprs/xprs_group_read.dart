@@ -134,6 +134,7 @@ class XprsGroupRead {
         PRIMARY KEY(grp, sndr, body)
       )''');
     _db = db;
+    _modes.clear();
     _watchHeld();
   }
 
@@ -234,14 +235,24 @@ class XprsGroupRead {
   /// already has reading keys (made before groups could be public).
   String? modeOf(String group) {
     final g = _g(group);
-    final rows = _db?.select(
-        'SELECT mode FROM xprs_group_mode WHERE grp = ? LIMIT 1', [g]);
-    if (rows != null && rows.isNotEmpty) return '${rows.first['mode']}';
+    final db = _db;
+    if (db != null) {
+      // Kept: the list of groups asks it for each of them at every refresh.
+      final kept = _modes.putIfAbsent(g, () {
+        final rows = db.select(
+            'SELECT mode FROM xprs_group_mode WHERE grp = ? LIMIT 1', [g]);
+        return rows.isEmpty ? '' : '${rows.first['mode']}';
+      });
+      if (kept.isNotEmpty) return kept;
+    }
     if (XprsGroups.instance.administers(g)) {
       return keysOf(g).isEmpty ? 'public' : 'private';
     }
     return null;
   }
+
+  /// What the store says of each group asked about; '' for nothing.
+  final Map<String, String> _modes = {};
 
   bool isPublic(String group) => modeOf(group) == 'public';
 
@@ -267,6 +278,7 @@ class XprsGroupRead {
     db.execute(
         'INSERT OR REPLACE INTO xprs_group_mode(grp, mode, ts) VALUES(?,?,?)',
         [g, want, ts]);
+    _modes[g] = want;
     // What the group panels show changed: "public: anyone reads".
     CoreState.instance.changed(CoreState.groups);
   }
@@ -275,6 +287,7 @@ class XprsGroupRead {
     _db?.execute(
         'INSERT OR REPLACE INTO xprs_group_mode(grp, mode, ts) VALUES(?,?,?)',
         [g, mode, DateTime.now().millisecondsSinceEpoch]);
+    _modes[g] = mode;
     CoreState.instance.changed(CoreState.groups);
   }
 

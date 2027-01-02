@@ -154,6 +154,22 @@ void main() {
       }
     });
 
+    test('who keeps the mail of somebody, read on the other thread: the same', () async {
+      a.keyResolver = (_) => XprsCrypto.publicKeyXOnly(key);
+      addTearDown(() => a.keyResolver = null);
+      void declare(String who, String archives, int min) => a.recordMailboxDecl(xprsSign(
+          XprsPacket.parse('t:mailbox f:$who ts:${ts(min)} archive:$archives')!, key));
+      declare('X1AAAA', 'X3ONEE,X3TWOO', 1);
+      await a.flushNow();
+      expect(a.holdersFor('X1AAAA'), ['X3ONEE', 'X3TWOO']);
+      expect(await a.holdersForLater('X1AAAA'), ['X3ONEE', 'X3TWOO']);
+      expect(await a.holdersForLater('X1BBBB'), isEmpty);
+      declare('X1BBBB', 'X3ONEE', 2);
+      await a.flushNow();
+      expect(await a.holdersForLater('X1BBBB'), ['X3ONEE'],
+          reason: 'the other thread sees what was written since its first look');
+    });
+
     test('the corrections of a group, read on the other thread: the same', () async {
       put('t:message f:X1AAAA d:X5GRUP ts:${ts(1)} m:old');
       put('t:message f:X1AAAA d:X5GRUP ts:${ts(2)} edit:abcdef m:better');

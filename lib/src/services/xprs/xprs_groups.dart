@@ -447,6 +447,7 @@ class XprsGroups {
     // kept a cellular member's key binding).
     onActVerified?.call(group, act.id, p.encode(), ts);
     _cache.remove(group);
+    _nickMemo.remove(group);
     _rev++;
     _nextChange.remove(group);
     _noteWitnessed(group, act.id, act.carriers, signer);
@@ -501,6 +502,7 @@ class XprsGroups {
   /// A key for [call] was learned just now: offer again the acts it signed
   /// that could not be checked when they arrived.
   void keyLearned(String call) {
+    _nickMemo.clear(); // who founded a group may have a callsign now
     final list = _parked.remove(call.trim().toUpperCase());
     if (list == null) return;
     _parkedCount -= list.length;
@@ -582,6 +584,7 @@ class XprsGroups {
     }
     onIdentityKept?.call(g, id, p.encode(), ts);
     _cache.remove(g);
+    _nickMemo.remove(g);
     _rev++;
     if (_changes.hasListener) _changes.add(g);
     CoreState.instance.changed(CoreState.groups);
@@ -611,15 +614,12 @@ class XprsGroups {
   }
 
   /// The group's name now: the newest `nick:` its admins gave it. Kept
-  /// until anything about any group changes ([_rev]): a wapp's group list
-  /// asks it for every group at every refresh, and resolving the chain each
-  /// time is work redone forever (performance.md 3.2).
+  /// until something about this group changes: a wapp's group list asks it for
+  /// every group at every refresh, and resolving the chain each time is work
+  /// redone forever (performance.md 3.2). It used to be forgotten with every
+  /// roster built, so one list after a start worked out each name again.
   String nickOf(String group) {
     final g = group.trim().toUpperCase();
-    if (_nickMemoRev != _rev) {
-      _nickMemo.clear();
-      _nickMemoRev = _rev;
-    }
     final hit = _nickMemo[g];
     if (hit != null) return hit;
     final nick = _nickNow(g);
@@ -662,7 +662,6 @@ class XprsGroups {
   }
 
   final Map<String, String> _nickMemo = {};
-  int _nickMemoRev = -1;
 
   String _nickNow(String g) {
     final f = _founding[g];
@@ -749,6 +748,7 @@ class XprsGroups {
     if (!carriers.any((c) => _carriedBy(c, hold))) return;
     _markWitnessed(g, id);
     _cache.remove(g);
+    _nickMemo.remove(g);
     _rev++;
     _nextChange.remove(g);
     if (_changes.hasListener) _changes.add(g);
@@ -1024,6 +1024,7 @@ class XprsGroups {
     final g = group.trim().toUpperCase();
     _witnessed.putIfAbsent(g, () => <String>{}).addAll(ids);
     _cache.remove(g);
+    _nickMemo.remove(g);
     _rev++;
   }
 
@@ -1095,6 +1096,7 @@ class XprsGroups {
     _idents.remove(group);
     _witnessed.remove(group);
     _cache.remove(group);
+    _nickMemo.remove(group);
     _rev++;
     _nextChange.remove(group);
   }
@@ -1683,6 +1685,7 @@ class XprsGroups {
     _parked.clear();
     _parkedCount = 0;
     _cache.clear();
+    _nickMemo.clear();
     _rev++;
     _nextChange.clear();
     accepted = 0;

@@ -3419,6 +3419,21 @@ class XprsArchive {
   void _addCoHeld(Map<String, Set<String>> out, String person, int now) =>
       _noteCoHeld(out, person, holdersFor(person, nowMs: now));
 
+  /// [holdersFor], read by the reading thread for whoever can wait. Nobody is
+  /// an answer only after looking here too: a declaration taken a moment ago
+  /// may not be in the file yet, and a look that finds nothing costs little.
+  Future<List<String>> holdersForLater(String baseCallsign) async {
+    if (_db == null || !readsOffThread) return holdersFor(baseCallsign);
+    final gen = _gen;
+    final w = await _readerWorker();
+    if (gen != _gen) return const [];
+    final got = await w?.call('holdersOf', baseCallsign);
+    if (gen != _gen) return const [];
+    if (got is List && got.isNotEmpty) return got.cast<String>();
+    if (w != null && !w.alive) _reader = null;
+    return holdersFor(baseCallsign);
+  }
+
   /// Everybody whose declaration stands and names this station, with the
   /// archives it names, read by the reading thread; null when it is not there.
   Future<Map<String, List<String>>?> _holdersLater(int now) async {
@@ -5292,6 +5307,7 @@ class _ArchiveReader implements StoreWorkerTarget {
       };
     }
     if (op == 'holds') return a.wireById(arg as String) != null;
+    if (op == 'holdersOf') return a.holdersFor(arg as String);
     if (op == 'fixes') {
       a._corrections = null; // this thread is not told of new ones
       return a.correctionsIn(arg as String);

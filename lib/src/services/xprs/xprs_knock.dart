@@ -297,6 +297,14 @@ class XprsKnock {
     return a;
   }
 
+  /// [archivesOf], where nobody waits for it on this thread: looked up here for
+  /// each ask, with a binding signed for each archive, it held the thread that
+  /// draws for 100 ms (TANK2, app performance.md 8.69).
+  Future<List<String>> _archivesLater(String call) async =>
+      archivesOf == XprsArchive.instance.holdersFor
+          ? await XprsArchive.instance.holdersForLater(call)
+          : archivesOf(call);
+
   /// Leaves the signed ask [wire] for [holder] with its archives: those it
   /// declared, and the one that named it. How many took it.
   Future<int> leave(String holder, String wire,
@@ -305,6 +313,7 @@ class XprsKnock {
     final p = XprsPacket.parse(wire);
     if (p == null || to.isEmpty) return 0;
     final given = <String>{};
+    List<String>? binding; // signed once for all of them, on the crypto thread
     var n = 0;
     Future<void> give(Iterable<String> archives) async {
       for (final x in archives) {
@@ -316,16 +325,19 @@ class XprsKnock {
           if (_pass(p, to)) n++;
           continue;
         }
-        final who = ownBinding(_bare(p['f']));
-        if (who != null) await hand(a, who);
+        binding ??= await xprsComposeAway(() => [ownBinding(_bare(p['f']))]);
+        for (final who in binding!) {
+          await hand(a, who);
+        }
         if (await hand(a, wire)) n++;
       }
     }
 
-    await give([...archivesOf(to), namedBy]);
-    if (archivesOf(to).isEmpty && !(stop?.call() ?? false)) {
+    final named = await _archivesLater(to);
+    await give([...named, namedBy]);
+    if (named.isEmpty && !(stop?.call() ?? false)) {
       await learnArchives(to, namedBy);
-      await give(archivesOf(to));
+      await give(await _archivesLater(to));
     }
     return n;
   }
