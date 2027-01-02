@@ -211,10 +211,18 @@ class TorrentChangeBy {
 class TorrentPast {
   const TorrentPast(
       {required this.id, required this.who, required this.ts, this.by = '', this.why = '', this.undoes = '',
-      this.added = 0, this.removed = 0, this.moved = 0, this.described = 0, this.bytes = 0,
+      this.added = 0, this.updated = 0, this.removed = 0, this.moved = 0, this.described = 0, this.bytes = 0,
+      this.folder = false,
       this.skipped = 0, this.some = const [], this.canUndo = false});
+
+  /// [who]: '' the owner, whose callsign a torrent does not publish by itself.
   final String id, who, by, why, undoes;
-  final int ts, added, removed, moved, described, bytes;
+
+  /// [updated] of the [added] replaced the content of a file that was there.
+  final int ts, added, updated, removed, moved, described, bytes;
+
+  /// Found in the folder of the owner (TorrentFold.noteFolder).
+  final bool folder;
 
   /// Steps that were not applied, the first few with why.
   final int skipped;
@@ -226,7 +234,9 @@ class TorrentPast {
         if (by.isNotEmpty) 'by': by,
         if (why.isNotEmpty) 'why': why,
         if (undoes.isNotEmpty) 'undoes': undoes,
+        if (folder) 'folder': true,
         if (added > 0) 'added': added,
+        if (updated > 0) 'updated': updated,
         if (removed > 0) 'removed': removed,
         if (moved > 0) 'moved': moved,
         if (described > 0) 'described': described,

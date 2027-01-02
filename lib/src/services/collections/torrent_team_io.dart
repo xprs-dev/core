@@ -212,7 +212,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
       if (_jobs.containsKey(File(zx).absolute.path)) throw StateError('another operation is in progress for this torrent');
       final now = DateTime.now();
       final by = TorrentChangeBy(c,
-          id: 'own-${now.microsecondsSinceEpoch}', who: me, ts: now.millisecondsSinceEpoch, role: role);
+          id: 'own-${now.microsecondsSinceEpoch}', who: '', ts: now.millisecondsSinceEpoch, role: role);
       final f = await CollectionBookPool.instance.use(zx, (b) => TorrentFold.fold(b, [by], signKey: keyOf(x6)));
       if (f != null) await _folded(x6, f);
       await _teamChanged(x6);
@@ -324,7 +324,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
   /// Takes back change [change] of torrent [id]: a change as well.
   Future<Map<String, Object?>> undo(String id, String change) async {
     final back = await CollectionBookPool.instance.use(_localPath(id), (b) => TorrentFold.undoOf(b, change));
-    if (back == null) throw StateError('this change can no longer be reverted');
+    if (back == null) throw StateError('this change cannot be reverted');
     return changeTorrent(id, back);
   }
 
@@ -636,7 +636,7 @@ extension XprsTorrentTeam on XprsCollectionShelf {
       final f = await CollectionBookPool.instance.use(
           zx,
           (b) => TorrentFold.fold(b, [
-                TorrentChangeBy(mine, id: sub, who: w.said.who, ts: w.said.ts, role: TorrentRole.moderator, by: self())
+                TorrentChangeBy(mine, id: sub, who: w.said.who, ts: w.said.ts, role: TorrentRole.moderator, by: 'Owner')
               ], signKey: keyOf(x6)));
       await _actAsCollection(x6, {'r': sub, 'add': 'file'}, to: w.said.who);
       if (f != null) await _folded(x6, f);

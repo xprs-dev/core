@@ -33,6 +33,10 @@ import '../xprs/xprs_folder.dart' show xprsFileRefOf;
 import 'collection.dart';
 import 'collection_ref.dart';
 
+/// A file as [XprsCollectionBook.addRefs] wrote it; [was]: the content its path
+/// had before, '' when it is new.
+typedef CollectionWritten = ({String path, int size, String shaHex, String was});
+
 class XprsCollectionBook {
   XprsCollectionBook._(this.path, this._archive) : _length = _lengthOf(path);
 
@@ -216,8 +220,14 @@ class XprsCollectionBook {
   /// (XPRS.md 7.7.2), for files large enough to have one: signed with the
   /// version, it lets a reader check every piece on its own, whoever it
   /// came from.
+  ///
+  /// [note] writes in the same version what was written: the files that are new
+  /// or have another content, and whether the list had none before. Not called
+  /// when there are none, nor for a catalog from before the folder counts.
   Future<void> addRefs(List<({String path, int size, String shaHex})> refs,
-          {required String signKey, Map<String, String> pieceLists = const {}}) =>
+          {required String signKey,
+          Map<String, String> pieceLists = const {},
+          Future<void> Function(ZxDatabaseAsync db, List<CollectionWritten> wrote, bool first)? note}) =>
       _serial(() async {
         if (refs.isEmpty) return;
         // A catalog from before the folder counts (2026-12-02) stays as it
@@ -253,6 +263,9 @@ class XprsCollectionBook {
             }
           }
           final grew = <String, ({int files, int bytes})>{};
+          final wrote = <CollectionWritten>[];
+          final first = note != null && !legacy &&
+              (await db.execute('SELECT 1 FROM xprs_refs LIMIT 1')).rows.isEmpty;
           // Many rows a statement: each is a round trip to the store's
           // worker, and one row at a time cost five times as much.
           for (var i = 0; i < refs.length; i += 100) {
@@ -304,6 +317,7 @@ class XprsCollectionBook {
                 if (was == null) added++;
                 bytes += r.size - (was?.size ?? 0);
                 write.add((path: r.path, size: r.size, shaHex: r.shaHex, version: (was?.version ?? 0) + 1));
+                if (note != null) wrote.add((path: r.path, size: r.size, shaHex: r.shaHex, was: was?.sha ?? ''));
               }
               if (write.isEmpty) continue;
               await db.execute(
@@ -339,6 +353,7 @@ class XprsCollectionBook {
                 'UPDATE xprs_dirs SET files = files + ?, bytes = coalesce(bytes, 0) + ? WHERE dir = ?',
                 [n.files, n.bytes, d]);
           }
+          if (wrote.isNotEmpty) await note!(db, wrote, first);
           await db.execute('COMMIT');
         } finally {
           await db.close();
@@ -558,8 +573,10 @@ class XprsCollectionBook {
   /// Takes [paths] (files listed by reference) out of the catalog, in one
   /// version signed by [signKey]: their rows, what was said of them, their
   /// thumbnails when no other path has the same content, and their share of
-  /// every folder's count and weight. A path not listed is ignored.
-  Future<int> removeRefs(List<String> paths, {required String signKey}) =>
+  /// every folder's count and weight. A path not listed is ignored. [note]
+  /// writes in the same version how many were taken out.
+  Future<int> removeRefs(List<String> paths,
+          {required String signKey, Future<void> Function(ZxDatabaseAsync db, int removed)? note}) =>
       _serial(() async {
         if (paths.isEmpty || !await _refs() || !await _dirs()) return 0;
         final db = await ZxDatabaseAsync.open(path,
@@ -611,6 +628,7 @@ class XprsCollectionBook {
             await db.execute('ROLLBACK');
             return 0;
           }
+          await note?.call(db, removed);
           await db.execute('COMMIT');
         } finally {
           await db.close();

@@ -91,6 +91,34 @@ void main() {
     await counted();
   });
 
+  test('the folder of the owner: one entry for several versions, taken back while it only added files', () async {
+    Future<void> add(String id, List<(String, int)> fs) => b.addRefs(
+        [for (final (p, n) in fs) (path: p, size: 10, shaHex: sha(n))],
+        signKey: key, note: (db, wrote, first) => TorrentFold.noteFolder(db, id, 1000, wrote: wrote, first: first));
+    final g = b.generation;
+    await add('own-1', [('Talks/three.mp4', 4), ('Talks/one.mp4', 1)]);
+    await add('own-1', [('Talks/four.mp4', 5)]);
+    expect(b.generation, g + 2, reason: 'the entry is no version of its own');
+    var h = (await TorrentFold.history(b)).single;
+    // one.mp4 is listed with 100 bytes: another size is another file.
+    expect((h.id, h.who, h.ts, h.added, h.updated, h.canUndo, h.folder), ('own-1', '', 1000, 3, 1, false, true));
+    await add('own-2', [('Talks/five.mp4', 6)]);
+    await add('own-2', [('Talks/six.mp4', 7)]);
+    final back = (await TorrentFold.undoOf(b, 'own-2'))!;
+    expect(back.undoes, 'own-2');
+    expect(back.steps.map((s) => s.path), ['Talks/five.mp4', 'Talks/six.mp4']);
+    await b.removeRefs(['Talks/two.mp4', 'not there'], signKey: key,
+        note: (db, n) => TorrentFold.noteFolder(db, 'own-2', 2000, gone: n));
+    h = (await TorrentFold.history(b)).first;
+    expect((h.id, h.ts, h.added, h.removed, h.canUndo), ('own-2', 1000, 2, 1, false));
+    await add('own-2', [('Talks/seven.mp4', 8)]);
+    expect((await TorrentFold.history(b)).first.canUndo, isFalse, reason: 'not again after something was removed');
+    await add('own-3', [for (var i = 0; i <= TorrentFold.undoMax; i++) ('many/$i', 100 + i)]);
+    h = (await TorrentFold.history(b)).first;
+    expect((h.added, h.canUndo), (TorrentFold.undoMax + 1, false));
+    await counted();
+  });
+
   test('a contributor changes only what they added', () async {
     await fold([
       by('X1CONT', TorrentRole.contributor, [TorrentStep.add('Talks/mine.mp4', sha: sha(7), size: 7)]),

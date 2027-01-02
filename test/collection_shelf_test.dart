@@ -548,7 +548,8 @@ void main() {
     await shelf.moveIn(x6, 'readme.txt', 'about.txt');
     await shelf.removeFrom(x6, 'Videos/three.txt', why: 'twice');
     var h = await shelf.historyOf(x6);
-    expect([for (final x in h) (x['who'], x['why'])], [('X1ME', 'twice'), ('X1ME', null), ('X1MODR', null)]);
+    expect([for (final x in h) (x['who'], x['why'], x['folder'])],
+        [('', 'twice', null), ('', null, null), ('', null, true), ('X1MODR', null, null), ('', null, true)]);
     await shelf.undo(x6, h.first['id'] as String);
     expect(await files(), {'Videos/one.txt', 'Videos/three.txt', 'about.txt'});
     expect(await shelf.rescan(x6, asked: true), isTrue);
@@ -1252,11 +1253,11 @@ void main() {
     final fol = XprsCollectionFollows.instance;
     fol.sendOverride = (_) async => fail('a private follow airs nothing');
     addTearDown(() => fol.doorHistoryOverride = null);
-    var lines = all, reads = 0;
+    var lines = all, reads = 0, breaks = true;
     fol.doorHistoryOverride = (h, x6, since) async => lines;
     fol.rangeOverride = (h, ref, off, len) async {
       reads++;
-      if (reads <= 2 && len > 1) return null; // the link breaks
+      if (breaks && len > 1) return null; // the link breaks
       final end = off + len > own.length ? own.length : off + len;
       return (Uint8List.sublistView(own, off, end), own.length);
     };
@@ -1266,6 +1267,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     expect(f.root, isNull);
+    breaks = false;
     // Nothing new since: the identity and the line of the list, no file.
     lines = [for (final l in all) if (l.type == 'identity' || l['tag'] == 'collection') l];
     while (f.root == null && DateTime.now().isBefore(end)) {
@@ -1547,6 +1549,67 @@ void main() {
     expect(about[sha]!['tag'], 'radio');
     expect(about[sha]!.type, 'file');
   });
+
+  test('what the owner does in the folder is in the history, one entry a look, and added files can be taken back', () async {
+    final src = Directory('${dir.path}/days')..createSync();
+    void put(String n, String w) => File('${src.path}/$n')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(w);
+    for (var i = 0; i < 5; i++) {
+      put('a$i.txt', 'a$i');
+    }
+    XprsCollectionShelf.batchMax = 2;
+    addTearDown(() => XprsCollectionShelf.batchMax = 20000);
+    shelf.self = () => 'X1ME';
+    shelf.send = (w) async {};
+    shelf.create('c1', 'Days', src.path);
+    final id = (await result('c1'))['id'] as String;
+    await settled();
+    Future<List<Map<String, Object?>>> history() => shelf.historyOf(id);
+    Future<Set<String>> files() async => {
+          for (final e in await CollectionBookPool.instance.use(shelf.list().single.path!, (b) => b.entries())) e.path
+        };
+    Future<void> look() async {
+      expect(await shelf.rescan(id, asked: true), isTrue);
+      await settled();
+    }
+
+    var h = await history();
+    expect(h, hasLength(1), reason: 'three versions, one look');
+    expect(h.single, allOf(containsPair('added', 5), containsPair('bytes', 10), containsPair('folder', true)));
+    expect(h.single['who'], '', reason: 'the callsign of the owner is not published');
+    expect(h.single['undo'], isNull, reason: 'taking it back would empty the torrent');
+
+    await look();
+    expect(await history(), hasLength(1), reason: 'nothing changed in the folder');
+
+    put('new/b1.txt', 'b1');
+    put('new/b2.txt', 'b2');
+    put('new/b3.txt', 'b3');
+    await look();
+    h = await history();
+    expect(h, hasLength(2));
+    expect(h.first, allOf(containsPair('added', 3), containsPair('undo', true)));
+    await shelf.undo(id, h.first['id'] as String);
+    expect(await files(), {for (var i = 0; i < 5; i++) 'a$i.txt'});
+    await look();
+    expect(await files(), hasLength(5), reason: 'they still are in the folder, and stay out');
+    h = await history();
+    expect(h, hasLength(3));
+    await shelf.undo(id, h.first['id'] as String);
+    expect(await files(), hasLength(8));
+
+    // Another content, one more and one less: one entry, not to be taken back.
+    put('a0.txt', 'another');
+    put('c.txt', 'c');
+    File('${src.path}/a1.txt').deleteSync();
+    await look();
+    h = await history();
+    expect(h, hasLength(5));
+    expect(h.first, allOf(containsPair('added', 2), containsPair('updated', 1), containsPair('removed', 1)));
+    expect(h.first['undo'], isNull);
+    await expectLater(shelf.undo(id, h.first['id'] as String), throwsStateError);
+  }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('Refresh takes out what was deleted from its folder, and followers are told', () async {
     final src = Directory('${dir.path}/event')..createSync();
