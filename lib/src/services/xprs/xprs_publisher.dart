@@ -600,13 +600,13 @@ class _ReticulumBearer implements XprsBearer {
       // alone: it keeps the key binding and the decoration (a name and a
       // picture, 6.3.2) as separate rows, and the newest is the decoration,
       // which carries no key and verifies against nothing a newcomer holds.
-      for (final r in XprsArchive.instance
-          .query(types: const ['identity'], only: group, limit: 4)) {
+      for (final r in await XprsArchive.instance
+          .askLater(XprsArchiveAsk(types: const ['identity'], only: group, limit: 4))) {
         final w = r['wire'];
         if (w is String && w.isNotEmpty) bundle.add(Uint8List.fromList(utf8.encode(w)));
       }
-      for (final r in XprsArchive.instance
-          .query(types: const ['moderate'], only: group, limit: 64)) {
+      for (final r in await XprsArchive.instance
+          .askLater(XprsArchiveAsk(types: const ['moderate'], only: group, limit: 64))) {
         final w = r['wire'];
         if (w is String && w.isNotEmpty) bundle.add(Uint8List.fromList(utf8.encode(w)));
       }
@@ -615,8 +615,8 @@ class _ReticulumBearer implements XprsBearer {
       // the folder as a group of its own, outside the tree it belongs in.
       final up = XprsGroups.instance.parents()[group];
       if (up != null) {
-        for (final r in XprsArchive.instance
-            .query(types: const ['moderate'], only: up, limit: 64)) {
+        for (final r in await XprsArchive.instance
+            .askLater(XprsArchiveAsk(types: const ['moderate'], only: up, limit: 64))) {
           final w = r['wire'];
           final a = w is String ? XprsPacket.parse(w) : null;
           if (a == null || (a['role'] ?? '') != 'sub') continue;
