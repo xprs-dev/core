@@ -303,14 +303,19 @@ class XprsProfiles {
   /// once for everybody asked about meanwhile. Read where they were drawn, the
   /// people of one screen were a quarter of its first picture (TANK2, app
   /// performance.md 8.69).
-  MediaRef? pictureSeen(String call) {
+  MediaRef? pictureSeen(String call) => _seen(call)?.picture;
+
+  /// [nickFor] for a list being drawn, as [pictureSeen].
+  String? nickSeen(String call) => _seen(call)?.nick;
+
+  StationDecoration? _seen(String call) {
     final c = _base(call);
     if (c.isEmpty) return null;
     if (_loaded.contains(c) ||
         _local.containsKey(c) ||
         identityRows != null ||
         !XprsArchive.instance.readsOffThread) {
-      return pictureFor(c);
+      return decorationFor(c);
     }
     _wanted.add(c);
     _reading ??= _readWanted();

@@ -298,6 +298,9 @@ class StationBrowse {
     final now = DateTime.now().millisecondsSinceEpoch;
     var all = _listed;
     if (all == null || now - _listedMs > 2000) {
+      // Who can be browsed is looked up once each, not at every comparison.
+      final open = <String, bool>{};
+      bool browse(String c) => open[c] ??= browsable(c);
       all = [for (final d in presence()) (d, _reachOf(d))]
         // Nearest class, then what can be browsed, stations, people; by
         // callsign within each, so a row stays where it was while the list
@@ -305,7 +308,7 @@ class StationBrowse {
         ..sort((a, b) {
           var c = a.$2.index.compareTo(b.$2.index);
           if (c != 0) return c;
-          c = (browsable(b.$1.callsign) ? 1 : 0) - (browsable(a.$1.callsign) ? 1 : 0);
+          c = (browse(b.$1.callsign) ? 1 : 0) - (browse(a.$1.callsign) ? 1 : 0);
           if (c != 0) return c;
           if (a.$1.kind != b.$1.kind) {
             return (b.$1.kind == XprsKind.station ? 1 : 0) - (a.$1.kind == XprsKind.station ? 1 : 0);

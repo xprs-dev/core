@@ -1271,7 +1271,11 @@ class MeshStore {
     if (db == null) return;
     _forget(false);
     commitNow();
-    for (final step in _sweepSteps(db)) {
+    // How much there is, is added up on the thread of the store; the rows go
+    // here only when it is too much.
+    final over = (await countsLater()).bytes > quotaBytes;
+    if (!identical(db, _db)) return;
+    for (final step in _sweepSteps(db, bytes: over)) {
       await Future<void>.delayed(Duration.zero);
       if (!identical(db, _db)) return; // closed, or another profile
       commitNow();
@@ -1283,12 +1287,12 @@ class MeshStore {
     if (identical(db, _db)) _compactNow(db);
   }
 
-  List<void Function()> _sweepSteps(ZxSqlDb db) => [
+  List<void Function()> _sweepSteps(ZxSqlDb db, {bool bytes = true}) => [
         () => _sweepOld(db),
         () => _sweepLive(db),
         () => _sweepMany(db),
         () => _sweepIds(db),
-        () => _sweepBytes(db),
+        if (bytes) () => _sweepBytes(db),
       ];
 
   void _sweepOld(ZxSqlDb db) {

@@ -124,7 +124,7 @@ class WappEventBroker {
     // is how the wapp reads what it was handed.
     for (final id in delivered) {
       if (ownTurns) {
-        Timer.run(() => _wake(id));
+        _takeTurn(id);
       } else {
         _wake(id);
       }
@@ -135,6 +135,32 @@ class WappEventBroker {
       data: data,
     ));
     return notified;
+  }
+
+  /// Who is still to be woken, in order ([ownTurns]). One timer after the
+  /// other: timers that are due together run back to back, and no picture is
+  /// drawn between them.
+  final Queue<String> _turns = Queue();
+  bool _turning = false;
+
+  void _takeTurn(String id) {
+    _turns.add(id);
+    if (_turning) return;
+    _turning = true;
+    Timer.run(_nextTurn);
+  }
+
+  /// [engineId] left events in its queue and goes on in a later turn: the one
+  /// it is waiting for already, or another.
+  void wakeAgain(String engineId) {
+    if (!_turns.contains(engineId)) _takeTurn(engineId);
+  }
+
+  void _nextTurn() {
+    final id = _turns.isEmpty ? null : _turns.removeFirst();
+    _turning = _turns.isNotEmpty;
+    if (_turning) Timer.run(_nextTurn);
+    if (id != null) _wake(id);
   }
 
   void _wake(String id) {

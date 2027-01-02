@@ -15,6 +15,7 @@ import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
 import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/mesh/mesh_store.dart';
+import 'package:xprs_core/src/storage/store_db.dart';
 import 'package:xprs_core/src/services/xprs/xprs_own_devices.dart';
 import 'package:xprs_core/src/services/xprs/xprs_profiles.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
@@ -237,6 +238,24 @@ void main() {
       expect(p.pictureSeen('X1PICA'), isNotNull);
       expect(p.pictureSeen('X1PICB'), isNotNull);
       expect(p.pictureSeen('X1NOPE'), isNull);
+      expect(p.nickSeen('X1PICB'), 'X1PICB');
+    });
+
+    test('the counters come with the answer of the writing thread', () async {
+      a.followedKinds = {'event'};
+      addTearDown(() => a.followedKinds = {});
+      for (var i = 0; i < 12; i++) {
+        put('t:event f:X1CNTA ts:${ts(i)} m:word $i');
+      }
+      await a.flushNow();
+      expect(a.countOf(), 12);
+      // What the file says, read anew, is the same.
+      final db = openStoreDb('${dir.path}/a.zx');
+      addTearDown(db.dispose);
+      final n = db
+          .select('SELECT COUNT(*) n, SUM(length(wire)) b FROM packets WHERE pts > 0')
+          .first;
+      expect((a.countOf(), a.dataBytes), (n['n'], n['b']));
     });
 
     test('of somebody who declared many times the newest are kept', () async {

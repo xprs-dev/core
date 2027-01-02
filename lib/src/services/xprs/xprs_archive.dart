@@ -697,6 +697,9 @@ class XprsArchive {
   /// or a shelf changed), so neither may write the number it remembers.
   final Map<String, List<int>> _countsDelta = {};
 
+  /// Saved since the writer last told ([_apply])?
+  bool _countsSaved = false;
+
   // What the writer thread reports back with each batch.
   List<Object> _notes = [];
   Map<String, List<String>?> _gone = {};
@@ -764,6 +767,7 @@ class XprsArchive {
   /// back, so the numbers include what the other isolate wrote.
   void _saveCounts(ZxSqlDb db) {
     if (_countsDelta.isEmpty) return;
+    _countsSaved = true;
     for (final e in _countsDelta.entries) {
       if (e.value[0] == 0 && e.value[1] == 0) continue;
       db.execute(
@@ -1470,8 +1474,7 @@ class XprsArchive {
   }
 
   /// What the writer thread did, made true here: counters, caches, hooks.
-  /// Each is a map update; nothing here reads or writes the store but the
-  /// counters table (a few dozen rows).
+  /// Each is a map update; nothing here reads or writes the store.
   void _apply(Map<String, Object?> r) {
     final db = _db;
     if (db == null) return;
@@ -1496,9 +1499,17 @@ class XprsArchive {
         } catch (_) {}
       }
     }
-    try {
-      _readCounts(db);
-    } catch (_) {}
+    // The counters as the writer saved them: reading them here opened the
+    // catalog anew after each of its commits (60 ms, TANK2, 2027-01-02).
+    final counts = r['counts'] as Map?;
+    if (counts != null) {
+      _counts
+        ..clear()
+        ..addAll({
+          for (final e in counts.entries)
+            '${e.key}': (e.value as List).cast<int>().toList(),
+        });
+    }
     (r['held'] as Map? ?? const {}).forEach((toc, n) {
       final h = _held[toc];
       if (h != null) {
@@ -1825,6 +1836,8 @@ class XprsArchive {
     }
     return {
       'rows': n,
+      if (_countsSaved)
+        'counts': {for (final e in _counts.entries) e.key: [...e.value]},
       'admitted': admitted - a0,
       'forged': forged - f0,
       'groupPruned': groupPruned - g0,
