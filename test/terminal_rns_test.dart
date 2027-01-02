@@ -137,7 +137,8 @@ void main() {
         ? Future.value()
         : (waits[k] = Completer<void>())
             .future
-            .timeout(const Duration(seconds: 30));
+            // The megabyte alone takes 28 s on n5.
+            .timeout(const Duration(seconds: 120));
     return (c, until, text);
   }
 
@@ -159,7 +160,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(door.seats.taken, 0);
     expect(station.openLinks, 0);
-  });
+  }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('a wrong password is refused as on the port', () async {
     final (c, _, __) = await login(password: 'wrong');

@@ -180,7 +180,10 @@ class WappEventBroker {
   int availableSize(String engineId) {
     final state = _engines[engineId];
     if (state == null || state.queue.isEmpty) return 0;
-    return state.queue.first.data.length;
+    // 0 says "none": an event without content would stay in front for good
+    // and hold up all that follow.
+    final n = state.queue.first.data.length;
+    return n == 0 ? 1 : n;
   }
 
   /// Pop the next pending event for [engineId] or return null if none.
