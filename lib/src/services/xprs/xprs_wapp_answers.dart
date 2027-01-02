@@ -118,7 +118,10 @@ List<Map<String, dynamic>> xprsWappAnswer(XprsHistoryAsk q) {
   final after = q.after;
   if (after == null) return xprsWappRows(q.rows());
   final got = XprsArchive.instance
-      .filedSince(after, types: q.types, limit: q.limit);
+      // A wapp is answered on the thread that draws: three asks of two
+      // thousand rows held a phone for 202 ms (TANK2). It asks on while there
+      // is `more`.
+      .filedSince(after, types: q.types, limit: q.limit, walk: 500);
   return [
     ...xprsWappRows(got.rows),
     {'next': got.next, 'more': got.more, 'reset': got.reset},
