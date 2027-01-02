@@ -56,8 +56,8 @@ void main() {
   });
 
   test('a preset listens for what is there, and pagers nowhere else unasked', () {
-    expect(radioOffAt(439987500), {'xprs', 'aprs'});
-    expect(radioOffAt(144800000), {'pagers'});
-    expect(radioOffAt(145600000), {'pagers'});
+    expect(radioOffAt(439987500), {'xprs', 'aprs', 'weather'});
+    expect(radioOffAt(144800000), {'pagers', 'weather'});
+    expect(radioOffAt(145600000), {'pagers', 'weather'});
   });
 }

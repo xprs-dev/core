@@ -35,6 +35,7 @@ import '../xprs/xprs_packet.dart';
 import '../xprs/xprs_vocab.dart' show xprsNowTs;
 import 'aprs_gateway.dart';
 import 'ax25.dart';
+import 'lrpt/lrpt_receiver.dart';
 import 'packet_modem.dart';
 import 'pocsag.dart';
 
@@ -47,16 +48,51 @@ abstract class RadioCarrier {
   int get nearly;
 }
 
+/// One that is given the whole band and not the sound of an ear, and measures itself how
+/// far off the middle its sender is, in hertz, and how good it is, in dB.
+abstract class WideCarrier implements RadioCarrier {
+  double get offset;
+  double get quality;
+}
+
+/// The frames of a weather satellite (LRPT). Most of what it sends only fills the time:
+/// of that one frame in a while is given on, which says that it is there.
+class LrptCarrier implements WideCarrier {
+  LrptCarrier(void Function(Uint8List frame) onFrame, int sums) {
+    _rx = LrptReceiver(192000, (f) {
+      if (f[1] & 63 == 5 || _filling++ % 16 == 0) onFrame(f);
+    }, sums: sums);
+  }
+  late final LrptReceiver _rx;
+  int _filling = 0;
+
+  @override
+  void take(Float64List sound) => _rx.take(sound);
+  @override
+  int get nearly => _rx.broken;
+  @override
+  double get offset => _rx.offsetHz;
+  @override
+  double get quality => _rx.quality;
+}
+
 class RadioCarrierDef {
-  const RadioCarrierDef(this.id, this.name, this.make);
+  const RadioCarrierDef(this.id, this.name, this.make, {this.wide = false});
   final String id, name;
-  final RadioCarrier Function(void Function(Uint8List frame) onFrame) make;
+
+  /// `sums`: what [FmReceiver.sums] says, for one that is [wide].
+  final RadioCarrier Function(void Function(Uint8List frame) onFrame, int sums) make;
+
+  /// It is given the band ([FmReceiver.band]) and not the sound, and finds the shift of
+  /// its sender itself.
+  final bool wide;
 }
 
 /// Every carrier this build can decode.
 final Map<String, RadioCarrierDef> kRadioCarriers = {
-  'ax25': RadioCarrierDef('ax25', 'AX.25, 1200 baud', PacketModem.new),
-  'pocsag': RadioCarrierDef('pocsag', 'POCSAG', Pocsag.new),
+  'ax25': RadioCarrierDef('ax25', 'AX.25, 1200 baud', (f, _) => PacketModem(f)),
+  'pocsag': RadioCarrierDef('pocsag', 'POCSAG', (f, _) => Pocsag(f)),
+  'lrpt': RadioCarrierDef('lrpt', 'LRPT, 72000 symbols a second', LrptCarrier.new, wide: true),
 };
 
 /// What became of a frame, for the list a person reads. `toYou`: private words for
@@ -173,7 +209,7 @@ class RadioFrequency {
 
 class RadioLanguageDef {
   const RadioLanguageDef(this.id, this.name, this.about, this.carrier, this.frequencies, this.make,
-      {this.switches = const {}, this.rules, this.asked = false});
+      {this.switches = const {}, this.rules, this.asked = false, this.speaks = true});
   final String id, name;
 
   /// What other networks have to know of it (xprs_router.dart). None for XPRS
@@ -183,6 +219,9 @@ class RadioLanguageDef {
   /// Listened for only on its own preset frequencies, or where a person switches it
   /// on: what is heard there may be meant for one person.
   final bool asked;
+
+  /// Somebody can answer in it. Nobody answers a pager network or a weather satellite.
+  final bool speaks;
 
   /// One line for a person who does not know it.
   final String about;
@@ -235,7 +274,20 @@ final List<RadioLanguageDef> kRadioLanguages = [
       switches: {
         'news': ('News in the chat', 'Sent to all pagers. Shown in the Regional chat'),
       },
-      asked: true),
+      asked: true,
+      speaks: false),
+  RadioLanguageDef(
+      'weather',
+      'Weather pictures',
+      'Clouds, land and sea, from the satellites METEOR-M',
+      'lrpt',
+      const [
+        RadioFrequency(137900000, 'Weather satellites METEOR-M', sky: true),
+        RadioFrequency(137100000, 'Weather satellites METEOR-M, second frequency', sky: true),
+      ],
+      (_) => WeatherPictures(),
+      asked: true,
+      speaks: false),
 ];
 
 /// Where [language] is usually heard, for somebody whose clock is [hours] from UTC;
@@ -257,6 +309,13 @@ Set<String> radioOffAt(int hz) {
     for (final d in kRadioLanguages)
       if (there.isEmpty ? d.asked : !there.contains(d.carrier)) d.id,
   };
+}
+
+/// The pictures of weather satellites. A frame says nothing by itself: they are put
+/// together in radio_pictures.dart, and RadioService hands them there.
+class WeatherPictures extends RadioLanguage {
+  @override
+  RadioHeard? read(Uint8List frame, int nowMs) => null;
 }
 
 /// Messages to pagers. One to a single pager is private (owner, 31 December): it

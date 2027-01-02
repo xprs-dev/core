@@ -47,6 +47,10 @@ class XprsFileIndex {
   static const int maxNoted = 200000;
   static const int pruneEvery = 2000;
 
+  /// Files of this device that nobody was told of: they are in the store to be looked
+  /// at here, and are not said to be held until their owner shares them.
+  static final Set<String> own = {};
+
   /// True when this station is an always-on public archiver now.
   bool Function()? enabled;
 
@@ -83,7 +87,7 @@ class XprsFileIndex {
     // The store names a file by the 43-character form; a caller may hand
     // either (7.7).
     final sha = xprsFileSha(shaHex) ?? '';
-    if (sha.length != 64 || size <= 0 || _saidOf.contains(sha)) return;
+    if (sha.length != 64 || size <= 0 || _saidOf.contains(sha) || own.contains(sha)) return;
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     if (now - _windowMs >= 60000 || now < _windowMs) {
       _windowMs = now;

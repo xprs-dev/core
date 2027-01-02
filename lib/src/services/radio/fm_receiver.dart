@@ -120,6 +120,13 @@ class FmReceiver {
   /// Where the radio has to be tuned to hear [hz].
   static int tuneFor(int hz, int rate) => hz - rate ~/ 4;
 
+  /// Somebody needs the band as it is, 192000 samples a second and not the sound: then
+  /// [band] is that of the last block, I and Q in turn, still with the droop of the
+  /// three running sums over [sums] samples.
+  bool wide = false;
+  Float64List band = Float64List(0);
+  int get sums => _dec;
+
   // The running sums. Whole numbers: they wrap around, and the differences
   // are right all the same as long as the sums are 64 bits wide.
   int _phase = 0, _count = 0;
@@ -152,6 +159,8 @@ class FmReceiver {
     for (final e in ears) {
       e.begin(pairs ~/ (_dec * 4) + 2);
     }
+    final all = wide ? Float64List(2 * (pairs ~/ _dec + 2)) : null;
+    var put = 0;
     var phase = _phase, count = _count;
     final step = _step;
     var turn = _turn;
@@ -209,10 +218,15 @@ class FmReceiver {
       _cq2 = b1;
       final b3 = b2 - _cq3;
       _cq3 = b2;
+      if (all != null) {
+        all[put++] = a3 * scale;
+        all[put++] = b3 * scale;
+      }
       for (var e = 0; e < ears.length; e++) {
         ears[e].take(a3 * scale, b3 * scale);
       }
     }
+    if (all != null) band = Float64List.sublistView(all, 0, put);
     _phase = phase;
     _turn = turn;
     _count = count;

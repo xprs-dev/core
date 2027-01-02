@@ -22,7 +22,7 @@ class _Ears {
   final Map<int, int> heard = {};
 
   /// [every]: seconds from one message to the next, by frequency.
-  void run(int minutes, Map<int, int> every, {int? pass}) {
+  void run(int minutes, Map<int, int> every, {int? pass, List<int> flying = const []}) {
     for (var k = 0; k < minutes * 30; k++) {
       now += 2000;
       if (stays.isEmpty || stays.last.$1 != hz) stays.add((hz, 0));
@@ -34,7 +34,7 @@ class _Ears {
           plan.heard(now, e.key);
         }
       }
-      final to = plan.tick(now, hz, pass: pass);
+      final to = plan.tick(now, hz, pass: pass, flying: flying);
       if (to != null) hz = to;
     }
   }
@@ -67,7 +67,7 @@ void main() {
       expect(s, f == _a ? inInclusiveRange(538, 544) : inInclusiveRange(58, 64));
     }
     // Two of every hundred seconds more or less: what is lost is the look, no more.
-    expect(e.plan.share(_a), inInclusiveRange(88, 92));
+    expect(e.plan.part(_a), inInclusiveRange(88, 92));
     expect(e.of[_a]!.hourly, inInclusiveRange(115, 125));
     expect((e.plan.busy(_a), e.plan.busy(_b)), (true, false));
   });
@@ -173,5 +173,81 @@ void main() {
       ..fresh()
       ..run(60, {_a: 30});
     expect(e.stays.length, greaterThan(8));
+  });
+
+  test('the order of its owner: the first where somebody is', () {
+    final e = _Ears([[_a], [_b], [_c]]);
+    e.plan.rule(RadioShare.order, [_c, _a, _b], 0);
+    e.run(60, {_a: 30, _b: 10});
+    e
+      ..fresh()
+      ..run(300, {_a: 30, _b: 10});
+    expect(e.part(_b), 0, reason: 'busier, and below');
+    expect(e.part(_a), inInclusiveRange(88, 92));
+    expect(e.part(_c), inInclusiveRange(8, 12), reason: 'above: looked at');
+    expect(e.plan.why, anyOf('order', 'look'));
+
+    e.run(20, {_a: 30, _b: 10, _c: 20});
+    e
+      ..fresh()
+      ..run(60, {_a: 30, _b: 10, _c: 20});
+    expect(e.part(_c), 100, reason: 'the first of all is never left');
+    expect(e.plan.why, 'order');
+
+    // Silent from now on: the next one that is used takes its place.
+    e
+      ..run(20, {_b: 10})
+      ..fresh()
+      ..run(100, {_b: 10});
+    expect(e.part(_b), greaterThan(85));
+  });
+
+  test('in the order of its owner nobody anywhere is a minute on each', () {
+    final e = _Ears([[_a], [_b], [_c]]);
+    e.plan.rule(RadioShare.order, [_b, _c, _a], 0);
+    e.run(300, {});
+    for (final f in [_a, _b, _c]) {
+      expect(e.part(f), inInclusiveRange(32, 35));
+    }
+    expect(e.plan.why, 'search');
+  });
+
+  test('a satellite passes: only above is it heard first', () {
+    final e = _Ears([[_a], [_s]], sky: {_s}, known: {_s});
+    e.plan.rule(RadioShare.order, [_a, _s], 0);
+    e
+      ..run(20, {_a: 30})
+      ..fresh()
+      ..run(12, {_a: 30}, flying: [_s]);
+    expect(e.part(_s), 0);
+    e.plan.rule(RadioShare.order, [_s, _a], 0);
+    e
+      ..fresh()
+      ..run(12, {_a: 30}, flying: [_s]);
+    expect(e.part(_s), greaterThan(97));
+    expect(e.plan.why, 'pass');
+    e
+      ..run(5, {_a: 30})
+      ..fresh()
+      ..run(30, {_a: 30});
+    expect(e.part(_a), greaterThan(85));
+  });
+
+  test('only this one: nothing moves it', () {
+    final e = _Ears([[_a], [_b], [_s]], sky: {_s});
+    e.plan.rule(RadioShare.one, [_a, _b, _s], _b);
+    e.run(1, {});
+    e.plan.wait(e.now, _a);
+    e
+      ..fresh()
+      ..run(300, {_a: 10}, pass: _s, flying: [_s]);
+    expect(e.part(_b), 100);
+    expect(e.plan.why, 'only');
+    e.plan.rule(RadioShare.auto, [_a, _b, _s], 0);
+    e
+      ..run(60, {_a: 10})
+      ..fresh()
+      ..run(60, {_a: 10});
+    expect(e.part(_a), greaterThan(80));
   });
 }

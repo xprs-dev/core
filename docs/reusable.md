@@ -80,12 +80,25 @@ budget, age, proof and repeats are decided there, for every network alike.
 frequency; `passing`, `lasts`, `cycle`, `next(ms)` say what was learned of a
 satellite there, with no orbit, place or internet.
 
+### Weather satellites: `LrptReceiver`, `LrptPackets`, `LrptPicture`, `lrptImages`
+
+`services/radio/lrpt/`, pure. 192000 samples a second in, whole frames out; frames in,
+packets out; packets in, the channels of the camera and finished pictures out.
+`ReedSolomon.correct`, `LrptReceiver.viterbi` and `fourier` in the same place are good
+for other signals. `test/radio/lrpt_signal.dart` makes the signal for a test.
+
+### What a radio heard, over a restart: `RadioHistory`
+
+`services/radio/radio_history.dart`: numbered lines of JSON by owner, kind and
+direction, read in pages before a number, written together on a `StoreWorker`.
+
 ### Several channels out of one stream of samples: `radioTurns`, `FmReceiver`
 
 `services/radio/fm_receiver.dart`, pure. `radioTurns(hz, rate)` says which
 frequencies are heard at once and where to tune, `radioRate(hz, signed:)` how many
 samples to ask for, and one `FmReceiver(shift:)` per channel takes its own out of
-the same bytes. About 3% of a core of n5 for each.
+the same bytes. About 3% of a core of n5 for each. With `wide` it also hands out the band
+before the sound is made (`band`), for what is not FM.
 
 ### Words that were only simulated: `xprsStaysHere`
 

@@ -201,7 +201,7 @@ void main() {
       expect(tuned(), ['439.9875']);
       expect(set('pagers', false), '');
       expect(tuned(), ['439.9875'], reason: 'a radio has one');
-      expect([for (final p in radio()['protocols'] as List) p['on']], [false, false, false]);
+      expect([for (final p in radio()['protocols'] as List) p['on']], everyElement(isFalse));
       expect(set('aprs', true), '');
       expect(tuned().single, startsWith('14'));
       expect(set('xprs', true), '');

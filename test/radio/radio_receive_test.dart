@@ -224,7 +224,7 @@ void main() {
       expect(door, hasLength(2));
 
       expect(s.set({'radio': call, 'first': '437.550'}), '');
-      expect(tuned(), ['437.550', '144.800']);
+      expect(tuned(), ['144.800', '437.550'], reason: 'the order of listening is another question');
       expect(s.canSend('uhf'), isTrue);
       expect(s.set({'radio': call, 'remove': '437.550'}), '');
       expect(tuned(), ['144.800']);
@@ -523,7 +523,7 @@ void main() {
     expect(door, hasLength(2));
     final now = (s.stateJson()['radios'] as List).single as Map;
     expect((now['traffic'] as List).first['took'], 'off');
-    expect(((now['tuned'] as List).single['protocols'] as List).map((p) => '${p['id']} ${p['on']}'), ['xprs true', 'aprs false', 'pagers false']);
+    expect(((now['tuned'] as List).single['protocols'] as List).map((p) => '${p['id']} ${p['on']}'), ['xprs true', 'aprs false', 'pagers false', 'weather false']);
 
     // Words nobody here knows are a line too.
     s.hear('bench', Uint8List.fromList([1, 2, 255]));

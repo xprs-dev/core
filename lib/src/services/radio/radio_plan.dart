@@ -18,6 +18,13 @@
  *     stayed with while it passes or is due (PassWatch); until its cycle is known
  *     every second look is for one.
  *
+ * That is [RadioShare.auto]. The owner may say otherwise (2 January 2027):
+ *
+ *   - [RadioShare.order]: the first of their list where somebody was heard in the last
+ *     five minutes, or where a satellite passes, wins. Those above it are looked at
+ *     for a minute after every nine; with nobody anywhere, a minute on each;
+ *   - [RadioShare.one]: one frequency, and nothing moves it from there.
+ *
  * Pure: the time is told with every call, and it is called with the level of the
  * channel, every two seconds. It has no timer.
  */
@@ -77,6 +84,10 @@ class RadioActivity {
   }
 }
 
+/// Who decides where a radio listens: what is said, the order of its owner, or its
+/// owner alone.
+enum RadioShare { auto, order, one }
+
 class _Block {
   _Block(this.group, this.ms, {this.look = false});
   final int group, ms;
@@ -89,8 +100,11 @@ class _Block {
 }
 
 class RadioPlan {
-  RadioPlan(this.groups, this.of, {bool Function(int hz)? sky, bool Function(int hz)? known})
-      : _sky = sky ?? ((_) => false),
+  RadioPlan(this.groups, this.of,
+      {bool Function(int hz)? sky, bool Function(int hz)? known,
+      this.share = RadioShare.auto, this.order = const [], this.only = 0})
+      : _lastHeard = List.filled(groups.length, 0),
+        _sky = sky ?? ((_) => false),
         _known = known ?? ((_) => false),
         _spent = List.filled(groups.length, 0),
         _credit = List.filled(groups.length, 0);
@@ -99,6 +113,29 @@ class RadioPlan {
 
   /// One message in two hours: less is nobody.
   static const double nobody = 1 / 120;
+
+  /// Heard this lately: somebody is there.
+  static const int alive = 5 * minute;
+
+  RadioShare share;
+
+  /// The frequencies as their owner put them, and the one of [RadioShare.one].
+  List<int> order;
+  int only;
+
+  /// Why it listens where it does: `pass`, `answer`, `new`, `search`, `look`, `busy`, `order`
+  /// or `only`.
+  String why = 'search';
+  final List<int> _lastHeard;
+
+  /// Its owner decided anew.
+  void rule(RadioShare share, List<int> order, int only) {
+    this
+      ..share = share
+      ..order = order
+      ..only = only;
+    _block = null;
+  }
 
   final List<List<int>> groups;
   final RadioActivity Function(int hz) of;
@@ -134,7 +171,7 @@ class RadioPlan {
 
   /// The part of the time it listened to [hz] lately, in percent; null while it has
   /// not run for a round.
-  int? share(int hz) {
+  int? part(int hz) {
     final all = _spent.fold<double>(0, (n, x) => n + x);
     return all < stay + look ? null : (_spent[_group(hz)] / all * 100).round();
   }
@@ -142,6 +179,8 @@ class RadioPlan {
   /// A new message was heard on [hz].
   void heard(int now, int hz) {
     of(hz).heard(now);
+    final g = _group(hz);
+    if (g >= 0) _lastHeard[g] = now;
     final b = _block;
     if (b == null || !groups[b.group].contains(hz)) return;
     b
@@ -149,15 +188,31 @@ class RadioPlan {
       ..heardMs = now;
   }
 
-  /// Something went out on [hz]: the answer comes there.
-  void wait(int now, int hz) {
-    _waitHz = hz;
-    _waitMs = now + minute;
+  /// Somebody is there, and it is no message: it is not counted for how much is said.
+  void present(int now, int hz) {
+    final g = _group(hz);
+    if (g >= 0) _lastHeard[g] = now;
+    if (_block case final b? when b.group == g) {
+      b
+        ..heard += 1
+        ..heardMs = now;
+    }
   }
 
+  /// Something went out on [hz]: the answer comes there. Or its owner [chose] it just
+  /// now, and wants to see that something comes.
+  void wait(int now, int hz, {bool chose = false}) {
+    _waitHz = hz;
+    _waitMs = now + minute;
+    _waitWhy = chose ? 'new' : 'answer';
+  }
+
+  String _waitWhy = 'answer';
+
   /// It is [now], and the radio listens on [hz]. A satellite passes on [pass], or is
-  /// due there. Returns where to go, or null to stay.
-  int? tick(int now, int hz, {int? pass}) {
+  /// due there, and is to be heard first. [flying]: all those where one is. Returns
+  /// where to go, or null to stay.
+  int? tick(int now, int hz, {int? pass, List<int> flying = const []}) {
     final g = _group(hz);
     if (g < 0) return null;
     final ms = now - _tickMs;
@@ -175,22 +230,67 @@ class RadioPlan {
     _tickMs = now;
     at = g;
     if (!turns) return null;
-    final must = pass != null && _group(pass) >= 0
-        ? _group(pass)
+    if (share == RadioShare.one) {
+      why = 'only';
+      final to = _group(only);
+      return to < 0 || to == g ? null : groups[to].first;
+    }
+    final first = share == RadioShare.auto && pass != null ? _group(pass) : -1;
+    final must = first >= 0
+        ? first
         : now < _waitMs && _waitMs - now <= minute
             ? _group(_waitHz)
             : -1;
     if (must >= 0) {
       _block = null;
+      why = first >= 0 ? 'pass' : _waitWhy;
       return must == g ? null : groups[must].first;
     }
     var b = _block;
     if (b != null && b.group == g && (b.since == 0 || b.since > now)) b.since = now;
+    if (share == RadioShare.order) return _ordered(now, g, flying);
     if (b == null || _over(b, now)) {
       b = _block = _next();
       decided += 1;
       if (b.group == g) b.since = now;
     }
+    why = searching ? 'search' : b.look ? 'look' : 'busy';
+    return b.group == g ? null : groups[b.group].first;
+  }
+
+  /// The groups as their owner put them.
+  List<int> _ranked() {
+    int rank(int g) => [
+          for (final h in groups[g])
+            if (order.contains(h)) order.indexOf(h),
+        ].fold(order.length, math.min);
+    return [for (final (g, _) in groups.indexed) g]..sort((a, b) => rank(a) - rank(b));
+  }
+
+  int? _ordered(int now, int g, List<int> flying) {
+    final all = _ranked();
+    bool flies(int k) => flying.any(groups[k].contains);
+    bool here(int k) => flies(k) || _lastHeard[k] != 0 && (now - _lastHeard[k]).abs() < alive;
+    final best = all.where(here).firstOrNull;
+    int last(int k) => of(groups[k].first).lastMs;
+    // The longest unheard; of those never heard, the first of the list.
+    int longest(Iterable<int> l) => l.reduce((a, b) => last(b) < last(a) ? b : a);
+    var b = _block;
+    final above = best == null ? all : all.sublist(0, all.indexOf(best));
+    final looking = b != null && b.look && above.contains(b.group) && (b.since == 0 || now - b.since < look);
+    if (!looking) {
+      if (best == null) {
+        b = _Block(longest(all), look, look: true);
+      } else if (b == null || b.look || b.group != best) {
+        b = _Block(best, stay);
+      } else if (b.since != 0 && now - b.since >= stay) {
+        b = above.isEmpty ? _Block(best, stay) : _Block(longest(above), look, look: true);
+      }
+      if (!identical(b, _block)) decided += 1;
+      _block = b;
+      if (b.group == g && b.since == 0) b.since = now;
+    }
+    why = b.look ? (best == null ? 'search' : 'look') : flies(b.group) ? 'pass' : 'order';
     return b.group == g ? null : groups[b.group].first;
   }
 

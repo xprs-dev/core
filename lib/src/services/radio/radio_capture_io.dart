@@ -238,10 +238,21 @@ class _Channel {
       for (final ear in rx.ears)
         [
           for (final id in on.carriers)
-            if (kRadioCarriers[id] case final d?) d.make((f) => _heard(f, ear, id)),
+            if (kRadioCarriers[id] case final d? when !d.wide) d.make((f) => _heard(f, ear, id), rx.sums),
         ],
     ];
+    for (final id in on.carriers) {
+      if (kRadioCarriers[id] case final d? when d.wide) {
+        late final WideCarrier c;
+        c = d.make((f) => out.send(['frame', f, c.quality, c.offset, id, hz]), rx.sums) as WideCarrier;
+        wide.add(c);
+      }
+    }
+    rx.wide = wide.isNotEmpty;
   }
+
+  /// What takes the band and not the sound of an ear.
+  final List<RadioCarrier> wide = [];
 
   /// Two ears that stand side by side may read the same frame: it is one.
   void _heard(Uint8List f, FmEar ear, String carrier) {
@@ -263,6 +274,9 @@ class _Channel {
 
   void take(Uint8List b) {
     rx.take(b);
+    for (final c in wide) {
+      c.take(rx.band);
+    }
     level = -120;
     for (var k = 0; k < rx.ears.length; k++) {
       for (final d in decoders[k]) {
@@ -279,7 +293,7 @@ class _Channel {
   void say() {
     // The noise of the channel: falls at once, rises slowly.
     quiet = quiet == 0 || level < quiet ? level : quiet + 0.05 * (level - quiet);
-    out.send(['level', peak, quiet, decoders.first.fold<int>(0, (n, d) => n + d.nearly), hz]);
+    out.send(['level', peak, quiet, decoders.first.followedBy(wide).fold<int>(0, (n, d) => n + d.nearly), hz]);
     peak = -120;
   }
 }

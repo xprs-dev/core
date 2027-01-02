@@ -31,6 +31,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto, NostrKeyGenerator;
 
@@ -46,6 +47,7 @@ import '../receive/packet_gateway.dart';
 import '../bridges/xprs_router.dart';
 import '../people/xprs_index.dart' show XprsWho;
 import '../xprs/xprs_archive.dart';
+import '../xprs/xprs_file_index.dart';
 import '../xprs/xprs_callsign.dart' show xprsIsCallsignShaped, xprsIsSelfGenerated;
 import '../xprs/xprs_origin.dart';
 import '../xprs/xprs_packet.dart';
@@ -55,8 +57,11 @@ import '../xprs/xprs_vocab.dart' show xprsNowTs, xprsParseTs;
 import 'fm_receiver.dart' show dopplerEars, radioTurns;
 import 'pass_watch.dart';
 import 'radio_capture.dart';
+import 'radio_history.dart';
 import 'radio_languages.dart';
+import 'radio_pictures.dart';
 import 'radio_plan.dart';
+import 'radio_templates.dart';
 import 'radio_types.dart';
 
 /// The APRS frequency of Europe and most of Region 1 (app/docs/spectrum.md 8.1).
@@ -86,9 +91,25 @@ class _Tuned {
       off.addAll([for (final x in (t['off'] as List?) ?? const []) '$x']);
     }
     watch.passes.addAll([for (final p in (t['passes'] as List?) ?? const []) ?HeardPass.read(p)]);
+    for (final e in ((t['satellites'] as Map?) ?? const {}).entries) {
+      if (e.value case final List l) _of('${e.key}').passes.addAll([for (final p in l) ?HeardPass.read(p)]);
+    }
     activity.restore(t['activity']);
     _set(t['sky']);
+    ahead = t['ahead'] == true;
   }
+
+  /// Set as it was written down ([settings]), and keep what was learned since.
+  void mode(Map t) {
+    off
+      ..clear()
+      ..addAll([for (final x in (t['off'] as List?) ?? const []) '$x']);
+    _set(t['sky']);
+    ahead = t['ahead'] == true;
+  }
+
+  /// When a frame of a picture was told to [watch] last.
+  int noted = 0;
 
   /// How much is said there.
   final RadioActivity activity = RadioActivity();
@@ -100,20 +121,68 @@ class _Tuned {
   late bool sky = kRadioLanguages.any((d) => d.frequencies.any((f) => f.hz == hz && f.sky));
   late final PassWatch watch = PassWatch(hz);
 
+  /// Several satellites that say who they are, on one frequency: each has its own time.
+  /// What passes now is followed by [watch], and is put to its satellite when it ends.
+  final Map<String, PassWatch> satellites = {};
+  PassWatch _of(String satellite) => satellites.putIfAbsent(satellite, () => PassWatch(hz));
+  String _flies = '';
+  void flies(String satellite) => _flies = satellite;
+
+  /// A pass ended, and is kept.
+  bool passed(int now) {
+    if (!watch.close(now)) return false;
+    if (_flies.isNotEmpty) _of(_flies).passes.add(watch.passes.removeLast());
+    if (satellites[_flies] case final w? when w.passes.length > PassWatch.most) w.passes.removeAt(0);
+    _flies = '';
+    return true;
+  }
+
+  Iterable<PassWatch> get _all => [watch, ...satellites.values];
+  List<HeardPass> get passes => [for (final w in _all) ...w.passes]..sort((a, b) => a.start - b.start);
+  int get cycle => _all.map((w) => w.cycle).reduce((a, b) => a > b ? a : b);
+  int get lasts {
+    final l = passes;
+    return l.isEmpty ? 0 : l.fold<int>(0, (n, p) => n + p.end - p.start) ~/ l.length;
+  }
+
+  /// The next one of any of them.
+  (int, int)? next(int now) =>
+      [for (final w in _all) ?w.next(now)].fold(null, (a, b) => a == null || b.$1 < a.$1 ? b : a);
+
+  /// Is anything listened for here that somebody can answer? Pagers and satellites only
+  /// speak.
+  bool get speaks => kRadioLanguages.any((d) => d.speaks && !off.contains(d.id));
+
+  /// Is a weather satellite listened for here?
+  bool get pictures => !off.contains('weather');
+
   void _set(Object? sky) => this.sky = sky is bool ? sky : this.sky;
+
+  /// With the time shared by itself: a pass here comes before the other frequencies.
+  bool ahead = false;
 
   List<String> get carriers => {
         for (final d in kRadioLanguages)
           if (!off.contains(d.id)) d.carrier,
       }.toList();
 
+  /// Is [other] listened for where a template asks for [language]?
+  static bool withIt(String language, String other) => other == language || language == 'aprs' && other == 'xprs';
+  bool speaksOnly(String language) => kRadioLanguages.every((d) => off.contains(d.id) != withIt(language, d.id));
+
+  /// How it is set, without what was learned.
+  Map<String, dynamic> get modes => {'hz': hz, 'off': off.toList(), 'sky': sky, if (ahead) 'ahead': true};
+
   Map<String, dynamic> get settings => {
         'hz': hz,
         'off': off.toList(),
         'on': [for (final d in kRadioLanguages) if (!off.contains(d.id)) d.id],
         'sky': sky,
+        if (ahead) 'ahead': true,
         if (activity.minutes > 0) 'activity': activity.kept,
         if (watch.passes.isNotEmpty) 'passes': [for (final p in watch.passes) p.kept],
+        if (satellites.isNotEmpty)
+          'satellites': {for (final e in satellites.entries) e.key: [for (final p in e.value.passes) p.kept]},
       };
 }
 
@@ -141,10 +210,115 @@ class _Radio {
   int planned = 0, planKeptMs = 0;
 
   /// The frequencies it listens on. What the people here say goes out on the
-  /// first; an answer, where who is answered was heard.
-  final List<_Tuned> tuned = [_Tuned(kAprsHz)];
+  /// first, unless its owner chose another; an answer, where who is answered was heard.
+  final List<_Tuned> tuned = [
+    _Tuned(radioUsual(kRadioLanguages.firstWhere((d) => d.id == 'aprs'), _hours)?.hz ?? kAprsHz),
+  ];
   static const int tunedMax = 4;
-  int get hz => tuned.first.hz;
+
+  /// The one it sends on, when that is not the first.
+  int says = 0;
+  int get hz => channel(says)?.hz ?? (tuned.where((t) => t.speaks).firstOrNull ?? tuned.first).hz;
+
+  /// Who decides where it listens (radio_plan.dart), and the one of "only one".
+  RadioShare share = RadioShare.auto;
+  int only = 0;
+  int get alone => channel(only)?.hz ?? tuned.first.hz;
+  void rule() => plan?.rule(share, [for (final t in tuned) t.hz], alone);
+
+  /// What the page of its history asked for, and what it was given.
+  ({String kind, String dir, int before, int most})? asked;
+  List<Map<String, Object?>> past = const [];
+  bool pastMore = false, pastRead = false;
+
+  /// The pass of a weather satellite that is being put together.
+  final RadioPictures pictures = RadioPictures();
+  RadioPass? picture;
+  int pictureHz = 0, _lookedMs = 0, _lookedFrames = 0;
+
+  /// Its page is open: it gets the small picture as it grows.
+  bool live = false;
+
+  /// Frequencies it listened on before: what was learned there, such as when a satellite
+  /// passes, is worth having when they are chosen again.
+  final Map<int, _Tuned> shelf = {};
+  _Tuned tune(int hz) => shelf.remove(hz) ?? _Tuned(hz);
+
+  /// What its owner had set by hand, while a template holds.
+  Map<String, dynamic>? own;
+
+  static int get _hours => DateTime.now().timeZoneOffset.inMinutes ~/ 60;
+
+  /// The template it is set to, or null when it is set by hand.
+  RadioTemplate? get template {
+    if (share != RadioShare.auto) return null;
+    return kRadioTemplates.where((w) {
+      final parts = w.at(_hours);
+      return parts.length == tuned.length &&
+          parts.every((p) {
+            final t = channel(p.hz);
+            return t != null && t.ahead == p.first && t.speaksOnly(p.language);
+          });
+    }).firstOrNull;
+  }
+
+  void _leave(Iterable<_Tuned> keep) {
+    for (final t in tuned) {
+      if (!keep.contains(t)) shelf[t.hz] = t;
+    }
+    while (shelf.length > 16) {
+      shelf.remove(shelf.keys.first);
+    }
+    tuned
+      ..clear()
+      ..addAll(keep);
+  }
+
+  /// Set to what [id] says, or back to what was set by hand. Why not, or ''.
+  String wear(String id) {
+    if (id == 'own') {
+      final o = own;
+      if (template == null || o == null) return '';
+      final list = ((o['tuned'] as List?) ?? const []).whereType<Map>().where((t) => t['hz'] is num).toList();
+      if (list.isEmpty) return '';
+      for (final t in tuned) {
+        shelf[t.hz] = t;
+      }
+      tuned
+        ..clear()
+        ..addAll([for (final t in list.take(tunedMax)) tune((t['hz'] as num).toInt())..mode(t)]);
+      share = RadioShare.values.asNameMap()['${o['share']}'] ?? RadioShare.auto;
+      only = (o['only'] as num?)?.toInt() ?? 0;
+      says = (o['says'] as num?)?.toInt() ?? 0;
+      return '';
+    }
+    final w = kRadioTemplates.where((w) => w.id == id).firstOrNull;
+    if (w == null) return 'This is not known here';
+    if (template == null) {
+      own = {
+        'tuned': [for (final t in tuned) t.modes],
+        'share': share.name,
+        'only': only,
+        'says': says,
+      };
+    }
+    final next = <_Tuned>[];
+    for (final p in w.at(_hours)) {
+      final t = channel(p.hz) ?? tune(p.hz);
+      t.mode({
+        // With the messages of amateurs come those of XPRS on the same frequency.
+        'off': [for (final d in kRadioLanguages) if (!_Tuned.withIt(p.language, d.id)) d.id],
+        'sky': kRadioLanguages.any((d) => d.frequencies.any((f) => f.hz == p.hz && f.sky)),
+        'ahead': p.first,
+      });
+      next.add(t);
+    }
+    _leave(next);
+    share = RadioShare.auto;
+    only = says = 0;
+    wish = next.first.hz;
+    return '';
+  }
 
   /// Listen for [language], or no longer: on the frequency it is usually heard here
   /// ([radioUsual]), unless one of those it has is for it already. Why not, or ''.
@@ -273,7 +447,6 @@ class _Radio {
   int failures = 0;
   final Map<String, int> took = {};
   final List<Map<String, Object>> traffic = [];
-  int serial = 0;
 
   /// The device the platform opened for it, to be given back.
   String handed = '';
@@ -301,7 +474,12 @@ class _Radio {
         'on': on,
         'simulate': simulate,
         'tuned': [for (final t in tuned) t.settings],
+        if (shelf.isNotEmpty) 'shelf': [for (final t in shelf.values) t.settings],
+        'own': ?own,
         'gain': gain,
+        'share': share.name,
+        if (only != 0) 'only': only,
+        if (says != 0) 'says': says,
         'use': use.name,
         'allowed': allowed.toList(),
         if (pagers.isNotEmpty) 'pagers': {for (final e in pagers.entries) '${e.key}': e.value},
@@ -407,6 +585,10 @@ class RadioService {
     if (_started) return;
     _started = true;
     joinRouter();
+    // Before the first line comes: they are numbered from the last one kept.
+    if (_keeps && radiosSupported) {
+      _serial = await history.open(activeProfileRoot().getAbsolutePath('radio_history.zx'));
+    }
     try {
       final j = await xprsRootStorage().readJson(_file);
       for (final e in ((j?['radios'] as Map?) ?? const {}).entries) {
@@ -434,7 +616,38 @@ class RadioService {
     }
   }
 
+  /// What was heard and sent, for as long as it is kept.
+  final RadioHistory history = RadioHistory();
+  int _serial = 0;
+  Timer? _again;
+
+  /// Read what the page of [r] asked for; it is told when it is there.
+  Future<void> _look(_Radio r) async {
+    final a = r.asked;
+    if (a == null) return;
+    if (!history.keeps) {
+      // No store (a locked profile): what is in memory.
+      final l = r.traffic
+          .where((l) => (a.kind.isEmpty || l['kind'] == a.kind) && (a.dir.isEmpty || l['dir'] == a.dir))
+          .where((l) => a.before == 0 || (l['n'] as int) < a.before);
+      r
+        ..past = l.take(a.most).toList()
+        ..pastMore = l.length > a.most;
+    } else {
+      final got = await history.page(r.callsign, kind: a.kind, dir: a.dir, before: a.before, most: a.most);
+      // Another page was asked for meanwhile, or none.
+      if (r.asked != a) return;
+      r
+        ..past = got.lines
+        ..pastMore = got.more;
+    }
+    r.pastRead = true;
+    _changed();
+  }
+
   void dispose() {
+    _again?.cancel();
+    history.close();
     _plugged?.cancel();
     _settle?.cancel();
     for (final r in _radios.values) {
@@ -520,7 +733,10 @@ class RadioService {
       ..model = '${j['model'] ?? ''}'
       ..on = j['on'] == true
       ..simulate = j['simulate'] == true
-      ..gain = (j['gain'] as num?)?.toInt() ?? 60;
+      ..gain = (j['gain'] as num?)?.toInt() ?? 60
+      ..share = RadioShare.values.asNameMap()['${j['share']}'] ?? RadioShare.auto
+      ..only = (j['only'] as num?)?.toInt() ?? 0
+      ..says = (j['says'] as num?)?.toInt() ?? 0;
     // One frequency and its languages, as they were kept until 1.6.2.
     final tuned = [
       for (final t in (j['tuned'] as List?) ?? [j])
@@ -533,6 +749,10 @@ class RadioService {
         ..clear()
         ..addAll(tuned.take(_Radio.tunedMax));
     }
+    for (final t in (j['shelf'] as List?) ?? const []) {
+      if (t is Map && t['hz'] is num) r.shelf[(t['hz'] as num).toInt()] = _Tuned((t['hz'] as num).toInt()).._restore(t);
+    }
+    if (j['own'] case final Map o) r.own = o.cast<String, dynamic>();
     r
       ..use = RadioUse.values.asNameMap()['${j['use']}'] ?? RadioUse.nobody
       ..allowed.addAll([for (final x in (j['allowed'] as List?) ?? const []) '$x'])
@@ -671,25 +891,32 @@ class RadioService {
   }
 
   static List<RadioTuning> _tunings(_Radio r) =>
-      [for (final t in r.tuned) RadioTuning(t.hz, t.carriers, ears: t.sky ? dopplerEars(t.hz) : const [0])];
+      [
+        for (final t in r.tuned)
+          RadioTuning(t.hz, t.carriers,
+              // One that finds the shift itself needs no ears for it.
+              ears: t.sky && t.carriers.any((c) => !kRadioCarriers[c]!.wide) ? dopplerEars(t.hz) : const [0]),
+      ];
 
   /// Where the radio goes next, if anywhere. Runs with the level, every two seconds.
   void _follow(_Radio r, int hz) {
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final t in r.tuned) {
-      if (t.watch.close(now)) {
-        LogService.instance.add('radio: ${r.callsign}: a pass on ${xprsFreq(t.hz)}, ${t.watch.passes.last.packets} packets');
+      if (t.passed(now)) {
+        LogService.instance.add('radio: ${r.callsign}: a pass on ${xprsFreq(t.hz)}, ${t.passes.last.packets} packets');
         unawaited(_save());
       }
     }
+    r.pictures.over(now) ? unawaited(_develop(r)) : _peek(r, now);
     final plan = r.plan;
     if (plan == null) return;
     // Something passes there now, or is due.
-    final pass = r.tuned
-        .where((t) => t.sky && (t.watch.passing || (t.watch.next(now)?.$1 ?? now + 1) <= now))
-        .firstOrNull
-        ?.hz;
-    final to = plan.tick(now, hz, pass: pass);
+    final flying = [
+      for (final t in r.tuned)
+        if (t.sky && (t.watch.passing || (t.next(now)?.$1 ?? now + 1) <= now)) t,
+    ];
+    final to = plan.tick(now, hz,
+        pass: flying.where((t) => t.ahead).firstOrNull?.hz, flying: [for (final t in flying) t.hz]);
     if (to != null) r.capture?.go(to);
     // What it learned is kept, at most every ten minutes.
     if (plan.decided != r.planned && now - r.planKeptMs > 600000) {
@@ -705,8 +932,9 @@ class RadioService {
       case RadioEventKind.groups:
         if (!identical(r.capture, from)) return;
         r.plan = RadioPlan(e.together, (hz) => r.channel(hz)?.activity ?? RadioActivity(),
-            sky: (hz) => r.channel(hz)?.sky ?? false, known: (hz) => (r.channel(hz)?.watch.cycle ?? 0) > 0);
-        if (r.wish != 0) r.plan!.wait(DateTime.now().millisecondsSinceEpoch, r.wish);
+            sky: (hz) => r.channel(hz)?.sky ?? false, known: (hz) => (r.channel(hz)?.cycle ?? 0) > 0);
+        r.rule();
+        if (r.wish != 0) r.plan!.wait(DateTime.now().millisecondsSinceEpoch, r.wish, chose: true);
         r.wish = 0;
       case RadioEventKind.frame:
         if (identical(r.capture, from)) {
@@ -745,6 +973,7 @@ class RadioService {
             ..capture = null
             ..plan = null;
         }
+        if (r.pictures.on) unawaited(_develop(r));
         if (!_radios.values.any((x) => x.capture != null)) unawaited(CoreHost.keepAlive.release('radio'));
         final handed = r.handed;
         r.handed = '';
@@ -765,10 +994,15 @@ class RadioService {
     if (r == null) return;
     final t = r.channel(hz) ?? r.tuned.first;
     hz = r.at = t.hz;
-    t.frames++;
-    r.frames++;
     r.offset = offset;
     final now = DateTime.now().millisecondsSinceEpoch;
+    // A piece of a picture is nothing by itself: the picture counts, when it is there.
+    if (kRadioCarriers[carrier]?.wide ?? false) {
+      _expose(r, t, bytes, level, offset, now);
+      return;
+    }
+    t.frames++;
+    r.frames++;
     if (t.sky) t.watch.note(now, offset, level);
     for (final d in kRadioLanguages) {
       if (d.carrier != carrier) continue;
@@ -841,6 +1075,133 @@ class RadioService {
       'level': level.round(),
       'raw': [for (final b in bytes.take(96)) b.toRadixString(16).padLeft(2, '0')].join(' '),
     });
+  }
+
+  // ── pictures ────────────────────────────────────────────────────────
+
+  /// How many passes keep their pictures, of each radio.
+  static const int passesKept = 30;
+
+  /// A frame of a weather satellite: one piece of the picture.
+  void _expose(_Radio r, _Tuned t, Uint8List frame, double quality, double offset, int now) {
+    if (!t.pictures) return;
+    // Several come in a second; for the time of a pass one in a few is enough.
+    if (t.sky && now - t.noted >= 3000) {
+      t
+        ..noted = now
+        ..watch.note(now, offset, quality);
+    }
+    r.plan?.present(now, t.hz);
+    r.pictureHz = t.hz;
+    final first = !r.pictures.on;
+    r.pictures.take(frame, quality, now);
+    if (first) {
+      r.picture = null;
+      _changed();
+    }
+    if (!first) _peek(r, now);
+  }
+
+  /// Who it is and how far it is; the small picture only where somebody looks. Also
+  /// after the last frame, which says nothing of itself.
+  void _peek(_Radio r, int now) {
+    if (!r.pictures.on || r.pictures.frames == r._lookedFrames || now - r._lookedMs < (r.live ? 4000 : 30000)) return;
+    r
+      .._lookedMs = now
+      .._lookedFrames = r.pictures.frames;
+    unawaited(r.pictures.look().then((p) {
+      if (p == null || !r.pictures.on) return;
+      r.picture = p;
+      r.channel(r.pictureHz)?.flies(p.satellite);
+      _changed();
+    }));
+  }
+
+  /// The pass is over: its pictures go to the store of this device, and the traffic says
+  /// that they are there.
+  Future<void> _develop(_Radio r) async {
+    final from = r.pictures.startMs, to = r.pictures.lastMs, hz = r.pictureHz, quality = r.pictures.quality;
+    final got = await r.pictures.end();
+    r.picture = null;
+    _changed();
+    if (got == null) return;
+    r.channel(hz)?.flies(got.satellite);
+    final when = DateTime.fromMillisecondsSinceEpoch(from).toString().substring(0, 16).replaceAll(':', '-');
+    final kept = [
+      for (final (kind, jpg) in got.pictures)
+        if (await _store(jpg, '${got.satellite} $when $kind.jpg') case final token?) {'kind': kind, 'token': token},
+    ];
+    if (kept.isEmpty) return;
+    final minutes = ((to - from) / 60000).ceil();
+    r.channel(hz)?.frames++;
+    r.frames++;
+    r.heardIn['weather'] = ((r.heardIn['weather']?.$1 ?? 0) + 1, to ~/ 1000);
+    _note(r, {
+      'at': from ~/ 1000,
+      'dir': 'in',
+      'from': got.satellite,
+      'kind': RadioHistory.pictures,
+      'carrier': kRadioCarriers['lrpt']!.name,
+      'took': 'picture',
+      'freq': _mhz(hz),
+      'words': '$minutes ${minutes == 1 ? 'minute' : 'minutes'}, ${got.lines} lines',
+      'quality': quality.round(),
+      'pictures': kept,
+      'raw': '',
+    });
+    for (final old in await history.beyond(r.callsign, RadioHistory.pictures, passesKept)) {
+      _forgetPictures(old);
+    }
+  }
+
+  /// Keeps a picture on this device. Nobody is told that it is here.
+  Future<String?> _store(Uint8List jpg, String name) async {
+    final media = CoreHost.mediaArchive();
+    if (media == null) return null;
+    XprsFileIndex.own.add('${sha256.convert(jpg)}');
+    try {
+      return await media.putBytesAsync(jpg, 'jpg', name: name);
+    } catch (e) {
+      LogService.instance.add('radio: picture not kept: $e');
+      return null;
+    }
+  }
+
+  static void _forgetPictures(Map<String, Object?> line) {
+    for (final p in (line['pictures'] as List?) ?? const []) {
+      CoreHost.mediaArchive()?.delete('${(p as Map)['token']}');
+    }
+  }
+
+  /// The pictures of line [n] upside down: nobody knows which way the satellite flew.
+  Future<void> _turn(_Radio r, int n) async {
+    final line = await history.line(n) ?? r.traffic.where((l) => l['n'] == n).firstOrNull;
+    final media = CoreHost.mediaArchive();
+    if (line == null || media == null) return;
+    final now = <Map<String, Object?>>[];
+    for (final p in ((line['pictures'] as List?) ?? const []).cast<Map>()) {
+      final jpg = media.get('${p['token']}');
+      if (jpg == null) continue;
+      final token = await _store(await offThread(RadioPictures.turned, jpg), '${line['from']} ${p['kind']}.jpg');
+      if (token != null) now.add({...p.cast<String, Object?>(), 'token': token});
+    }
+    if (now.isEmpty) return;
+    _forgetPictures(line);
+    final next = <String, Object>{for (final e in line.entries) e.key: ?e.value, 'pictures': now};
+    history.add(r.callsign, next);
+    final at = r.traffic.indexWhere((l) => l['n'] == n);
+    if (at >= 0) r.traffic[at] = next;
+    await _look(r);
+    _changed();
+  }
+
+  Future<void> _dropLine(_Radio r, int n) async {
+    final line = await history.line(n) ?? r.traffic.where((l) => l['n'] == n).firstOrNull;
+    if (line != null) _forgetPictures(line);
+    history.drop(n);
+    r.traffic.removeWhere((l) => l['n'] == n);
+    await _look(r);
+    _changed();
   }
 
   /// Said again, not wanted here, or a clock. A report that came too soon for the map is
@@ -944,7 +1305,17 @@ class RadioService {
 
   /// A line of the traffic, what came in and what went out.
   void _note(_Radio r, Map<String, Object> line) {
-    r.traffic.insert(0, {'n': ++r.serial, if (r.simulated) 'simulated': true, ...line});
+    final l = {'n': ++_serial, if (r.simulated) 'simulated': true, ...line};
+    r.traffic.insert(0, l);
+    history.add(r.callsign, l);
+    // Somebody looks at the newest: shown with what comes in the same second.
+    if (r.asked?.before == 0 && !(_again?.isActive ?? false)) {
+      _again = Timer(const Duration(seconds: 1), () {
+        for (final r in _radios.values) {
+          if (r.asked?.before == 0) unawaited(_look(r));
+        }
+      });
+    }
     if (r.traffic.where((l) => l['kind'] == line['kind']).length > trafficMax) {
       r.traffic.removeAt(r.traffic.lastIndexWhere((l) => l['kind'] == line['kind']));
     }
@@ -997,7 +1368,14 @@ class RadioService {
   /// "use":, "allow":, "disallow":, "pager":, "noPager":, "messages":, "positions":}`,
   /// any of them.
   /// Its frequencies: `add` and `remove` one, `first` is the one it speaks on,
+  /// `template` sets all of that at once (radio_templates.dart), `own` goes back to what
+  /// was set by hand. `share` who decides where it listens (RadioShare), `only` the one it stays on, `up`
+  /// moves one up in the order, `ahead` beside `freq` puts its passes first,
   /// and `freq` with `protocol` and `listen` says what is listened for there.
+  /// `history` is what the page shows of the past, `{"kind":, "dir":, "before":, "most":}` or
+  /// false; it comes with the state. `clearHistory` deletes it, `drop` one line of it,
+  /// `turn` puts the pictures of one line upside down. `live`: somebody looks at the
+  /// picture that grows.
   /// Returns '' or why not.
   String set(Map<String, dynamic> j) {
     final call = '${j['radio'] ?? ''}'.trim().toUpperCase();
@@ -1010,19 +1388,67 @@ class RadioService {
       if (r.device != null) return 'It is plugged in';
       r.again?.cancel();
       _radios.remove(r.id);
+      history.clear(r.callsign);
       unawaited(CoreHost.secureStore.write(_secret(r.id), '').catchError((_) {}));
       unawaited(_save());
       _changed();
       return '';
     }
-    String tuning() => jsonEncode([r!.simulate, r.gain, for (final t in r.tuned) [t.hz, t.carriers, t.sky]]);
+    // What its page shows of the past. Nothing is set by it.
+    if (j.containsKey('history')) {
+      final h = j['history'];
+      r
+        ..asked = h is Map
+            ? (
+                kind: '${h['kind'] ?? ''}',
+                dir: '${h['dir'] ?? ''}',
+                before: int.tryParse('${h['before'] ?? 0}') ?? 0,
+                most: (int.tryParse('${h['most'] ?? 0}') ?? 0).clamp(RadioHistory.pageSize, RadioHistory.pageMost),
+              )
+            : null
+        ..past = const []
+        ..pastMore = r.pastRead = false;
+      unawaited(_look(r));
+      return '';
+    }
+    if (j['live'] is bool) {
+      r.live = j['live'] as bool;
+      r._lookedMs = r._lookedFrames = 0;
+      return '';
+    }
+    if (j['turn'] is num) {
+      unawaited(_turn(r, (j['turn'] as num).toInt()));
+      return '';
+    }
+    if (j['drop'] is num) {
+      unawaited(_dropLine(r, (j['drop'] as num).toInt()));
+      return '';
+    }
+    if (j['clearHistory'] == true) {
+      unawaited(history.beyond(r.callsign, RadioHistory.pictures, 0).then((l) => l.forEach(_forgetPictures)));
+      history.clear(r.callsign);
+      r.traffic.clear();
+      unawaited(_look(r));
+      _changed();
+      return '';
+    }
+    String tuning() => jsonEncode([
+          r!.simulate, r.gain,
+          // In whatever order: that is the plan's, and the radio need not stop for it.
+          ...[for (final t in r.tuned) jsonEncode([t.hz, t.carriers, t.sky])]..sort(),
+        ]);
     final was = tuning();
+    if (j['template'] != null) {
+      final why = r.wear('${j['template']}');
+      if (why.isNotEmpty) return why;
+    }
     // A protocol, wherever it is: the radio finds the frequency for it.
     if (j['freq'] == null && j['listen'] is bool) {
       final why = r.listenFor('${j['protocol'] ?? ''}', j['listen'] as bool);
       if (why.isNotEmpty) return why;
     }
-    for (final what in ['add', 'remove', 'first', 'freq']) {
+    if (RadioShare.values.asNameMap()['${j['share']}'] case final s?) r.share = s;
+    for (final what in ['add', 'remove', 'first', 'only', 'up', 'freq']) {
       if (j[what] == null) continue;
       final (hz, why) = _hz('${j[what]}');
       if (why.isNotEmpty) return why;
@@ -1030,6 +1456,7 @@ class RadioService {
       if (what == 'add') {
         if (t != null) return 'It listens there already';
         if (r.tuned.length >= _Radio.tunedMax) return 'A radio listens on ${_Radio.tunedMax} frequencies at most';
+        r.shelf.remove(hz); // chosen by hand: as new
         r.tuned.add(_Tuned(hz).._set(j['sky']));
         r.wish = hz;
         continue;
@@ -1038,12 +1465,22 @@ class RadioService {
       switch (what) {
         case 'remove':
           if (r.tuned.length == 1) return 'A radio needs one frequency. Add another one first';
+          // Where it sends stays, whatever is first now.
+          r.says = r.hz == hz ? 0 : r.hz;
           r.tuned.remove(t);
         case 'first':
+          r.says = hz;
+        case 'only':
+          r.only = hz;
+        case 'up':
+          final at = r.tuned.indexOf(t);
+          if (at == 0) continue;
+          r.says = r.hz;
           r.tuned
-            ..remove(t)
-            ..insert(0, t);
+            ..removeAt(at)
+            ..insert(at - 1, t);
         default:
+          if (j['ahead'] is bool) t.ahead = j['ahead'] as bool;
           final protocol = '${j['protocol'] ?? ''}';
           t._set(j['sky']);
           if (r.languages.containsKey(protocol) && j['listen'] is bool) {
@@ -1086,6 +1523,7 @@ class RadioService {
     if (j['nick'] != null) r.nick = '${j['nick']}'.trim();
     if (RadioUse.values.asNameMap()['${j['use']}'] case final u?) r.use = u;
     final again = was != tuning();
+    r.rule();
     for (final l in r.languages.values) {
       for (final k in l.switches.keys.toList()) {
         if (j[k] is bool) l.setSwitch(k, j[k] as bool);
@@ -1136,13 +1574,17 @@ class RadioService {
         {
           'freq': _mhz(t.hz),
           'name': _place(t.hz),
-          'first': k == 0,
+          'first': t.hz == r.hz,
+          'place': k + 1,
+          'alone': r.share == RadioShare.one && t.hz == r.alone,
+          'ahead': t.ahead,
+          'speaks': t.speaks,
           'turns': turns,
           if (turns && plan != null && plan.groups.any((g) => g.contains(t.hz))) ...{
             'now': plan.groups[plan.at].contains(t.hz),
             'busy': plan.busy(t.hz),
             'hourly': ?t.activity.hourly,
-            'share': ?plan.share(t.hz),
+            'share': ?plan.part(t.hz),
           },
           'level': t.level.round(),
           'floor': t.floor.round(),
@@ -1152,10 +1594,10 @@ class RadioService {
           // What was measured there; nothing of it is known beforehand.
           if (t.sky) if (t.watch.shift case final s?) 'shift': '${s < 0 ? '' : '+'}${(s / 1000).toStringAsFixed(1)}',
           'passing': t.sky && t.watch.passing,
-          'passes': t.watch.passes.length,
-          'lasts': (t.watch.lasts / 60000).ceil(),
-          'last': (t.watch.passes.lastOrNull?.end ?? 0) ~/ 1000,
-          'next': (t.watch.next(DateTime.now().millisecondsSinceEpoch)?.$1 ?? 0) ~/ 1000,
+          'passes': t.passes.length,
+          'lasts': (t.lasts / 60000).ceil(),
+          'last': (t.passes.lastOrNull?.end ?? 0) ~/ 1000,
+          'next': (t.next(DateTime.now().millisecondsSinceEpoch)?.$1 ?? 0) ~/ 1000,
           'protocols': [
             for (final d in kRadioLanguages)
               {
@@ -1168,12 +1610,6 @@ class RadioService {
           ],
         },
     ];
-  }
-
-  /// The newest of each protocol, so that a busy one does not hide a quiet one.
-  static List<Map<String, Object>> _shown(_Radio r) {
-    final n = <Object?, int>{};
-    return r.traffic.where((l) => (n[l['kind']] = (n[l['kind']] ?? 0) + 1) <= 12).take(36).toList();
   }
 
   Map<String, Object> stateJson() => {
@@ -1231,13 +1667,48 @@ class RadioService {
                 'pagers': [for (final e in r.pagers.entries) {'number': '${e.key}', 'whose': e.value}],
                 'operator': xprsIsSelfGenerated(operatorCall()) ? '' : operatorCall(),
                 'simulated': r.simulated,
+                // Is there a way out at all? The page offers sending only then.
+                'sends': r.simulated,
+                'template': r.template?.id ?? 'own',
+                'share': r.share.name,
+                'why': r.listening && (r.plan?.turns ?? false) ? r.plan!.why : '',
                 // A stand-in has no antenna to go back to.
                 'antenna': !(r.device?.simulated ?? r.id == 'simulated'),
                 'tuned': _tunedJson(r),
-                'traffic': _shown(r),
+                'traffic': r.traffic.take(8).toList(),
+                if (r.pictures.on)
+                  'picture': {
+                    'satellite': r.picture?.satellite ?? RadioPictures.nameOf(0),
+                    'seconds': (r.pictures.lastMs - r.pictures.startMs) ~/ 1000,
+                    'quality': r.pictures.quality.round(),
+                    'silent': (DateTime.now().millisecondsSinceEpoch - r.pictures.lastMs) ~/ 1000,
+                    'lines': r.picture?.lines ?? 0,
+                    if (r.live && r.picture?.preview != null) 'preview': base64Encode(r.picture!.preview!),
+                  },
+                if (r.asked case final a?)
+                  'history': {
+                    'kind': a.kind,
+                    'dir': a.dir,
+                    'before': a.before,
+                    'most': a.most,
+                    'read': r.pastRead,
+                    'more': r.pastMore,
+                    'kept': history.keeps ? RadioHistory.days : 0,
+                    'lines': r.past,
+                  },
               },
         ],
         // Where each language is usually heard, for a person choosing.
+        'templates': [
+          for (final w in kRadioTemplates)
+            {
+              'id': w.id,
+              'name': w.name,
+              'about': w.about,
+              'icon': w.icon,
+              'freqs': [for (final p in w.at(_Radio._hours)) _mhz(p.hz)].join(', '),
+            },
+        ],
         'places': [
           for (final d in kRadioLanguages)
             for (final f in d.frequencies)
@@ -1249,6 +1720,7 @@ class RadioService {
   /// Nothing is kept from then on: a test never writes where a person's settings are.
   bool _keeps = true;
   RadioCapture? debugCapture;
+  Future<void> debugEndPass(String id) => _develop(_radios[id]!);
   void debugKeepNothing() => _keeps = false;
   void debugRemove(String id) => _radios.remove(id);
   String debugAdd(String id, {bool simulated = false}) {

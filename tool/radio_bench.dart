@@ -12,6 +12,8 @@
 //   /tmp/radio_bench tape FILE 960000 unsigned [OUT]
 //     what a recording of a radio holds (v4l2-ctl --stream-to), tuned a quarter of its
 //     rate below the channel; OUT gets the sound of what was strong, 16 bit, 48000
+//   /tmp/radio_bench weather FOLDER 36000 [137.9]
+//     the satellites METEOR-M, for ten hours: every pass it hears, and its pictures
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -20,9 +22,11 @@ import 'dart:typed_data';
 
 import 'package:xprs_core/src/services/radio/ax25.dart';
 import 'package:xprs_core/src/services/radio/fm_receiver.dart';
+import 'package:xprs_core/src/services/radio/lrpt/lrpt_receiver.dart';
 import 'package:xprs_core/src/services/radio/packet_modem.dart';
 import 'package:xprs_core/src/services/radio/pocsag.dart';
 import 'package:xprs_core/src/services/radio/radio_capture_io.dart';
+import 'package:xprs_core/src/services/radio/radio_pictures.dart';
 import 'package:xprs_core/src/services/radio/radio_plan.dart';
 import 'package:xprs_core/src/services/radio/radio_types.dart';
 import 'package:xprs_core/src/services/radio/simulated_air_io.dart';
@@ -70,6 +74,53 @@ Future<void> _listen(List<int> hz, int seconds) async {
   stdout.writeln('${radio.name}: ${since.elapsed.inSeconds} s, levels told $levels, noise ${floor.map((k, v) => MapEntry(k, v.round()))}');
 }
 
+Future<void> _weather(String folder, int seconds, int hz) async {
+  final own = Platform.environment['DRIVE'];
+  final radio = own != null
+      ? RadioDevice(id: 'own', path: 'usb:$own', name: 'driven by us', permitted: true)
+      : listRadios('/nonexistent').firstWhere((d) => !d.simulated);
+  final pass = RadioPictures(), done = Completer<void>();
+  var said = 0, loud = -200.0, floor = 0.0;
+  Future<void> end() async {
+    final from = DateTime.fromMillisecondsSinceEpoch(pass.startMs), frames = pass.frames;
+    final got = await pass.end();
+    stdout.writeln('${DateTime.now()} a pass since $from: $frames frames, ${got?.satellite} ${got?.lines} lines, channels ${got?.channels}');
+    for (final (kind, jpg) in got?.pictures ?? const <(String, Uint8List)>[]) {
+      File('$folder/${from.toString().substring(0, 16).replaceAll(':', '-')} $kind.jpg').writeAsBytesSync(jpg);
+    }
+  }
+
+  final c = RadioCapture.start(radio, [RadioTuning(hz, const ['lrpt'])], int.parse(Platform.environment['GAIN'] ?? '60'), onEvent: (c, e) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    switch (e.kind) {
+      case RadioEventKind.frame:
+        pass.take(e.bytes!, e.level, now);
+        if (now - said > 10000) {
+          said = now;
+          stdout.writeln('${DateTime.now()} ${e.offset.round()} Hz off, ${e.level.toStringAsFixed(1)} dB, ${pass.frames} frames');
+        }
+      case RadioEventKind.level:
+        if (e.level > loud) loud = e.level;
+        floor = e.floor;
+        if (pass.over(now)) unawaited(end());
+        if (now - said > 300000) {
+          said = now;
+          stdout.writeln('${DateTime.now()} nothing; noise ${floor.toStringAsFixed(1)}, strongest ${loud.toStringAsFixed(1)}');
+          loud = -200;
+        }
+      case RadioEventKind.error:
+        stdout.writeln('${DateTime.now()} ${e.why}');
+      case RadioEventKind.ended:
+        done.complete();
+      case RadioEventKind.groups:
+    }
+  });
+  Timer(Duration(seconds: seconds), c.stop);
+  await done.future;
+  if (pass.on) await end();
+  exit(0);
+}
+
 void _tape(String file, int rate, bool signed, String? out) {
   final f = File(file).openSync();
   final sound = out == null ? null : File(out).openSync(mode: FileMode.write);
@@ -101,6 +152,10 @@ void _tape(String file, int rate, bool signed, String? out) {
 Future<void> main(List<String> args) async {
   if (args.length >= 3 && args[0] == 'listen') {
     await _listen([for (final m in args[1].split(',')) (double.parse(m) * 1e6).round()], int.parse(args[2]));
+    return;
+  }
+  if (args.length >= 3 && args[0] == 'weather') {
+    await _weather(args[1], int.parse(args[2]), ((args.length > 3 ? double.parse(args[3]) : 137.9) * 1e6).round());
     return;
   }
   if (args.length >= 4 && args[0] == 'tape') {
@@ -145,5 +200,24 @@ Future<void> main(List<String> args) async {
       m.take(rx.take(b));
     }
     stdout.writeln('$rate samples a second: ${(sw.elapsedMilliseconds / 50).toStringAsFixed(1)}% of one core');
+    final w = LrptReceiver(192000, (_) {}, sums: rx.sums);
+    rx.wide = true;
+    sw.reset();
+    for (var k = 0; k < 5; k++) {
+      rx.take(b);
+      w.take(rx.band);
+    }
+    stdout.writeln('the same, waiting for a weather satellite: ${(sw.elapsedMilliseconds / 50).toStringAsFixed(1)}%');
+    if (Platform.environment['TAPE'] case final t? when !signed) {
+      var n = 0;
+      final all = File(t).readAsBytesSync(), rx = FmReceiver(rate: rate, signed: false)..wide = true;
+      final w = LrptReceiver(192000, (_) => n++, sums: rx.sums);
+      sw.reset();
+      for (var k = 0; k + 65536 <= all.length; k += 65536) {
+        rx.take(Uint8List.sublistView(all, k, k + 65536));
+        w.take(rx.band);
+      }
+      stdout.writeln('receiving one: ${(sw.elapsedMilliseconds / (all.length / 2 / rate) / 10).toStringAsFixed(1)}%, $n frames, ${w.broken} broken');
+    }
   }
 }

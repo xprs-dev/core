@@ -79,24 +79,40 @@ class SimulatedAir {
   /// What was said since the last look, as the samples of a radio tuned to
   /// [centre]; a sender outside its band is not heard, as on a real one, nor
   /// later.
-  List<Uint8List> heard(int centre, int rate, math.Random rnd) {
-    final out = <Uint8List>[];
+  Iterable<Uint8List> heard(int centre, int rate, math.Random rnd) sync* {
     for (final f in _files()) {
       if (!_seen.add(f.path.split('/').last)) continue;
       try {
         final j = jsonDecode(f.readAsStringSync()) as Map;
         final off = (j['hz'] as num).toInt() - centre;
         if (off.abs() > rate * 0.45) continue;
+        // A recording of a real radio, 960000 samples a second of two bytes, tuned a
+        // quarter of that below its frequency: beside the file, by the same name.
+        if (j['carrier'] == 'tape') {
+          if (rate == simulatedRate) yield* _tape(File(f.path.replaceAll('.frame', '.tape')));
+          continue;
+        }
         final frame = base64Decode('${j['frame']}');
         final pager = j['carrier'] == 'pocsag' ? PagerMessage.parse(frame) : null;
         if (pager == null && j['carrier'] != 'ax25') continue;
-        out.add(samples(pager == null ? PacketModem.modulate(frame) : Pocsag.modulate(pager), rnd,
-            rate: rate, offset: off - rate / 4 + 300.0 - rnd.nextInt(600)));
+        yield samples(pager == null ? PacketModem.modulate(frame) : Pocsag.modulate(pager), rnd,
+            rate: rate, offset: off - rate / 4 + 300.0 - rnd.nextInt(600));
       } catch (_) {
         // Half a file, or none of ours.
       }
     }
-    return out;
+  }
+
+  /// Piece by piece: minutes of a recording are hundreds of megabytes.
+  static Iterable<Uint8List> _tape(File f) sync* {
+    final from = f.openSync();
+    try {
+      for (var b = from.readSync(65536); b.length > 1; b = from.readSync(65536)) {
+        yield b;
+      }
+    } finally {
+      from.closeSync();
+    }
   }
 
   static double _gauss(math.Random r) =>
