@@ -3681,7 +3681,7 @@ class MeshService {
           if (st.services.contains('archive'))
             '${st.callsign}/${st.bearer}/${(DateTime.now().millisecondsSinceEpoch - st.lastMs) ~/ 1000}s'
       ],
-      'heldFor': MeshStore.instance.heldTargets(max: 8),
+      'heldFor': MeshStore.instance.heldSeen(max: 8),
       'mailbox': XprsMailboxCounters.json,
     });
   }
