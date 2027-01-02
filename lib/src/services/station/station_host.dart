@@ -97,6 +97,14 @@ XprsPacket? _signAsStation(String canonical) {
   return p == null || d == null ? null : xprsSign(p, d);
 }
 
+/// [_signAsStation] on the crypto worker, for an answer that can wait for it.
+Future<XprsPacket?> _signAsStationAway(String canonical) async {
+  final p = XprsPacket.parse(canonical);
+  final dev = DeviceIdentity.instance;
+  final d = dev.ready ? dev.scalar : xprsProfileScalar();
+  return p == null || d == null ? null : await xprsSignAway(p, d);
+}
+
 /// The API of a program that has torrents and is no station otherwise (the
 /// `xprs` command): it proves who it is and says what it has of a torrent.
 /// Everything else stays out of it, and out of the program.
@@ -109,6 +117,7 @@ WebChatApi torrentHolderApi() => WebChatApi(
     keyOf: stationKeyFor,
     appPath: () => null,
     signAsStation: _signAsStation)
+  ..signAsStationAway = _signAsStationAway
   ..ownIdentity = (() =>
       XprsPublisher.instance.deviceIdentityWire() ?? XprsPublisher.instance.ownIdentityWire())
   ..torrentHeld = ((x6) => StationHost.torrentHeld?.call(x6));
@@ -243,6 +252,7 @@ WebChatApi stationWebChatApi({
           verbatim: true,
           datagram: true)),
     )
+      ..signAsStationAway = _signAsStationAway
       // The station proves a visit with the device's key binding.
       ..ownIdentity = (() =>
           XprsPublisher.instance.deviceIdentityWire() ?? XprsPublisher.instance.ownIdentityWire())

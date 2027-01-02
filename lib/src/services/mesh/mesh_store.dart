@@ -296,6 +296,8 @@ class MeshStore {
       LogService.instance.add('Mesh: dropped ${got['dropped']} held asks, '
           'answers and file pieces (not mail; ${got['kept']} kept)');
     }
+    // The first number a beacon or a status gives is counted there as well.
+    unawaited(countsLater());
   }
 
   static StoreWorkerTarget? _openForWorker(String path, String? secret) {
@@ -412,7 +414,11 @@ class MeshStore {
   /// over the table for every beacon, status read and low-urgency offer.
   int? _pending;
 
+  /// Writes so far: a count that was asked for before one is not exact.
+  int _changes = 0;
+
   void _forget(bool adds) {
+    _changes++;
     _pending = null;
     if (!adds) _pendingWas = null;
   }
@@ -646,8 +652,29 @@ class MeshStore {
   int? _counted;
   int _addedSince = 0;
 
-  /// Rows still owed delivery.
-  int countPending() => pendingCount();
+  /// Rows still owed delivery, for a number that is shown or aired: what the
+  /// store's own thread counted last, and what was taken in since. Counted here
+  /// it read the whole store for each beacon and status (79 to 122 ms, TANK2,
+  /// app performance.md 8.69). Who decides by it asks [owesMail].
+  int pendingCount() {
+    final w = _worker;
+    if (_db == null) return 0;
+    // Nothing counted yet: a beacon that said 0 would keep who waits away.
+    if (w == null || !w.alive || _counted == null) return countPending();
+    if (DateTime.now().millisecondsSinceEpoch - _pendingAt >= 1000) {
+      unawaited(countsLater());
+    }
+    return _pending ?? (_pendingWas ?? _counted ?? 0) + _addedSince;
+  }
+
+  /// Is anything still owed delivery? Never "no" from an old number: when
+  /// nothing is known to wait, the store is asked.
+  bool get owesMail {
+    if (_db == null) return false;
+    final exact = _pending;
+    if (exact != null) return exact > 0;
+    return (_pendingWas ?? 0) + _addedSince > 0 || countPending() > 0;
+  }
 
   /// Take an archived row back into transit.
   ///
@@ -1114,8 +1141,8 @@ class MeshStore {
         db, 'SELECT 1 FROM mesh_store WHERE am = ? AND state = 0', [am]);
   }
 
-  /// Count of frames we still owe delivery for (beacon pending trailer).
-  int pendingCount() {
+  /// Count of frames we still owe delivery for, read here.
+  int countPending() {
     final db = _db;
     if (db == null) return 0;
     // A number for a beacon trailer, a status line and the low-urgency
@@ -1452,10 +1479,20 @@ class MeshStore {
           await _workerStarting;
           final w = _worker;
           if (w == null || !w.alive) return _countsSeen = counts();
+          final changes = _changes, added = _addedSince, at = _pendingAt;
+          // What is not committed yet is not in the count of the other thread.
+          final all = !(_db?.inTransaction ?? true);
           final got = await w.call('counts', null);
           if (got is! Map) return _countsSeen ?? const MeshStoreCounts(0, 0, 0, 0);
           final c = (got['n'] as List).cast<int>();
           _heldSeen = (got['held'] as List).cast<String>();
+          // Counted here meanwhile: that one is newer.
+          if (all && _worker == w && at == _pendingAt) {
+            _pendingWas = _counted = c[0];
+            _addedSince = _addedSince > added ? _addedSince - added : 0;
+            _pendingAt = DateTime.now().millisecondsSinceEpoch;
+            if (_changes == changes) _pending = c[0];
+          }
           return _countsSeen = MeshStoreCounts(c[0], c[1], c[2], c[3]);
         } finally {
           _counting = null;

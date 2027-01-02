@@ -104,8 +104,20 @@ Future<Object?> webChatLinkProof(WebChatApi api, Object? data, Uint8List? linkId
   if (sign == null || !RegExp(r'^[A-Za-z0-9_-]{8,64}$').hasMatch(nonce)) return null;
   final me = api.selfCallsign();
   final linkHex = _hexAll(linkId);
-  final session = sign(
-      XprsPacket.of({'t': 'session', 'f': me, 'ts': xprsNowTs(), 'm': '$linkHex.$nonce'}).encode());
+  final said =
+      XprsPacket.of({'t': 'session', 'f': me, 'ts': xprsNowTs(), 'm': '$linkHex.$nonce'}).encode();
+  final away = api.signAsStationAway;
+  final session = away == null ? sign(said) : await away(said);
+  return {'session': session?.encode(), 'identity': await _ownIdentity(api, me)};
+}
+
+/// The identity of this node, [me], as it stands in its archive. Looked up
+/// again after ten minutes, not at each visit: signing and looking up in one
+/// turn held a phone for 105 ms (TANK2, app performance.md 8.69).
+Future<String?> _ownIdentity(WebChatApi api, String me) async {
+  final now = DateTime.now().millisecondsSinceEpoch;
+  final had = _identities[api];
+  if (had != null && had.$1 == me && now - had.$2 < 600000) return had.$3;
   final r = await api.handle('GET', '/api/xprs/history',
       {'call': me, 'kind': 'identity', 'limit': '20'}, '', peer: 'self');
   String? identity;
@@ -123,8 +135,11 @@ Future<Object?> webChatLinkProof(WebChatApi api, Object? data, Uint8List? linkId
   // A node that keeps no copy of its own identity (a phone airs it and
   // archives what it hears) signs one now.
   identity ??= api.ownIdentity?.call();
-  return {'session': session?.encode(), 'identity': identity};
+  if (identity != null) _identities[api] = (me, now, identity);
+  return identity;
 }
+
+final Expando<(String, int, String)> _identities = Expando();
 
 const String _filePath = '/api/xprs/file/';
 

@@ -311,7 +311,7 @@ class MeshTransferScheduler {
 
     // 1) Mail or bulk we owe: dial the target itself, or its route next hop.
     final spool = MeshBulkSpool.instance;
-    final havePendingMsgs = store.ready && store.pendingCount() > 0;
+    final havePendingMsgs = store.ready && store.owesMail;
     laps.lap('pendingCount');
     if (havePendingMsgs) unawaited(_refreshHasFor(dialable.keys));
     laps.lap('refreshHasFor');
