@@ -474,7 +474,7 @@ class WebChatApi {
   /// choosing order (docs/archiver.md, "Anything a person looks for ... is
   /// asked of the archivers"; never the heard table). The station the map
   /// came from last time is put first here.
-  List<String> Function()? mapSources;
+  FutureOr<List<String>> Function()? mapSources;
 
   WebChatApi({
     required this.publicRows,
@@ -1024,10 +1024,10 @@ class WebChatApi {
   /// Every candidate is asked at once (a board may never answer a visit);
   /// the first that lists a world map is the one borrowed from. The station
   /// it came from last time is asked first.
-  Future<void> _borrowFind() {
+  Future<void> _borrowFind() async {
     final self = _base(selfCallsign());
     final asks = <String>[];
-    for (final c in [?borrowedFromLast, ...mapSources!()]) {
+    for (final c in [?borrowedFromLast, ...await mapSources!()]) {
       final b = _base(c);
       if (b.isEmpty || b == self || asks.contains(b)) continue;
       asks.add(b);
@@ -1035,7 +1035,7 @@ class WebChatApi {
     }
     final done = Completer<void>();
     var left = asks.length;
-    if (left == 0) return Future.value();
+    if (left == 0) return;
     for (final c in asks) {
       () async {
         try {

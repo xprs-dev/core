@@ -151,6 +151,12 @@ void main() {
         String say(XprsKnownArchiver k) =>
             '${k.callsign} ${k.sizeBytes} ${k.stale} ${k.uplinkRank} ${k.announcedMs}';
         final later = (await xprsKnownArchiversLater(nowMs: now)).map(say).toList();
+        // Two who ask at once: one read, one answer.
+        xprsForgetKnownArchivers();
+        final both = await Future.wait(
+            [xprsKnownArchiversLater(nowMs: now), xprsKnownArchiversLater(nowMs: now)]);
+        expect(identical(both[0], both[1]), isTrue);
+        expect(both[0].map(say), later);
         xprsForgetKnownArchivers();
         final here = xprsKnownArchivers(nowMs: now).map(say).toList();
         expect(here, hasLength(5));

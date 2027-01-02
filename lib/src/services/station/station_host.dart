@@ -283,10 +283,10 @@ WebChatApi stationWebChatApi({
       ..textScreen = ((call, q) => XprsTerminal.instance.text.ask(call, q))
       // A station that shares no world map reads one through a visit to an
       // archiver that does (WebChatApi.borrowMaps).
-      ..mapSources = (() {
+      ..mapSources = (() async {
         final all = xprsMapSources(
           chosen: PreferencesService.instanceSync?.xprsArchivers ?? const [],
-          known: [for (final k in xprsKnownArchivers()) k.callsign],
+          known: [for (final k in await xprsKnownArchiversLater()) k.callsign],
         )..removeWhere(DeviceIdentity.instance.isDevice); // never itself
         LogService.instance.add('station: no world map of its own; asking ${all.take(8).join(', ')}');
         return all;

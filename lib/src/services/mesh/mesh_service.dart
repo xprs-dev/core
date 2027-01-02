@@ -1143,10 +1143,17 @@ class MeshService {
           ..selfCallsign = (() => tableCallsign)
           // Asked who holds a file nobody is known to hold (12.9.2): the
           // ones this device chose, then those it knows by announcement.
-          ..archivers = (() => xprsMapSources(
-                chosen: PreferencesService.instanceSync?.xprsArchivers ?? const [],
-                known: [for (final k in xprsKnownArchivers()) k.callsign],
-              )..removeWhere(DeviceIdentity.instance.isDevice))
+          ..archivers = (() {
+            final chosen = PreferencesService.instanceSync?.xprsArchivers ?? const <String>[];
+            List<String> of(Iterable<String> known) =>
+                xprsMapSources(chosen: chosen, known: known.toList())
+                  ..removeWhere(DeviceIdentity.instance.isDevice);
+            // No more are asked than that; the list of all is not read for it.
+            final mine = of(const []);
+            return mine.length >= MediaFetch.askArchivers
+                ? mine
+                : of([for (final k in xprsKnownArchivers()) k.callsign]);
+          })
           // A public file is asked of its sender's declared archivers before
           // the sender (archiver.md, "Attachments of public messages").
           ..archiversOf = ((call) => xprsArchiversByLink([
