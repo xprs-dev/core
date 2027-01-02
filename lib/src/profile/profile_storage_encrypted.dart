@@ -477,7 +477,11 @@ class EncryptedProfileStorage extends ProfileStorage {
     // Real directory too: store files / passthrough children of this
     // directory need it to exist on disk.
     await _fs.createDirectory(p);
-    if (p.isNotEmpty) _dirs.put(_key(p), Uint8List(0));
+    // Once: said again at each opening of a wapp, it was a commit of the whole
+    // profile each time (103 ms, TANK2, 2027-01-02).
+    if (p.isNotEmpty && _dirs.get(_key(p)) == null) {
+      _dirs.put(_key(p), Uint8List(0));
+    }
   }
 
   @override
