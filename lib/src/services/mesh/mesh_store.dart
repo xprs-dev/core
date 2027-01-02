@@ -793,15 +793,28 @@ class MeshStore {
   /// online three hops away.
   List<String> heldTargets({int max = 64}) {
     final db = _db;
-    if (db == null) return const [];
-    return [
+    return db == null ? const [] : _heldOf(db, max);
+  }
+
+  /// [heldTargets] as the store's own thread last read them, for a status that
+  /// is looked at again and again: each look read every held message whole
+  /// (77 ms, TANK2, app performance.md 8.69).
+  List<String> heldSeen({int max = 8}) {
+    final w = _worker;
+    if (w == null || !w.alive) return heldTargets(max: max);
+    unawaited(countsLater());
+    return _heldSeen.take(max).toList();
+  }
+
+  List<String> _heldSeen = const [];
+
+  static List<String> _heldOf(ZxSqlDb db, int max) => [
       for (final r in db.select(
           'SELECT target, MIN(ts) t FROM mesh_store WHERE state = 0 '
           'GROUP BY target ORDER BY t ASC LIMIT ?',
           [max]))
         (r['target'] as String).toUpperCase(),
     ];
-  }
 
   /// How long before a released-but-unreceipted row may be released again.
   ///
@@ -1440,8 +1453,9 @@ class MeshStore {
           final w = _worker;
           if (w == null || !w.alive) return _countsSeen = counts();
           final got = await w.call('counts', null);
-          if (got is! List) return _countsSeen ?? const MeshStoreCounts(0, 0, 0, 0);
-          final c = got.cast<int>();
+          if (got is! Map) return _countsSeen ?? const MeshStoreCounts(0, 0, 0, 0);
+          final c = (got['n'] as List).cast<int>();
+          _heldSeen = (got['held'] as List).cast<String>();
           return _countsSeen = MeshStoreCounts(c[0], c[1], c[2], c[3]);
         } finally {
           _counting = null;
@@ -1543,7 +1557,10 @@ class _MeshStoreTarget implements StoreWorkerTarget {
         };
       case 'counts':
         final c = MeshStore._countsOf(db);
-        return [c.inTransit, c.archived, c.bytes, c.receivedAms];
+        return {
+          'n': [c.inTransit, c.archived, c.bytes, c.receivedAms],
+          'held': MeshStore._heldOf(db, 64),
+        };
       case 'purge':
         return _purgeRoutine();
     }

@@ -290,6 +290,7 @@ typedef _PeopleRead = ({
   Map<String, XprsLease> primary,
   Map<String, String> named,
   Map<String, int> saidTs,
+  bool seeded,
 });
 
 class XprsPeople {
@@ -382,7 +383,9 @@ class XprsPeople {
         _saidTs = read.saidTs;
         _db = db;
         _changed();
-        _seedOnce(db);
+        // Looked up there as well: preparing a table takes the lock of the
+        // file, whoever holds it meanwhile.
+        if (!read.seeded) _seedOnce(db);
       });
     } catch (e) {
       LogService.instance.add('People: not read on another thread ($e), read here');
@@ -403,6 +406,7 @@ class XprsPeople {
         primary: p._primary,
         named: p._named,
         saidTs: p._saidTs,
+        seeded: _seeded(db),
       );
     } finally {
       db.dispose();
@@ -528,14 +532,17 @@ class XprsPeople {
     }
   }
 
+  static bool _seeded(ZxSqlDb db) {
+    db.execute('CREATE TABLE IF NOT EXISTS marks('
+        'name TEXT PRIMARY KEY, v INTEGER NOT NULL)');
+    return db.select(
+        "SELECT v FROM marks WHERE name='seed-derived' LIMIT 1").isNotEmpty;
+  }
+
   void _seedOnce(ZxSqlDb db) {
     // Derived callsigns are leased since 2026-12-21: seed once from what
     // this record already holds (seedFromIdentities).
-    db.execute('CREATE TABLE IF NOT EXISTS marks('
-        'name TEXT PRIMARY KEY, v INTEGER NOT NULL)');
-    final seeded = db.select(
-        "SELECT v FROM marks WHERE name='seed-derived' LIMIT 1").isNotEmpty;
-    if (!seeded) {
+    if (!_seeded(db)) {
       var n = 0;
       batch(() {
         n = seedFromIdentities();
