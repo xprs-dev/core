@@ -2761,6 +2761,14 @@ fault this replaced. The class is pure and takes a clock, for other lanes.
 - The shelf deletes archives in its folder that nothing names: a new store there goes into
   `_stores`.
 
+## Which device of a person is asked: StationWays (2027-01-02)
+
+`services/reticulum/station_ways.dart`. A callsign is known by several Reticulum
+identities (phone and desktop, installed again). `RnsService.stationRequests(call)` takes the
+one a path leads to, and after `dropStationRequests(call, failed: true)` or
+`askAnotherOf(call)` the next one. Whoever opens a link to a person goes through these, never
+through the best-attested identity alone, and calls `stationPathFailed` when no link came up.
+
 ## A name for a call from the platform: StallWatch.nowIn (2026-12-31)
 
 The first word a callback says of itself is what `perf: main isolate busy` and
