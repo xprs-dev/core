@@ -237,18 +237,18 @@ class XprsHistoryServer {
   /// them. Only for the conversation ask itself; an ask with an `until:` is
   /// a window by the date of writing and gets that and nothing else, which
   /// is also how a station short of bandwidth asks.
-  List<Map<String, dynamic>> _cameLate(XprsPacket p,
+  Iterable<_Read> _cameLate(XprsPacket p, void Function(List<Map<String, dynamic>>) done,
       {required String from,
       required String bearer,
       required int? sinceMs,
       required int now,
       required List<String> kinds,
       required bool ownOnly,
-      required Set<String> shared}) {
+      required Set<String> shared}) sync* {
     if (sinceMs == null ||
         p.has('until') ||
         _slowBearers.contains(bearer.trim().toLowerCase())) {
-      return const [];
+      return;
     }
     final key = '$from|${kinds.join(',')}';
     final owed = _lateOwed[key];
@@ -259,13 +259,15 @@ class XprsHistoryServer {
     const step = 32;
     var more = true;
     while (more && !full) {
-      final some = XprsArchive.instance.cameLate(
+      final read = _ReadLate(
           fromMs: at,
           afterId: id,
           beforeMs: sinceMs,
           writtenSinceMs: now - lateReach.inMilliseconds,
-          types: ownOnly ? kinds.where(roomTalk.contains) : kinds,
+          types: ownOnly ? kinds.where(roomTalk.contains).toList() : kinds,
           limit: step);
+      yield read;
+      final some = read.late_;
       more = some.length == step;
       for (final l in some) {
         if (out.length >= kLateFirstPage) {
@@ -295,7 +297,7 @@ class XprsHistoryServer {
       }
       _lateOwed[key] = (at: at, id: id);
     }
-    return out;
+    done(out);
   }
 
   Map<String, dynamic> statusJson() => {
@@ -1643,7 +1645,7 @@ class XprsHistoryServer {
     var late_ = const <Map<String, dynamic>>[];
     if (!servingRoom && onlyBase.isEmpty && mailbox.isEmpty) {
       final shared = archive.sharedWith(from, nowMs: now);
-      late_ = _cameLate(p,
+      yield* _cameLate(p, (rows) => late_ = rows,
           from: from,
           bearer: bearer,
           sinceMs: sinceMs,
@@ -1898,7 +1900,7 @@ class XprsHistoryServer {
         bearer: bearer,
         now: now,
         size: size)) {
-      r.rows = XprsArchive.instance.ask(r.ask);
+      r.read();
     }
     return page;
   }
@@ -1925,7 +1927,7 @@ class XprsHistoryServer {
         bearer: bearer,
         now: now,
         size: size)) {
-      r.rows = await XprsArchive.instance.askLater(r.ask);
+      await r.readLater();
     }
     return page;
   }
@@ -2800,4 +2802,43 @@ class _Read {
   _Read(this.ask);
   final XprsArchiveAsk ask;
   List<Map<String, dynamic>> rows = const [];
+
+  void read() => rows = XprsArchive.instance.ask(ask);
+  Future<void> readLater() async => rows = await XprsArchive.instance.askLater(ask);
+}
+
+/// The question what came late ([XprsArchive.cameLate]).
+class _ReadLate extends _Read {
+  _ReadLate({
+    required this.fromMs,
+    required this.beforeMs,
+    required this.types,
+    required this.afterId,
+    required this.writtenSinceMs,
+    required this.limit,
+  }) : super(const XprsArchiveAsk());
+
+  final int fromMs, beforeMs, writtenSinceMs, limit;
+  final List<String> types;
+  final String afterId;
+  List<({int at, String id, Map<String, dynamic> row})> late_ = const [];
+
+  @override
+  void read() => late_ = XprsArchive.instance.cameLate(
+      fromMs: fromMs,
+      beforeMs: beforeMs,
+      types: types,
+      afterId: afterId,
+      writtenSinceMs: writtenSinceMs,
+      limit: limit);
+
+  @override
+  Future<void> readLater() async =>
+      late_ = await XprsArchive.instance.cameLateLater(
+          fromMs: fromMs,
+          beforeMs: beforeMs,
+          types: types,
+          afterId: afterId,
+          writtenSinceMs: writtenSinceMs,
+          limit: limit);
 }

@@ -141,6 +141,23 @@ class MeshService {
   /// The public rooms, read ahead at the start: packets wait for it.
   Future<void> _roomsRead = Future.value();
 
+  /// What the programs on this device ask for when they start is in memory
+  /// ([_roomsRead]), or it is not coming: five seconds after the first who
+  /// waits nobody waits any more, on a device where the mesh does not start.
+  Future<void> get readAhead {
+    if (!_readAhead.isCompleted) {
+      _readAheadEnd ??= Timer(const Duration(seconds: 5), _readAheadDone);
+    }
+    return _readAhead.future;
+  }
+
+  final Completer<void> _readAhead = Completer();
+  Timer? _readAheadEnd;
+  void _readAheadDone() {
+    _readAheadEnd?.cancel();
+    if (!_readAhead.isCompleted) _readAhead.complete();
+  }
+
   /// The roster-change listener that tends the groups' reading keys.
   StreamSubscription<String>? _groupReadSub;
   StreamSubscription<void>? _publicModsSub;
@@ -592,6 +609,9 @@ class MeshService {
         _roomsRead = Future.wait([
           for (final room in const ['local', 'regional', 'global'])
             XprsArchive.instance.warmNewest(const ['message'], room: room, limit: 200),
+          // The newest statuses: whose answers are for this person is learned
+          // from them at the start.
+          XprsArchive.instance.warmNewest(const ['status'], limit: 60),
           // And who named this archive: every packet off the internet asks.
           XprsArchive.instance.warmCoHeld(),
           // And whether hub1 is there: every directory heard asks.
@@ -1835,6 +1855,7 @@ class MeshService {
     // What is too old or too much in the custody store goes once everything is
     // up: nothing at the start needs it gone.
     unawaited(_roomsRead
+        .whenComplete(_readAheadDone)
         .then((_) => PacketGateway.release())
         .then((_) => MeshStore.instance.sweepSliced())
         .catchError((_) {}));
