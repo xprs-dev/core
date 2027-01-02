@@ -534,10 +534,18 @@ class XprsGroupIndex {
   }
 
   /// The index [archiver] named, remembered for the next start.
-  void noteSource(String archiver, String sha) => _db?.execute(
-      'INSERT INTO gi_source(archiver, sha) VALUES(?, ?) '
-      'ON CONFLICT(archiver) DO UPDATE SET sha = excluded.sha',
-      [archiver, sha]);
+  void noteSource(String archiver, String sha) {
+    final db = _db;
+    if (db == null) return;
+    // The start hands back what this table said: nothing to write then.
+    final had = db.select(
+        'SELECT sha FROM gi_source WHERE archiver = ? LIMIT 1', [archiver]);
+    if (had.isNotEmpty && had.first['sha'] == sha) return;
+    db.execute(
+        'INSERT INTO gi_source(archiver, sha) VALUES(?, ?) '
+        'ON CONFLICT(archiver) DO UPDATE SET sha = excluded.sha',
+        [archiver, sha]);
+  }
 
   /// Every archiver's index named before this start (bounded: one row per
   /// archiver this station chose).

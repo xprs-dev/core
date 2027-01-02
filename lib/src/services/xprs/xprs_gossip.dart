@@ -304,12 +304,15 @@ class XprsGossip {
     flush();
     try {
       db.transaction(() {
-        for (final (call, ts) in moved) {
+        // Many rows a statement: one each was 114 ms for fifty (TANK2).
+        for (var i = 0; i < moved.length; i += 50) {
+          final some = moved.skip(i).take(50).toList();
           db.execute(
-            'INSERT INTO directory_ptr(callsign,archiver,last_ts) VALUES(?,?,?) '
+            'INSERT INTO directory_ptr(callsign,archiver,last_ts) VALUES '
+            '${List.filled(some.length, '(?,?,?)').join(',')} '
             'ON CONFLICT(callsign,archiver) DO UPDATE SET '
             'last_ts=MAX(last_ts, excluded.last_ts)',
-            [call, a, ts],
+            [for (final (call, ts) in some) ...[call, a, ts]],
           );
         }
         // The cap: stalest pointers leave, whoever wrote them (every row
