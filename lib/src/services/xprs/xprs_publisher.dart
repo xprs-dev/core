@@ -1348,16 +1348,18 @@ class XprsPublisher {
     final put = depositFileTo;
     if (put == null || fileValue.isEmpty) return;
     if (_filesPlaced.contains(fileValue)) return;
-    final order = xprsUploadOrder(archivers,
-        isDevice: DeviceIdentity.instance.isDevice,
-        reachable: canHandTo,
-        metered: xprsArchiverMetered);
-    if (order.isEmpty) return;
     if (_filesPlaced.length >= filesPlacedMax) {
       _filesPlaced.remove(_filesPlaced.first);
     }
     _filesPlaced.add(fileValue);
     unawaited(() async {
+      try {
+        await xprsWarmMetered(archivers);
+      } catch (_) {/* looked up below, as before */}
+      final order = xprsUploadOrder(archivers,
+          isDevice: DeviceIdentity.instance.isDevice,
+          reachable: canHandTo,
+          metered: xprsArchiverMetered);
       for (final call in order) {
         try {
           if (await put(call, fileValue)) {

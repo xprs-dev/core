@@ -192,6 +192,10 @@ class PacketGateway {
   /// Checked here it held the thread that draws for 20 to 50 ms each, and a
   /// start hears dozens (TANK2, app performance.md 8.69). The rest waits behind
   /// it, because a message or a command is only believed with the key.
+  ///
+  /// A receipt and the word of a station that it keeps a message (12.7.1) wait
+  /// the same way: both are believed by their signature alone, and nobody
+  /// checked it before the funnel did (110 ms for one, same place).
   static final Map<String, List<(XprsPacket, void Function())>> _behind = {};
   static const int _behindMax = 200;
   static String _freed = '';
@@ -206,10 +210,21 @@ class PacketGateway {
       q.add((p, again));
       return true;
     }
-    if (p.type != 'identity' || xprsVerdictKnown(p, _keyNamed(p))) return false;
+    if (!_onItsWord(p) || xprsVerdictKnown(p, _keyOf(p, from))) return false;
     unawaited(_handOn(from, _behind[from] = [(p, again)]));
     return true;
   }
+
+  static bool _onItsWord(XprsPacket p) =>
+      p.type == 'identity' ||
+      p.type == 'receipt' ||
+      (p.type == 'observation' && p['s'] == 'held');
+
+  /// The key [p] is checked with: the one an identity names, else the one this
+  /// station knows its author by. Null: nothing to check ahead.
+  static Uint8List? _keyOf(XprsPacket p, String from) => p.type == 'identity'
+      ? _keyNamed(p)
+      : XprsArchive.instance.keyResolver?.call(from);
 
   static Uint8List? _keyNamed(XprsPacket p) {
     final k = p['k'] ?? '';
@@ -228,9 +243,9 @@ class PacketGateway {
       // What arrives meanwhile goes behind: [q] grows while this runs.
       for (var i = 0; i < q.length; i++) {
         final (p, again) = q[i];
-        if (p.type == 'identity') {
+        if (_onItsWord(p)) {
           try {
-            await xprsWarmVerdict(p, _keyNamed(p));
+            await xprsWarmVerdict(p, _keyOf(p, from));
           } catch (_) {/* checked where it is needed, as before */}
         } else {
           await Future<void>.delayed(Duration.zero);
