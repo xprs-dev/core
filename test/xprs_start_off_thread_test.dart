@@ -19,7 +19,7 @@ import 'package:xprs_core/src/storage/store_db.dart';
 import 'package:xprs_core/src/services/xprs/xprs_own_devices.dart';
 import 'package:xprs_core/src/services/xprs/xprs_profiles.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
-import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsParseTs;
+import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsNowTs, xprsParseTs;
 
 void main() {
   final key = BigInt.from(123456789);
@@ -110,6 +110,48 @@ void main() {
       put('t:event f:X1AAAA ts:${ts(10)} m:after');
       await a.flushNow();
       expect(events().first, 'after');
+    });
+
+    test('a shorter question is answered from a longer one that is kept', () async {
+      List<String> newest(int n) => [
+            for (final r in a.query(types: const ['status'], limit: n))
+              '${r['wire']}'.split(' m:').last
+          ];
+      for (var i = 0; i < 8; i++) {
+        put('t:status f:X1AAAA ts:${ts(i)} m:s$i');
+      }
+      await a.flushNow();
+      await a.warmNewest(const ['status'], limit: 6); // cut: not all there is
+      final scans = a.roomScans;
+      expect(newest(4), ['s7', 's6', 's5', 's4']);
+      put('t:status f:X1AAAA ts:${ts(9)} m:new');
+      await a.flushNow();
+      expect(newest(3), ['new', 's7', 's6']);
+      expect(a.roomScans, scans, reason: 'nothing was read again');
+      // More than is kept is read.
+      expect(newest(200), hasLength(9));
+      expect(a.roomScans, scans + 1);
+    });
+
+    test('what came late, read on the other thread: the same as read here', () async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      for (var i = 0; i < 4; i++) {
+        a.admit(
+            XprsPacket.parse('t:message f:X1AAAA ts:${xprsNowTs(now - 3600000 * (i + 2))} m:late$i')!,
+            bearer: 'rns', nowMs: now);
+      }
+      await a.flushNow();
+      List<String> told(List<({int at, String id, Map<String, dynamic> row})> l) =>
+          [for (final r in l) '${r.at} ${r.id} ${r.row['wire']} ${r.row['own']}'];
+      for (final limit in const [25, 2]) {
+        final here = told(a.cameLate(
+            fromMs: now - 60000, beforeMs: now, types: const ['message'], limit: limit));
+        expect(here, hasLength(limit == 2 ? 2 : 4));
+        expect(
+            told(await a.cameLateLater(
+                fromMs: now - 60000, beforeMs: now, types: const ['message'], limit: limit)),
+            here);
+      }
     });
 
     test('a room since a date, from what was read ahead: as the archive says it', () async {

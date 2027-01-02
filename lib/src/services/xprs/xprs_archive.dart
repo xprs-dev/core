@@ -371,6 +371,41 @@ class XprsArchive {
     return out;
   }
 
+  /// [cameLate], read by the reading thread where there is one: the walk and
+  /// the packet of each row held a phone for 120 ms (TANK2, app
+  /// performance.md 8.69).
+  Future<List<({int at, String id, Map<String, dynamic> row})>> cameLateLater({
+    required int fromMs,
+    required int beforeMs,
+    required Iterable<String> types,
+    String afterId = '',
+    int writtenSinceMs = 0,
+    int limit = 25,
+  }) async {
+    if (_db != null && readsOffThread) {
+      final gen = _gen;
+      final w = await _readerWorker();
+      if (gen != _gen) return const []; // closed meanwhile
+      final got = await w?.call(
+          'late', [fromMs, beforeMs, types.toList(), afterId, writtenSinceMs, limit]);
+      if (gen != _gen) return const [];
+      if (got is List) {
+        return [
+          for (final l in got.cast<List>())
+            (at: l[0] as int, id: l[1] as String, row: (l[2] as Map).cast<String, dynamic>())
+        ];
+      }
+      if (w != null && !w.alive) _reader = null;
+    }
+    return cameLate(
+        fromMs: fromMs,
+        beforeMs: beforeMs,
+        types: types,
+        afterId: afterId,
+        writtenSinceMs: writtenSinceMs,
+        limit: limit);
+  }
+
   /// Bumped by every [init] and [close]: a reply from the thread of a store
   /// that has since been closed is not applied to the next one.
   int _gen = 0;
@@ -4172,7 +4207,8 @@ class XprsArchive {
         roomKey = _standingKey(types, to, room ?? '', lim);
       }
       var held = sinceMs == null
-          ? _rooms[roomKey]
+          // The newest forty are the head of the newest two hundred.
+          ? _rooms[roomKey] ?? _reachingTo(types, to, room ?? '', lim, 0)
           : _reachingTo(types, to, room ?? '', lim, sinceMs);
       // It lost rows since it was read: it no longer says the newest [lim].
       if (sinceMs == null &&
@@ -5224,6 +5260,19 @@ class _ArchiveReader implements StoreWorkerTarget {
       };
     }
     if (op == 'holds') return a.wireById(arg as String) != null;
+    if (op == 'late') {
+      final q = arg as List;
+      return [
+        for (final l in a.cameLate(
+            fromMs: q[0] as int,
+            beforeMs: q[1] as int,
+            types: (q[2] as List).cast<String>(),
+            afterId: q[3] as String,
+            writtenSinceMs: q[4] as int,
+            limit: q[5] as int))
+          [l.at, l.id, l.row]
+      ];
+    }
     if (op == 'exchanged') {
       final q = arg as List;
       a._callTypeIndex = q[2] as bool;
