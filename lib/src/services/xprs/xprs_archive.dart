@@ -688,7 +688,19 @@ class XprsArchive {
 
   // What the writer thread reports back with each batch.
   List<Object> _notes = [];
-  Set<String> _gone = {};
+  Map<String, List<String>?> _gone = {};
+
+  /// More rows of one kind than this in one go: the kept answers that could
+  /// hold them are read again instead.
+  static const int _goneMax = 2000;
+
+  void _wentAway(String type, String toc, String id) {
+    final k = '$type|$toc';
+    final ids = _gone.containsKey(k) ? _gone[k] : _gone[k] = <String>[];
+    if (ids == null) return;
+    ids.add(id);
+    if (ids.length > _goneMax) _gone[k] = null;
+  }
   Map<String, int> _heldDelta = {};
   bool _namesChanged = false;
 
@@ -756,15 +768,15 @@ class XprsArchive {
   /// Deletes `packets` rows ([sql] is a DELETE without RETURNING), moving
   /// the counters by what went. Returns the rows deleted.
   int _delete(ZxSqlDb db, String sql, [List<Object?> params = const []]) {
-    final gone = db.select('$sql RETURNING type, toc, tier, length(wire) b', params);
+    final gone = db.select('$sql RETURNING type, toc, tier, length(wire) b, id', params);
     for (final r in gone) {
       // A kept room that could hold this row is found again by a scan. The
       // housekeeping that runs with every flush removes presence rows,
       // which are in no room, and must not cost every room its answer.
       if (_isWriter) {
-        _gone.add('${r['type']}|${r['toc']}');
+        _wentAway('${r['type']}', '${r['toc']}', '${r['id']}');
       } else {
-        _dropRooms(r['type'], r['toc']);
+        _dropRooms(r['type'], r['toc'], {'${r['id']}'});
       }
       _bump(r['type'] as String, r['toc'] as String, r['tier'] as int, -1,
           -((r['b'] as num?)?.toInt() ?? 0));
@@ -1484,12 +1496,12 @@ class XprsArchive {
       }
     });
     if (_rooms.isNotEmpty || _warming.isNotEmpty) {
-      for (final g in (r['gone'] as List? ?? const [])) {
+      (r['gone'] as Map? ?? const {}).forEach((g, ids) {
         final s = '$g';
         final cut = s.indexOf('|');
         final type = s.substring(0, cut), toc = s.substring(cut + 1);
-        _dropRooms(type, toc);
-      }
+        _dropRooms(type, toc, (ids as List?)?.cast<String>().toSet());
+      });
     }
     final notes = r['notes'] as List? ?? const [];
     for (var i = 0; i + 3 < notes.length; i += 4) {
@@ -1809,7 +1821,7 @@ class XprsArchive {
       'filed': filed,
       'stored': stored,
       'notes': _notes,
-      'gone': _gone.toList(),
+      'gone': _gone,
       'held': _heldDelta,
       'names': _namesChanged,
       'typeIndex': _typeIndexBuilt,
@@ -2713,6 +2725,16 @@ class XprsArchive {
         db.execute(
             'DELETE FROM mailbox_decl WHERE until IS NOT NULL AND until < ?',
             [now]);
+        // Person by person along the index, never the whole table.
+        for (var who = '';;) {
+          final next = db.select(
+              'SELECT fromc FROM mailbox_decl WHERE fromc > ? '
+              'ORDER BY fromc LIMIT 1',
+              [who]);
+          if (next.isEmpty) break;
+          who = next.first['fromc'] as String;
+          _trimDecls(db, who);
+        }
         db.execute('DELETE FROM late WHERE at < ?',
             [now - lateKept.inMilliseconds]);
         // A year is far longer than any copy is held or replayed.
@@ -3022,9 +3044,29 @@ class XprsArchive {
           xprsParseTs(p['ts']) ?? now,
           p.encode(),
         ]);
+    _trimDecls(db, fromc);
     if (pos >= 0) _wasNamed(fromc);
     onDeclared?.call(fromc);
     return pos >= 0;
+  }
+
+  /// Declarations without an end kept of one person: [holdersFor] looks at the
+  /// newest so many and never at an older one.
+  static const int _declsKept = 32;
+
+  /// The newest [_declsKept] of [fromc] stay. Every device says again who keeps
+  /// its mail, and each was kept for good: for a busy callsign every question
+  /// about it read them all (117 ms for one packet, TANK2, app performance.md
+  /// 8.69). One with an end goes when that is past.
+  void _trimDecls(ZxSqlDb db, String fromc) {
+    final last = db.select(
+        'SELECT ts FROM mailbox_decl WHERE fromc=? AND until IS NULL '
+        'ORDER BY ts DESC LIMIT 1 OFFSET ?',
+        [fromc, _declsKept - 1]);
+    if (last.isEmpty) return;
+    db.execute(
+        'DELETE FROM mailbox_decl WHERE fromc=? AND until IS NULL AND ts<?',
+        [fromc, last.first['ts']]);
   }
 
   /// L1 of the gossip layers (12.9.4): who [baseCallsign] declared as its
@@ -3437,6 +3479,12 @@ class XprsArchive {
 
   /// For a test: read the declarations again on the next ask.
   void debugForgetCoHeld() => _coHeld = null;
+
+  /// Test seam: how many declarations of [call] are kept.
+  int debugDeclsOf(String call) =>
+      _db?.select('SELECT COUNT(*) c FROM mailbox_decl WHERE fromc = ?',
+          [_base(call)]).first['c'] as int? ??
+      0;
 
   int get declCount {
     final db = _db;
@@ -3966,9 +4014,12 @@ class XprsArchive {
           limit: limit));
       // Closed, or one of them deleted meanwhile: the next ask reads.
       if (gen != _gen || !identical(_warming[key], held) || _rooms.containsKey(key)) return;
-      held.rows = [
-        for (final r in rows) ((r['ts'] as int) * 1000, r)
-      ];
+      held
+        ..whole = rows.length < limit
+        ..rows = [
+          for (final r in rows)
+            if (!held.lost.contains(r['id'])) ((r['ts'] as int) * 1000, r)
+        ];
       if (_rooms.length >= _roomsMax) _rooms.remove(_rooms.keys.first);
       _rooms[key] = held;
     } finally {
@@ -4096,9 +4147,16 @@ class XprsArchive {
       if (sinceMs == null) {
         roomKey = _standingKey(types, to, room ?? '', lim);
       }
-      final held = sinceMs == null
+      var held = sinceMs == null
           ? _rooms[roomKey]
           : _reachingTo(types, to, room ?? '', lim, sinceMs);
+      // It lost rows since it was read: it no longer says the newest [lim].
+      if (sinceMs == null &&
+          held != null &&
+          !held.whole &&
+          held.rows.length < lim) {
+        held = null;
+      }
       if (held != null) {
         roomHits++;
         if (held.fresh.isNotEmpty) {
@@ -4110,12 +4168,18 @@ class XprsArchive {
               'LIMIT ?',
               [...ids, ids.length]);
           final byId = {for (final r in held.rows) r.$2['id']: r};
+          // Older than what is held, with others between that are not.
+          final floor = held.whole || held.rows.isEmpty ? null : held.rows.last.$1;
           for (final r in got) {
+            if (floor != null && (r['pts'] as int) < floor) continue;
             byId[r['id']] = (r['pts'] as int, _rowOf(r));
           }
           held.rows = byId.values.toList()
             ..sort((a, b) => b.$1.compareTo(a.$1));
-          if (held.rows.length > held.limit) held.rows.length = held.limit;
+          if (held.rows.length > held.limit) {
+            held.rows.length = held.limit;
+            held.whole = false;
+          }
         }
         return [
           for (final r in held.rows
@@ -4948,11 +5012,27 @@ class XprsArchive {
     if (_filed.length > _filedMax) _filed.remove(_filed.keys.first);
   }
 
-  /// A kept answer that could hold a row that went is read again when asked.
-  void _dropRooms(Object? type, Object? toc) {
+  /// Rows went: out of every kept answer that could hold them. [ids] null: so
+  /// many that the answer is read again when asked. All of it used to be, and
+  /// the clean-up of a start threw away the rooms read ahead just before a
+  /// person opened them (148 ms, TANK2, app performance.md 8.69).
+  void _dropRooms(Object? type, Object? toc, Set<String>? ids) {
     bool had(String _, _RoomRows h) => h.types.contains(type) && h.holds(toc);
-    _rooms.removeWhere(had);
-    _warming.removeWhere(had);
+    if (ids == null) {
+      _rooms.removeWhere(had);
+      _warming.removeWhere(had);
+      return;
+    }
+    for (final e in _rooms.entries) {
+      if (!had(e.key, e.value)) continue;
+      e.value.rows = [
+        for (final r in e.value.rows) if (!ids.contains(r.$2['id'])) r
+      ];
+      e.value.fresh.removeAll(ids);
+    }
+    for (final e in _warming.entries) {
+      if (had(e.key, e.value)) e.value.lost.addAll(ids);
+    }
   }
 
   /// The name of a standing question in [_rooms]; [to] null is whoever.
@@ -4970,8 +5050,10 @@ class XprsArchive {
     for (final e in _rooms.entries) {
       final h = e.value;
       if (h.limit < lim || !e.key.startsWith(name)) continue;
-      // More than that has come since: what is held may no longer reach back.
-      if (h.rows.length + h.fresh.length < h.limit ||
+      // The newest [lim] of all are the newest [lim] since any date.
+      if (h.rows.length >= lim ||
+          // More than that has come since: what is held may no longer reach back.
+          (h.whole && h.rows.length + h.fresh.length < h.limit) ||
           (h.rows.length > h.fresh.length &&
               h.rows[h.rows.length - 1 - h.fresh.length].$1 < sinceMs)) {
         return h;
@@ -5071,10 +5153,17 @@ class XprsArchive {
 /// What one room ask found, and the identifiers filed since
 /// ([XprsArchive._rooms]).
 class _RoomRows {
-  _RoomRows(this.room, this.types, this.to, this.rows, this.limit);
+  _RoomRows(this.room, this.types, this.to, this.rows, this.limit)
+      : whole = rows.length < limit;
 
-  /// How many rows were asked for: fewer held means there are no more.
+  /// How many rows were asked for.
   final int limit;
+
+  /// Fewer were there: these are all.
+  bool whole;
+
+  /// What was deleted while they were being read.
+  final Set<String> lost = {};
   final String room;
   final Set<String> types;
 

@@ -54,7 +54,6 @@ const List<String> coreKnownScans = [
   r"nodes | SELECT count(*) AS v FROM nodes",
   r"nodes | SELECT count(*) AS v FROM nodes WHERE svc_xprs=N AND (callsign IS NULL OR callsign='')",
   r"packets | DELETE FROM packets WHERE id IN (SELECT id FROM packets WHERE toc = ? AND own = N AND type NOT IN ('identity', 'moderate') ORDER BY pts ASC LIMIT ?) RETURNING t",
-  r"packets | DELETE FROM packets WHERE wire LIKE '%m:goes' RETURNING type, toc, tier, length(wire) b",
   r"packets | SELECT COUNT(*) n FROM packets",
   r"packets | SELECT id, wire FROM packets WHERE wire LIKE '% via:% m:%' OR wire LIKE '% via:% via:%' OR wire LIKE '% sig:% v' OR wire LIKE '% sig:% vi' OR wire LIKE '% sig:%",
   r"packets | SELECT id,ts,pts,type,fromc,toc,bearer,rssi,mine,own,sig,heard,wire FROM packets WHERE N=N ORDER BY pts DESC LIMIT ?",

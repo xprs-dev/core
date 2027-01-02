@@ -198,12 +198,26 @@ class CoreState {
   void _flushNow() {
     _flush = null;
     if (_pending.isEmpty) return;
-    final due = _pending.toList();
+    _due.addAll(_pending);
     _pending.clear();
-    for (final topic in due) {
-      _publish(topic);
-    }
+    _nextDue();
   }
+
+  /// One topic a turn: whoever listens to several (Chat, to five of them) did
+  /// the work of all in one, 197 ms after a start (TANK2, app performance.md
+  /// 8.69). Armed only while a topic is left.
+  void _nextDue() {
+    _turn?.cancel();
+    _turn = null;
+    if (_due.isEmpty) return;
+    final topic = _due.first;
+    _due.remove(topic);
+    if (_due.isNotEmpty) _turn = Timer(Duration.zero, _nextDue);
+    _publish(topic);
+  }
+
+  final Set<String> _due = {};
+  Timer? _turn;
 
   void _publish(String topic) {
     final rev = _revision[topic] ?? 0;
@@ -221,6 +235,9 @@ class CoreState {
   void flushForTest() {
     _flush?.cancel();
     _flushNow();
+    while (_due.isNotEmpty) {
+      _nextDue();
+    }
     _monitorFlush?.cancel();
     _flushMonitor();
   }
@@ -231,6 +248,9 @@ class CoreState {
     instance._monitorFlush?.cancel();
     instance._monitorFlush = null;
     instance._monitorPending = false;
+    instance._turn?.cancel();
+    instance._turn = null;
+    instance._due.clear();
     instance._pending.clear();
     instance._revision.clear();
     published = 0;
