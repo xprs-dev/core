@@ -16,6 +16,7 @@ import 'package:xprs_core/src/services/xprs/xprs_id.dart';
 import 'package:xprs_core/src/services/xprs/xprs_packet.dart';
 import 'package:xprs_core/src/services/mesh/mesh_store.dart';
 import 'package:xprs_core/src/services/xprs/xprs_own_devices.dart';
+import 'package:xprs_core/src/services/xprs/xprs_profiles.dart';
 import 'package:xprs_core/src/services/xprs/xprs_sig.dart';
 import 'package:xprs_core/src/services/xprs/xprs_vocab.dart' show xprsParseTs;
 
@@ -175,6 +176,88 @@ void main() {
       expect(who(), [true, false, true]);
       await a.warmCoHeld();
       expect(who(), [true, false, true]);
+    });
+
+    test('a kept room loses what was deleted and nothing else', () async {
+      for (var i = 0; i < 90; i++) {
+        put('t:message f:X1AAAA ts:${ts(i)} scope:regional m:r$i');
+      }
+      put('t:message f:X1AAAA ts:${ts(91)} m:elsewhere');
+      await a.flushNow();
+      for (var i = 0; i < 200 && !a.roomListReady; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      List<String> room({String? since, int limit = 60}) => [
+            for (final x in a.query(types: const ['message'], to: const [''],
+                room: 'regional', sinceMs: since == null ? null : xprsParseTs(since),
+                limit: limit))
+              '${x['wire']}'.split(' m:').last
+          ];
+      await a.warmNewest(const ['message'], room: 'regional', limit: 80);
+      final gone = (await a.queryLater(
+              types: const ['message'], from: 'X1AAAA', limit: 250))
+          .firstWhere((r) => '${r['wire']}'.endsWith('m:r85'))['id'] as String;
+      a.purgePublic(gone);
+      await a.flushNow();
+      final hits = a.roomHits;
+      final got = room(since: ts(0));
+      expect(got, hasLength(60));
+      expect(got.take(5), ['r89', 'r88', 'r87', 'r86', 'r84']);
+      expect(a.roomHits, hits + 1, reason: 'from what was kept');
+      // The newest eighty of a room that lost one: read again, not 79.
+      expect(room(limit: 80), hasLength(80));
+      // Filed late, older than what is held: not put behind a gap.
+      put('t:message f:X1AAAA ts:${ts(-50)} scope:regional m:late');
+      await a.flushNow();
+      expect(room(since: ts(-100), limit: 250).last, 'late');
+    });
+
+    test('the pictures of a list are looked up on the thread, told once', () async {
+      final p = XprsProfiles.instance
+        ..keyResolver = (_) => XprsCrypto.publicKeyXOnly(key);
+      a.keyResolver = (_) => XprsCrypto.publicKeyXOnly(key);
+      addTearDown(() => a.keyResolver = p.keyResolver = null);
+      final pic = '${'A' * 43}.jpg';
+      for (final c in ['X1PICA', 'X1PICB']) {
+        a.admit(
+            xprsSign(
+                XprsPacket.parse('t:identity f:$c ts:${ts(1)} nick:$c file:$pic')!,
+                key),
+            bearer: 'lan');
+      }
+      await a.flushNow();
+      final before = p.revision.value;
+      expect(p.pictureSeen('X1PICA'), isNull, reason: 'nothing is read here');
+      expect(p.pictureSeen('X1PICB'), isNull);
+      expect(p.pictureSeen('X1NOPE'), isNull);
+      for (var i = 0; i < 200 && p.revision.value == before; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(p.revision.value, before + 1);
+      expect(p.pictureSeen('X1PICA'), isNotNull);
+      expect(p.pictureSeen('X1PICB'), isNotNull);
+      expect(p.pictureSeen('X1NOPE'), isNull);
+    });
+
+    test('of somebody who declared many times the newest are kept', () async {
+      a
+        ..selfCallsign = 'X3MEEE'
+        ..keyResolver = (_) => XprsCrypto.publicKeyXOnly(key);
+      addTearDown(() => a.keyResolver = null);
+      for (var i = 0; i < 60; i++) {
+        final other = 'X3N${'ABCDEFGHIJ'[i % 10]}AA';
+        a.recordMailboxDecl(xprsSign(
+            XprsPacket.parse(
+                't:mailbox f:X1AAAA ts:${ts(i)} archive:X3MEEE,$other')!,
+            key));
+      }
+      a.recordMailboxDecl(xprsSign(
+          XprsPacket.parse('t:mailbox f:X1BBBB ts:${ts(1)} archive:X3MEEE')!, key));
+      await a.flushNow();
+      expect(a.debugDeclsOf('X1AAAA'), 32);
+      expect(a.debugDeclsOf('X1BBBB'), 1);
+      expect(a.holdersFor('X1AAAA'), ['X3MEEE', 'X3NJAA']);
+      expect(a.holdersFor('X1BBBB'), ['X3MEEE']);
     });
 
     test('whether two ever wrote to each other, read on the thread', () async {

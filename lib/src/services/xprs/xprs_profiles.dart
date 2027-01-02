@@ -298,9 +298,57 @@ class XprsProfiles {
   /// The address [call] serves the web chat at, or null.
   String? urlFor(String call) => decorationFor(call)?.url;
 
+  /// [pictureFor] for a list being drawn: what is known, and null while the
+  /// reading thread of the archive looks for it, after which [revision] ticks
+  /// once for everybody asked about meanwhile. Read where they were drawn, the
+  /// people of one screen were a quarter of its first picture (TANK2, app
+  /// performance.md 8.69).
+  MediaRef? pictureSeen(String call) {
+    final c = _base(call);
+    if (c.isEmpty) return null;
+    if (_loaded.contains(c) ||
+        _local.containsKey(c) ||
+        identityRows != null ||
+        !XprsArchive.instance.readsOffThread) {
+      return pictureFor(c);
+    }
+    _wanted.add(c);
+    _reading ??= _readWanted();
+    return null;
+  }
+
+  final Set<String> _wanted = {};
+  Future<void>? _reading;
+
+  Future<void> _readWanted() async {
+    var changed = false;
+    try {
+      // A turn first: a screen asks about all its people in one.
+      await Future<void>.delayed(Duration.zero);
+      final slice = Stopwatch()..start();
+      while (_wanted.isNotEmpty) {
+        final c = _wanted.first;
+        final rows = await XprsArchive.instance
+            .queryLater(types: const ['identity'], from: c, limit: 8);
+        _wanted.remove(c);
+        // Somebody who could not wait read it meanwhile.
+        if (_loaded.contains(c)) continue;
+        changed |= _take(c, _by(c, rows));
+        if (slice.elapsedMilliseconds >= 8) {
+          await Future<void>.delayed(Duration.zero);
+          slice.reset();
+        }
+      }
+    } catch (e) {
+      _wanted.clear();
+      LogService.instance.add('XPRS: profiles not read: $e');
+    } finally {
+      _reading = null;
+      if (changed) revision.value++;
+    }
+  }
+
   bool _load(String c) {
-    _loaded.add(c);
-    if (_loaded.length > _maxStations) _loaded.remove(_loaded.first);
     final sw = Stopwatch()..start();
     final rows = (identityRows ?? _archiveRows)(c);
     final queryMs = sw.elapsedMilliseconds;
@@ -309,6 +357,12 @@ class XprsProfiles {
       // station on the UI isolate, inside a widget build.
       LogService.instance.add('perf: profile $c archive read took ${queryMs}ms');
     }
+    return _take(c, rows);
+  }
+
+  bool _take(String c, List<Map<String, dynamic>> rows) {
+    _loaded.add(c);
+    if (_loaded.length > _maxStations) _loaded.remove(_loaded.first);
     var changed = false;
     for (final r in rows) {
       final p = XprsPacket.parse('${r['wire'] ?? ''}');
@@ -328,9 +382,15 @@ class XprsProfiles {
   /// every row's picture inside its first build, so opening Chat froze the UI
   /// for 12 s. Every row it returned was then dropped unless its author was
   /// `c`, which is exactly what `from:` selects on the author index.
-  static List<Map<String, dynamic>> _archiveRows(String c) => [
-        for (final r in XprsArchive.instance
-            .query(types: const ['identity'], from: c, limit: 8))
+  static List<Map<String, dynamic>> _archiveRows(String c) => _by(
+      c,
+      XprsArchive.instance
+          .query(types: const ['identity'], from: c, limit: 8));
+
+  static List<Map<String, dynamic>> _by(
+          String c, List<Map<String, dynamic>> rows) =>
+      [
+        for (final r in rows)
           if ('${r['from'] ?? ''}'.toUpperCase() == c) r,
       ];
 

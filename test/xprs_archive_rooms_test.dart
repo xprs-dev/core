@@ -70,7 +70,7 @@ void main() {
     expect(room('local', limit: 10), ['kept']);
   });
 
-  test('a deletion elsewhere leaves a room alone; one in it scans again', () {
+  test('a deletion elsewhere leaves a room alone; one in it takes that row out', () {
     say('X1AAAA', '13:00:00', 'scope:local m:stays');
     say('X1AAAA', '13:00:01', 'scope:local m:goes');
     a.admit(XprsPacket.parse('t:observation f:X3SSSS ts:2026-11-22_13:00:02 hears:X1AAAA')!,
@@ -81,9 +81,11 @@ void main() {
     a.debugDelete("DELETE FROM packets WHERE type = 'observation'");
     expect(room('local'), ['goes', 'stays']);
     expect(a.roomScans, scans, reason: 'presence rows are in no room');
-    a.debugDelete("DELETE FROM packets WHERE wire LIKE '%m:goes'");
+    final goes = a.query(types: const ['message'], from: 'X1AAAA', limit: 5)
+        .firstWhere((r) => '${r['wire']}'.endsWith('m:goes'))['id'];
+    a.debugDelete("DELETE FROM packets WHERE id = '$goes'");
     expect(room('local'), ['stays']);
-    expect(a.roomScans, scans + 1);
+    expect(a.roomScans, scans, reason: 'the kept answer lost one row');
   });
 
   test('the newest of some types, whatever the room, is kept the same way', () {
@@ -120,7 +122,7 @@ void main() {
     expect(a.roomScans, scans);
     a.debugDelete("DELETE FROM packets WHERE id = '${a.query(types: const ['message'], limit: 10)[1]['id']}'");
     expect(all(), ['c', 'a']);
-    expect(a.roomScans, scans + 1);
+    expect(a.roomScans, scans, reason: 'the kept answer lost one row');
   });
 
   // The periodic write: everything heard in twenty seconds used to go in
