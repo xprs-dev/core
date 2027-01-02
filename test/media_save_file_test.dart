@@ -88,6 +88,8 @@ void main() {
         XprsPacket.parse('t:file f:X1ARKL d:X1WATT ts:2026-09-08_10:00:01 '
             'r:aa11bb file:$original.jpg size:2457600 name:antenna.jpg')!,
         msgId: 'x');
+    // Said with the write, half a second later.
+    MediaRefIndex.instance.flush();
     await Future<void>.delayed(Duration.zero);
     expect(heard, [preview]);
     expect(MediaFetch.instance.originalOf(preview)?.sha, original);

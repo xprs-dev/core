@@ -56,6 +56,7 @@ import '../mesh/xblob_service.dart';
 import '../xprs/xprs_gateway_dedup.dart';
 import '../xprs/xprs_presence.dart' show xprsNetworkOf;
 import '../xprs/xprs_archive.dart';
+import '../xprs/xprs_gossip.dart';
 import '../reticulum/rns_service.dart';
 import '../xprs/xprs_ingest.dart';
 import 'rx_cost.dart';
@@ -195,7 +196,9 @@ class PacketGateway {
   ///
   /// A receipt and the word of a station that it keeps a message (12.7.1) wait
   /// the same way: both are believed by their signature alone, and nobody
-  /// checked it before the funnel did (110 ms for one, same place).
+  /// checked it before the funnel did (110 ms for one, same place). So do a
+  /// decoration, which names no key, whom a station hears ([XprsGossip]) and
+  /// what is asked of this station.
   static final Map<String, List<(XprsPacket, void Function())>> _behind = {};
   static const int _behindMax = 200;
   static String _freed = '';
@@ -218,11 +221,24 @@ class PacketGateway {
   static bool _onItsWord(XprsPacket p) =>
       p.type == 'identity' ||
       p.type == 'receipt' ||
-      (p.type == 'observation' && p['s'] == 'held');
+      (p.type == 'observation' &&
+          (p['s'] == 'held' ||
+              (p.has('hears') &&
+                  XprsGossip.instance.wouldAcceptHears(
+                      (p['f'] ?? '').trim().toUpperCase())))) ||
+      ((p.type == 'command' || p.type == 'request') && _askedOfUs(p));
+
+  static bool _askedOfUs(XprsPacket p) {
+    final to = NostrCrypto.bareCallsign(p['d'] ?? '').toUpperCase();
+    final a = XprsArchive.instance;
+    return to.isNotEmpty &&
+        (to == a.archiverName.toUpperCase() ||
+            to == NostrCrypto.bareCallsign(a.selfCallsign).toUpperCase());
+  }
 
   /// The key [p] is checked with: the one an identity names, else the one this
   /// station knows its author by. Null: nothing to check ahead.
-  static Uint8List? _keyOf(XprsPacket p, String from) => p.type == 'identity'
+  static Uint8List? _keyOf(XprsPacket p, String from) => p.type == 'identity' && p.has('k')
       ? _keyNamed(p)
       : XprsArchive.instance.keyResolver?.call(from);
 

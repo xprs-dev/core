@@ -246,7 +246,7 @@ class MeshStore {
     commitNow();
     _received = null;
     _bloom = null;
-    _pending = _pendingWas = null;
+    _pending = _pendingWas = _counted = null;
     _countsSeen = null;
     _db?.dispose();
     _db = null;
@@ -462,13 +462,14 @@ class MeshStore {
     // many rows in transit we stop accepting the lowest level. Anything the
     // carrier itself cares about is above [MeshUrgency.low] and still gets in,
     // and the sweep sheds the bottom first — see [sweep].
-    if (urg == MeshUrgency.low && countPending() >= inTransitMax) return false;
+    if (urg == MeshUrgency.low && _full()) return false;
     if (storeExists(db, 'SELECT 1 FROM mesh_store WHERE am = ?', [key])) {
       return false;
     }
     final from = sender.toUpperCase();
     if (!ours && !_admitOthers(db, from)) return false;
     if (!durable) _gather(db, adds: true);
+    _addedSince++;
     _durable(db, adds: true, () => db.execute(
       'INSERT INTO mesh_store(am,target,sender,wire,ts,size,urg,state,setk,live) '
       'VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -632,6 +633,19 @@ class MeshStore {
   /// refused at the door; the user's own mail is never refused.
   static const int inTransitMax = 4000; // ~1.9 MB of wire at maxWire
 
+  /// Is the store at its limit? Counted only when it may be near: rows come in
+  /// through [offer] and [reArm] alone, so what was counted once plus what came
+  /// since is never too low. It was a COUNT for each overheard frame.
+  bool _full() {
+    final was = _counted;
+    if (was != null && was + _addedSince < inTransitMax * 9 ~/ 10) return false;
+    // The count may be a second old: a burst since then counts as well.
+    return countPending() + _addedSince >= inTransitMax;
+  }
+
+  int? _counted;
+  int _addedSince = 0;
+
   /// Rows still owed delivery.
   int countPending() => pendingCount();
 
@@ -653,6 +667,7 @@ class MeshStore {
         db.select('SELECT state FROM mesh_store WHERE am = ?', [key]);
     if (rows.isEmpty) return false;
     if ((rows.first['state'] as int? ?? 0) == 0) return false;
+    _addedSince++;
     _durable(db, () => db.execute('UPDATE mesh_store SET state = 0, ts = ? WHERE am = ?',
         [_now(), key]));
     return true;
@@ -1100,8 +1115,9 @@ class MeshStore {
             .select('SELECT COUNT(*) c FROM mesh_store WHERE state = 0')
             .first['c'] as int?) ??
         0;
-    _pending = _pendingWas = n;
+    _pending = _pendingWas = _counted = n;
     _pendingAt = now;
+    _addedSince = 0;
     return n;
   }
 

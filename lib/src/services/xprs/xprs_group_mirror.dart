@@ -354,7 +354,8 @@ class XprsGroupMirror {
         _close(pair, s, now, news: s.rowsWindow > 0);
         // The slot at that archiver is free: the next group waiting for it
         // is asked now, not at the next tick.
-        unawaited(tick());
+        // In a turn of its own: this is inside the taking in of the answer.
+        Timer.run(() => unawaited(tick()));
         return;
       default:
         return;

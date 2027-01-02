@@ -135,9 +135,21 @@ class XprsFileIndex {
     final from = (p['f'] ?? '').split('-').first.trim().toUpperCase();
     final me = (self?.call() ?? '').trim().toUpperCase();
     if (from.isEmpty || from == me) return false;
-    final held = holdersOf?.call(sha) ?? const <String>[];
-    final known = held.contains(from) || held.length >= maxHolders;
-    if (known && !wanted) return false;
+    // Who is noted is read once, and where the records are wanted anyway only
+    // after the signature; the same holder saying it again is not looked up
+    // for ten minutes.
+    final pair = '$sha|$from';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    bool noted_() {
+      final at = _notedAt[pair];
+      if (at != null && (now - at).abs() < 10 * 60 * 1000) return true;
+      final held = holdersOf?.call(sha) ?? const <String>[];
+      if (!held.contains(from) && held.length < maxHolders) return false;
+      _noteAt(pair, now);
+      return true;
+    }
+
+    if (!wanted && noted_()) return false;
     if (!warmed) {
       final w = warm?.call(p);
       if (w != null) {
@@ -154,12 +166,21 @@ class XprsFileIndex {
     for (final l in listeners.toList()) {
       l(p, sha, from);
     }
-    if (known || k == null) return false;
+    if (k == null || noted_()) return false;
     k(sha, from);
+    _noteAt(pair, now);
     noted++;
     // What others say they hold has no end; the store keeps the newest.
     if (noted % pruneEvery == 0) prune?.call(maxNoted);
     return true;
+  }
+
+  /// When each (file, holder) was last found noted.
+  final Map<String, int> _notedAt = {};
+  void _noteAt(String pair, int now) {
+    _notedAt.remove(pair);
+    if (_notedAt.length >= _remembered) _notedAt.remove(_notedAt.keys.first);
+    _notedAt[pair] = now;
   }
 
   Map<String, dynamic> get json =>
@@ -168,6 +189,7 @@ class XprsFileIndex {
   /// For tests.
   void reset() {
     _saidOf.clear();
+    _notedAt.clear();
     said = heldBack = noted = 0;
     _windowMs = _inWindow = 0;
   }

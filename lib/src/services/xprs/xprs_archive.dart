@@ -131,6 +131,17 @@ class XprsArchive {
     }
   }
 
+  /// Whether a packet is held, looked up on the reading thread.
+  Future<bool> holdsLater(String id) async {
+    if (!readsOffThread) return wireById(id) != null;
+    final gen = _gen;
+    final w = await _readerWorker();
+    if (gen != _gen) return false; // closed meanwhile
+    final got = await w?.call('holds', id);
+    if (got is bool) return got;
+    return gen == _gen && wireById(id) != null;
+  }
+
   /// Caps. Prefs-backed by the owner (MeshService reads them at init and on
   /// change); the defaults are a judgement, not a specification (§31.3).
   int maxBytes = 500 * 1024 * 1024;
@@ -5199,6 +5210,7 @@ class _ArchiveReader implements StoreWorkerTarget {
         if (a._namedCut) '': const <String>[],
       };
     }
+    if (op == 'holds') return a.wireById(arg as String) != null;
     if (op == 'exchanged') {
       final q = arg as List;
       a._callTypeIndex = q[2] as bool;

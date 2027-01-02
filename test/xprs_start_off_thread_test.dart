@@ -375,6 +375,32 @@ void main() {
       expect(xprsVerdictKnown(held, pub), isTrue);
     });
 
+    test('a decoration, which names no key, and an ask of this station wait too', () async {
+      final a = XprsArchive.instance;
+      final was = (a.keyResolver, a.selfCallsign);
+      addTearDown(() {
+        a.keyResolver = was.$1;
+        a.selfCallsign = was.$2;
+      });
+      a
+        ..keyResolver = ((c) => c == 'X1AAAA' ? pub : null)
+        ..selfCallsign = 'X1ZZZZ';
+      XprsPacket signed(String w) => xprsSign(XprsPacket.parse(w)!, key);
+      final face = signed('t:identity f:X1AAAA ts:2027-01-02_09:00:00 nick:Ann');
+      final ask = signed('t:command f:X1AAAA d:X1ZZZZ ts:2027-01-02_09:00:01 cmd:history');
+      say(face);
+      say(ask);
+      expect(heard, isEmpty);
+      for (var i = 0; i < 200 && heard.length < 2; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(heard, ['X1AAAA identity', 'X1AAAA command']);
+      expect(xprsVerdictKnown(face, pub) && xprsVerdictKnown(ask, pub), isTrue);
+      // Asked of somebody else: nothing here believes it, nothing is checked.
+      say(signed('t:command f:X1AAAA d:X1OTHR ts:2027-01-02_09:00:02 cmd:history'));
+      expect(heard, hasLength(3));
+    });
+
     test('a signature that is wrong is handed on and known as wrong', () async {
       final good = identity('2027-01-01_11:00:00');
       final bad = XprsPacket.parse(good.encode().replaceFirst('11:00:00', '11:00:01'))!;

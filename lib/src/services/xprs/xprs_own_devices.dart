@@ -125,8 +125,13 @@ class XprsOwnDevices {
   /// where it is checked at once (tests).
   Future<void> Function(XprsPacket p, Uint8List? key)? checkAway;
 
+  /// Is a packet held, answered a moment later by whoever can look elsewhere
+  /// ([held] here reads the archive on the thread that draws); null where it
+  /// is looked up at once.
+  Future<bool> Function(String id)? heldAway;
+
   void _heard(XprsPacket p, String bearer, String? answerOn,
-      {required bool checked}) {
+      {required bool checked, bool looked = false, bool verdictAsked = false}) {
     final type = p.type;
     final ask = type == 'request' || type == 'command';
     final me = deviceX3().trim().toUpperCase();
@@ -141,14 +146,26 @@ class XprsOwnDevices {
       if (_decided.length >= _decidedMax) _decided.remove(_decided.first);
       _decided.add(id);
     }
-    if (held(id)) {
+    final look = heldAway;
+    if (!looked && look != null) {
+      look(id).catchError((_) => held(id)).then((h) {
+        if (h) {
+          echoes++;
+        } else {
+          _heard(p, bearer, answerOn, checked: true, looked: true);
+        }
+      });
+      return;
+    }
+    if (!looked && held(id)) {
       echoes++;
       return;
     }
     final away = checkAway;
-    if (!checked && away != null && !xprsVerdictKnown(p, ownKey())) {
+    if (away != null && !verdictAsked && !xprsVerdictKnown(p, ownKey())) {
       away(p, ownKey()).catchError((_) {}).whenComplete(
-          () => _heard(p, bearer, answerOn, checked: true));
+          () => _heard(p, bearer, answerOn,
+              checked: true, looked: true, verdictAsked: true));
       return;
     }
     if (!p.has('sig') || xprsVerify(p, ownKey()) != XprsSigState.verified) {
