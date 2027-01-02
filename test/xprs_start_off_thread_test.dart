@@ -351,6 +351,30 @@ void main() {
       expect(heard.last, 'X1AAAA later', reason: 'nothing waits any more');
     });
 
+    test('a receipt and a word that mail is kept wait the same way, in order', () async {
+      final a = XprsArchive.instance;
+      final was = a.keyResolver;
+      addTearDown(() => a.keyResolver = was);
+      a.keyResolver = (c) => c == 'X1AAAA' ? pub : null;
+      XprsPacket signed(String w) => xprsSign(XprsPacket.parse(w)!, key);
+      final receipt = signed('t:receipt f:X1AAAA d:X1ZZZZ ts:2027-01-01_09:00:00 r:abc123 s:ack');
+      final held = signed('t:observation f:X1AAAA d:X1ZZZZ ts:2027-01-01_09:00:01 s:held r:abc124');
+      say(receipt);
+      say(held);
+      say(words('X1AAAA', 'after'));
+      // Nobody knows its key: nothing to wait for.
+      say(signed('t:receipt f:X1NOKY d:X1ZZZZ ts:2027-01-01_09:00:02 r:abc125 s:ack'));
+      // A beacon is not believed on a signature here: it does not wait.
+      say(signed('t:observation f:X1BBBB ts:2027-01-01_09:00:03 hears:X1AAAA'));
+      expect(heard, ['X1NOKY receipt', 'X1BBBB observation']);
+      for (var i = 0; i < 200 && heard.length < 5; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(heard.skip(2), ['X1AAAA receipt', 'X1AAAA observation', 'X1AAAA after']);
+      expect(xprsVerdictKnown(receipt, pub), isTrue);
+      expect(xprsVerdictKnown(held, pub), isTrue);
+    });
+
     test('a signature that is wrong is handed on and known as wrong', () async {
       final good = identity('2027-01-01_11:00:00');
       final bad = XprsPacket.parse(good.encode().replaceFirst('11:00:00', '11:00:01'))!;

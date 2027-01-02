@@ -3258,7 +3258,24 @@ class MeshService {
 
   /// When the newest `t:service` held of [call] was made; of hub1 only one
   /// its own key signed.
+  /// Kept until an archive is heard to announce itself ([xprsArchiverNews]),
+  /// a minute at most: asked for each copy handed to an archive.
+  final Map<String, ({int? ms, int news, int opened, int atMs})> _announced = {};
+
   int? _announcedMs(String call) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final news = xprsArchiverNews.value, opened = XprsArchive.instance.opened;
+    final k = _announced[call];
+    if (k != null && k.news == news && k.opened == opened && (now - k.atMs).abs() < 60000) {
+      return k.ms;
+    }
+    if (_announced.length >= 64) _announced.clear();
+    final ms = _readAnnouncedMs(call);
+    _announced[call] = (ms: ms, news: news, opened: opened, atMs: now);
+    return ms;
+  }
+
+  int? _readAnnouncedMs(String call) {
     final rows = XprsArchive.instance
         .query(from: call, types: const ['service'], limit: 1);
     if (rows.isEmpty) return null;

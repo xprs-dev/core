@@ -496,13 +496,44 @@ bool xprsArchiverMetered(String call) {
       (now - kept.atMs).abs() < kXprsKnownArchiversKeep.inMilliseconds) {
     return kept.metered;
   }
+  return _keepMetered(
+      c, archive.query(from: c, types: const ['observation'], limit: 1));
+}
+
+/// Look [calls] up on the reading thread of the archive, for whoever can wait:
+/// [xprsArchiverMetered] answers from memory afterwards.
+Future<void> xprsWarmMetered(Iterable<String> calls) async {
+  final archive = XprsArchive.instance;
+  if (!archive.ready || !archive.readsOffThread) return;
+  for (final call in calls.toList()) {
+    final c = call.trim().toUpperCase();
+    final kept = _metered[c];
+    if (c.isEmpty ||
+        (kept != null &&
+            kept.opened == archive.opened &&
+            (DateTime.now().millisecondsSinceEpoch - kept.atMs).abs() <
+                kXprsKnownArchiversKeep.inMilliseconds)) {
+      continue;
+    }
+    final opened = archive.opened;
+    final rows = await archive
+        .queryLater(from: c, types: const ['observation'], limit: 1);
+    if (opened != archive.opened) return;
+    _keepMetered(c, rows);
+  }
+}
+
+bool _keepMetered(String c, List<Map<String, dynamic>> o) {
   if (_metered.length >= 256) _metered.clear();
-  final o = archive.query(from: c, types: const ['observation'], limit: 1);
   final p = o.isEmpty ? null : XprsPacket.parse(o.first['wire'] as String? ?? '');
   final metered = p != null &&
       ((p['uplink'] ?? '').trim().toLowerCase() == 'cellular' ||
           (p['plan'] ?? '').trim().toLowerCase() == 'limited');
-  _metered[c] = (metered: metered, atMs: now, opened: archive.opened);
+  _metered[c] = (
+    metered: metered,
+    atMs: DateTime.now().millisecondsSinceEpoch,
+    opened: XprsArchive.instance.opened
+  );
   return metered;
 }
 
