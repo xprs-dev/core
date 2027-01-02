@@ -476,17 +476,29 @@ void main() {
       dir.deleteSync(recursive: true);
     });
     expect(await store.whenWorkerUp(), isTrue);
+    await store.countsLater(); // the one of the start
+    expect((store.pendingCount(), store.owesMail), (0, false));
     for (var i = 0; i < 3; i++) {
       store.offer(
           target: 'X1DEST', sender: 'X1AAAA',
           wire: Uint8List.fromList(utf8.encode('t:message f:X1AAAA d:X1DEST m:$i')),
           am: 'aaaa0$i');
     }
+    // Known before anybody counted again, also when it is not committed yet.
+    expect((store.pendingCount(), store.owesMail), (3, true));
     store.commitNow();
     final c = await store.countsLater(), here = store.counts();
     expect((c.inTransit, c.archived, c.bytes, c.receivedAms),
         (here.inTransit, here.archived, here.bytes, here.receivedAms));
     expect(c.inTransit, 3);
     expect(store.countsSeen().inTransit, 3);
+    expect(store.pendingCount(), 3);
+    for (var i = 0; i < 3; i++) {
+      store.purgeAm('aaaa0$i');
+    }
+    // Released a moment ago: "nothing owed" is asked of the store itself.
+    store.commitNow();
+    await store.countsLater();
+    expect((store.pendingCount(), store.owesMail, store.countPending()), (0, false, 0));
   });
 }

@@ -350,6 +350,9 @@ class WebChatApi {
   /// Sign a canonical wire as this station, or null when it cannot (no key).
   final XprsPacket? Function(String canonical)? signAsStation;
 
+  /// [signAsStation] on the crypto worker, where the host has one.
+  Future<XprsPacket?> Function(String canonical)? signAsStationAway;
+
   /// Who this station hears (`GET /api/xprs/devices`): the rows of
   /// `XprsMonitor.devicesForApi`. Null on a host that hears nothing itself.
   final List<Map<String, dynamic>> Function()? devices;
