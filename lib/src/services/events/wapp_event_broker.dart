@@ -140,11 +140,16 @@ class WappEventBroker {
   /// Who is still to be woken, in order ([ownTurns]). One timer after the
   /// other: timers that are due together run back to back, and no picture is
   /// drawn between them.
-  final Queue<String> _turns = Queue();
+  final Queue<Object> _turns = Queue();
   bool _turning = false;
 
-  void _takeTurn(String id) {
-    _turns.add(id);
+  void _takeTurn(String id) => _queueTurn(id);
+
+  /// [job] in a turn of its own, after everybody who waits for one already.
+  void later(void Function() job) => _queueTurn(job);
+
+  void _queueTurn(Object what) {
+    _turns.add(what);
     if (_turning) return;
     _turning = true;
     Timer.run(_nextTurn);
@@ -157,10 +162,17 @@ class WappEventBroker {
   }
 
   void _nextTurn() {
-    final id = _turns.isEmpty ? null : _turns.removeFirst();
+    final next = _turns.isEmpty ? null : _turns.removeFirst();
     _turning = _turns.isNotEmpty;
     if (_turning) Timer.run(_nextTurn);
-    if (id != null) _wake(id);
+    if (next is String) _wake(next);
+    if (next is! void Function()) return;
+    try {
+      next();
+    } catch (e) {
+      EventBus().fire(WappEventBridgeEvent(
+          fromEngineId: '', topic: 'system.error', data: 'turn: $e'));
+    }
   }
 
   void _wake(String id) {

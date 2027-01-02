@@ -154,6 +154,22 @@ void main() {
       }
     });
 
+    test('the corrections of a group, read on the other thread: the same', () async {
+      put('t:message f:X1AAAA d:X5GRUP ts:${ts(1)} m:old');
+      put('t:message f:X1AAAA d:X5GRUP ts:${ts(2)} edit:abcdef m:better');
+      put('t:message f:X1BBBB d:X5GRUP ts:${ts(3)} edit:abcdef m:not mine');
+      put('t:message f:X1AAAA d:X5ELSE ts:${ts(4)} edit:ghijkl m:other group');
+      await a.flushNow();
+      final away = await a.correctionsInLater('X5GRUP');
+      expect(away.keys.toSet(), {'abcdef|X1AAAA', 'abcdef|X1BBBB'});
+      expect('${away['abcdef|X1AAAA']!['wire']}', endsWith('m:better'));
+      // One that came after is there at once, not when the kept answer ages.
+      put('t:message f:X1AAAA d:X5GRUP ts:${ts(9)} edit:mnopqr m:later');
+      await a.flushNow();
+      expect((await a.correctionsInLater('X5GRUP')).keys, contains('mnopqr|X1AAAA'));
+      expect(a.correctionsIn('X5GRUP').keys, contains('mnopqr|X1AAAA'));
+    });
+
     test('a room since a date, from what was read ahead: as the archive says it', () async {
       for (var i = 0; i < 12; i++) {
         put('t:message f:X1AAAA ts:${ts(i * 10)} scope:regional m:r$i');
@@ -542,5 +558,57 @@ void main() {
     store.commitNow();
     await store.countsLater();
     expect((store.pendingCount(), store.owesMail, store.countPending()), (0, false, 0));
+  });
+
+  test('what aged out of the custody store goes on its own thread, nothing else',
+      () async {
+    final dir = Directory.systemTemp.createTempSync('xprs-sweep');
+    final store = MeshStore.instance..init('${dir.path}/mesh.zx');
+    addTearDown(() {
+      store.close();
+      dir.deleteSync(recursive: true);
+    });
+    expect(await store.whenWorkerUp(), isTrue);
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final db = openStoreDb('${dir.path}/mesh.zx');
+    void held(String am, int age, {int live = 0, int state = 0}) => db.execute(
+        'INSERT INTO mesh_store(am, target, sender, wire, ts, size, urg, state, live) '
+        "VALUES(?, 'X1DEST', 'X1AAAA', ?, ?, 10, 1, ?, ?)",
+        [am, Uint8List.fromList(utf8.encode('w')), now - age, state, live]);
+    db.transaction(() {
+      held('fresh', 60);
+      held('sixdays', 6 * 86400);
+      held('old', MeshStore.retentionS + 60);
+      held('oldgiven', MeshStore.retentionS + 60, state: 1);
+      held('livenow', 30, live: 1);
+      held('livepast', 600, live: 1);
+      for (final (am, age) in [('seen', 3600), ('longago', MeshStore.receivedWindowS * 2 + 60)]) {
+        db.execute('INSERT INTO received_ams(am, ts) VALUES(?, ?)', [am, now - age]);
+      }
+    });
+    List<String> left(String table, List<String> of) => [
+          for (final am in of)
+            if (db.select('SELECT 1 FROM $table WHERE am = ?', [am]).isNotEmpty) am,
+        ];
+    await store.sweepSliced();
+    expect(left('mesh_store', ['fresh', 'sixdays', 'old', 'oldgiven', 'livenow', 'livepast']),
+        ['fresh', 'sixdays', 'livenow']);
+    expect(left('received_ams', ['seen', 'longago']), ['seen']);
+    expect(store.countPending(), 3);
+
+    // More than it may hold: the oldest go, mail of a higher urgency last.
+    db.transaction(() {
+      for (var i = 0; i < MeshStore.pendingRowsMax + 20; i++) {
+        held('m$i', 100 + i);
+      }
+    });
+    await store.sweepSliced();
+    expect(
+        db.select('SELECT COUNT(*) c FROM mesh_store WHERE state = 0').first['c'],
+        MeshStore.pendingRowsMax);
+    expect(await store.whenWorkerUp(), isTrue, reason: 'done there, not by the steps here');
+    db.dispose();
+    expect(store.countPending(), MeshStore.pendingRowsMax);
+    expect(store.pendingCount(), MeshStore.pendingRowsMax);
   });
 }

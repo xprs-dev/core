@@ -54,6 +54,11 @@ class XprsCanonical {
   /// or null. Of hub1 only one signed by its key counts.
   int? Function(String call)? announcedMs;
 
+  /// Completes once [announcedMs] can say it of hub1 without reading; null when
+  /// it can. Who can wait does: reading it and checking its signature held a
+  /// phone for 115 ms (TANK2, app performance.md 8.69).
+  Future<void>? Function()? knowing;
+
   /// The archives a station named in its newest declaration.
   List<String> Function(String call)? holdersOf;
 
