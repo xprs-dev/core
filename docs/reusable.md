@@ -2741,6 +2741,8 @@ fault this replaced. The class is pure and takes a clock, for other lanes.
 - `TorrentChange` (`torrent_change.dart`, pure): files added, removed, moved, described, as
   text lines, checked when read. Any change to a torrent is one; do not write a list another
   way.
+- `TorrentFold.noteFolder(db, id, ts, wrote:, first:, gone:)`: an entry of the history for what
+  `addRefs` / `removeRefs` write, through their `note:`, in the same version.
 - `TorrentFold.fold(book, changes, signKey:)`: puts changes into a list, with the rights of
   who made them, in one version; what was not applied and the steps that take it back come
   out. The same for the signed list and for a working copy (`signKey: ''`).

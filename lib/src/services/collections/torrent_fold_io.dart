@@ -8,7 +8,8 @@
  * which changes arrived: they are given in the order they count.
  *
  * In the list itself:
- *   xprs_changes  what each change did, and the steps that take it back
+ *   xprs_changes  what each change did, and the steps that take it back; also
+ *                 what was found in the folder of the owner (noteFolder)
  *   xprs_by       who added a file (nothing: the owner)
  *   xprs_people   who has a role, with the key their changes are checked against
  */
@@ -73,7 +74,7 @@ class TorrentFold {
       String s(String k) => '${j[k] ?? ''}';
       return TorrentPast(
           id: s('id'), who: s('who'), ts: n('ts'), by: s('by'), why: s('why'), undoes: s('undoes'),
-          added: n('added'), removed: n('removed'), moved: n('moved'), described: n('described'),
+          added: n('added'), updated: n('updated'), folder: j['folder'] == true, removed: n('removed'), moved: n('moved'), described: n('described'),
           bytes: n('bytes'), skipped: n('skipped'),
           some: [for (final x in (j['some'] as List? ?? const [])) '$x'],
           canUndo: r[1] == 1 || r[1] == true);
@@ -109,6 +110,38 @@ class TorrentFold {
       [for (final r in await b.ask('SELECT DISTINCT who FROM xprs_by LIMIT 200')) '${r[0]}'];
 
   // ── writing ──
+
+  /// Writes into the history what one look at the folder of the owner did: the
+  /// files it [wrote] and how many are [gone]. Called in the version that lists
+  /// them, as often as that look lists some: one entry for each [id].
+  ///
+  /// It can be taken back while it only added files, and not the [first] ones
+  /// of a torrent. An earlier content, or a file deleted from the folder, is
+  /// not on this device any more.
+  static Future<void> noteFolder(ZxDatabaseAsync db, String id, int ts,
+      {List<CollectionWritten> wrote = const [], bool first = false, int gone = 0}) async {
+    await db.execute(_changes);
+    final row = (await db.execute('SELECT info, undo IS NOT NULL, undo, n FROM xprs_changes WHERE id = ? LIMIT 1', [id]))
+        .rows.firstOrNull;
+    final had = row == null ? null : _pastOf(row);
+    final earlier = row?[2] == null ? null : TorrentChange.decode('${row![2]}');
+    final back = gone > 0 || first || (row != null && earlier == null) || wrote.any((f) => f.was.isNotEmpty) ||
+            wrote.length + (earlier?.steps.length ?? 0) > undoMax
+        ? null
+        : TorrentChange(
+            [...?earlier?.steps, for (final f in wrote) TorrentStep.remove(f.path, was: f.shaHex)], undoes: id);
+    final past = TorrentPast(
+        id: id, who: '', ts: had?.ts ?? ts, folder: true,
+        added: (had?.added ?? 0) + wrote.length,
+        updated: (had?.updated ?? 0) + wrote.where((f) => f.was.isNotEmpty).length,
+        removed: (had?.removed ?? 0) + gone,
+        bytes: wrote.fold(had?.bytes ?? 0, (n, f) => n + f.size),
+        canUndo: back != null);
+    final n = row?[3] ??
+        (((await db.execute('SELECT MAX(n) FROM xprs_changes')).rows.firstOrNull?[0] as num?)?.toInt() ?? 0) + 1;
+    await db.execute('INSERT OR REPLACE INTO xprs_changes (id, n, ts, info, undo) VALUES (?, ?, ?, ?, ?)',
+        [id, n, past.ts, jsonEncode(past.toJson()), back?.encode()]);
+  }
 
   /// Puts [changes] into the list of [b] in this order, and [roles] as they are
   /// now, in one version signed by [signKey] ('': not signed, a working copy). One that is in it already is left
@@ -171,7 +204,7 @@ class _Fold {
   String get _whose => _c.role.decides && _c.change.from.isNotEmpty ? _c.change.from : _c.role == TorrentRole.owner ? '' : _c.who;
   final List<TorrentStep> _undo = [];
   final Map<TorrentStepKind, int> _did = {};
-  int _bytes = 0, _skipped = 0;
+  int _bytes = 0, _skipped = 0, _updated = 0;
   final List<String> _some = [];
 
   Future<List<List<Object?>>> _ask(String sql, List<Object?> p) async => (await db.execute(sql, p)).rows.toList();
@@ -181,7 +214,7 @@ class _Fold {
     _undo.clear();
     _did.clear();
     _some.clear();
-    _bytes = _skipped = 0;
+    _bytes = _skipped = _updated = 0;
     for (final s in c.change.steps) {
       switch (s.kind) {
         case TorrentStepKind.add:
@@ -204,6 +237,7 @@ class _Fold {
     final past = TorrentPast(
         id: c.id, who: c.who, ts: c.ts, by: c.by, why: c.change.why, undoes: c.change.undoes,
         added: _did[TorrentStepKind.add] ?? 0,
+        updated: _updated,
         removed: _did[TorrentStepKind.remove] ?? 0,
         moved: _did[TorrentStepKind.move] ?? 0,
         described: _did[TorrentStepKind.describe] ?? 0,
@@ -319,6 +353,7 @@ class _Fold {
     }
     _grow(s.path, had == null ? 1 : 0, s.size - (had?.size ?? 0));
     _bytes += s.size;
+    if (had != null) _updated++;
     out.came.add((s.path, s.sha, s.size, _whose));
     _done(
         s.kind,

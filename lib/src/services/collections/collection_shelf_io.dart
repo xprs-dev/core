@@ -1075,9 +1075,10 @@ class XprsCollectionShelf {
   /// The name of the file index in [dir].
   static const String indexFile = 'collection_files.zx';
 
-  /// Saves job [j] (`{from, at, kind}`) of [zxPath] and queues it.
+  /// Saves job [j] (`{from, at, kind}`) of [zxPath] and queues it. All it
+  /// lists is one `entry` of the torrent's history, also after a break.
   void _start(String zxPath, Map<String, String> j) {
-    final saved = {'path': zxPath, ...j};
+    final saved = {'path': zxPath, 'entry': 'own-${DateTime.now().microsecondsSinceEpoch}', ...j};
     _pending.add(saved);
     _saveShelf();
     _queue(saved);
@@ -1219,11 +1220,16 @@ class XprsCollectionShelf {
             (path: (r as List)[0] as String, size: r[1] as int, shaHex: r[2] as String),
         ];
         final lists = Map<String, String>.from(m[3] as Map);
+        final entry = job._spec?['entry'];
         unawaited(() async {
           try {
             final t = DateTime.now().millisecondsSinceEpoch;
             await CollectionBookPool.instance.use(
-                zxPath, (b) => b.addRefs(refs, signKey: key, pieceLists: lists));
+                zxPath,
+                (b) => b.addRefs(refs, signKey: key, pieceLists: lists,
+                    note: entry == null
+                        ? null
+                        : (db, wrote, first) => TorrentFold.noteFolder(db, entry, t, wrote: wrote, first: first)));
             _perf['writeMs'] = (_perf['writeMs'] ?? 0) + DateTime.now().millisecondsSinceEpoch - t;
             _worker?.send(['ack', id]);
           } catch (e) {
@@ -1235,9 +1241,14 @@ class XprsCollectionShelf {
       case 'gone':
         final id = m[1];
         final paths = [for (final p in m[2] as List) p as String];
+        final entry = job._spec?['entry'];
         unawaited(() async {
           try {
-            final n = await CollectionBookPool.instance.use(zxPath, (b) => b.removeRefs(paths, signKey: key));
+            final t = DateTime.now().millisecondsSinceEpoch;
+            final n = await CollectionBookPool.instance.use(
+                zxPath,
+                (b) => b.removeRefs(paths, signKey: key,
+                    note: entry == null ? null : (db, n) => TorrentFold.noteFolder(db, entry, t, gone: n)));
             job.removed += n;
             _worker?.send(['ack', id]);
           } catch (e) {

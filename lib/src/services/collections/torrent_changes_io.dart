@@ -440,7 +440,7 @@ class TorrentChanges implements AsyncRangedFileSource {
     // Accepted by a moderator or the owner: it counts as what they did, and the
     // files are those of whoever sent them.
     return TorrentChangeBy(c,
-        id: s.id, who: s.who, ts: s.ts, by: s.by, role: role == TorrentRole.none ? TorrentRole.moderator : role);
+        id: s.id, who: s.who, ts: s.ts, by: s.by == x6 ? 'Owner' : s.by, role: role == TorrentRole.none ? TorrentRole.moderator : role);
   }
 
   /// A change that is not here holds up the later ones for this long, so they
