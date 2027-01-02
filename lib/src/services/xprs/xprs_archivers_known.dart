@@ -311,17 +311,46 @@ void Function()? _knownWatch;
 /// that swaps the archive).
 void xprsForgetKnownArchivers() {
   _known = null;
+  _later = null;
   _metered.clear();
 }
 
 /// [xprsKnownArchivers] read on the archive's own thread, for whoever can wait:
 /// beside a busy disk that read held the main isolate of n5 for a second
 /// (app performance.md 8.66). The answer is kept for the other one too.
-Future<List<XprsKnownArchiver>> xprsKnownArchiversLater({int? nowMs}) async {
+///
+/// Who asks while it is being read waits for the same answer: at a start the
+/// look for a world map read the list again beside the thread that had it
+/// nearly done (426 ms, TANK2, app performance.md 8.69).
+Future<List<XprsKnownArchiver>> xprsKnownArchiversLater({int? nowMs}) {
   final archive = XprsArchive.instance;
-  if (!archive.ready) return const [];
-  final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+  if (!archive.ready) return Future.value(const []);
   final news = xprsArchiverNews.value, opened = archive.opened;
+  final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+  final kept = _known;
+  if (kept != null &&
+      kept.news == news &&
+      kept.opened == opened &&
+      (now - kept.atMs).abs() < kXprsKnownArchiversKeep.inMilliseconds) {
+    return Future.value(kept.list);
+  }
+  final running = _later;
+  if (running != null && running.news == news && running.opened == opened) {
+    return running.list;
+  }
+  final list = _readKnownLater(archive, now, news, opened);
+  final mine = _later = (list: list, news: news, opened: opened);
+  void done() {
+    if (_later == mine) _later = null;
+  }
+
+  return list.whenComplete(done);
+}
+
+({Future<List<XprsKnownArchiver>> list, int news, int opened})? _later;
+
+Future<List<XprsKnownArchiver>> _readKnownLater(
+    XprsArchive archive, int now, int news, int opened) async {
   final byCall = _byArchiver(await archive.queryLater(types: const ['service'], limit: _knownRows));
   final out = <XprsKnownArchiver>[];
   for (final MapEntry(key: f, value: rows) in byCall.entries) {
