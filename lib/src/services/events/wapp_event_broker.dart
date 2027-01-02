@@ -12,6 +12,7 @@
  * can watch wapp pub/sub traffic for debugging or bridging.
  */
 
+import 'dart:async';
 import 'dart:collection';
 
 import '../event_bus.dart';
@@ -41,6 +42,12 @@ class WappEventBroker {
   static const int maxQueuePerEngine = 1024;
 
   final Map<String, _EngineState> _engines = {};
+
+  /// Wake each engine in a turn of its own, in the order of the publishes.
+  /// A message for three wapps was all three of them inside the turn that took
+  /// the packet in (app performance.md 8.69). Set at the start of the mesh;
+  /// tests are woken at once.
+  static bool ownTurns = false;
 
   /// Register a subscriber (a wapp engine). Idempotent. [onEvent] is how it is
   /// woken when something it subscribed to is published.
@@ -116,13 +123,10 @@ class WappEventBroker {
     // loop still filling the others. The queue stays because `hal_event_recv`
     // is how the wapp reads what it was handed.
     for (final id in delivered) {
-      final wake = _engines[id]?.onEvent;
-      if (wake == null) continue;
-      try {
-        wake();
-      } catch (e) {
-        EventBus().fire(WappEventBridgeEvent(
-            fromEngineId: id, topic: 'system.error', data: 'deliver: $e'));
+      if (ownTurns) {
+        Timer.run(() => _wake(id));
+      } else {
+        _wake(id);
       }
     }
     EventBus().fire(WappEventBridgeEvent(
@@ -131,6 +135,17 @@ class WappEventBroker {
       data: data,
     ));
     return notified;
+  }
+
+  void _wake(String id) {
+    final wake = _engines[id]?.onEvent; // gone meanwhile: nobody to wake
+    if (wake == null) return;
+    try {
+      wake();
+    } catch (e) {
+      EventBus().fire(WappEventBridgeEvent(
+          fromEngineId: id, topic: 'system.error', data: 'deliver: $e'));
+    }
   }
 
   /// Bytes-of-data of the next pending event for [engineId], or 0 if

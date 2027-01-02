@@ -41,6 +41,7 @@ import '../power_state.dart';
 import '../preferences_service.dart';
 import '../xprs/xprs_airtime.dart';
 import '../xprs/xprs_archive.dart';
+import '../events/wapp_event_broker.dart';
 import '../xprs/xprs_attachment_copy.dart';
 import '../xprs/xprs_archiver_access.dart';
 import '../xprs/xprs_profiles.dart';
@@ -1024,6 +1025,8 @@ class MeshService {
         // A wapp's packets are checked on the crypto worker before they are
         // handed on, not on this isolate (performance.md 8.34).
         WappDelivery.verifyOffThread = true;
+        // And each wapp takes an event in a turn of its own.
+        WappEventBroker.ownTurns = true;
         XprsIngest.onDeliver = (p, bearer) {
           // Said to this station and meant for whom it spoke for: the router's.
           if (XprsRouter.instance.isAnswer(p)) return;
@@ -4199,6 +4202,7 @@ class MeshService {
           (() => PreferencesService.instanceSync?.xprsOwnDeviceX3s ?? const [])
       ..saveSiblings = ((v) => PreferencesService.instanceSync?.xprsOwnDeviceX3s = v)
       ..held = ((id) => XprsArchive.instance.wireById(id) != null)
+      ..heldAway = XprsArchive.instance.holdsLater
       ..ownKey = () {
         final npub = ProfileService.instance.activeProfile?.npub ?? '';
         if (npub != keyNpub) {

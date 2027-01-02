@@ -14,6 +14,8 @@
  * it is safe on the caller's isolate (docs/architecture.md §2).
  */
 
+import 'dart:async';
+
 import '../../storage/store_db.dart';
 import 'package:reticulum/reticulum.dart';
 import '../xprs/xprs_inline_file.dart';
@@ -109,7 +111,56 @@ class MediaRefIndex {
     _db = db;
   }
 
+  /// What was said of files and is not on disk yet, by hash, and the last thing
+  /// written of each: written together half a second after the first. Each was
+  /// a commit of its own inside the taking in of a packet, and most said again
+  /// what stood there (TANK2, 2027-01-02, app performance.md 8.69).
+  final Map<String, List<Object?>> _waiting = {};
+  final Map<String, String> _said = {};
+  static const int _saidMax = 1024;
+  Timer? _write;
+
+  /// Write what waits. A read that could miss it calls this first.
+  void flush() {
+    _write?.cancel();
+    _write = null;
+    final db = _db;
+    if (db == null || _waiting.isEmpty) return;
+    final rows = _waiting.values.toList();
+    _waiting.clear();
+    try {
+      db.transaction(() {
+        for (final r in rows) {
+          db.execute(
+              'INSERT INTO media_refs(sha,size,name,ext,fromc,msg,role,ts) '
+              'VALUES(?,?,?,?,?,?,?,?) '
+              'ON CONFLICT(sha) DO UPDATE SET '
+              'size=COALESCE(excluded.size,size), name=COALESCE(excluded.name,name), '
+              'msg=excluded.msg, role=excluded.role, ts=excluded.ts',
+              r);
+        }
+      });
+    } catch (_) {
+      _said.clear(); // said again, it is written again
+      return;
+    }
+    final tell = onOriginal;
+    if (tell == null) return;
+    for (final r in rows) {
+      if (r[6] != 'original') continue;
+      try {
+        final c = db.select(
+            'SELECT sha FROM media_refs '
+            "WHERE msg=? AND role='carried' AND sha<>? LIMIT 1",
+            [r[5], r[0]]);
+        if (c.isNotEmpty) tell(c.first['sha'] as String);
+      } catch (_) {}
+    }
+  }
+
   void close() {
+    flush();
+    _said.clear();
     try {
       _db?.dispose();
     } catch (_) {}
@@ -147,36 +198,28 @@ class MediaRefIndex {
     }
     final size = _bytes(p['size']);
     final name = p['name']?.trim();
-    try {
-      db.execute(
-        'INSERT INTO media_refs(sha,size,name,ext,fromc,msg,role,ts) '
-        'VALUES(?,?,?,?,?,?,?,?) '
-        'ON CONFLICT(sha) DO UPDATE SET '
-        'size=COALESCE(excluded.size,size), name=COALESCE(excluded.name,name), '
-        'msg=excluded.msg, role=excluded.role, ts=excluded.ts',
-        [
-          ref.sha256,
-          size,
-          (name == null || name.isEmpty) ? null : name,
-          ref.ext,
-          (p['f'] ?? '').trim().toUpperCase(),
-          msg,
-          role,
-          DateTime.now().millisecondsSinceEpoch,
-        ],
-      );
-    } catch (_) {
-      return;
+    final what = '$size|$name|$msg|$role';
+    if (_said.remove(ref.sha256) case final was?) {
+      _said[ref.sha256] = what;
+      if (was == what) return;
+    } else {
+      if (_said.length >= _saidMax) _said.remove(_said.keys.first);
+      _said[ref.sha256] = what;
     }
-    final tell = onOriginal;
-    if (role != 'original' || tell == null) return;
-    try {
-      final rows = db.select(
-          'SELECT sha FROM media_refs '
-          "WHERE msg=? AND role='carried' AND sha<>? LIMIT 1",
-          [msg, ref.sha256]);
-      if (rows.isNotEmpty) tell(rows.first['sha'] as String);
-    } catch (_) {}
+    // One said twice before the write: the later words, and what only the
+    // earlier had.
+    final before = _waiting[ref.sha256];
+    _waiting[ref.sha256] = [
+      ref.sha256,
+      size ?? before?.elementAt(1),
+      (name == null || name.isEmpty) ? before?.elementAt(2) : name,
+      ref.ext,
+      (p['f'] ?? '').trim().toUpperCase(),
+      msg,
+      role,
+      DateTime.now().millisecondsSinceEpoch,
+    ];
+    _write ??= Timer(const Duration(milliseconds: 500), flush);
   }
 
   void _noteUndescribed(ZxSqlDb db, XprsPacket p, String msgId) {
@@ -203,6 +246,7 @@ class MediaRefIndex {
   MediaAttachment? attachmentOf(String msgId) {
     final db = _db;
     if (db == null || msgId.isEmpty) return null;
+    flush();
     try {
       final r = db.select(
           'SELECT size,name,fromc FROM media_undescribed WHERE msg=? LIMIT 1',
@@ -231,6 +275,7 @@ class MediaRefIndex {
   List<MediaAttachment> undescribed({String fromPrefix = '', int max = 500}) {
     final db = _db;
     if (db == null) return const [];
+    flush();
     try {
       return [
         for (final r in db.select(
@@ -261,6 +306,7 @@ class MediaRefIndex {
     if (db == null) return null;
     final key = sha.length == 64 ? MediaRef.hexToB64u(sha) : sha;
     if (key == null) return null;
+    if (_waiting.containsKey(key)) flush();
     try {
       final rows = db.select(
           'SELECT sha,size,name,ext,fromc,msg,role FROM media_refs '
@@ -279,6 +325,7 @@ class MediaRefIndex {
   MediaRefInfo? originalOf(String previewSha) {
     final db = _db;
     if (db == null) return null;
+    flush();
     final carried = describe(previewSha);
     if (carried == null || carried.role != 'carried' || carried.msg.isEmpty) {
       return null;
