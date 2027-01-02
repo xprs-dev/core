@@ -3167,6 +3167,9 @@ class MeshService {
     XprsCanonical.instance
       ..self = (() => XprsArchive.instance.archiverName)
       ..announcedMs = _announcedMs
+      ..knowing = (() => _announced[xprsPrimaryCallsign]?.opened == XprsArchive.instance.opened
+          ? null
+          : _warmAnnounced(xprsPrimaryCallsign))
       ..holdersOf = ((c) => XprsArchive.instance.holdersFor(c))
       ..firstHeardMs = ((c) => XprsPeople.instance.primarySinceMs(c))
       ..askAnnounced = _askAnnounced
@@ -3289,7 +3292,7 @@ class MeshService {
   /// and again on the archive's reading thread a minute later or when an
   /// archive announced itself. The answer before goes on meanwhile.
   final Map<String, ({int? ms, int news, int opened, int atMs})> _announced = {};
-  final Set<String> _announcedAsked = {};
+  final Map<String, Future<void>> _announcedAsked = {};
 
   int? _announcedMs(String call) {
     final a = XprsArchive.instance;
@@ -3308,21 +3311,24 @@ class MeshService {
         a.query(from: call, types: const ['service'], limit: 1));
   }
 
-  Future<void> _warmAnnounced(String call) async {
+  /// [_announcedMs] read on the other threads; who asks while it is being read
+  /// waits for the same answer.
+  Future<void> _warmAnnounced(String call) => _announcedAsked[call] ??=
+      _readAnnounced(call).whenComplete(() {
+        _announcedAsked.remove(call);
+      });
+
+  Future<void> _readAnnounced(String call) async {
     final a = XprsArchive.instance;
-    if (!a.ready || !a.readsOffThread || !_announcedAsked.add(call)) return;
-    try {
-      final opened = a.opened, news = xprsArchiverNews.value;
-      final rows = await a.queryLater(
-          from: call, types: const ['service'], limit: 1);
-      final p = rows.isEmpty ? null : XprsPacket.parse('${rows.first['wire'] ?? ''}');
-      if (p != null && xprsIsPrimary(call)) {
-        await xprsWarmVerdict(p, xprsPrimaryPub());
-      }
-      if (opened == a.opened) _keepAnnounced(call, rows, news: news);
-    } finally {
-      _announcedAsked.remove(call);
+    if (!a.ready || !a.readsOffThread) return;
+    final opened = a.opened, news = xprsArchiverNews.value;
+    final rows = await a.queryLater(
+        from: call, types: const ['service'], limit: 1);
+    final p = rows.isEmpty ? null : XprsPacket.parse('${rows.first['wire'] ?? ''}');
+    if (p != null && xprsIsPrimary(call)) {
+      await xprsWarmVerdict(p, xprsPrimaryPub());
     }
+    if (opened == a.opened) _keepAnnounced(call, rows, news: news);
   }
 
   int? _keepAnnounced(String call, List<Map<String, dynamic>> rows, {int? news}) {

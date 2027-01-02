@@ -121,6 +121,13 @@ void main() {
     b.unregisterEngine('gone');
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(seen, ['a 1', 'b 1', 'a 2', 'b 2']);
+    // A job of somebody's own waits its turn behind them.
+    b
+      ..publish('core', 'xprs.message', '3')
+      ..later(() => seen.add('saved'));
+    expect(seen, hasLength(4));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(seen.skip(4), ['a 3', 'b 3', 'saved']);
   });
 
   test('the store of held mail still refuses at its limit', () {

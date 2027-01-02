@@ -988,7 +988,7 @@ class XprsHistoryServer {
     }
     final more = paged.until != null;
     final page = _withArchiverObservations(archive, rows, bearer: bearer);
-    _keysFirst(page, rows, from: from, onlyBase: onlyBase);
+    _keysFirst(page, rows, from: from, onlyBase: onlyBase, keys: paged.keys);
     final until = paged.until;
     void control(int code) {
       if (code == 206 && until != null) _left206(from, p, until, now);
@@ -1092,19 +1092,15 @@ class XprsHistoryServer {
   /// that member's key. Served without the authors' identities, a station
   /// that never met them read every post of a closed group as a stranger's
   /// and showed none.
+  ///
+  /// [keys]: the identities read with the page ([_pageSteps]): a signer each,
+  /// and '' for the group itself.
   void _keysFirst(List<String> page, Iterable<Map<String, dynamic>> rows,
-      {required String from, required String onlyBase}) {
-    final archive = XprsArchive.instance;
-    final groupPage = onlyBase.startsWith('X5') || xprsIsOpenGroupName(onlyBase);
+      {required String from,
+      required String onlyBase,
+      required Map<String, List<Map<String, dynamic>>> keys}) {
     {
-      final signers = <String>{};
-      for (final r in rows) {
-        if (r['type'] == 'observation' ||
-            (groupPage && const {'message', 'reaction', 'moderate'}.contains(r['type']))) {
-          final s = (r['from'] as String? ?? '').trim();
-          if (s.isNotEmpty && s != from) signers.add(s);
-        }
-      }
+      final signers = _signersOf(rows, from: from, onlyBase: onlyBase);
       final ids = <String>[];
       // And the group's own identities, first: its founding names its key,
       // its name and its archives (10.1), and nothing else on the page can
@@ -1149,14 +1145,12 @@ class XprsHistoryServer {
           if (q != null && seen.add(xprsIdentifier(q))) ids.add(act!);
         }
         founding(onlyBase);
-        for (final r in archive
-            .query(from: onlyBase, types: const ['identity'], limit: 4)
-            .reversed) {
+        for (final r in (keys[''] ?? const []).reversed) {
           add(r['wire'] as String);
         }
       }
       for (final s in signers) {
-        final id = archive.query(from: s, types: const ['identity'], limit: 1);
+        final id = keys[s] ?? const [];
         if (id.isNotEmpty) {
           final w = id.first['wire'] as String;
           if (!page.contains(w)) ids.add(w);
@@ -1164,6 +1158,21 @@ class XprsHistoryServer {
       }
       page.insertAll(0, ids);
     }
+  }
+
+  /// Whose identity the records of a page need beside them ([_keysFirst]).
+  static Set<String> _signersOf(Iterable<Map<String, dynamic>> rows,
+      {required String from, required String onlyBase}) {
+    final groupPage = onlyBase.startsWith('X5') || xprsIsOpenGroupName(onlyBase);
+    final signers = <String>{};
+    for (final r in rows) {
+      if (r['type'] == 'observation' ||
+          (groupPage && const {'message', 'reaction', 'moderate'}.contains(r['type']))) {
+        final s = (r['from'] as String? ?? '').trim();
+        if (s.isNotEmpty && s != from) signers.add(s);
+      }
+    }
+    return signers;
   }
 
   void _left206(String from, XprsPacket p, String until, int now) {
@@ -1516,7 +1525,7 @@ class XprsHistoryServer {
         for (final r in all)
           if (_admitted(r, bearer) && !_notTheHolder(r)) r,
       ];
-      done((rows: may, until: null, withheld: all.length - may.length));
+      done((rows: may, until: null, withheld: all.length - may.length, keys: const {}));
       return;
     }
     // `only:x1abcd@example.org`: the e-mail kept for that address, asked by
@@ -1824,7 +1833,9 @@ class XprsHistoryServer {
       }
     }
     if (beside) {
-      final fixes = archive.correctionsIn(onlyBase);
+      final read = _ReadFixes(onlyBase);
+      yield read;
+      final fixes = read.fixes;
       if (fixes.isNotEmpty) {
         for (var i = covered.length - 1; i >= 0; i--) {
           // Right after what it corrects, and by the same author only.
@@ -1846,8 +1857,9 @@ class XprsHistoryServer {
             '${r['from']}',
       };
       for (final a in authors.take(foreignNamesMax)) {
-        final named = archive
-            .query(types: const ['identity'], from: a, limit: 4)
+        final read = _Read(XprsArchiveAsk(types: const ['identity'], from: a, limit: 4));
+        yield read;
+        final named = read.rows
             .where((r) =>
                 XprsPacket.parse('${r['wire'] ?? ''}')?.has('nick') ?? false)
             .firstOrNull;
@@ -1878,7 +1890,21 @@ class XprsHistoryServer {
     if (hostedRoom != null) {
       covered.removeWhere((r) => _withheldRoomRow(r, onlyBase, from));
     }
-    done((rows: covered, until: until, withheld: withheld));
+    // The identities that go with the page ([_keysFirst]), read like it.
+    final keys = <String, List<Map<String, dynamic>>>{};
+    if (covered.isNotEmpty) {
+      if (onlyBase.startsWith('X5')) {
+        final read = _Read(XprsArchiveAsk(from: onlyBase, types: const ['identity'], limit: 4));
+        yield read;
+        keys[''] = read.rows;
+      }
+      for (final s in _signersOf(covered, from: from, onlyBase: onlyBase)) {
+        final read = _Read(XprsArchiveAsk(from: s, types: const ['identity'], limit: 1));
+        yield read;
+        keys[s] = read.rows;
+      }
+    }
+    done((rows: covered, until: until, withheld: withheld, keys: keys));
   }
 
   _Page _page(XprsPacket p,
@@ -2195,7 +2221,7 @@ class XprsHistoryServer {
     if (!_isOwn(from, selfBase)) _recordAsk(from, now, bearer: bearer);
     if (paged.until != null) _left206(from, cmd, paged.until!, now);
     final records = _withArchiverObservations(archive, rows, bearer: bearer);
-    _keysFirst(records, rows, from: from, onlyBase: a.onlyBase);
+    _keysFirst(records, rows, from: from, onlyBase: a.onlyBase, keys: paged.keys);
     for (final w in records) {
       bytesServed += w.length;
     }
@@ -2795,7 +2821,12 @@ class _Replay {
 }
 
 /// One page of an answer ([XprsHistoryServer._pageSteps]).
-typedef _Page = ({List<Map<String, dynamic>> rows, String? until, int withheld});
+typedef _Page = ({
+  List<Map<String, dynamic>> rows,
+  String? until,
+  int withheld,
+  Map<String, List<Map<String, dynamic>>> keys
+});
 
 /// A question to the archive and, once it was read, its rows.
 class _Read {
@@ -2805,6 +2836,20 @@ class _Read {
 
   void read() => rows = XprsArchive.instance.ask(ask);
   Future<void> readLater() async => rows = await XprsArchive.instance.askLater(ask);
+}
+
+/// The question which messages of a group were corrected.
+class _ReadFixes extends _Read {
+  _ReadFixes(this.group) : super(const XprsArchiveAsk());
+  final String group;
+  Map<String, Map<String, dynamic>> fixes = const {};
+
+  @override
+  void read() => fixes = XprsArchive.instance.correctionsIn(group);
+
+  @override
+  Future<void> readLater() async =>
+      fixes = await XprsArchive.instance.correctionsInLater(group);
 }
 
 /// The question what came late ([XprsArchive.cameLate]).

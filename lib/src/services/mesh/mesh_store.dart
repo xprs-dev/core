@@ -192,6 +192,9 @@ class MeshStore {
       // The per-sender limit's probe (_admitOthers) reads by sender.
       db.execute('CREATE INDEX IF NOT EXISTS idx_store_sender '
           'ON mesh_store(sender, state)');
+      // What ages out, found without reading the whole store ([_sweepAway]).
+      db.execute('CREATE INDEX IF NOT EXISTS idx_store_age '
+          'ON mesh_store(state, ts)');
       db.execute('''
         CREATE TABLE IF NOT EXISTS received_ams(
           am TEXT PRIMARY KEY,
@@ -1172,6 +1175,7 @@ class MeshStore {
     if (am.isEmpty || db == null) return;
     _gather(db);
     if (_received?.add(am) ?? true) _bloom = null;
+    _receivedSince?.add(am);
     db.execute(
         'INSERT OR REPLACE INTO received_ams(am, ts) VALUES(?, ?)',
         [am, _now()]);
@@ -1315,6 +1319,13 @@ class MeshStore {
     // here only when it is too much.
     final over = (await countsLater()).bytes > quotaBytes;
     if (!identical(db, _db)) return;
+    if (await _sweepAway(db)) {
+      if (!identical(db, _db)) return;
+      if (over) db.transaction(() => _sweepBytes(db));
+      _compactNow(db);
+      return;
+    }
+    if (!identical(db, _db)) return;
     for (final step in _sweepSteps(db, bytes: over)) {
       await Future<void>.delayed(Duration.zero);
       if (!identical(db, _db)) return; // closed, or another profile
@@ -1326,6 +1337,33 @@ class MeshStore {
     await Future<void>.delayed(Duration.zero);
     if (identical(db, _db)) _compactNow(db);
   }
+
+  /// What aged out, found and deleted by the thread of the store: one of the
+  /// steps alone held the thread that draws for 100 ms (TANK2, app
+  /// performance.md 8.69). False where there is no such thread.
+  Future<bool> _sweepAway(ZxSqlDb db) async {
+    final w = _worker;
+    if (w == null || !w.alive) return false;
+    final since = _receivedSince = <String>{};
+    final got = await w.call('sweep', _now());
+    _receivedSince = null;
+    if (got is! Map) return false;
+    if (!identical(db, _db)) return true;
+    final gone = (got['ids'] as List).cast<String>();
+    if (gone.isNotEmpty) {
+      // One received again meanwhile is not gone.
+      _received?.removeAll(gone.where((am) => !since.contains(am)));
+      _bloom = null;
+    }
+    if (got['rows'] as int > 0) {
+      _forget(false);
+      await countsLater(); // the number beacons show
+    }
+    return true;
+  }
+
+  /// Received while the thread of the store ages the ids out.
+  Set<String>? _receivedSince;
 
   List<void Function()> _sweepSteps(ZxSqlDb db, {bool bytes = true}) => [
         () => _sweepOld(db),
@@ -1350,7 +1388,10 @@ class MeshStore {
 
   void _sweepMany(ZxSqlDb db) {
     _forget(false);
-    if (pendingCount() <= pendingRowsMax) return;
+    // Counted: the number that is shown may be from before they came.
+    final waiting = db.select('SELECT COUNT(*) c FROM mesh_store WHERE state = 0')
+        .first['c'] as int;
+    if (waiting <= pendingRowsMax) return;
     db.execute(
         'DELETE FROM mesh_store WHERE state = 0 AND am NOT IN ('
         'SELECT am FROM mesh_store WHERE state = 0 '
@@ -1509,7 +1550,7 @@ class MeshStore {
         'SELECT COALESCE(SUM(CASE WHEN state=0 THEN 1 ELSE 0 END),0) i, '
         'COALESCE(SUM(CASE WHEN state=1 THEN 1 ELSE 0 END),0) a, '
         'COALESCE(SUM(size),0) s FROM mesh_store').first;
-    final r = db.select('SELECT COUNT(*) c FROM received_ams').first;
+    final r = db.select('SELECT COUNT(*) c FROM received_ams WHERE ts > 0').first;
     return MeshStoreCounts(
         t['i'] as int, t['a'] as int, t['s'] as int, r['c'] as int);
   }
@@ -1600,8 +1641,59 @@ class _MeshStoreTarget implements StoreWorkerTarget {
         };
       case 'purge':
         return _purgeRoutine();
+      case 'sweep':
+        return _sweep(arg as int);
     }
     return null;
+  }
+
+  /// The steps of [MeshStore.sweep] that go by age and by number. Found by
+  /// reading, which waits for nobody, and deleted by key, fifty a commit, so
+  /// that the isolate that draws never waits long for the file. Each delete
+  /// says its condition again: the row may have been renewed since it was read.
+  Map<String, Object> _sweep(int now) {
+    List<String> find(String sql, List<Object?> args) =>
+        [for (final r in db.select(sql, args)) r['am'] as String];
+    var rows = 0;
+    void drop(List<String> ams, String table, String where, List<Object?> args) {
+      for (var i = 0; i < ams.length; i += 50) {
+        db.transaction(() {
+          for (final am in ams.skip(i).take(50)) {
+            db.execute('DELETE FROM $table WHERE am = ? AND $where', [am, ...args]);
+          }
+        });
+      }
+    }
+
+    void held(String where, List<Object?> args) {
+      final ams = find('SELECT am FROM mesh_store WHERE $where', args);
+      drop(ams, 'mesh_store', where, args);
+      rows += ams.length;
+    }
+
+    for (final state in const [0, 1]) {
+      held('state = ? AND ts < ?', [state, now - MeshStore.retentionS]);
+    }
+    held('state = 0 AND COALESCE(live, 0) = 1 AND ts < ?',
+        [now - MeshStore.liveFor.inSeconds]);
+    final waiting = db.select('SELECT COUNT(*) c FROM mesh_store WHERE state = 0')
+        .first['c'] as int;
+    if (waiting > MeshStore.pendingRowsMax) {
+      final ams = find(
+          'SELECT am FROM mesh_store WHERE state = 0 '
+          'ORDER BY urg DESC, ts DESC LIMIT ? OFFSET ?',
+          [waiting, MeshStore.pendingRowsMax]);
+      drop(ams, 'mesh_store', 'state = 0', const []);
+      rows += ams.length;
+    }
+    final old = now - MeshStore.receivedWindowS * 2;
+    final ids = find('SELECT am FROM received_ams WHERE ts < ?', [old]);
+    drop(ids, 'received_ams', 'ts < ?', [old]);
+    final given = now - MeshStore.retentionS;
+    if (storeExists(db, 'SELECT 1 FROM bulk_handover WHERE ts < ? LIMIT 1', [given])) {
+      db.execute('DELETE FROM bulk_handover WHERE ts < ?', [given]);
+    }
+    return {'rows': rows, 'ids': ids};
   }
 
   /// Drop the held rows that are not mail: earlier versions parked every

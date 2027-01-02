@@ -904,7 +904,10 @@ class XprsArchive {
     if (_db == null) return;
     if (kXprsNeverArchived.contains(p.type) || xprsIsSealedCommand(p)) return;
     if ((p['f'] ?? '').trim().isEmpty) return;
-    if (p.has('edit')) _corrections = null;
+    if (p.has('edit')) {
+      _corrections = null;
+      _edits++;
+    }
     if (p.has('n')) {
       _partsOf.add(_postOf(p));
       if (_partsOf.length > _partsOfMost) _partsOf.remove(_partsOf.first);
@@ -4933,6 +4936,35 @@ class XprsArchive {
   ({String group, int at, Map<String, Map<String, dynamic>> byRoot})?
       _corrections;
 
+  /// Corrections taken in since the start: an answer of the reading thread is
+  /// kept only when none came while it was read.
+  int _edits = 0;
+
+  /// [correctionsIn], read by the reading thread where there is one.
+  Future<Map<String, Map<String, dynamic>>> correctionsInLater(String group) async {
+    final g = _base(group);
+    final kept = _corrections;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_db == null || !readsOffThread || kept != null && kept.group == g && now - kept.at < 5000) {
+      return correctionsIn(group);
+    }
+    final gen = _gen, edits = _edits;
+    final w = await _readerWorker();
+    if (gen != _gen) return const {}; // closed meanwhile
+    final got = await w?.call('fixes', g);
+    if (gen != _gen) return const {};
+    if (got is Map) {
+      final out = {
+        for (final e in got.entries)
+          e.key as String: (e.value as Map).cast<String, dynamic>()
+      };
+      if (edits == _edits) _corrections = (group: g, at: now, byRoot: out);
+      return out;
+    }
+    if (w != null && !w.alive) _reader = null;
+    return correctionsIn(group);
+  }
+
   /// The message a gateway carried into one of [groups] under the other
   /// network's id [mid] (its `zmid:`, 9.11.5): the newest such row, or null.
   /// One indexed range per group, compared in the store.
@@ -5260,6 +5292,10 @@ class _ArchiveReader implements StoreWorkerTarget {
       };
     }
     if (op == 'holds') return a.wireById(arg as String) != null;
+    if (op == 'fixes') {
+      a._corrections = null; // this thread is not told of new ones
+      return a.correctionsIn(arg as String);
+    }
     if (op == 'late') {
       final q = arg as List;
       return [

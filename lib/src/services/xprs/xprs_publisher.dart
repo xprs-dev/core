@@ -1874,6 +1874,7 @@ class XprsPublisher {
     // gossiped it on; an archive behind another hub learned it was chosen
     // hours later, and held nothing for that person until then (measured:
     // a desktop's second archive, 2026-12-19).
+    if (XprsCanonical.instance.knowing?.call() case final f?) await f;
     final handed = depositArchivers(wires, what: 'mailbox');
     if (handed > 0) report['archives'] = '$handed';
     LogService.instance.add('XPRS: mailbox hold:$hold — '
@@ -2037,7 +2038,9 @@ class XprsPublisher {
             () => [ownIdentityWire(), deviceIdentityWire(), deviceReticulumWire()]))
         .toSet()
         .toList();
-    if (wires.isNotEmpty) depositArchivers(wires, what: 'identity');
+    if (wires.isEmpty) return;
+    if (XprsCanonical.instance.knowing?.call() case final f?) await f;
+    depositArchivers(wires, what: 'identity');
   }
 
   /// The signed key binding of section 9.3 for [call], as one wire, or null
@@ -2484,6 +2487,7 @@ class XprsPublisher {
     for (final w in wires) {
       XprsIngest.own(w, bearer: air.carriedBy ?? 'none');
     }
+    if (XprsCanonical.instance.knowing?.call() case final f?) await f;
     depositArchivers(wires, what: 'decoration');
     // The other identities travel on the same rare schedule (6.3.3), and so
     // does what else a person keeps published.
