@@ -71,6 +71,41 @@ void main() {
     expect(got[2].containsKey('replaces'), isFalse);
   });
 
+  test('asked on the reading thread: a damaged copy stays out, a new message comes', () async {
+    final good = xprsSign(XprsPacket.parse('$head m:the whole message')!, d);
+    a.admit(good, bearer: 'rns');
+    a.flush();
+    a.offThreadWrites = true;
+    addTearDown(() => a.offThreadWrites = false);
+    final got = <Map<String, dynamic>>[];
+    WappDelivery.onPublish = (t, r) => got.add(r);
+    final left = WappDelivery.damagedCopies;
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 200 && !done(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+    }
+
+    // In one piece, and joined from two parts.
+    WappDelivery.instance.deliverPacket(XprsPacket.parse('$head m:the whole')!,
+        bearer: 'ble', forUs: false);
+    for (final part in ['n:1/2 m:the whole', 'n:2/2 m:mess']) {
+      WappDelivery.instance.deliverPacket(XprsPacket.parse('$head $part')!,
+          bearer: 'ble', forUs: false);
+    }
+    await until(() => WappDelivery.damagedCopies == left + 2);
+    expect(WappDelivery.damagedCopies, left + 2);
+    expect(got, isEmpty);
+    const next = 't:message f:X1QZ3N ts:2026-12-20_04:28:09';
+    for (final part in ['n:1/2 m:something', 'n:2/2 m:else']) {
+      WappDelivery.instance.deliverPacket(XprsPacket.parse('$next $part')!,
+          bearer: 'ble', forUs: false);
+    }
+    await until(() => got.isNotEmpty);
+    expect(got, hasLength(1));
+    expect((got.single['packet'] as Map)['m'], 'something else');
+  });
+
   test('what the parts make is kept where the parts were, and shown either way', () {
     final got = <Map<String, dynamic>>[];
     WappDelivery.onPublish = (t, r) => got.add(r);

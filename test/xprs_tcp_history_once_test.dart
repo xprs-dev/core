@@ -158,6 +158,15 @@ void main() {
         expect(identical(both[0], both[1]), isTrue);
         expect(both[0].map(say), later);
         xprsForgetKnownArchivers();
+        if (threads) {
+          // Who cannot wait is told of nobody, and the list is read meanwhile,
+          // never here (487 ms of the thread that draws, TANK2, 2027-01-02).
+          expect(xprsKnownArchivers(), isEmpty);
+          await xprsKnownArchiversLater();
+          expect(xprsKnownArchivers(), hasLength(5));
+          a.offThreadWrites = false; // the same list as one read here
+        }
+        xprsForgetKnownArchivers();
         final here = xprsKnownArchivers(nowMs: now).map(say).toList();
         expect(here, hasLength(5));
         expect(later, here);

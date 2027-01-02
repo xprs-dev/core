@@ -2511,6 +2511,17 @@ class XprsArchive {
         [f, pts, XprsSigState.verified.index]).isNotEmpty;
   }
 
+  /// [holdsVerifiedPost] on the reading thread, for whoever can wait.
+  Future<bool> holdsVerifiedPostLater(String from, String ts) async {
+    if (!readsOffThread) return holdsVerifiedPost(from, ts);
+    final gen = _gen;
+    final w = await _readerWorker();
+    if (gen != _gen) return false; // closed meanwhile
+    final got = await w?.call('post', [from, ts]);
+    if (got is bool) return got;
+    return gen == _gen && holdsVerifiedPost(from, ts);
+  }
+
   /// Our base callsign, set by the owner at init/profile switch so `mine` can
   /// be computed at flush time without asking a service from inside the store.
   ///
@@ -5307,6 +5318,10 @@ class _ArchiveReader implements StoreWorkerTarget {
       };
     }
     if (op == 'holds') return a.wireById(arg as String) != null;
+    if (op == 'post') {
+      final q = arg as List;
+      return a.holdsVerifiedPost(q[0] as String, q[1] as String);
+    }
     if (op == 'holdersOf') return a.holdersFor(arg as String);
     if (op == 'fixes') {
       a._corrections = null; // this thread is not told of new ones

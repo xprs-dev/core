@@ -3839,9 +3839,9 @@ class MeshService {
       _knownMs = 0;
     }
     if (now - _knownMs >= 10 * 60000) {
-      // With a list in hand the new one is read on the archive's thread and
-      // taken when it is there; the first is needed now.
-      if (_known.isNotEmpty && XprsArchive.instance.writesOffThread) {
+      // Read on the archive's thread and taken when it is there, the first
+      // one too (the choice is looked at again every minute).
+      if (XprsArchive.instance.readsOffThread) {
         if (!_knownReading) {
           _knownMs = now;
           _knownReading = true;

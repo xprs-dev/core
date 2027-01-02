@@ -196,13 +196,14 @@ class WappDelivery {
     final whole = done.sig == null
         ? done.packet
         : done.packet.with_('sig', done.sig!);
-    // The post is held whole and verified already (it came in one piece on
-    // another bearer): these parts are a copy of it, maybe a damaged one, and
-    // nothing joined from them is a second message (xprsOneCopyEach).
-    if (whole.type == 'message' && _heldVerified(whole)) {
-      damagedCopies++;
-      return null;
-    }
+    LogService.instance.add(
+        'Delivery: rejoined ${p['n']} from ${whole['f'] ?? '?'} '
+        '(${(whole['m'] ?? '').length}B, ${_parts.pending} set(s) still short)');
+    return whole;
+  }
+
+  /// Keep the message the parts made ([whole]).
+  void _keepJoined(XprsPacket whole, {required String bearer, required int rssi}) {
     // The archive heard the parts and stored them as it heard them. Store the
     // message they make as well, so a reader coming back later — the chat
     // wapp refilling a room, `/api/xprs/history` — finds the message rather
@@ -215,12 +216,7 @@ class WappDelivery {
     } catch (_) {
       // Archiving is best-effort; a message that arrived still arrives.
     }
-    LogService.instance.add(
-        'Delivery: rejoined ${p['n']} from ${whole['f'] ?? '?'} '
-        '(${(whole['m'] ?? '').length}B, ${_parts.pending} set(s) still short)');
-    return whole;
   }
-
 
   /// Sealed posts to a closed group this station opened with a reading key.
   static int groupOpened = 0;
@@ -444,6 +440,60 @@ class WappDelivery {
     // that is still short publishes nothing.
     final p = _whole(pIn, bearer: bearer, rssi: rssi);
     if (p == null) return 0;
+    final joined = !identical(p, pIn);
+    if (joined && p.type == 'message') {
+      // Held whole and verified already (it came in one piece on another
+      // bearer): these parts are a copy of it, maybe a damaged one, and
+      // nothing joined from them is a second message (xprsOneCopyEach).
+      return _unlessHeld(p, () {
+        _keepJoined(p, bearer: bearer, rssi: rssi);
+        return _deliverWhole(p,
+            bearer: bearer, forUs: forUs, rssi: rssi, freq: freq, looked: true);
+      });
+    }
+    if (joined) _keepJoined(p, bearer: bearer, rssi: rssi);
+    return _deliverWhole(p, bearer: bearer, forUs: forUs, rssi: rssi, freq: freq);
+  }
+
+  /// [go], unless a verified copy of the post [p] is held. The archive is
+  /// asked on its reading thread where there is one: on the thread that draws
+  /// this lookup, after a commit, was part of a stop of 107 ms (performance.md
+  /// 8.69). 0 while the answer is awaited, as for a signature being checked.
+  int _unlessHeld(XprsPacket p, int Function() go) {
+    bool known() => _posts[_postOf(p)]?.verified ?? false;
+    final archive = XprsArchive.instance;
+    final from = p['f'] ?? '', ts = p['ts'] ?? '';
+    if (!known() && archive.readsOffThread) {
+      unawaited(archive
+          .holdsVerifiedPostLater(from, ts)
+          .catchError((Object _) => false)
+          .then((held) {
+        // Or it came while we asked.
+        if (held || known()) {
+          damagedCopies++;
+        } else {
+          go();
+        }
+      }).catchError((Object e) {
+        LogService.instance.add('Delivery: handing on a message threw: $e');
+      }));
+      return 0;
+    }
+    if (known() || archive.holdsVerifiedPost(from, ts)) {
+      damagedCopies++;
+      return 0;
+    }
+    return go();
+  }
+
+  /// A whole packet, to whoever subscribed. [looked]: the archive was asked
+  /// already whether it holds a verified copy.
+  int _deliverWhole(XprsPacket p,
+      {required String bearer,
+      required bool forUs,
+      required int rssi,
+      required String freq,
+      bool looked = false}) {
     // A Telegram launch asking for the person's key is the core's
     // (XprsKeyHandover, on the courier's path): no wapp is handed it.
     if (XprsKeyHandover.isAsk(p)) return 0;
@@ -493,10 +543,10 @@ class WappDelivery {
     if (verifyOffThread && key != null && !xprsVerdictKnown(p, key)) {
       offThread++;
       unawaited(xprsWarmVerdict(p, key).whenComplete(
-          () => _deliverChecked(p, topic, key, bearer: bearer, forUs: forUs, rssi: rssi, freq: freq, request: request)));
+          () => _deliverChecked(p, topic, key, bearer: bearer, forUs: forUs, rssi: rssi, freq: freq, request: request, looked: looked)));
       return 0;
     }
-    return _deliverChecked(p, topic, key, bearer: bearer, forUs: forUs, rssi: rssi, freq: freq, request: request);
+    return _deliverChecked(p, topic, key, bearer: bearer, forUs: forUs, rssi: rssi, freq: freq, request: request, looked: looked);
   }
 
   /// Check signatures on the crypto worker before delivering (the app and
@@ -519,10 +569,6 @@ class WappDelivery {
   static String _postOf(XprsPacket p) =>
       '${NostrCrypto.bareCallsign(p['f'] ?? '')}|${p['ts'] ?? ''}';
 
-  bool _heldVerified(XprsPacket p) =>
-      (_posts[_postOf(p)]?.verified ?? false) ||
-      XprsArchive.instance.holdsVerifiedPost(p['f'] ?? '', p['ts'] ?? '');
-
   /// Note that [p] goes to the wapps now. The identifier of the unproven copy
   /// it takes the place of, when one went before it.
   String? _handed(XprsPacket p, String id, bool verified) {
@@ -541,7 +587,8 @@ class WappDelivery {
       required bool forUs,
       required int rssi,
       required String freq,
-      required bool request}) {
+      required bool request,
+      bool looked = false}) {
     final sig = p.has('sig') ? xprsVerify(p, key).name : XprsSigState.unsigned.name;
     // A plain message that does not verify, from an author whose verified
     // message at the same second is held: a damaged copy of that one (a
@@ -550,8 +597,12 @@ class WappDelivery {
     final plain = p.type == 'message' &&
         !p.has('n') && !p.has('edit') && !p.has('remove') && !p.has('x');
     final verified = sig == XprsSigState.verified.name;
-    if (plain && !verified && _heldVerified(p)) {
-      damagedCopies++;
+    if (plain && !verified && !looked) {
+      return _unlessHeld(p, () => _deliverChecked(p, topic, key,
+          bearer: bearer, forUs: forUs, rssi: rssi, freq: freq, request: request, looked: true));
+    }
+    if (plain && !verified && (_posts[_postOf(p)]?.verified ?? false)) {
+      damagedCopies++; // it came while the signature was checked
       return 0;
     }
     if (forUs && sig == XprsSigState.unverified.name) {

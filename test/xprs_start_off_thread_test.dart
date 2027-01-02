@@ -4,11 +4,13 @@
 // being wired.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 import 'dart:typed_data';
 
 import 'package:hex/hex.dart';
 import 'package:reticulum/reticulum.dart' show NostrCrypto, XprsCrypto;
 import 'package:test/test.dart';
+import 'package:xprs_core/src/platform/core_host.dart';
 import 'package:xprs_core/src/services/receive/packet_gateway.dart';
 import 'package:xprs_core/src/services/receive/wapp_delivery.dart';
 import 'package:xprs_core/src/services/xprs/xprs_archive.dart';
@@ -626,5 +628,38 @@ void main() {
     db.dispose();
     expect(store.countPending(), MeshStore.pendingRowsMax);
     expect(store.pendingCount(), MeshStore.pendingRowsMax);
+  });
+
+  test('the file of the custody store is not written anew while somebody looks', () async {
+    final dir = Directory.systemTemp.createTempSync('xprs-compact');
+    final path = '${dir.path}/mesh.zx';
+    final store = MeshStore.instance;
+    final was = CoreHost.anyoneLooking;
+    addTearDown(() {
+      CoreHost.anyoneLooking = was;
+      store.close();
+      dir.deleteSync(recursive: true);
+    });
+    store.init(path);
+    expect(await store.whenWorkerUp(), isTrue);
+    await store.sweepSliced(); // the size it begins with
+    final db = openStoreDb(path, autoCompact: false);
+    db.execute('CREATE TABLE filler(id INTEGER PRIMARY KEY, b BLOB)');
+    final rnd = Random(7);
+    Uint8List noise() =>
+        Uint8List.fromList([for (var i = 0; i < 1 << 20; i++) rnd.nextInt(256)]);
+    for (var i = 0; i < 8; i++) {
+      db.execute('INSERT OR REPLACE INTO filler VALUES(1, ?)', [noise()]);
+    }
+    int size() => File(path).lengthSync();
+    final grown = size();
+    expect(grown, greaterThan(7 << 20));
+    CoreHost.anyoneLooking = () => true;
+    await store.sweepSliced();
+    expect(size(), greaterThanOrEqualTo(grown));
+    CoreHost.anyoneLooking = () => false;
+    await store.sweepSliced();
+    expect(size(), lessThan(3 << 20));
+    db.dispose();
   });
 }

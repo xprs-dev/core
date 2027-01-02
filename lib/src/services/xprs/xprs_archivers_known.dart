@@ -282,15 +282,18 @@ List<XprsKnownArchiver> xprsKnownArchivers({int? nowMs}) {
   }
   // An answer of this archive, only older or before the last announcement: it
   // goes on while the new one is read on the archive's thread. Read here it was
-  // 90 to 220 ms in the middle of whatever asked (TANK2, 2027-01-01).
-  if (kept != null && kept.opened == archive.opened && archive.readsOffThread) {
+  // 90 to 220 ms in the middle of whatever asked (TANK2, 2027-01-01). The
+  // first one too: whoever asked while the other thread had it nearly done
+  // read it here beside it, 487 ms (2027-01-02). Until it is there nobody is
+  // known; who needs the list waits for [xprsKnownArchiversLater].
+  if (archive.readsOffThread) {
     if (!_reading) {
       _reading = true;
       unawaited(xprsKnownArchiversLater()
           .then<void>((_) {}, onError: (_) {})
           .whenComplete(() => _reading = false));
     }
-    return kept.list;
+    return kept != null && kept.opened == archive.opened ? kept.list : const [];
   }
   final list = List<XprsKnownArchiver>.unmodifiable(_readKnown(archive, now, _knownRows));
   _known = (list: list, atMs: now, news: xprsArchiverNews.value, opened: archive.opened);

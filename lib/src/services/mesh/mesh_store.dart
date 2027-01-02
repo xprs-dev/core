@@ -1302,9 +1302,16 @@ class MeshStore {
   }
 
   // Here, between commits, and not inside one (see [init]).
+  // The whole file is written anew: 121 ms of the isolate that draws (TANK2,
+  // app performance.md 8.69). Somebody looking at the app does not wait for
+  // that; the sweep comes every minute, also with the screen off. Only a file
+  // grown far beyond its data is not left for later.
   void _compactNow(ZxSqlDb db) {
     final c = _cost.elapsedMicroseconds;
-    if (db.maybeCompact(factor: 2, minGrowth: 4 << 20)) _costLap('compact', c);
+    final later = CoreHost.anyoneLooking();
+    if (db.maybeCompact(factor: later ? 4 : 2, minGrowth: (later ? 32 : 4) << 20)) {
+      _costLap('compact', c);
+    }
   }
 
   /// [sweep], a step in each turn of the event loop: in one it held the thread
