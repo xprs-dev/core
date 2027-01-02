@@ -199,8 +199,7 @@ class WappDelivery {
     // The post is held whole and verified already (it came in one piece on
     // another bearer): these parts are a copy of it, maybe a damaged one, and
     // nothing joined from them is a second message (xprsOneCopyEach).
-    if (whole.type == 'message' &&
-        XprsArchive.instance.holdsVerifiedPost(whole['f'] ?? '', whole['ts'] ?? '')) {
+    if (whole.type == 'message' && _heldVerified(whole)) {
       damagedCopies++;
       return null;
     }
@@ -510,6 +509,33 @@ class WappDelivery {
   /// Copies left out because a verified copy of the same post is held.
   static int damagedCopies = 0;
 
+  /// Plain messages handed to the wapps, by author and second (one post,
+  /// 6.6 and 7.6): the identifier, and whether it was verified. The archive
+  /// answers for what it has written; this for what arrived since, and for
+  /// which damaged copy a signed one has to replace. Bounded, oldest first
+  /// out.
+  final Map<String, ({String id, bool verified})> _posts = {};
+
+  static String _postOf(XprsPacket p) =>
+      '${NostrCrypto.bareCallsign(p['f'] ?? '')}|${p['ts'] ?? ''}';
+
+  bool _heldVerified(XprsPacket p) =>
+      (_posts[_postOf(p)]?.verified ?? false) ||
+      XprsArchive.instance.holdsVerifiedPost(p['f'] ?? '', p['ts'] ?? '');
+
+  /// Note that [p] goes to the wapps now. The identifier of the unproven copy
+  /// it takes the place of, when one went before it.
+  String? _handed(XprsPacket p, String id, bool verified) {
+    final key = _postOf(p);
+    final before = _posts[key];
+    if (before != null && before.verified) return null;
+    _posts[key] = (id: id, verified: verified);
+    while (_posts.length > 512) {
+      _posts.remove(_posts.keys.first);
+    }
+    return verified && before != null && before.id != id ? before.id : null;
+  }
+
   int _deliverChecked(XprsPacket p, String topic, Uint8List? key,
       {required String bearer,
       required bool forUs,
@@ -521,10 +547,10 @@ class WappDelivery {
     // message at the same second is held: a damaged copy of that one (a
     // Bluetooth hop that sent an earlier copy's tail, parts of two copies
     // joined). Never a second message in a room (xprsOneCopyEach).
-    if (p.type == 'message' &&
-        sig != XprsSigState.verified.name &&
-        !p.has('n') && !p.has('edit') && !p.has('remove') && !p.has('x') &&
-        XprsArchive.instance.holdsVerifiedPost(p['f'] ?? '', p['ts'] ?? '')) {
+    final plain = p.type == 'message' &&
+        !p.has('n') && !p.has('edit') && !p.has('remove') && !p.has('x');
+    final verified = sig == XprsSigState.verified.name;
+    if (plain && !verified && _heldVerified(p)) {
       damagedCopies++;
       return 0;
     }
@@ -547,7 +573,10 @@ class WappDelivery {
     final own = _own.contains(id);
     // A gateway's copy of a message this device translated itself from the
     // person's own account takes that one's place (XprsGatewayDedup).
+    // And the signed copy of a post takes the place of a damaged one that was
+    // handed over before it.
     final replaces = _replacing[id] ??
+        (plain ? _handed(p, id, verified) : null) ??
         (xprsNetworkOf(p['f'] ?? '') == bearer
             ? null
             : XprsGatewayDedup.instance.replacesOf(p));

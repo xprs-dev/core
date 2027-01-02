@@ -51,6 +51,26 @@ void main() {
     expect(got, hasLength(1));
   });
 
+  test('the signed copy that comes later replaces the damaged one, and keeps others out', () {
+    final got = <Map<String, dynamic>>[];
+    WappDelivery.onPublish = (t, r) => got.add(r);
+    const h = 't:message f:X1QZ3N ts:2026-12-20_07:00:00';
+    final bad = XprsPacket.parse('$h m:the whole')!;
+    final good = xprsSign(XprsPacket.parse('$h m:the whole message')!, d);
+    WappDelivery.instance.deliverPacket(bad, bearer: 'ble', forUs: false);
+    WappDelivery.instance.deliverPacket(good, bearer: 'rns', forUs: false);
+    expect(got, hasLength(2));
+    expect(got[0].containsKey('replaces'), isFalse);
+    expect(got[1]['replaces'], got[0]['id']);
+    // Not in the archive (nothing was admitted), and still one post.
+    final third = XprsPacket.parse('$h m:the wh')!;
+    expect(WappDelivery.instance.deliverPacket(third, bearer: 'ble', forUs: false), 0);
+    // Said again over another bearer: the same message, replacing nothing.
+    WappDelivery.instance.deliverPacket(good, bearer: 'lan', forUs: false);
+    expect(got, hasLength(3));
+    expect(got[2].containsKey('replaces'), isFalse);
+  });
+
   test('what the parts make is kept where the parts were, and shown either way', () {
     final got = <Map<String, dynamic>>[];
     WappDelivery.onPublish = (t, r) => got.add(r);
